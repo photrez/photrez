@@ -154,6 +154,15 @@ pub(crate) fn encode_export(
 /// write still lands through a temp file and rename so a partial encode never
 /// replaces an existing image.
 pub(crate) fn write_export(path: &Path, bytes: &[u8]) -> Result<(), ServiceError> {
+    write_export_with(path, bytes, false)
+}
+
+/// Agent export: refuse an existing destination instead of replacing it.
+pub(crate) fn write_export_new(path: &Path, bytes: &[u8]) -> Result<(), ServiceError> {
+    write_export_with(path, bytes, true)
+}
+
+fn write_export_with(path: &Path, bytes: &[u8], no_replace: bool) -> Result<(), ServiceError> {
     use std::fs::{self, OpenOptions};
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -186,9 +195,14 @@ pub(crate) fn write_export(path: &Path, bytes: &[u8]) -> Result<(), ServiceError
         let _ = fs::remove_file(&temp_path);
         return Err(ServiceError::Io(error));
     }
-    if let Err(error) = fs::rename(&temp_path, path) {
+    let publish = if no_replace {
+        super::save_stream::publish_no_replace(&temp_path, path)
+    } else {
+        fs::rename(&temp_path, path).map_err(ServiceError::Io)
+    };
+    if let Err(error) = publish {
         let _ = fs::remove_file(&temp_path);
-        return Err(ServiceError::Io(error));
+        return Err(error);
     }
     Ok(())
 }

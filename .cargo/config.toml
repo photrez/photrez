@@ -26,5 +26,5 @@ verify = ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]
 # Environment probe: rustc, cargo, bacon and linker availability.
 doctor = ["xtask", "doctor"]
 # Standard xtask bootstrap: `cargo xtask <args>` runs the workspace task crate.
-xtask = ["run", "--package", "xtask", "--"]
+xtask = []
 

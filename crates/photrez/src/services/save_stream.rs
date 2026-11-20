@@ -30,6 +30,7 @@ enum SessionState {
 
 struct Session {
     state: SessionState,
+    mode: PublishMode,
     temp_path: PathBuf,
     final_path: PathBuf,
     layer_ids: HashSet<String>,
@@ -38,6 +39,15 @@ struct Session {
     fail_finalize_sync: bool,
     #[cfg(test)]
     fail_remove_attempts: usize,
+}
+
+/// How the finished temp file reaches its destination.
+#[derive(Clone, Copy)]
+pub(crate) enum PublishMode {
+    /// The app's existing behavior: replace an existing regular file.
+    Replace,
+    /// Agent writes: fail when the destination already exists.
+    NoReplace,
 }
 
 /// Incremental PTZ archive writer.
@@ -52,6 +62,23 @@ impl SaveStream {
         &self,
         target: SaveTarget,
         document_json: &[u8],
+    ) -> Result<SaveHandle, ServiceError> {
+        self.begin_with_mode(target, document_json, PublishMode::Replace)
+    }
+
+    pub(crate) fn begin_no_replace(
+        &self,
+        target: SaveTarget,
+        document_json: &[u8],
+    ) -> Result<SaveHandle, ServiceError> {
+        self.begin_with_mode(target, document_json, PublishMode::NoReplace)
+    }
+
+    fn begin_with_mode(
+        &self,
+        target: SaveTarget,
+        document_json: &[u8],
+        mode: PublishMode,
     ) -> Result<SaveHandle, ServiceError> {
         let mut budget = ArchiveBudget::new();
         let document_size = u64::try_from(document_json.len())
@@ -110,6 +137,7 @@ impl SaveStream {
             handle,
             Session {
                 state: SessionState::Writing(Box::new(writer)),
+                mode,
                 temp_path,
                 final_path,
                 layer_ids: HashSet::new(),
@@ -189,7 +217,7 @@ impl SaveStream {
     }
 
     pub fn end(&self, handle: SaveHandle) -> Result<(), ServiceError> {
-        let (writer, temp_path, final_path, fail_sync) = {
+        let (writer, temp_path, final_path, fail_sync, mode) = {
             let mut registry = registry();
             let session = registry
                 .sessions
@@ -213,10 +241,11 @@ impl SaveStream {
                 session.temp_path.clone(),
                 session.final_path.clone(),
                 fail_sync,
+                session.mode,
             )
         };
 
-        match finalize_to_disk(*writer, &temp_path, &final_path, fail_sync) {
+        match finalize_to_disk(*writer, &temp_path, &final_path, fail_sync, mode) {
             Ok(()) => {
                 let mut registry = registry();
                 registry.sessions.remove(&handle);
@@ -363,6 +392,7 @@ fn finalize_to_disk(
     temp_path: &Path,
     final_path: &Path,
     fail_sync: bool,
+    mode: PublishMode,
 ) -> Result<(), ServiceError> {
     let file = writer.finish().map_err(map_zip_error)?;
     if fail_sync {
@@ -374,8 +404,38 @@ fn finalize_to_disk(
     file.sync_all().map_err(ServiceError::Io)?;
     drop(file);
     sync_parent(final_path);
-    ensure_target_replaceable(final_path)?;
-    fs::rename(temp_path, final_path).map_err(ServiceError::Io)
+    match mode {
+        PublishMode::Replace => {
+            ensure_target_replaceable(final_path)?;
+            fs::rename(temp_path, final_path).map_err(ServiceError::Io)
+        }
+        PublishMode::NoReplace => publish_no_replace(temp_path, final_path),
+    }
+}
+
+/// Publish a completed temp file without replacing anything at the destination.
+///
+/// The temp file is created in the destination's parent, so the hard link stays
+/// on one filesystem. `create_new` semantics make a concurrent claimant fail.
+/// Filesystems without hard links refuse the write instead of falling back to
+/// replace.
+pub(crate) fn publish_no_replace(temp_path: &Path, final_path: &Path) -> Result<(), ServiceError> {
+    match fs::symlink_metadata(final_path) {
+        Ok(_) => {
+            return Err(ServiceError::Conflict(
+                "Destination already exists".to_owned(),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ServiceError::Io(error)),
+    }
+    fs::hard_link(temp_path, final_path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => {
+            ServiceError::Conflict("Destination already exists".to_owned())
+        }
+        _ => ServiceError::Io(error),
+    })?;
+    remove_temp_file(temp_path)
 }
 
 fn release_path_lock(path: &Path) {

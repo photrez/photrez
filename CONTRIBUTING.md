@@ -111,13 +111,67 @@ cargo xtask dev       # build and run, MinGW directory on child PATH on GNU host
 cargo xtask dev-ui    # same, dev-ui profile (app crate at opt-level 1)
 cargo xtask watch     # rebuild and restart on save through bacon
 cargo xtask doctor    # toolchain, bacon and linker probe
-cargo xtask ci        # format, clippy, core and workspace tests, docs
+cargo xtask ci        # format, clippy, core and workspace tests
 cargo xtask set-version <semver>  # single-source the app version
 ```
 
 The matching aliases in `.cargo/config.toml` are `cargo dev`, `cargo ui`,
 `cargo verify` (clippy with warnings denied) and `cargo doctor`. Extra
 arguments after `dev` and `dev-ui` are forwarded to the app after `--`.
+
+### Headless agent operations
+
+`photrez-agent` inspects a `.ptz`, changes one named layer's visibility, and
+renders a PNG without starting the editor. It accesses files only inside the
+directories you pass as roots. A path is not usable merely because it exists.
+
+Every write refuses an existing destination. Choose a new output path for each
+run. Source files are never modified.
+
+```bash
+cargo run -p photrez --bin photrez-agent -- inspect \
+  --read-root <dir> --json <file.ptz>
+cargo run -p photrez --bin photrez-agent -- set-layer-visibility \
+  --read-root <dir> --write-root <dir> \
+  --layer <layer-id> --visible false --json <input.ptz> <new-output.ptz>
+cargo run -p photrez --bin photrez-agent -- render \
+  --read-root <dir> --write-root <dir> --json <input.ptz> <new-output.png>
+```
+
+Run `photrez-agent --help` or `photrez-agent <operation> --help` for the full
+flag list, and `--version` for the build version.
+
+`--read-root` and `--write-root` can be repeated. A write command needs a write
+root. To render a file that a previous command wrote, pass its directory as a
+read root too.
+
+Without `--json`, a short line goes to the terminal. With `--json`, stdout
+holds one JSON object with `operation`, `ok`, `changed`, `document_id`,
+`changes`, `document_version`, `output_path`, and `error`. A failed command
+exits nonzero and still writes that object. Error codes are `invalid_input`,
+`unknown_layer`, `path_outside_root`, `output_exists`, `resource_limit`,
+`write_failed`, and `internal`. Each error carries a `next_action`.
+`document_version` is the process-local engine counter, not the PTZ format
+version.
+
+The same binary is an MCP stdio server. Register it with your client as a
+command plus arguments:
+
+```json
+{
+  "mcpServers": {
+    "photrez": {
+      "command": "photrez-agent",
+      "args": ["mcp", "--read-root", "<dir>", "--write-root", "<dir>"]
+    }
+  }
+}
+```
+
+The server exposes `inspect_document`, `set_layer_visibility`, and
+`render_document`. It uses MCP `2026-07-28`. stdout carries protocol messages
+only, so diagnostics go to stderr. Operation failures return `isError: true`
+with the same JSON result as text.
 
 ### Checks
 
