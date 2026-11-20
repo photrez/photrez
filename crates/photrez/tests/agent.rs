@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use photrez::agent::Agent;
+use photrez::agent::{Agent, Operation};
 use serde_json::{Value, json};
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/bounded-raster.ptz");
@@ -47,6 +47,15 @@ impl Drop for Workspace {
 fn agent(workspace: &Workspace) -> Result<Agent, Box<dyn Error>> {
     let root = std::slice::from_ref(&workspace.root);
     Ok(Agent::new(root, root)?)
+}
+
+fn layer<'a>(document: &'a Value, id: &str) -> Result<&'a Value, Box<dyn Error>> {
+    document["layers"]
+        .as_array()
+        .ok_or("layers is not an array")?
+        .iter()
+        .find(|entry| entry["layer_id"] == id)
+        .ok_or_else(|| format!("layer {id} missing").into())
 }
 
 fn error_code(result: &Value) -> &str {
@@ -279,15 +288,351 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         names,
         vec![
             "inspect_document",
+            "save_document",
             "set_layer_visibility",
-            "render_document"
+            "set_layer_opacity",
+            "rename_layer",
+            "reorder_layer",
+            "set_layer_locked",
+            "set_layer_blend_mode",
+            "set_background_flag",
+            "delete_layer",
+            "add_layer",
+            "transform_layer",
+            "set_layer_adjustment",
+            "clear_layer_adjustment",
+            "resize_canvas",
+            "crop_canvas",
+            "select_all",
+            "clear_selection",
+            "set_selection",
+            "set_layers_visibility",
+            "set_layers_opacity",
+            "set_layers_locked",
+            "set_layers_blend_mode",
+            "render_document",
         ]
     );
     assert!(responses[1]["result"]["tools"][0]["outputSchema"].is_null());
+    assert_eq!(
+        responses[1]["result"]["tools"][3]["inputSchema"]["properties"]["opacity"]["type"],
+        "number"
+    );
     assert_eq!(responses[2]["id"], 3);
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(responses[3]["id"], 4);
     assert_eq!(responses[3]["error"]["code"], -32602);
+    Ok(())
+}
+
+#[test]
+fn layer_metadata_operations_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    agent.run(Operation::SetLayerOpacity {
+        path: input.clone(),
+        layer_id: "raster-1".into(),
+        opacity: 0.4,
+        output: out("opacity.ptz"),
+    })?;
+    agent.run(Operation::RenameLayer {
+        path: out("opacity.ptz"),
+        layer_id: "raster-1".into(),
+        name: "Renamed".into(),
+        output: out("rename.ptz"),
+    })?;
+    agent.run(Operation::SetLayerLocked {
+        path: out("rename.ptz"),
+        layer_id: "raster-1".into(),
+        lock: "position".into(),
+        locked: true,
+        output: out("lock.ptz"),
+    })?;
+    agent.run(Operation::SetLayerBlendMode {
+        path: out("lock.ptz"),
+        layer_id: "raster-1".into(),
+        mode: "multiply".into(),
+        output: out("blend.ptz"),
+    })?;
+    agent.run(Operation::SetBackgroundFlag {
+        path: out("blend.ptz"),
+        layer_id: "raster-1".into(),
+        output: out("background.ptz"),
+    })?;
+
+    let document = agent.inspect(&out("background.ptz"))?;
+    let result = layer(&document, "raster-1")?;
+    assert_eq!(result["name"], "Renamed");
+    assert_eq!(result["opacity"], 0.4);
+    assert_eq!(result["blend_mode"], "multiply");
+    assert_eq!(result["is_background"], true);
+
+    let idempotent = agent.run(Operation::SetLayerBlendMode {
+        path: out("background.ptz"),
+        layer_id: "raster-1".into(),
+        mode: "multiply".into(),
+        output: out("blend-again.ptz"),
+    })?;
+    assert_eq!(idempotent["changed"], false);
+    Ok(())
+}
+
+#[test]
+fn add_and_delete_layer_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    agent.run(Operation::AddLayer {
+        path: input.clone(),
+        layer_id: "extra".into(),
+        name: "Extra".into(),
+        width: 2.0,
+        height: 1.0,
+        output: out("with-extra.ptz"),
+    })?;
+    let added = agent.inspect(&out("with-extra.ptz"))?;
+    assert_eq!(added["layers"].as_array().map(Vec::len), Some(2));
+    assert_eq!(layer(&added, "extra")?["name"], "Extra");
+
+    agent.run(Operation::DeleteLayer {
+        path: out("with-extra.ptz"),
+        layer_id: "extra".into(),
+        output: out("without-extra.ptz"),
+    })?;
+    let deleted = agent.inspect(&out("without-extra.ptz"))?;
+    assert_eq!(deleted["layers"].as_array().map(Vec::len), Some(1));
+    assert!(layer(&deleted, "extra").is_err());
+
+    let rendered = agent.run(Operation::Render {
+        path: out("with-extra.ptz"),
+        output: out("with-extra.png"),
+    })?;
+    assert_eq!(rendered["ok"], true);
+    Ok(())
+}
+
+#[test]
+fn transform_and_adjustment_operations_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    agent.run(Operation::TransformLayer {
+        path: input.clone(),
+        layer_id: "raster-1".into(),
+        x: 3.0,
+        y: 4.0,
+        scale_x: 1.5,
+        scale_y: 0.5,
+        rotation: 0.25,
+        flip_h: true,
+        flip_v: false,
+        output: out("transform.ptz"),
+    })?;
+    agent.run(Operation::SetLayerAdjustment {
+        path: out("transform.ptz"),
+        layer_id: "raster-1".into(),
+        brightness: 0.1,
+        contrast: 0.2,
+        saturation: 0.3,
+        output: out("adjust.ptz"),
+    })?;
+    let document = agent.inspect(&out("adjust.ptz"))?;
+    assert_eq!(layer(&document, "raster-1")?["transform"]["x"], 3.0);
+    assert_eq!(
+        layer(&document, "raster-1")?["basic_adjustment"]["brightness"],
+        0.1
+    );
+
+    agent.run(Operation::ClearLayerAdjustment {
+        path: out("adjust.ptz"),
+        layer_id: "raster-1".into(),
+        output: out("clear-adjust.ptz"),
+    })?;
+    let cleared = agent.inspect(&out("clear-adjust.ptz"))?;
+    assert!(layer(&cleared, "raster-1")?["basic_adjustment"].is_null());
+    Ok(())
+}
+
+#[test]
+fn canvas_and_selection_operations_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    agent.run(Operation::ResizeCanvas {
+        path: input.clone(),
+        width: 4.0,
+        height: 2.0,
+        output: out("resize.ptz"),
+    })?;
+    let resized = agent.inspect(&out("resize.ptz"))?;
+    assert_eq!(resized["dimensions"]["width"], 4);
+    assert_eq!(resized["dimensions"]["height"], 2);
+
+    agent.run(Operation::CropCanvas {
+        path: out("resize.ptz"),
+        x: 0.0,
+        y: 0.0,
+        width: 2.0,
+        height: 1.0,
+        output: out("crop.ptz"),
+    })?;
+    let cropped = agent.inspect(&out("crop.ptz"))?;
+    assert_eq!(cropped["dimensions"]["width"], 2);
+
+    agent.run(Operation::SelectAll {
+        path: out("crop.ptz"),
+        output: out("select-all.ptz"),
+    })?;
+    let selected = agent.inspect(&out("select-all.ptz"))?;
+    assert_eq!(selected["selection"]["width"], 2.0);
+
+    agent.run(Operation::SetSelection {
+        path: out("select-all.ptz"),
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        angle: 0.0,
+        output: out("selection.ptz"),
+    })?;
+    let selection = agent.inspect(&out("selection.ptz"))?;
+    assert_eq!(selection["selection"]["width"], 1.0);
+
+    agent.run(Operation::ClearSelection {
+        path: out("selection.ptz"),
+        output: out("no-selection.ptz"),
+    })?;
+    let cleared = agent.inspect(&out("no-selection.ptz"))?;
+    assert!(cleared["selection"].is_null());
+    Ok(())
+}
+
+#[test]
+fn batch_operations_are_atomic_and_idempotent() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    agent.run(Operation::AddLayer {
+        path: input.clone(),
+        layer_id: "extra".into(),
+        name: "Extra".into(),
+        width: 2.0,
+        height: 1.0,
+        output: out("two-layers.ptz"),
+    })?;
+    let ids = vec!["raster-1".to_owned(), "extra".to_owned()];
+    let result = agent.run(Operation::SetLayersOpacity {
+        path: out("two-layers.ptz"),
+        layer_ids: ids.clone(),
+        opacity: 0.75,
+        output: out("batch-opacity.ptz"),
+    })?;
+    assert_eq!(result["changed"], true);
+    assert_eq!(result["changes"].as_array().map(Vec::len), Some(2));
+
+    let document = agent.inspect(&out("batch-opacity.ptz"))?;
+    assert_eq!(layer(&document, "raster-1")?["opacity"], 0.75);
+    assert_eq!(layer(&document, "extra")?["opacity"], 0.75);
+
+    let same = agent.run(Operation::SetLayersOpacity {
+        path: out("batch-opacity.ptz"),
+        layer_ids: ids.clone(),
+        opacity: 0.75,
+        output: out("batch-opacity-again.ptz"),
+    })?;
+    assert_eq!(same["changed"], false);
+
+    agent.run(Operation::SetLayersVisibility {
+        path: out("batch-opacity.ptz"),
+        layer_ids: ids.clone(),
+        visible: false,
+        output: out("batch-visible.ptz"),
+    })?;
+    agent.run(Operation::SetLayersLocked {
+        path: out("batch-visible.ptz"),
+        layer_ids: ids.clone(),
+        locked: true,
+        output: out("batch-locked.ptz"),
+    })?;
+    agent.run(Operation::SetLayersBlendMode {
+        path: out("batch-locked.ptz"),
+        layer_ids: ids,
+        mode: "screen".into(),
+        output: out("batch-blend.ptz"),
+    })?;
+    let final_doc = agent.inspect(&out("batch-blend.ptz"))?;
+    assert_eq!(layer(&final_doc, "extra")?["visible"], false);
+    assert_eq!(layer(&final_doc, "extra")?["locked"], true);
+    assert_eq!(layer(&final_doc, "extra")?["blend_mode"], "screen");
+    Ok(())
+}
+
+#[test]
+fn invalid_operation_inputs_are_refused() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    let opacity = agent
+        .run(Operation::SetLayerOpacity {
+            path: input.clone(),
+            layer_id: "raster-1".into(),
+            opacity: 1.5,
+            output: out("bad-opacity.ptz"),
+        })
+        .map_err(|error| error.to_result("set_layer_opacity"))
+        .unwrap_err();
+    assert_eq!(error_code(&opacity), "invalid_input");
+
+    let blend = agent
+        .run(Operation::SetLayerBlendMode {
+            path: input.clone(),
+            layer_id: "raster-1".into(),
+            mode: "glow".into(),
+            output: out("bad-blend.ptz"),
+        })
+        .map_err(|error| error.to_result("set_layer_blend_mode"))
+        .unwrap_err();
+    assert_eq!(error_code(&blend), "invalid_input");
+
+    let batch = agent
+        .run(Operation::SetLayersOpacity {
+            path: input,
+            layer_ids: vec!["raster-1".into(), "missing".into()],
+            opacity: 0.5,
+            output: out("bad-batch.ptz"),
+        })
+        .map_err(|error| error.to_result("set_layers_opacity"))
+        .unwrap_err();
+    assert_eq!(error_code(&batch), "unknown_layer");
+    assert!(!out("bad-batch.ptz").exists());
+    Ok(())
+}
+
+#[test]
+fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
+    let binary = env!("CARGO_BIN_EXE_photrez-agent");
+    let version = Command::new(binary).arg("--version").output()?;
+    assert!(version.status.success());
+    assert!(String::from_utf8_lossy(&version.stdout).contains("photrez-agent"));
+
+    let help = Command::new(binary).arg("--help").output()?;
+    assert!(help.status.success());
+    let text = String::from_utf8_lossy(&help.stdout);
+    assert!(text.contains("set-layer-opacity"));
+    assert!(text.contains("batch") || text.contains("set-layers-opacity"));
     Ok(())
 }
 
