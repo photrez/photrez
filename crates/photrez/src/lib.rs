@@ -17,6 +17,7 @@
 //! The startup path (`run`) must not own: document state (`app/` +
 //! `photrez-core`), canvas painting (`display/`), or input policy (`input_policy/`).
 
+pub mod agent;
 pub mod app;
 pub mod components;
 pub(crate) mod crop_aspect;

@@ -222,6 +222,105 @@ impl FileIo for LocalFileIo {
     }
 }
 
+/// Headless `FileIo` whose entire authority is a set of process roots.
+///
+/// It never reads or writes the UI approval store. A path is usable only when
+/// it resolves inside the matching root, so a file existing somewhere on disk
+/// is not by itself an approval.
+#[derive(Debug)]
+pub struct RootFileIo {
+    read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
+}
+
+impl RootFileIo {
+    pub fn new(read_roots: &[PathBuf], write_roots: &[PathBuf]) -> Result<Self, ServiceError> {
+        let read_roots = read_roots
+            .iter()
+            .map(|root| canonical_safe_path(root))
+            .collect::<Result<Vec<_>, _>>()?;
+        let write_roots = write_roots
+            .iter()
+            .map(|root| canonical_safe_path(root))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            read_roots,
+            write_roots,
+        })
+    }
+
+    /// Resolve a path only when it sits inside a configured read root.
+    pub fn authorize_input(&self, raw: &Path) -> Result<PathBuf, ServiceError> {
+        let path = canonical_safe_path(raw)?;
+        if !self
+            .read_roots
+            .iter()
+            .any(|root| is_at_or_below(&path, root))
+        {
+            return Err(ServiceError::Validation(
+                "Input path is outside the configured read roots".to_owned(),
+            ));
+        }
+        Ok(path)
+    }
+
+    /// Resolve a non-PTZ output path only when it sits inside a write root.
+    pub fn authorize_output(&self, raw: &Path) -> Result<PathBuf, ServiceError> {
+        let path = canonical_safe_path(raw)?;
+        if !self
+            .write_roots
+            .iter()
+            .any(|root| is_at_or_below(&path, root))
+        {
+            return Err(ServiceError::Validation(
+                "Output path is outside the configured write roots".to_owned(),
+            ));
+        }
+        Ok(path)
+    }
+}
+
+impl FileIo for RootFileIo {
+    fn approve_path(&self, _raw_path: &Path) -> Result<(), ServiceError> {
+        Err(ServiceError::Validation(
+            "The headless adapter does not persist path approvals".to_owned(),
+        ))
+    }
+
+    fn read_approved(&self, raw_path: &Path, max_bytes: u64) -> Result<Vec<u8>, ServiceError> {
+        let path = self.authorize_input(raw_path)?;
+        let file = platform_read::open_read_file(&path)?;
+        read_bounded_file(file, max_bytes)
+    }
+
+    fn modified_ms(&self, raw_path: &Path) -> Result<u64, ServiceError> {
+        let path = self.authorize_input(raw_path)?;
+        let modified = fs::metadata(&path)
+            .map_err(ServiceError::Io)?
+            .modified()
+            .map_err(ServiceError::Io)?;
+        modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .map_err(|_| ServiceError::Validation("File timestamp predates the epoch".to_owned()))
+    }
+
+    fn authorize_save_target(&self, raw_path: &Path) -> Result<SaveTarget, ServiceError> {
+        validate_ptz_extension(raw_path)?;
+        let path = canonical_safe_path(raw_path)?;
+        if !self
+            .write_roots
+            .iter()
+            .any(|root| is_at_or_below(&path, root))
+        {
+            return Err(ServiceError::Validation(
+                "Save path is outside the configured write roots".to_owned(),
+            ));
+        }
+        Ok(SaveTarget { path })
+    }
+}
+
 fn read_bounded_file(file: File, max_bytes: u64) -> Result<Vec<u8>, ServiceError> {
     let file_metadata = file.metadata().map_err(ServiceError::Io)?;
     if !file_metadata.is_file() {

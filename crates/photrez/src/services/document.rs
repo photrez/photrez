@@ -18,7 +18,7 @@ use photrez_core::raster::PixelLayer;
 use crate::services::error::ServiceError;
 use crate::services::file_io::FileIo;
 use crate::services::ptz_limits::{self, MAX_LAYER_DIMENSION};
-use crate::services::save_stream::{SaveHandle, SaveStream};
+use crate::services::save_stream::{PublishMode, SaveHandle, SaveStream};
 
 mod loader;
 
@@ -56,6 +56,25 @@ impl LoadedDocument {
         path: &Path,
         save_stream: &SaveStream,
     ) -> Result<(), ServiceError> {
+        self.save_to_with_mode(files, path, save_stream, PublishMode::Replace)
+    }
+
+    pub(crate) fn save_to_no_replace(
+        &self,
+        files: &dyn FileIo,
+        path: &Path,
+        save_stream: &SaveStream,
+    ) -> Result<(), ServiceError> {
+        self.save_to_with_mode(files, path, save_stream, PublishMode::NoReplace)
+    }
+
+    fn save_to_with_mode(
+        &self,
+        files: &dyn FileIo,
+        path: &Path,
+        save_stream: &SaveStream,
+        mode: PublishMode,
+    ) -> Result<(), ServiceError> {
         let content = self
             .registry
             .document_content(&self.document_id)
@@ -67,7 +86,12 @@ impl LoadedDocument {
         let layers = self.raster_pngs(content)?;
 
         let target = files.authorize_save_target(path)?;
-        let handle = save_stream.begin(target, document_json.as_bytes())?;
+        let handle = match mode {
+            PublishMode::Replace => save_stream.begin(target, document_json.as_bytes())?,
+            PublishMode::NoReplace => {
+                save_stream.begin_no_replace(target, document_json.as_bytes())?
+            }
+        };
         for (layer_id, png) in &layers {
             if let Err(error) = save_stream.write_layer(handle, layer_id, png) {
                 return Err(cleanup_failed_save(save_stream, handle, error));
