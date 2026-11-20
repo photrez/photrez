@@ -121,9 +121,9 @@ arguments after `dev` and `dev-ui` are forwarded to the app after `--`.
 
 ### Headless agent operations
 
-`photrez-agent` inspects a `.ptz`, changes one named layer's visibility, and
-renders a PNG without starting the editor. It accesses files only inside the
-directories you pass as roots. A path is not usable merely because it exists.
+`photrez-agent` inspects and edits `.ptz` documents and renders PNGs without
+starting the editor. It accesses files only inside the directories you pass as
+roots. A path is not usable merely because it exists.
 
 Every write refuses an existing destination. Choose a new output path for each
 run. Source files are never modified.
@@ -137,6 +137,37 @@ cargo run -p photrez --bin photrez-agent -- set-layer-visibility \
 cargo run -p photrez --bin photrez-agent -- render \
   --read-root <dir> --write-root <dir> --json <input.ptz> <new-output.png>
 ```
+
+The same boundary exposes 24 operations. Every write operation takes an input
+`.ptz` and a new output path. CLI names are kebab-case; MCP tool names are the
+same names in snake_case.
+
+| CLI subcommand | MCP tool | Effect |
+| --- | --- | --- |
+| `inspect` | `inspect_document` | Read layers, dimensions, selection, visibility |
+| `save` | `save_document` | Copy a document to a new path |
+| `set-layer-visibility` | `set_layer_visibility` | Set one layer's visibility |
+| `set-layer-opacity` | `set_layer_opacity` | Set one layer's opacity (0 to 1) |
+| `rename-layer` | `rename_layer` | Rename a layer |
+| `reorder-layer` | `reorder_layer` | Move a layer to a stack index |
+| `set-layer-locked` | `set_layer_locked` | Set base, transparency, position, or rotation lock |
+| `set-layer-blend-mode` | `set_layer_blend_mode` | Set one of twelve blend modes |
+| `set-background-flag` | `set_background_flag` | Mark a layer as Background |
+| `delete-layer` | `delete_layer` | Delete a layer |
+| `add-layer` | `add_layer` | Add a transparent raster layer |
+| `transform-layer` | `transform_layer` | Set position, scale, rotation, and flips |
+| `set-layer-adjustment` | `set_layer_adjustment` | Set brightness, contrast, saturation |
+| `clear-layer-adjustment` | `clear_layer_adjustment` | Remove a layer's adjustment |
+| `resize-canvas` | `resize_canvas` | Change canvas size without moving layers |
+| `crop-canvas` | `crop_canvas` | Crop the canvas and offset unlocked layers |
+| `select-all` | `select_all` | Select the whole canvas |
+| `clear-selection` | `clear_selection` | Clear the selection |
+| `set-selection` | `set_selection` | Set a rectangular selection |
+| `set-layers-visibility` | `set_layers_visibility` | Batch visibility in one history entry |
+| `set-layers-opacity` | `set_layers_opacity` | Batch opacity in one history entry |
+| `set-layers-locked` | `set_layers_locked` | Batch base lock in one history entry |
+| `set-layers-blend-mode` | `set_layers_blend_mode` | Batch blend mode in one history entry |
+| `render` | `render_document` | Render document pixels to a new PNG |
 
 Run `photrez-agent --help` or `photrez-agent <operation> --help` for the full
 flag list, and `--version` for the build version.
@@ -168,10 +199,10 @@ command plus arguments:
 }
 ```
 
-The server exposes `inspect_document`, `set_layer_visibility`, and
-`render_document`. It uses MCP `2026-07-28`. stdout carries protocol messages
-only, so diagnostics go to stderr. Operation failures return `isError: true`
-with the same JSON result as text.
+The server exposes every tool in the table above, in the listed order. It uses
+MCP `2026-07-28`. stdout carries protocol messages only, so diagnostics go to
+stderr. Operation failures return `isError: true` with the same JSON result as
+text.
 
 ### Checks
 

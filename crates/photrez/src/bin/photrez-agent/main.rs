@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use photrez::agent::{Agent, OperationError};
+use photrez::agent::{Agent, Operation, OperationError};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
     ServerCapabilities, ServerConfig, Tool,
@@ -12,17 +12,432 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::transport::stdio;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-struct Parsed {
-    operation: String,
-    read_roots: Vec<PathBuf>,
-    write_roots: Vec<PathBuf>,
-    json: bool,
-    layer: Option<String>,
-    visible: Option<bool>,
-    positional: Vec<PathBuf>,
+#[derive(Clone, Copy)]
+enum FieldKind {
+    Str,
+    Num,
+    Bool,
+    StrList,
 }
+
+struct Field {
+    name: &'static str,
+    kind: FieldKind,
+    desc: &'static str,
+}
+
+struct Spec {
+    tool: &'static str,
+    cli: &'static str,
+    about: &'static str,
+    fields: &'static [Field],
+}
+
+const PATH: Field = Field {
+    name: "path",
+    kind: FieldKind::Str,
+    desc: "Input .ptz inside a read root",
+};
+const OUTPUT: Field = Field {
+    name: "output_path",
+    kind: FieldKind::Str,
+    desc: "New output file inside a write root",
+};
+const LAYER: Field = Field {
+    name: "layer_id",
+    kind: FieldKind::Str,
+    desc: "Layer id to change",
+};
+const IDS: Field = Field {
+    name: "layer_ids",
+    kind: FieldKind::StrList,
+    desc: "Layer ids to change; repeatable",
+};
+
+static SPECS: &[Spec] = &[
+    Spec {
+        tool: "inspect_document",
+        cli: "inspect",
+        about: "List a document's layers, dimensions, and visibility",
+        fields: &[PATH],
+    },
+    Spec {
+        tool: "save_document",
+        cli: "save",
+        about: "Write an unchanged document to a new .ptz",
+        fields: &[PATH, OUTPUT],
+    },
+    Spec {
+        tool: "set_layer_visibility",
+        cli: "set-layer-visibility",
+        about: "Set one layer's visibility and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "visible",
+                kind: FieldKind::Bool,
+                desc: "Requested visibility",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "set_layer_opacity",
+        cli: "set-layer-opacity",
+        about: "Set one layer's opacity and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "opacity",
+                kind: FieldKind::Num,
+                desc: "Opacity from 0 to 1",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "rename_layer",
+        cli: "rename-layer",
+        about: "Rename one layer and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "name",
+                kind: FieldKind::Str,
+                desc: "New layer name",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "reorder_layer",
+        cli: "reorder-layer",
+        about: "Move a layer to a stack index and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "to",
+                kind: FieldKind::Num,
+                desc: "Target stack index",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "set_layer_locked",
+        cli: "set-layer-locked",
+        about: "Set one layer lock kind and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "lock",
+                kind: FieldKind::Str,
+                desc: "base, transparency, position, or rotation",
+            },
+            Field {
+                name: "locked",
+                kind: FieldKind::Bool,
+                desc: "Requested lock state",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "set_layer_blend_mode",
+        cli: "set-layer-blend-mode",
+        about: "Set one layer's blend mode and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "mode",
+                kind: FieldKind::Str,
+                desc: "One of the twelve blend modes",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "set_background_flag",
+        cli: "set-background-flag",
+        about: "Mark one layer as the Background and write a new .ptz",
+        fields: &[PATH, LAYER, OUTPUT],
+    },
+    Spec {
+        tool: "delete_layer",
+        cli: "delete-layer",
+        about: "Delete one layer and write a new .ptz",
+        fields: &[PATH, LAYER, OUTPUT],
+    },
+    Spec {
+        tool: "add_layer",
+        cli: "add-layer",
+        about: "Add a transparent raster layer and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "name",
+                kind: FieldKind::Str,
+                desc: "New layer name",
+            },
+            Field {
+                name: "width",
+                kind: FieldKind::Num,
+                desc: "Whole-pixel width",
+            },
+            Field {
+                name: "height",
+                kind: FieldKind::Num,
+                desc: "Whole-pixel height",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "transform_layer",
+        cli: "transform-layer",
+        about: "Set one layer's transform and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "x",
+                kind: FieldKind::Num,
+                desc: "Origin x",
+            },
+            Field {
+                name: "y",
+                kind: FieldKind::Num,
+                desc: "Origin y",
+            },
+            Field {
+                name: "scale_x",
+                kind: FieldKind::Num,
+                desc: "Horizontal scale",
+            },
+            Field {
+                name: "scale_y",
+                kind: FieldKind::Num,
+                desc: "Vertical scale",
+            },
+            Field {
+                name: "rotation",
+                kind: FieldKind::Num,
+                desc: "Rotation in radians",
+            },
+            Field {
+                name: "flip_h",
+                kind: FieldKind::Bool,
+                desc: "Mirror horizontally",
+            },
+            Field {
+                name: "flip_v",
+                kind: FieldKind::Bool,
+                desc: "Mirror vertically",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "set_layer_adjustment",
+        cli: "set-layer-adjustment",
+        about: "Set a layer's basic adjustment and write a new .ptz",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "brightness",
+                kind: FieldKind::Num,
+                desc: "Brightness",
+            },
+            Field {
+                name: "contrast",
+                kind: FieldKind::Num,
+                desc: "Contrast",
+            },
+            Field {
+                name: "saturation",
+                kind: FieldKind::Num,
+                desc: "Saturation",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "clear_layer_adjustment",
+        cli: "clear-layer-adjustment",
+        about: "Clear a layer's basic adjustment and write a new .ptz",
+        fields: &[PATH, LAYER, OUTPUT],
+    },
+    Spec {
+        tool: "resize_canvas",
+        cli: "resize-canvas",
+        about: "Resize the canvas and write a new .ptz",
+        fields: &[
+            PATH,
+            Field {
+                name: "width",
+                kind: FieldKind::Num,
+                desc: "New canvas width",
+            },
+            Field {
+                name: "height",
+                kind: FieldKind::Num,
+                desc: "New canvas height",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "crop_canvas",
+        cli: "crop-canvas",
+        about: "Crop the canvas and write a new .ptz",
+        fields: &[
+            PATH,
+            Field {
+                name: "x",
+                kind: FieldKind::Num,
+                desc: "Crop origin x",
+            },
+            Field {
+                name: "y",
+                kind: FieldKind::Num,
+                desc: "Crop origin y",
+            },
+            Field {
+                name: "width",
+                kind: FieldKind::Num,
+                desc: "Crop width",
+            },
+            Field {
+                name: "height",
+                kind: FieldKind::Num,
+                desc: "Crop height",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "select_all",
+        cli: "select-all",
+        about: "Select the whole canvas and write a new .ptz",
+        fields: &[PATH, OUTPUT],
+    },
+    Spec {
+        tool: "clear_selection",
+        cli: "clear-selection",
+        about: "Clear the selection and write a new .ptz",
+        fields: &[PATH, OUTPUT],
+    },
+    Spec {
+        tool: "set_selection",
+        cli: "set-selection",
+        about: "Set a rectangular selection and write a new .ptz",
+        fields: &[
+            PATH,
+            Field {
+                name: "x",
+                kind: FieldKind::Num,
+                desc: "Selection x",
+            },
+            Field {
+                name: "y",
+                kind: FieldKind::Num,
+                desc: "Selection y",
+            },
+            Field {
+                name: "width",
+                kind: FieldKind::Num,
+                desc: "Selection width",
+            },
+            Field {
+                name: "height",
+                kind: FieldKind::Num,
+                desc: "Selection height",
+            },
+            Field {
+                name: "angle",
+                kind: FieldKind::Num,
+                desc: "Selection angle in radians",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "set_layers_visibility",
+        cli: "set-layers-visibility",
+        about: "Set several layers' visibility in one entry",
+        fields: &[
+            PATH,
+            IDS,
+            Field {
+                name: "visible",
+                kind: FieldKind::Bool,
+                desc: "Requested visibility",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "set_layers_opacity",
+        cli: "set-layers-opacity",
+        about: "Set several layers' opacity in one entry",
+        fields: &[
+            PATH,
+            IDS,
+            Field {
+                name: "opacity",
+                kind: FieldKind::Num,
+                desc: "Opacity from 0 to 1",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "set_layers_locked",
+        cli: "set-layers-locked",
+        about: "Set several layers' base lock in one entry",
+        fields: &[
+            PATH,
+            IDS,
+            Field {
+                name: "locked",
+                kind: FieldKind::Bool,
+                desc: "Requested lock state",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "set_layers_blend_mode",
+        cli: "set-layers-blend-mode",
+        about: "Set several layers' blend mode in one entry",
+        fields: &[
+            PATH,
+            IDS,
+            Field {
+                name: "mode",
+                kind: FieldKind::Str,
+                desc: "One of the twelve blend modes",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
+        tool: "render_document",
+        cli: "render",
+        about: "Render a document to a new PNG",
+        fields: &[PATH, OUTPUT],
+    },
+];
 
 fn read_root_arg() -> Arg {
     Arg::new("read-root")
@@ -49,123 +464,335 @@ fn json_arg() -> Arg {
         .help("Write one JSON result to stdout")
 }
 
-fn input_arg() -> Arg {
-    Arg::new("input")
-        .value_name("INPUT.ptz")
-        .required(true)
-        .help("Existing .ptz source")
+fn field_arg(field: &Field) -> Arg {
+    if field.name == "path" {
+        return Arg::new("input")
+            .value_name("INPUT.ptz")
+            .required(true)
+            .help(field.desc);
+    }
+    if field.name == "output_path" {
+        return Arg::new("output")
+            .value_name("OUTPUT")
+            .required(true)
+            .help(field.desc);
+    }
+    let long = match field.name {
+        "layer_id" | "layer_ids" => "layer",
+        "scale_x" => "scale-x",
+        "scale_y" => "scale-y",
+        other => other,
+    };
+    let mut arg = Arg::new(field.name)
+        .long(long)
+        .value_name(long)
+        .num_args(1)
+        .help(field.desc);
+    if matches!(field.kind, FieldKind::StrList) {
+        arg = arg.action(ArgAction::Append);
+    }
+    arg.required(true)
 }
 
 fn cli() -> Command {
-    Command::new("photrez-agent")
+    let mut app = Command::new("photrez-agent")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Inspect and edit Photrez documents without starting the editor")
         .subcommand_required(true)
-        .arg_required_else_help(true)
-        .subcommand(
-            Command::new("inspect")
-                .about("List a document's layers, dimensions, and visibility")
-                .arg(read_root_arg())
-                .arg(json_arg())
-                .arg(input_arg()),
-        )
-        .subcommand(
-            Command::new("set-layer-visibility")
-                .about("Set one layer's visibility and write a new .ptz")
-                .arg(read_root_arg())
-                .arg(write_root_arg())
-                .arg(
-                    Arg::new("layer")
-                        .long("layer")
-                        .value_name("ID")
-                        .num_args(1)
-                        .required(true)
-                        .help("Layer id from inspect"),
-                )
-                .arg(
-                    Arg::new("visible")
-                        .long("visible")
-                        .value_name("BOOL")
-                        .num_args(1)
-                        .value_parser(["true", "false"])
-                        .required(true)
-                        .help("Requested visibility, true or false"),
-                )
-                .arg(json_arg())
-                .arg(input_arg())
-                .arg(Arg::new("output").value_name("OUTPUT.ptz").required(true)),
-        )
-        .subcommand(
-            Command::new("render")
-                .about("Render a document to a new PNG")
-                .arg(read_root_arg())
-                .arg(write_root_arg())
-                .arg(json_arg())
-                .arg(input_arg())
-                .arg(Arg::new("output").value_name("OUTPUT.png").required(true)),
-        )
-        .subcommand(
-            Command::new("mcp")
-                .about("Serve the same operations as an MCP stdio server")
-                .arg(read_root_arg())
-                .arg(write_root_arg()),
-        )
+        .arg_required_else_help(true);
+    for spec in SPECS {
+        let mut command = Command::new(spec.cli).about(spec.about);
+        if spec.tool != "inspect_document" {
+            command = command.arg(write_root_arg());
+        }
+        command = command.arg(read_root_arg());
+        if spec.tool != "inspect_document" {
+            command = command.arg(json_arg());
+        }
+        for field in spec.fields {
+            command = command.arg(field_arg(field));
+        }
+        app = app.subcommand(command);
+    }
+    app.subcommand(
+        Command::new("mcp")
+            .about("Serve the same operations as an MCP stdio server")
+            .arg(read_root_arg())
+            .arg(write_root_arg()),
+    )
 }
 
-fn paths(operation: &str, subcommand: &ArgMatches) -> Vec<PathBuf> {
-    let mut result = Vec::new();
-    if operation != "mcp"
-        && let Some(input) = subcommand.get_one::<String>("input")
-    {
-        result.push(PathBuf::from(input));
+fn fields_from_matches(spec: &Spec, matches: &ArgMatches) -> Map<String, Value> {
+    let mut fields = Map::new();
+    for field in spec.fields {
+        let value = if field.name == "path" {
+            matches
+                .get_one::<String>("input")
+                .cloned()
+                .map(Value::String)
+        } else if field.name == "output_path" {
+            matches
+                .get_one::<String>("output")
+                .cloned()
+                .map(Value::String)
+        } else if matches!(field.kind, FieldKind::StrList) {
+            matches
+                .get_many::<String>(field.name)
+                .map(|values| json!(values.collect::<Vec<_>>()))
+        } else {
+            matches
+                .get_one::<String>(field.name)
+                .cloned()
+                .map(Value::String)
+        };
+        if let Some(value) = value {
+            fields.insert(field.name.to_owned(), value);
+        }
     }
-    if matches!(operation, "set-layer-visibility" | "render")
-        && let Some(output) = subcommand.get_one::<String>("output")
-    {
-        result.push(PathBuf::from(output));
+    fields
+}
+
+fn f_str(fields: &Map<String, Value>, key: &str) -> Result<String, String> {
+    fields
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("missing or invalid field {key}"))
+}
+
+fn f_num(fields: &Map<String, Value>, key: &str) -> Result<f64, String> {
+    if let Some(value) = fields.get(key).and_then(Value::as_f64) {
+        return Ok(value);
     }
-    result
+    fields
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(|text| text.parse().ok())
+        .ok_or_else(|| format!("missing or invalid number {key}"))
+}
+
+fn f_bool(fields: &Map<String, Value>, key: &str) -> Result<bool, String> {
+    if let Some(value) = fields.get(key).and_then(Value::as_bool) {
+        return Ok(value);
+    }
+    match fields.get(key).and_then(Value::as_str) {
+        Some("true") => Ok(true),
+        Some("false") => Ok(false),
+        _ => Err(format!("missing or invalid boolean {key}")),
+    }
+}
+
+fn f_list(fields: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
+    if let Some(values) = fields.get(key).and_then(Value::as_array) {
+        let result = values
+            .iter()
+            .map(|value| value.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>();
+        return result.ok_or_else(|| format!("invalid list {key}"));
+    }
+    f_str(fields, key).map(|value| vec![value])
+}
+
+fn paths_from(fields: &Map<String, Value>) -> Result<(PathBuf, PathBuf), String> {
+    Ok((
+        PathBuf::from(f_str(fields, "path")?),
+        PathBuf::from(f_str(fields, "output_path")?),
+    ))
+}
+
+fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Operation, String> {
+    if name == "inspect_document" {
+        return Ok(Operation::Inspect {
+            path: PathBuf::from(f_str(fields, "path")?),
+        });
+    }
+    let (path, output) = paths_from(fields)?;
+    let layer = || f_str(fields, "layer_id");
+    let ids = || f_list(fields, "layer_ids");
+    Ok(match name {
+        "inspect_document" => Operation::Inspect { path },
+        "save_document" => Operation::Save { path, output },
+        "set_layer_visibility" => Operation::SetLayerVisibility {
+            path,
+            layer_id: layer()?,
+            visible: f_bool(fields, "visible")?,
+            output,
+        },
+        "set_layer_opacity" => Operation::SetLayerOpacity {
+            path,
+            layer_id: layer()?,
+            opacity: f_num(fields, "opacity")?,
+            output,
+        },
+        "rename_layer" => Operation::RenameLayer {
+            path,
+            layer_id: layer()?,
+            name: f_str(fields, "name")?,
+            output,
+        },
+        "reorder_layer" => Operation::ReorderLayer {
+            path,
+            layer_id: layer()?,
+            to: f_num(fields, "to")? as usize,
+            output,
+        },
+        "set_layer_locked" => Operation::SetLayerLocked {
+            path,
+            layer_id: layer()?,
+            lock: f_str(fields, "lock")?,
+            locked: f_bool(fields, "locked")?,
+            output,
+        },
+        "set_layer_blend_mode" => Operation::SetLayerBlendMode {
+            path,
+            layer_id: layer()?,
+            mode: f_str(fields, "mode")?,
+            output,
+        },
+        "set_background_flag" => Operation::SetBackgroundFlag {
+            path,
+            layer_id: layer()?,
+            output,
+        },
+        "delete_layer" => Operation::DeleteLayer {
+            path,
+            layer_id: layer()?,
+            output,
+        },
+        "add_layer" => Operation::AddLayer {
+            path,
+            layer_id: layer()?,
+            name: f_str(fields, "name")?,
+            width: f_num(fields, "width")?,
+            height: f_num(fields, "height")?,
+            output,
+        },
+        "transform_layer" => Operation::TransformLayer {
+            path,
+            layer_id: layer()?,
+            x: f_num(fields, "x")?,
+            y: f_num(fields, "y")?,
+            scale_x: f_num(fields, "scale_x")?,
+            scale_y: f_num(fields, "scale_y")?,
+            rotation: f_num(fields, "rotation")?,
+            flip_h: f_bool(fields, "flip_h")?,
+            flip_v: f_bool(fields, "flip_v")?,
+            output,
+        },
+        "set_layer_adjustment" => Operation::SetLayerAdjustment {
+            path,
+            layer_id: layer()?,
+            brightness: f_num(fields, "brightness")?,
+            contrast: f_num(fields, "contrast")?,
+            saturation: f_num(fields, "saturation")?,
+            output,
+        },
+        "clear_layer_adjustment" => Operation::ClearLayerAdjustment {
+            path,
+            layer_id: layer()?,
+            output,
+        },
+        "resize_canvas" => Operation::ResizeCanvas {
+            path,
+            width: f_num(fields, "width")?,
+            height: f_num(fields, "height")?,
+            output,
+        },
+        "crop_canvas" => Operation::CropCanvas {
+            path,
+            x: f_num(fields, "x")?,
+            y: f_num(fields, "y")?,
+            width: f_num(fields, "width")?,
+            height: f_num(fields, "height")?,
+            output,
+        },
+        "select_all" => Operation::SelectAll { path, output },
+        "clear_selection" => Operation::ClearSelection { path, output },
+        "set_selection" => Operation::SetSelection {
+            path,
+            x: f_num(fields, "x")?,
+            y: f_num(fields, "y")?,
+            width: f_num(fields, "width")?,
+            height: f_num(fields, "height")?,
+            angle: f_num(fields, "angle")?,
+            output,
+        },
+        "set_layers_visibility" => Operation::SetLayersVisibility {
+            path,
+            layer_ids: ids()?,
+            visible: f_bool(fields, "visible")?,
+            output,
+        },
+        "set_layers_opacity" => Operation::SetLayersOpacity {
+            path,
+            layer_ids: ids()?,
+            opacity: f_num(fields, "opacity")?,
+            output,
+        },
+        "set_layers_locked" => Operation::SetLayersLocked {
+            path,
+            layer_ids: ids()?,
+            locked: f_bool(fields, "locked")?,
+            output,
+        },
+        "set_layers_blend_mode" => Operation::SetLayersBlendMode {
+            path,
+            layer_ids: ids()?,
+            mode: f_str(fields, "mode")?,
+            output,
+        },
+        "render_document" => Operation::Render { path, output },
+        other => return Err(format!("unknown operation {other}")),
+    })
+}
+
+struct Parsed {
+    tool: Option<&'static str>,
+    json: bool,
+    op: Option<Operation>,
+    read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
+}
+
+fn roots(matches: &ArgMatches, name: &str) -> Vec<PathBuf> {
+    matches
+        .get_many::<String>(name)
+        .map(|values| values.map(PathBuf::from).collect())
+        .unwrap_or_default()
 }
 
 fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
     let matches = cli().try_get_matches_from(args.iter().cloned())?;
-    let (operation, subcommand) = matches
-        .subcommand()
-        .ok_or_else(|| clap::Error::raw(ErrorKind::MissingSubcommand, "missing operation"))?;
-    let write_roots = if operation == "inspect" {
-        Vec::new()
-    } else {
-        subcommand
-            .get_many::<String>("write-root")
-            .map(|values| values.map(PathBuf::from).collect())
-            .unwrap_or_default()
+    let Some((name, subcommand)) = matches.subcommand() else {
+        return Err(clap::Error::raw(
+            ErrorKind::MissingSubcommand,
+            "missing operation",
+        ));
     };
-    let (layer, visible) = if operation == "set-layer-visibility" {
-        (
-            subcommand.get_one::<String>("layer").cloned(),
-            subcommand
-                .get_one::<String>("visible")
-                .and_then(|value| match value.as_str() {
-                    "true" => Some(true),
-                    "false" => Some(false),
-                    _ => None,
-                }),
+    if name == "mcp" {
+        return Ok(Parsed {
+            tool: None,
+            json: false,
+            op: None,
+            read_roots: roots(subcommand, "read-root"),
+            write_roots: roots(subcommand, "write-root"),
+        });
+    }
+    let spec = SPECS.iter().find(|spec| spec.cli == name).ok_or_else(|| {
+        clap::Error::raw(
+            ErrorKind::InvalidSubcommand,
+            format!("unknown operation {name}"),
         )
-    } else {
-        (None, None)
-    };
+    })?;
+    let fields = fields_from_matches(spec, subcommand);
+    let op = operation_from_fields(spec.tool, &fields)
+        .map_err(|message| clap::Error::raw(ErrorKind::InvalidValue, message))?;
     Ok(Parsed {
-        operation: operation.to_owned(),
-        read_roots: subcommand
-            .get_many::<String>("read-root")
-            .map(|values| values.map(PathBuf::from).collect())
-            .unwrap_or_default(),
-        write_roots,
-        json: matches!(operation, "inspect" | "set-layer-visibility" | "render")
-            && subcommand.get_flag("json"),
-        layer,
-        visible,
-        positional: paths(operation, subcommand),
+        tool: Some(spec.tool),
+        json: subcommand.get_flag("json"),
+        op: Some(op),
+        read_roots: roots(subcommand, "read-root"),
+        write_roots: roots(subcommand, "write-root"),
     })
 }
 
@@ -220,106 +847,28 @@ fn fail(operation: &str, message: &str) -> ExitCode {
     emit(&error.to_result(operation), true)
 }
 
-fn run_cli(parsed: &Parsed, agent: &Agent) -> ExitCode {
-    match parsed.operation.as_str() {
-        "inspect" => {
-            let Some(path) = parsed.positional.first() else {
-                return fail("inspect_document", "inspect needs one input .ptz path");
-            };
-            emit(
-                &agent
-                    .inspect(path)
-                    .unwrap_or_else(|error| error.to_result("inspect_document")),
-                parsed.json,
-            )
+fn schema_for(spec: &Spec) -> Map<String, Value> {
+    let mut schema = Map::new();
+    schema.insert("type".to_owned(), json!("object"));
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    for field in spec.fields {
+        let kind = match field.kind {
+            FieldKind::Str => "string",
+            FieldKind::Num => "number",
+            FieldKind::Bool => "boolean",
+            FieldKind::StrList => "array",
+        };
+        let mut property = json!({"type": kind, "description": field.desc});
+        if matches!(field.kind, FieldKind::StrList) {
+            property["items"] = json!({"type": "string"});
         }
-        "set-layer-visibility" => {
-            let Some(input) = parsed.positional.first() else {
-                return fail(
-                    "set_layer_visibility",
-                    "set-layer-visibility needs an input .ptz path",
-                );
-            };
-            let Some(output) = parsed.positional.get(1) else {
-                return fail(
-                    "set_layer_visibility",
-                    "set-layer-visibility needs a new output .ptz path",
-                );
-            };
-            let (Some(layer), Some(visible)) = (parsed.layer.as_deref(), parsed.visible) else {
-                return fail(
-                    "set_layer_visibility",
-                    "set-layer-visibility needs --layer <id> and --visible true|false",
-                );
-            };
-            emit(
-                &agent
-                    .set_layer_visibility(input, layer, visible, output)
-                    .unwrap_or_else(|error| error.to_result("set_layer_visibility")),
-                parsed.json,
-            )
-        }
-        "render" => {
-            let Some(input) = parsed.positional.first() else {
-                return fail("render_document", "render needs an input .ptz path");
-            };
-            let Some(output) = parsed.positional.get(1) else {
-                return fail("render_document", "render needs a new output .png path");
-            };
-            emit(
-                &agent
-                    .render(input, output)
-                    .unwrap_or_else(|error| error.to_result("render_document")),
-                parsed.json,
-            )
-        }
-        other => fail(other, &format!("unknown operation {other}")),
+        properties.insert(field.name.to_owned(), property);
+        required.push(field.name);
     }
-}
-
-fn schema_object(value: Value) -> Arc<serde_json::Map<String, Value>> {
-    match value {
-        Value::Object(map) => Arc::new(map),
-        _ => Arc::new(serde_json::Map::new()),
-    }
-}
-
-fn required(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| (*name).to_owned()).collect()
-}
-
-fn argument<'a>(
-    args: &'a Option<serde_json::Map<String, Value>>,
-    name: &str,
-) -> Result<&'a str, McpError> {
-    args.as_ref()
-        .and_then(|map| map.get(name))
-        .and_then(Value::as_str)
-        .ok_or_else(|| McpError::invalid_params(format!("missing argument {name}"), None))
-}
-
-fn argument_bool(
-    args: &Option<serde_json::Map<String, Value>>,
-    name: &str,
-) -> Result<bool, McpError> {
-    args.as_ref()
-        .and_then(|map| map.get(name))
-        .and_then(Value::as_bool)
-        .ok_or_else(|| McpError::invalid_params(format!("missing boolean argument {name}"), None))
-}
-
-fn tool_result(operation: &str, result: Result<Value, OperationError>) -> CallToolResult {
-    match result {
-        Ok(value) => CallToolResult::success(vec![ContentBlock::text(
-            serde_json::to_string(&value).unwrap_or_else(|_| value.to_string()),
-        )]),
-        Err(error) => {
-            let value = error.to_result(operation);
-            CallToolResult::error(vec![ContentBlock::text(
-                serde_json::to_string(&value).unwrap_or_else(|_| value.to_string()),
-            )])
-        }
-    }
+    schema.insert("properties".to_owned(), Value::Object(properties));
+    schema.insert("required".to_owned(), json!(required));
+    schema
 }
 
 #[derive(Clone)]
@@ -337,49 +886,12 @@ impl ServerHandler for AgentServer {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let inspect_schema = schema_object(json!({
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Input .ptz inside a read root"},
-            },
-            "required": required(&["path"]),
-        }));
-        let set_schema = schema_object(json!({
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Input .ptz inside a read root"},
-                "layer_id": {"type": "string", "description": "Layer id to change"},
-                "visible": {"type": "boolean", "description": "Requested visibility"},
-                "output_path": {"type": "string", "description": "New .ptz inside a write root"},
-            },
-            "required": required(&["path", "layer_id", "visible", "output_path"]),
-        }));
-        let render_schema = schema_object(json!({
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Input .ptz inside a read root"},
-                "output_path": {"type": "string", "description": "New .png inside a write root"},
-            },
-            "required": required(&["path", "output_path"]),
-        }));
+        let tools = SPECS
+            .iter()
+            .map(|spec| Tool::new(spec.tool, spec.about, Arc::new(schema_for(spec))))
+            .collect();
         Ok(ListToolsResult {
-            tools: vec![
-                Tool::new(
-                    "inspect_document",
-                    "List a document's layers, dimensions, and current visibility",
-                    inspect_schema,
-                ),
-                Tool::new(
-                    "set_layer_visibility",
-                    "Set one named layer's visibility and write a new .ptz",
-                    set_schema,
-                ),
-                Tool::new(
-                    "render_document",
-                    "Render a document to a new PNG without changing the source",
-                    render_schema,
-                ),
-            ],
+            tools,
             ..Default::default()
         })
     }
@@ -389,37 +901,23 @@ impl ServerHandler for AgentServer {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let result = match request.name.as_ref() {
-            "inspect_document" => {
-                let path = PathBuf::from(argument(&request.arguments, "path")?);
-                self.agent.inspect(&path)
-            }
-            "set_layer_visibility" => {
-                let path = PathBuf::from(argument(&request.arguments, "path")?);
-                let layer = argument(&request.arguments, "layer_id")?;
-                let visible = argument_bool(&request.arguments, "visible")?;
-                let output = PathBuf::from(argument(&request.arguments, "output_path")?);
-                self.agent
-                    .set_layer_visibility(&path, layer, visible, &output)
-            }
-            "render_document" => {
-                let path = PathBuf::from(argument(&request.arguments, "path")?);
-                let output = PathBuf::from(argument(&request.arguments, "output_path")?);
-                self.agent.render(&path, &output)
-            }
-            other => {
-                return Err(McpError::invalid_params(
-                    format!("unknown tool {other}"),
-                    None,
-                ));
+        let name = request.name.as_ref();
+        let fields = request.arguments.clone().unwrap_or_default();
+        let operation = operation_from_fields(name, &fields)
+            .map_err(|message| McpError::invalid_params(message, None))?;
+        let result = self.agent.run(operation);
+        let value = match result {
+            Ok(value) => CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string(&value).unwrap_or_else(|_| value.to_string()),
+            )]),
+            Err(error) => {
+                let value = error.to_result(name);
+                CallToolResult::error(vec![ContentBlock::text(
+                    serde_json::to_string(&value).unwrap_or_else(|_| value.to_string()),
+                )])
             }
         };
-        let operation = match request.name.as_ref() {
-            "inspect_document" => "inspect_document",
-            "set_layer_visibility" => "set_layer_visibility",
-            _ => "render_document",
-        };
-        Ok(tool_result(operation, result).into())
+        Ok(value.into())
     }
 }
 
@@ -460,17 +958,22 @@ fn main() -> ExitCode {
     };
     let agent = match Agent::new(&parsed.read_roots, &parsed.write_roots) {
         Ok(agent) => agent,
-        Err(error) => return fail(&parsed.operation, &format!("invalid roots: {error}")),
+        Err(error) => return fail("operation", &format!("invalid roots: {error}")),
     };
-    if parsed.operation == "mcp" {
-        match run_mcp(agent) {
+    if parsed.tool.is_none() {
+        return match run_mcp(agent) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("{message}");
                 ExitCode::FAILURE
             }
-        }
-    } else {
-        run_cli(&parsed, &agent)
+        };
+    }
+    match (parsed.tool, parsed.op) {
+        (Some(tool), Some(op)) => match agent.run(op) {
+            Ok(result) => emit(&result, parsed.json),
+            Err(error) => emit(&error.to_result(tool), parsed.json),
+        },
+        _ => fail("operation", "operation was not parsed"),
     }
 }
