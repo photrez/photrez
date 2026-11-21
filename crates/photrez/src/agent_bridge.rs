@@ -332,6 +332,8 @@ impl PhotrezApp {
                 "focus": focus,
                 "command_availability": command_availability,
                 "a11y_active": self.a11y_active,
+                "bounds_available": false,
+                "bounds_note": "The debug accessibility tree does not serialize control rectangles; bounds stay null until a bounds-bearing source exists.",
             },
         }))
     }

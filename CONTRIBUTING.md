@@ -243,7 +243,8 @@ photrez-agent live --handshake <file> --method ui-snapshot
 labels, and enabled state, the current focus, and whether undo and redo are
 available. It requires an assistive technology client attached to the editor;
 otherwise it returns `ui_unavailable`. Debug accessibility trees do not carry
-rectangle bounds, so the `bounds` field is `null` in this slice.
+rectangle bounds, so the `bounds` field is `null` and `bounds_available` is
+`false` in this slice.
 
 Every write or history step requires the version last read from `state`. A
 stale request is refused with `version_conflict`. Other refusals are
