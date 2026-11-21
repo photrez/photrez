@@ -1,0 +1,465 @@
+use super::error::map_error;
+use super::error::next_action;
+use super::result::display_path;
+use std::path::Path;
+
+use photrez_core::document::content::{BasicAdjustment, Transform2D};
+use photrez_core::protocol::{
+    CONTRACT_VERSION, Command, CommandEnvelope, LockKind, TransformPatch,
+};
+use serde_json::{Value, json};
+
+use super::Agent;
+use super::error::OperationError;
+use super::input::{layer_by_id, load, parse_blend, parse_lock};
+use super::result::change;
+
+impl Agent {
+    pub fn set_layer_visibility(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        visible: bool,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        let (_, mut document) = load(&self.files, path, "set_layer_visibility")?;
+        let current = document
+            .content_snapshot()
+            .and_then(|content| content.layers.iter().find(|layer| layer.id == layer_id))
+            .map(|layer| layer.visible)
+            .ok_or_else(|| OperationError {
+                code: "unknown_layer",
+                message: format!("set_layer_visibility: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            })?;
+
+        let changed = current != visible;
+        let document_id = document.document_id().to_owned();
+        if changed {
+            let envelope = CommandEnvelope {
+                contract_version: CONTRACT_VERSION,
+                expected_version: None,
+                command: Command::SetLayersVisible {
+                    ids: vec![layer_id.to_owned()],
+                    visible,
+                },
+            };
+            document
+                .registry
+                .apply_command(&document_id, envelope)
+                .map_err(|error| OperationError {
+                    code: "internal",
+                    message: format!("set_layer_visibility: core rejected the command: {error:?}"),
+                    next_action: next_action("internal"),
+                })?;
+        }
+        let version = document
+            .registry
+            .get_history_version(document.document_id());
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, "set_layer_visibility", "write_failed"))?;
+
+        let changes = if changed {
+            vec![json!({
+                "layer_id": layer_id,
+                "field": "visible",
+                "from": current,
+                "to": visible,
+            })]
+        } else {
+            Vec::new()
+        };
+        Ok(json!({
+            "operation": "set_layer_visibility",
+            "ok": true,
+            "changed": changed,
+            "document_id": document.document_id(),
+            "changes": changes,
+            "document_version": version,
+            "output_path": display_path(output),
+            "error": null,
+        }))
+    }
+
+    pub fn set_layer_opacity(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        opacity: f64,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "set_layer_opacity";
+        if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: opacity must be between 0 and 1"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let (_, document) = load(&self.files, path, OP)?;
+        let current = layer_by_id(&document, layer_id).map(|layer| layer.opacity);
+        let Some(current) = current else {
+            return Err(OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            });
+        };
+        if (current - opacity).abs() < f64::EPSILON {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::SetOpacity {
+                id: layer_id.to_owned(),
+                opacity,
+            },
+            json!([change("opacity", layer_id, json!(current), json!(opacity))]),
+        )
+    }
+
+    pub fn rename_layer(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        name: &str,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "rename_layer";
+        let (_, document) = load(&self.files, path, OP)?;
+        let current = layer_by_id(&document, layer_id).map(|layer| layer.name.clone());
+        let Some(current) = current else {
+            return Err(OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            });
+        };
+        if current == name {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::Rename {
+                id: layer_id.to_owned(),
+                name: name.to_owned(),
+            },
+            json!([change("name", layer_id, json!(current), json!(name))]),
+        )
+    }
+
+    pub fn reorder_layer(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        to: usize,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "reorder_layer";
+        let (_, document) = load(&self.files, path, OP)?;
+        let content = document.content_snapshot().ok_or_else(|| OperationError {
+            code: "internal",
+            message: format!("{OP}: canonical content is missing"),
+            next_action: next_action("internal"),
+        })?;
+        let from = content
+            .layers
+            .iter()
+            .position(|layer| layer.id == layer_id)
+            .ok_or_else(|| OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            })?;
+        if from == to {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::Reorder {
+                id: layer_id.to_owned(),
+                to,
+            },
+            json!([change("index", layer_id, json!(from), json!(to))]),
+        )
+    }
+
+    pub fn set_layer_locked(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        lock: &str,
+        locked: bool,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "set_layer_locked";
+        let Some(kind) = parse_lock(lock) else {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: lock must be base, transparency, position, or rotation"),
+                next_action: next_action("invalid_input"),
+            });
+        };
+        let (_, document) = load(&self.files, path, OP)?;
+        let layer = layer_by_id(&document, layer_id).ok_or_else(|| OperationError {
+            code: "unknown_layer",
+            message: format!("{OP}: no layer with id {layer_id}"),
+            next_action: next_action("unknown_layer"),
+        })?;
+        let current = match kind {
+            LockKind::Base => Some(layer.locked),
+            LockKind::Transparency => layer.lock_transparency,
+            LockKind::Position => layer.lock_position,
+            LockKind::Rotation => layer.lock_rotation,
+        }
+        .unwrap_or(false);
+        if current == locked {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::SetLocked {
+                id: layer_id.to_owned(),
+                kind,
+                locked,
+            },
+            json!([change("locked", layer_id, json!(current), json!(locked))]),
+        )
+    }
+
+    pub fn set_layer_blend_mode(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        mode: &str,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "set_layer_blend_mode";
+        let Some(target) = parse_blend(mode) else {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: unknown blend mode {mode}"),
+                next_action: next_action("invalid_input"),
+            });
+        };
+        let (_, document) = load(&self.files, path, OP)?;
+        let layer = layer_by_id(&document, layer_id).ok_or_else(|| OperationError {
+            code: "unknown_layer",
+            message: format!("{OP}: no layer with id {layer_id}"),
+            next_action: next_action("unknown_layer"),
+        })?;
+        if layer.blend_mode == target {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::SetBlendMode {
+                id: layer_id.to_owned(),
+                mode: target,
+            },
+            json!([change(
+                "blend_mode",
+                layer_id,
+                json!(format!("{:?}", layer.blend_mode).to_lowercase()),
+                json!(mode)
+            )]),
+        )
+    }
+
+    pub fn set_background_flag(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "set_background_flag";
+        let (_, document) = load(&self.files, path, OP)?;
+        let layer = layer_by_id(&document, layer_id).ok_or_else(|| OperationError {
+            code: "unknown_layer",
+            message: format!("{OP}: no layer with id {layer_id}"),
+            next_action: next_action("unknown_layer"),
+        })?;
+        if layer.is_background.unwrap_or(false) {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::SetBackgroundFlag {
+                id: layer_id.to_owned(),
+            },
+            json!([change("is_background", layer_id, json!(false), json!(true))]),
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn transform_layer(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        x: f64,
+        y: f64,
+        scale_x: f64,
+        scale_y: f64,
+        rotation: f64,
+        flip_h: bool,
+        flip_v: bool,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "transform_layer";
+        let values = [x, y, scale_x, scale_y, rotation];
+        if values.iter().any(|value| !value.is_finite()) || scale_x <= 0.0 || scale_y <= 0.0 {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: transform needs finite values and positive scale"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let (_, document) = load(&self.files, path, OP)?;
+        let current = layer_by_id(&document, layer_id).map(|layer| Transform2D {
+            x: layer.transform.x,
+            y: layer.transform.y,
+            scale_x: layer.transform.scale_x,
+            scale_y: layer.transform.scale_y,
+            rotation: layer.transform.rotation,
+            flip_h: layer.transform.flip_h,
+            flip_v: layer.transform.flip_v,
+        });
+        let Some(current) = current else {
+            return Err(OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            });
+        };
+        let target = Transform2D {
+            x,
+            y,
+            scale_x,
+            scale_y,
+            rotation,
+            flip_h,
+            flip_v,
+        };
+        if current == target {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::TransformLayer {
+                id: layer_id.to_owned(),
+                transform: TransformPatch {
+                    x,
+                    y,
+                    scale_x,
+                    scale_y,
+                    rotation,
+                    flip_h: Some(flip_h),
+                    flip_v: Some(flip_v),
+                },
+            },
+            json!([change("transform", layer_id, json!(current), json!(target))]),
+        )
+    }
+
+    pub fn set_layer_adjustment(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        brightness: f64,
+        contrast: f64,
+        saturation: f64,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "set_layer_adjustment";
+        let values = [brightness, contrast, saturation];
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: adjustment values must be finite"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let adjustment = BasicAdjustment {
+            brightness,
+            contrast,
+            saturation,
+        };
+        let (_, document) = load(&self.files, path, OP)?;
+        let current = layer_by_id(&document, layer_id).map(|layer| layer.basic_adjustment.clone());
+        let Some(current) = current else {
+            return Err(OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            });
+        };
+        if current.as_ref() == Some(&adjustment) {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::SetAdjustment {
+                id: layer_id.to_owned(),
+                adjustment: Some(adjustment.clone()),
+            },
+            json!([change(
+                "basic_adjustment",
+                layer_id,
+                json!(current),
+                json!(adjustment)
+            )]),
+        )
+    }
+
+    pub fn clear_layer_adjustment(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "clear_layer_adjustment";
+        let (_, document) = load(&self.files, path, OP)?;
+        let current = layer_by_id(&document, layer_id).map(|layer| layer.basic_adjustment.clone());
+        let Some(current) = current else {
+            return Err(OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            });
+        };
+        if current.is_none() {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::SetAdjustment {
+                id: layer_id.to_owned(),
+                adjustment: None,
+            },
+            json!([change(
+                "basic_adjustment",
+                layer_id,
+                json!(current),
+                json!(null)
+            )]),
+        )
+    }
+}
