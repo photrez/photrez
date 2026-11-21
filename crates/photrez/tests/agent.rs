@@ -850,6 +850,13 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
         role != "Window" && role != "unknown"
     }));
     assert!(result["result"]["a11y_active"].as_bool().unwrap_or(false));
+    assert_eq!(result["result"]["bounds_available"], false);
+    assert!(
+        result["result"]["bounds_note"]
+            .as_str()
+            .is_some_and(|text| text.contains("debug"))
+    );
+    assert!(controls.iter().all(|control| control["bounds"].is_null()));
     assert!(result["result"]["command_availability"].is_object());
     assert_eq!(result["result"]["command_availability"]["undo"], false);
     assert_eq!(result["result"]["command_availability"]["redo"], false);
@@ -891,6 +898,18 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
             .as_str()
             .is_some_and(|text| !text.is_empty())
     );
+
+    let no_read = launch_live("no-read", None, false)?;
+    let result = live_request(
+        &no_read.handshake,
+        raw_body(&no_read.handshake, "ui-snapshot", json!({})),
+    )?;
+    assert_eq!(result["error"]["code"], "consent_required");
+    assert_eq!(
+        result["error"]["next_action"],
+        "Grant read or write access in the editor consent dialog."
+    );
+    drop(no_read);
     Ok(())
 }
 
