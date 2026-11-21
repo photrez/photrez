@@ -10,9 +10,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use photrez_core::document::content::{
-    BasicAdjustment, BlendMode, PtzLayer, SelectionState, Transform2D,
+    BasicAdjustment, BlendMode, LayerType, PtzLayer, SelectionState, Transform2D,
 };
 use photrez_core::pixel::export::encode_image;
+use photrez_core::protocol::RasterizePixels;
 use photrez_core::protocol::{
     CONTRACT_VERSION, Command, CommandEnvelope, LockKind, TransformPatch,
 };
@@ -154,6 +155,7 @@ impl Agent {
                     "blend_mode": &layer.blend_mode,
                     "is_background": layer.is_background,
                     "basic_adjustment": &layer.basic_adjustment,
+                    "has_adjustments": layer.has_adjustments,
                     "transform": &layer.transform,
                     "width": layer.width,
                     "height": layer.height,
@@ -486,6 +488,47 @@ pub enum Operation {
         mode: String,
         output: PathBuf,
     },
+    DuplicateLayer {
+        path: PathBuf,
+        layer_id: String,
+        new_id: String,
+        output: PathBuf,
+    },
+    MergeDown {
+        path: PathBuf,
+        layer_id: String,
+        new_id: String,
+        output: PathBuf,
+    },
+    MergeSelected {
+        path: PathBuf,
+        layer_ids: Vec<String>,
+        new_id: String,
+        output: PathBuf,
+    },
+    Flatten {
+        path: PathBuf,
+        new_id: String,
+        output: PathBuf,
+    },
+    RasterizeLayer {
+        path: PathBuf,
+        layer_id: String,
+        output: PathBuf,
+    },
+    ApplyBasicAdjustment {
+        path: PathBuf,
+        layer_id: String,
+        output: PathBuf,
+    },
+    ApplyCrop {
+        path: PathBuf,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        output: PathBuf,
+    },
     Render {
         path: PathBuf,
         output: PathBuf,
@@ -687,6 +730,47 @@ impl Agent {
                 mode,
                 output,
             } => self.set_layers_blend_mode(&path, &layer_ids, &mode, &output),
+            Operation::DuplicateLayer {
+                path,
+                layer_id,
+                new_id,
+                output,
+            } => self.duplicate_layer(&path, &layer_id, &new_id, &output),
+            Operation::MergeDown {
+                path,
+                layer_id,
+                new_id,
+                output,
+            } => self.merge_down(&path, &layer_id, &new_id, &output),
+            Operation::MergeSelected {
+                path,
+                layer_ids,
+                new_id,
+                output,
+            } => self.merge_selected(&path, &layer_ids, &new_id, &output),
+            Operation::Flatten {
+                path,
+                new_id,
+                output,
+            } => self.flatten(&path, &new_id, &output),
+            Operation::RasterizeLayer {
+                path,
+                layer_id,
+                output,
+            } => self.rasterize_layer(&path, &layer_id, &output),
+            Operation::ApplyBasicAdjustment {
+                path,
+                layer_id,
+                output,
+            } => self.apply_basic_adjustment(&path, &layer_id, &output),
+            Operation::ApplyCrop {
+                path,
+                x,
+                y,
+                width,
+                height,
+                output,
+            } => self.apply_crop(&path, x, y, width, height, &output),
         }
     }
 
@@ -1566,6 +1650,503 @@ impl Agent {
                 mode: target,
             },
             json!(changes),
+        )
+    }
+}
+
+fn composite_subset(
+    document: &LoadedDocument,
+    layers: Vec<PtzLayer>,
+    operation: &str,
+) -> Result<(u32, u32, Vec<u8>), OperationError> {
+    let content = document.content_snapshot().ok_or_else(|| OperationError {
+        code: "internal",
+        message: format!("{operation}: canonical content is missing"),
+        next_action: next_action("internal"),
+    })?;
+    let mut subset = content.clone();
+    subset.layers = layers;
+    let composite = photrez_core::render::compositor::composite_layers_with_font_data(
+        &subset,
+        &document.registry,
+        Some(crate::INTER),
+    )
+    .map_err(|error| OperationError {
+        code: "internal",
+        message: format!("{operation}: composite failed: {error}"),
+        next_action: next_action("internal"),
+    })?;
+    Ok((composite.width, composite.height, composite.pixels))
+}
+
+fn seed_pixels(
+    document: &mut LoadedDocument,
+    layer_id: &str,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let document_id = document.document_id().to_owned();
+    document
+        .registry
+        .add_layer(&document_id, layer_id, width, height, pixels)
+        .map_err(|error| OperationError {
+            code: "internal",
+            message: format!("{operation}: cannot seed merged pixels: {error}"),
+            next_action: next_action("internal"),
+        })
+}
+
+fn require_new_id(
+    document: &LoadedDocument,
+    new_id: &str,
+    operation: &str,
+) -> Result<(), OperationError> {
+    if new_id.is_empty() || layer_by_id(document, new_id).is_some() {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!("{operation}: new layer id must be non-empty and unused"),
+            next_action: next_action("invalid_input"),
+        });
+    }
+    Ok(())
+}
+
+fn structural_success(
+    operation: &'static str,
+    document_id: &str,
+    sources: &[String],
+    new_id: &str,
+    version: Option<u64>,
+    output: &Path,
+) -> Value {
+    let changes: Vec<Value> = sources
+        .iter()
+        .map(|id| {
+            json!({"layer_id": id, "field": operation, "from": true, "to": false, "result_id": new_id})
+        })
+        .collect();
+    success(
+        operation,
+        document_id,
+        true,
+        json!(changes),
+        version,
+        output,
+    )
+}
+
+impl Agent {
+    pub fn duplicate_layer(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        new_id: &str,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "duplicate_layer";
+        let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_id(&document, new_id, OP)?;
+        let source = layer_by_id(&document, layer_id)
+            .cloned()
+            .ok_or_else(|| OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            })?;
+        let canonical = document
+            .registry
+            .get_layer(document.document_id(), layer_id)
+            .ok_or_else(|| OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: source layer has no raster buffer"),
+                next_action: next_action("invalid_input"),
+            })?;
+        let (width, height, pixels) = (canonical.width, canonical.height, canonical.pixels.clone());
+        seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::DuplicateLayer {
+                    id: layer_id.to_owned(),
+                    new_id: new_id.to_owned(),
+                }),
+            )
+            .map_err(|error| OperationError {
+                code: "internal",
+                message: format!("{OP}: core rejected the command: {error:?}"),
+                next_action: next_action("internal"),
+            })?;
+        let version = document.registry.get_history_version(&document_id);
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        Ok(structural_success(
+            OP,
+            &document_id,
+            std::slice::from_ref(&source.id),
+            new_id,
+            version,
+            output,
+        ))
+    }
+
+    pub fn merge_down(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        new_id: &str,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "merge_down";
+        let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_id(&document, new_id, OP)?;
+        let (bottom_id, width, height, pixels) = {
+            let content = document.content_snapshot().ok_or_else(|| OperationError {
+                code: "internal",
+                message: format!("{OP}: canonical content is missing"),
+                next_action: next_action("internal"),
+            })?;
+            let index = content
+                .layers
+                .iter()
+                .position(|layer| layer.id == layer_id)
+                .ok_or_else(|| OperationError {
+                    code: "unknown_layer",
+                    message: format!("{OP}: no layer with id {layer_id}"),
+                    next_action: next_action("unknown_layer"),
+                })?;
+            let bottom = content
+                .layers
+                .get(index + 1)
+                .ok_or_else(|| OperationError {
+                    code: "invalid_input",
+                    message: format!("{OP}: the topmost layer has nothing below it"),
+                    next_action: next_action("invalid_input"),
+                })?;
+            let pair = vec![content.layers[index].clone(), bottom.clone()];
+            let (width, height, pixels) = composite_subset(&document, pair, OP)?;
+            (bottom.id.clone(), width, height, pixels)
+        };
+        seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::MergeDown {
+                    id: layer_id.to_owned(),
+                    merged_id: new_id.to_owned(),
+                }),
+            )
+            .map_err(|error| OperationError {
+                code: "internal",
+                message: format!("{OP}: core rejected the command: {error:?}"),
+                next_action: next_action("internal"),
+            })?;
+        let version = document.registry.get_history_version(&document_id);
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        Ok(structural_success(
+            OP,
+            &document_id,
+            &[layer_id.to_owned(), bottom_id],
+            new_id,
+            version,
+            output,
+        ))
+    }
+
+    pub fn merge_selected(
+        &self,
+        path: &Path,
+        layer_ids: &[String],
+        new_id: &str,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "merge_selected";
+        let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_id(&document, new_id, OP)?;
+        if layer_ids.len() < 2 {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: at least two layer ids are required"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let content = document.content_snapshot().ok_or_else(|| OperationError {
+            code: "internal",
+            message: format!("{OP}: canonical content is missing"),
+            next_action: next_action("internal"),
+        })?;
+        let selected: Vec<PtzLayer> = content
+            .layers
+            .iter()
+            .filter(|layer| layer_ids.iter().any(|id| id == &layer.id))
+            .cloned()
+            .collect();
+        if selected.len() != layer_ids.len() {
+            return Err(OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: at least one layer id is unknown"),
+                next_action: next_action("unknown_layer"),
+            });
+        }
+        let sources: Vec<String> = selected.iter().map(|layer| layer.id.clone()).collect();
+        let (width, height, pixels) = composite_subset(&document, selected, OP)?;
+        seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::MergeSelected {
+                    ids: layer_ids.to_vec(),
+                    merged_id: new_id.to_owned(),
+                }),
+            )
+            .map_err(|error| OperationError {
+                code: "internal",
+                message: format!("{OP}: core rejected the command: {error:?}"),
+                next_action: next_action("internal"),
+            })?;
+        let version = document.registry.get_history_version(&document_id);
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        Ok(structural_success(
+            OP,
+            &document_id,
+            &sources,
+            new_id,
+            version,
+            output,
+        ))
+    }
+
+    pub fn flatten(
+        &self,
+        path: &Path,
+        new_id: &str,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "flatten";
+        let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_id(&document, new_id, OP)?;
+        let content = document.content_snapshot().ok_or_else(|| OperationError {
+            code: "internal",
+            message: format!("{OP}: canonical content is missing"),
+            next_action: next_action("internal"),
+        })?;
+        if content.layers.len() < 2 {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: there is nothing to flatten"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let sources: Vec<String> = content
+            .layers
+            .iter()
+            .map(|layer| layer.id.clone())
+            .collect();
+        let (width, height, pixels) = composite_subset(&document, content.layers.clone(), OP)?;
+        seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::Flatten {
+                    merged_id: new_id.to_owned(),
+                }),
+            )
+            .map_err(|error| OperationError {
+                code: "internal",
+                message: format!("{OP}: core rejected the command: {error:?}"),
+                next_action: next_action("internal"),
+            })?;
+        let version = document.registry.get_history_version(&document_id);
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        Ok(structural_success(
+            OP,
+            &document_id,
+            &sources,
+            new_id,
+            version,
+            output,
+        ))
+    }
+
+    pub fn rasterize_layer(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "rasterize_layer";
+        let (_, document) = load(&self.files, path, OP)?;
+        let layer = layer_by_id(&document, layer_id)
+            .cloned()
+            .ok_or_else(|| OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            })?;
+        if !matches!(layer.layer_type, LayerType::Shape | LayerType::Text) {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        let rendered = match layer.layer_type {
+            LayerType::Text => layer.text_data.as_ref().and_then(|data| {
+                photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
+            }),
+            LayerType::Shape => layer
+                .shape_params
+                .as_ref()
+                .and_then(photrez_core::render::rasterize_shape_preview),
+            _ => None,
+        };
+        let Some((width, height, rgba)) = rendered else {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: the layer's content cannot be rendered to pixels"),
+                next_action: next_action("invalid_input"),
+            });
+        };
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::RasterizeLayer {
+                id: layer_id.to_owned(),
+                pixels: Some(RasterizePixels {
+                    width: f64::from(width),
+                    height: f64::from(height),
+                    rgba,
+                }),
+            },
+            json!([change(
+                "layer_type",
+                layer_id,
+                json!(layer.layer_type),
+                json!("raster")
+            )]),
+        )
+    }
+
+    pub fn apply_basic_adjustment(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "apply_basic_adjustment";
+        let (_, document) = load(&self.files, path, OP)?;
+        let layer = layer_by_id(&document, layer_id)
+            .cloned()
+            .ok_or_else(|| OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            })?;
+        let Some(adjustment) = layer.basic_adjustment.clone() else {
+            return self.unchanged(OP, path, output, json!([]));
+        };
+        let all_zero = adjustment.brightness == 0.0
+            && adjustment.contrast == 0.0
+            && adjustment.saturation == 0.0;
+        let pixels = if all_zero {
+            None
+        } else {
+            let canonical = document
+                .registry
+                .get_layer(document.document_id(), layer_id)
+                .ok_or_else(|| OperationError {
+                    code: "invalid_input",
+                    message: format!("{OP}: layer has no raster buffer"),
+                    next_action: next_action("invalid_input"),
+                })?;
+            Some(RasterizePixels {
+                width: f64::from(canonical.width),
+                height: f64::from(canonical.height),
+                rgba: photrez_core::raster::kernel::apply_basic_adjustment(
+                    &canonical.pixels,
+                    adjustment.brightness,
+                    adjustment.contrast,
+                    adjustment.saturation,
+                ),
+            })
+        };
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::ApplyBasicAdjustment {
+                id: layer_id.to_owned(),
+                pixels,
+            },
+            json!([change(
+                "adjustment_baked",
+                layer_id,
+                json!(true),
+                json!(false)
+            )]),
+        )
+    }
+
+    pub fn apply_crop(
+        &self,
+        path: &Path,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "apply_crop";
+        let values = [x, y, width, height];
+        if values.iter().any(|value| !value.is_finite()) || width < 1.0 || height < 1.0 {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: crop needs finite values and positive size"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let (_, document) = load(&self.files, path, OP)?;
+        let content = document.content_snapshot().ok_or_else(|| OperationError {
+            code: "internal",
+            message: format!("{OP}: canonical content is missing"),
+            next_action: next_action("internal"),
+        })?;
+        if x == 0.0
+            && y == 0.0
+            && (content.width - width).abs() < f64::EPSILON
+            && (content.height - height).abs() < f64::EPSILON
+        {
+            return self.unchanged(OP, path, output, json!([]));
+        }
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::ApplyCrop {
+                x,
+                y,
+                width,
+                height,
+                rotation: None,
+                target_width: None,
+                target_height: None,
+                delete_cropped_pixels: true,
+                fill_background: None,
+            },
+            json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height}}]),
         )
     }
 }

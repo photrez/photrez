@@ -314,6 +314,13 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "set_layers_opacity",
             "set_layers_locked",
             "set_layers_blend_mode",
+            "duplicate_layer",
+            "merge_down",
+            "merge_selected",
+            "flatten",
+            "rasterize_layer",
+            "apply_basic_adjustment",
+            "apply_crop",
             "render_document",
         ]
     );
@@ -358,7 +365,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .as_str()
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
-    assert_eq!(catalog["count"], 24);
+    assert_eq!(catalog["count"], 31);
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32602);
     Ok(())
@@ -657,6 +664,156 @@ fn invalid_operation_inputs_are_refused() -> Result<(), Box<dyn Error>> {
         .unwrap_err();
     assert_eq!(error_code(&batch), "unknown_layer");
     assert!(!out("bad-batch.ptz").exists());
+    Ok(())
+}
+
+#[test]
+fn structural_pixel_operations_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    agent.run(Operation::AddLayer {
+        path: input.clone(),
+        layer_id: "extra".into(),
+        name: "Extra".into(),
+        width: 2.0,
+        height: 1.0,
+        output: out("two.ptz"),
+    })?;
+    agent.run(Operation::DuplicateLayer {
+        path: out("two.ptz"),
+        layer_id: "raster-1".into(),
+        new_id: "copy".into(),
+        output: out("dup.ptz"),
+    })?;
+    let duplicated = agent.inspect(&out("dup.ptz"))?;
+    assert_eq!(duplicated["layers"].as_array().map(Vec::len), Some(3));
+    assert_eq!(layer(&duplicated, "copy")?["name"], "Raster copy");
+
+    agent.run(Operation::MergeDown {
+        path: out("dup.ptz"),
+        layer_id: "extra".into(),
+        new_id: "merged".into(),
+        output: out("merged.ptz"),
+    })?;
+    let merged = agent.inspect(&out("merged.ptz"))?;
+    assert_eq!(merged["layers"].as_array().map(Vec::len), Some(2));
+    assert!(layer(&merged, "merged")?.is_object());
+
+    agent.run(Operation::Flatten {
+        path: out("merged.ptz"),
+        new_id: "flat".into(),
+        output: out("flat.ptz"),
+    })?;
+    let flat = agent.inspect(&out("flat.ptz"))?;
+    assert_eq!(flat["layers"].as_array().map(Vec::len), Some(1));
+    assert_eq!(layer(&flat, "flat")?["is_background"], true);
+
+    let rendered = agent.run(Operation::Render {
+        path: out("flat.ptz"),
+        output: out("flat.png"),
+    })?;
+    assert_eq!(rendered["ok"], true);
+    Ok(())
+}
+
+#[test]
+fn merge_selected_bake_and_rasterize_noop() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    agent.run(Operation::AddLayer {
+        path: input.clone(),
+        layer_id: "extra".into(),
+        name: "Extra".into(),
+        width: 2.0,
+        height: 1.0,
+        output: out("two.ptz"),
+    })?;
+    agent.run(Operation::MergeSelected {
+        path: out("two.ptz"),
+        layer_ids: vec!["raster-1".into(), "extra".into()],
+        new_id: "joined".into(),
+        output: out("joined.ptz"),
+    })?;
+    let joined = agent.inspect(&out("joined.ptz"))?;
+    assert_eq!(joined["layers"].as_array().map(Vec::len), Some(1));
+
+    agent.run(Operation::SetLayerAdjustment {
+        path: out("joined.ptz"),
+        layer_id: "joined".into(),
+        brightness: 0.2,
+        contrast: 0.0,
+        saturation: 0.0,
+        output: out("adjusted.ptz"),
+    })?;
+    let adjusted = agent.inspect(&out("adjusted.ptz"))?;
+    assert_eq!(layer(&adjusted, "joined")?["has_adjustments"], true);
+
+    let baked = agent.run(Operation::ApplyBasicAdjustment {
+        path: out("adjusted.ptz"),
+        layer_id: "joined".into(),
+        output: out("baked.ptz"),
+    })?;
+    assert_eq!(baked["changed"], true);
+    let after = agent.inspect(&out("baked.ptz"))?;
+    assert_eq!(layer(&after, "joined")?["basic_adjustment"], Value::Null);
+
+    let raster_noop = agent.run(Operation::RasterizeLayer {
+        path: out("baked.ptz"),
+        layer_id: "joined".into(),
+        output: out("no-raster.ptz"),
+    })?;
+    assert_eq!(raster_noop["changed"], false);
+    Ok(())
+}
+
+#[test]
+fn apply_crop_discards_outside_pixels() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    let result = agent.run(Operation::ApplyCrop {
+        path: input.clone(),
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        output: out("cropped.ptz"),
+    })?;
+    assert_eq!(result["changed"], true);
+    let cropped = agent.inspect(&out("cropped.ptz"))?;
+    assert_eq!(cropped["dimensions"]["width"], 1);
+    assert_eq!(cropped["dimensions"]["height"], 1);
+
+    agent.run(Operation::Render {
+        path: out("cropped.ptz"),
+        output: out("cropped.png"),
+    })?;
+    agent.run(Operation::Render {
+        path: input,
+        output: out("uncropped.png"),
+    })?;
+    assert_ne!(
+        fs::read(out("cropped.png"))?,
+        fs::read(out("uncropped.png"))?
+    );
+
+    let idempotent = agent.run(Operation::ApplyCrop {
+        path: out("cropped.ptz"),
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        output: out("cropped-again.ptz"),
+    })?;
+    assert_eq!(idempotent["changed"], false);
     Ok(())
 }
 

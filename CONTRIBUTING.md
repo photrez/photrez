@@ -138,7 +138,7 @@ cargo run -p photrez --bin photrez-agent -- render \
   --read-root <dir> --write-root <dir> --json <input.ptz> <new-output.png>
 ```
 
-The same boundary exposes 24 operations. Every write operation takes an input
+The same boundary exposes 31 operations. Every write operation takes an input
 `.ptz` and a new output path. CLI names are kebab-case; MCP tool names are the
 same names in snake_case.
 
@@ -167,6 +167,13 @@ same names in snake_case.
 | `set-layers-opacity` | `set_layers_opacity` | Batch opacity in one history entry |
 | `set-layers-locked` | `set_layers_locked` | Batch base lock in one history entry |
 | `set-layers-blend-mode` | `set_layers_blend_mode` | Batch blend mode in one history entry |
+| `duplicate-layer` | `duplicate_layer` | Duplicate a layer with its pixels |
+| `merge-down` | `merge_down` | Merge a layer into the one below it |
+| `merge-selected` | `merge_selected` | Merge several layers into one raster |
+| `flatten` | `flatten` | Flatten all layers into one Background |
+| `rasterize-layer` | `rasterize_layer` | Rasterize a shape or text layer |
+| `apply-basic-adjustment` | `apply_basic_adjustment` | Bake adjustment metadata into pixels |
+| `apply-crop` | `apply_crop` | Crop destructively and discard outside pixels |
 | `render` | `render_document` | Render document pixels to a new PNG |
 
 Run `photrez-agent --help` or `photrez-agent <operation> --help` for the full
