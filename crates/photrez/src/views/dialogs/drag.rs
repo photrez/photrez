@@ -10,7 +10,7 @@ use gpui_kit::{Point, Size, point};
 
 use crate::state::DialogId;
 
-const SLOT_COUNT: usize = 10;
+const SLOT_COUNT: usize = 11;
 
 thread_local! {
     static DIALOG_OFFSETS: RefCell<[(f32, f32); SLOT_COUNT]> =
@@ -36,6 +36,7 @@ fn slot(dialog: DialogId) -> usize {
         DialogId::Print => 6,
         DialogId::Rename => 7,
         DialogId::ResizeCanvas => 8,
+        DialogId::AgentConsent => 9,
     }
 }
 

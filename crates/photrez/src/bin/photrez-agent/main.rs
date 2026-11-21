@@ -1,4 +1,6 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -593,6 +595,49 @@ fn cli() -> Command {
             .arg(read_root_arg())
             .arg(write_root_arg()),
     )
+    .subcommand(
+        Command::new("live")
+            .about("Read and change the document currently open in Photrez")
+            .arg(
+                Arg::new("handshake")
+                    .long("handshake")
+                    .value_name("FILE")
+                    .num_args(1)
+                    .required(true)
+                    .help("Bridge handshake file written by the editor"),
+            )
+            .arg(
+                Arg::new("method")
+                    .long("method")
+                    .value_name("METHOD")
+                    .num_args(1)
+                    .value_parser(["state", "set-layer-visibility", "undo", "redo"])
+                    .required(true)
+                    .help("Live operation to run"),
+            )
+            .arg(
+                Arg::new("layer")
+                    .long("layer")
+                    .value_name("ID")
+                    .num_args(1)
+                    .help("Layer id for set-layer-visibility"),
+            )
+            .arg(
+                Arg::new("visible")
+                    .long("visible")
+                    .value_name("BOOL")
+                    .num_args(1)
+                    .value_parser(["true", "false"])
+                    .help("Requested visibility"),
+            )
+            .arg(
+                Arg::new("expected-version")
+                    .long("expected-version")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Version observed in the last state read"),
+            ),
+    )
 }
 
 fn fields_from_matches(spec: &Spec, matches: &ArgMatches) -> Map<String, Value> {
@@ -860,10 +905,17 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
     })
 }
 
+struct LiveParams {
+    handshake: PathBuf,
+    method: String,
+    params: Value,
+}
+
 struct Parsed {
     tool: Option<&'static str>,
     json: bool,
     op: Option<Operation>,
+    live: Option<LiveParams>,
     read_roots: Vec<PathBuf>,
     write_roots: Vec<PathBuf>,
 }
@@ -888,8 +940,48 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
             tool: None,
             json: false,
             op: None,
+            live: None,
             read_roots: roots(subcommand, "read-root"),
             write_roots: roots(subcommand, "write-root"),
+        });
+    }
+    if name == "live" {
+        let mut params = Map::new();
+        if let Some(layer) = subcommand.get_one::<String>("layer") {
+            params.insert("layer_id".to_owned(), json!(layer));
+        }
+        if let Some(visible) = subcommand.get_one::<String>("visible") {
+            params.insert("visible".to_owned(), json!(visible == "true"));
+        }
+        if let Some(version) = subcommand.get_one::<String>("expected-version") {
+            match version.parse::<u64>() {
+                Ok(value) => {
+                    params.insert("expected_version".to_owned(), json!(value));
+                }
+                Err(_) => {
+                    return Err(clap::Error::raw(
+                        ErrorKind::InvalidValue,
+                        "expected-version must be a non-negative integer",
+                    ));
+                }
+            }
+        }
+        return Ok(Parsed {
+            tool: None,
+            json: false,
+            op: None,
+            live: Some(LiveParams {
+                handshake: PathBuf::from(subcommand.get_one::<String>("handshake").ok_or_else(
+                    || clap::Error::raw(ErrorKind::InvalidValue, "handshake is required"),
+                )?),
+                method: subcommand
+                    .get_one::<String>("method")
+                    .ok_or_else(|| clap::Error::raw(ErrorKind::InvalidValue, "method is required"))?
+                    .clone(),
+                params: Value::Object(params),
+            }),
+            read_roots: Vec::new(),
+            write_roots: Vec::new(),
         });
     }
     let spec = SPECS.iter().find(|spec| spec.cli == name).ok_or_else(|| {
@@ -905,6 +997,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
         tool: Some(spec.tool),
         json: subcommand.get_flag("json"),
         op: Some(op),
+        live: None,
         read_roots: roots(subcommand, "read-root"),
         write_roots: roots(subcommand, "write-root"),
     })
@@ -1173,6 +1266,63 @@ fn run_mcp(
     })
 }
 
+fn run_live(params: &LiveParams) -> ExitCode {
+    let handshake = match fs::read_to_string(&params.handshake) {
+        Ok(text) => text,
+        Err(error) => return fail("live", &format!("cannot read handshake file: {error}")),
+    };
+    let handshake: Value = match serde_json::from_str(&handshake) {
+        Ok(value) => value,
+        Err(error) => return fail("live", &format!("invalid handshake file: {error}")),
+    };
+    let session = handshake
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let token = handshake.get("token").and_then(Value::as_str).unwrap_or("");
+    let port = handshake.get("port").and_then(Value::as_u64).unwrap_or(0);
+    if session.is_empty() || token.is_empty() || port == 0 {
+        return fail("live", "handshake file is missing session, token, or port");
+    }
+    let address = format!("127.0.0.1:{port}");
+    let mut stream = match TcpStream::connect(&address) {
+        Ok(stream) => stream,
+        Err(error) => return fail("live", &format!("cannot reach the editor bridge: {error}")),
+    };
+    let request = json!({
+        "session_id": session,
+        "token": token,
+        "method": params.method,
+        "params": params.params,
+    });
+    let mut line = serde_json::to_string(&request).unwrap_or_else(|_| "{}".to_owned());
+    line.push('\n');
+    if stream.write_all(line.as_bytes()).is_err() {
+        return fail(
+            "live",
+            "the editor bridge closed before the request was sent",
+        );
+    }
+    let mut response = String::new();
+    if BufReader::new(stream).read_line(&mut response).is_err() {
+        return fail("live", "the editor bridge closed before a response arrived");
+    }
+    let value: Value = match serde_json::from_str(response.trim()) {
+        Ok(value) => value,
+        Err(error) => return fail("live", &format!("invalid bridge response: {error}")),
+    };
+    let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    println!(
+        "{}",
+        serde_json::to_string(&value).unwrap_or_else(|_| value.to_string())
+    );
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let parsed = match parse_args(&args) {
@@ -1192,6 +1342,9 @@ fn main() -> ExitCode {
         Ok(agent) => agent,
         Err(error) => return fail("operation", &format!("invalid roots: {error}")),
     };
+    if let Some(live) = parsed.live.as_ref() {
+        return run_live(live);
+    }
     if parsed.tool.is_none() {
         return match run_mcp(agent, parsed.read_roots, parsed.write_roots) {
             Ok(()) => ExitCode::SUCCESS,

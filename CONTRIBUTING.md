@@ -218,6 +218,32 @@ and `photrez://roots` lists the configured roots. Each read returns JSON text.
 An unknown URI returns JSON-RPC `-32602`; an empty `contents` list is never used
 to signal a missing resource.
 
+### Live access
+
+An agent can also work on the document currently open in Photrez. This is
+opt-in. A live session starts only when the editor is launched for that purpose;
+the editor then writes a short-lived handshake file containing a session id, a
+random token, and a loopback port. No bridge listens without that launch.
+
+The editor presents a consent dialog. Read access allows state inspection only.
+Write access is a separate grant and allows layer visibility changes and
+history steps. The dialog stays open so access can be revoked at any time.
+Live edits never write a `.ptz` file and never overwrite an existing file.
+
+```bash
+photrez-agent live --handshake <file> --method state
+photrez-agent live --handshake <file> --method set-layer-visibility \
+  --layer <layer-id> --visible false --expected-version <n>
+photrez-agent live --handshake <file> --method undo --expected-version <n>
+photrez-agent live --handshake <file> --method redo --expected-version <n>
+```
+
+Every write or history step requires the version last read from `state`. A
+stale request is refused with `version_conflict`. Other refusals are
+`session_unknown`, `token_rejected`, `consent_required`, and `consent_expired`.
+Closing the editor or revoking consent stops the bridge and cancels any request
+in flight.
+
 ### Checks
 
 Before opening a pull request, run the workspace gates:

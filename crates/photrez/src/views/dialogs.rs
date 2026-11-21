@@ -420,6 +420,7 @@ pub fn render_dialog(
     resize_focus: &gpui_kit::FocusHandle,
     new_document_focus: &gpui_kit::FocusHandle,
     dialog_focus: &gpui_kit::FocusHandle,
+    bridge_granted: bool,
     window: &mut gpui_kit::Window,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
@@ -548,6 +549,62 @@ pub fn render_dialog(
                     recovery_body(state, cx),
                     recovery_actions(cx),
                     close,
+                    Some((cx, dialog)),
+                ))
+                .into_any_element()
+        }
+        DialogId::AgentConsent => {
+            let granted = bridge_granted;
+            let read = dialog_action_button(
+                "Allow read",
+                false,
+                "bridge-allow-read",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.allow_bridge_read(cx);
+                }),
+            )
+            .into_any_element();
+            let write = dialog_action_button(
+                "Allow write",
+                true,
+                "bridge-allow-write",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.allow_bridge_write(cx);
+                }),
+            )
+            .into_any_element();
+            let deny = dialog_action_button(
+                "Deny",
+                false,
+                "bridge-deny",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.deny_bridge(cx);
+                }),
+            )
+            .into_any_element();
+            div()
+                .id("dialog-agent-consent")
+                .test_support()
+                .child(chrome::dialog_shell_auto_actions(
+                    "Agent live access",
+                    420.0,
+                    if granted {
+                        div().child("Live access is granted. Revoke it at any time to stop the agent bridge.")
+                    } else {
+                        div()
+                            .child("An agent requested access to the open document.")
+                            .child(div().child("Read allows state inspection. Write also allows visibility changes and history steps. No file is written."))
+                    },
+                    if granted { vec![deny] } else { vec![deny, read, write] },
+                    chrome::dialog_close_button(cx.listener(
+                        |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            app.deny_bridge(cx);
+                        },
+                    )),
                     Some((cx, dialog)),
                 ))
                 .into_any_element()
