@@ -57,6 +57,11 @@ const IDS: Field = Field {
     kind: FieldKind::StrList,
     desc: "Layer ids to change; repeatable",
 };
+const NEW_ID: Field = Field {
+    name: "new_id",
+    kind: FieldKind::Str,
+    desc: "Id for the layer created by this operation",
+};
 
 static SPECS: &[Spec] = &[
     Spec {
@@ -434,6 +439,71 @@ static SPECS: &[Spec] = &[
         ],
     },
     Spec {
+        tool: "duplicate_layer",
+        cli: "duplicate-layer",
+        about: "Duplicate a layer with its pixels and write a new .ptz",
+        fields: &[PATH, LAYER, NEW_ID, OUTPUT],
+    },
+    Spec {
+        tool: "merge_down",
+        cli: "merge-down",
+        about: "Merge a layer into the one below it",
+        fields: &[PATH, LAYER, NEW_ID, OUTPUT],
+    },
+    Spec {
+        tool: "merge_selected",
+        cli: "merge-selected",
+        about: "Merge several layers into one raster",
+        fields: &[PATH, IDS, NEW_ID, OUTPUT],
+    },
+    Spec {
+        tool: "flatten",
+        cli: "flatten",
+        about: "Flatten every layer into one Background",
+        fields: &[PATH, NEW_ID, OUTPUT],
+    },
+    Spec {
+        tool: "rasterize_layer",
+        cli: "rasterize-layer",
+        about: "Rasterize a shape or text layer",
+        fields: &[PATH, LAYER, OUTPUT],
+    },
+    Spec {
+        tool: "apply_basic_adjustment",
+        cli: "apply-basic-adjustment",
+        about: "Bake a layer's basic adjustment into its pixels",
+        fields: &[PATH, LAYER, OUTPUT],
+    },
+    Spec {
+        tool: "apply_crop",
+        cli: "apply-crop",
+        about: "Destructively crop the canvas and discard outside pixels",
+        fields: &[
+            PATH,
+            Field {
+                name: "x",
+                kind: FieldKind::Num,
+                desc: "Crop origin x",
+            },
+            Field {
+                name: "y",
+                kind: FieldKind::Num,
+                desc: "Crop origin y",
+            },
+            Field {
+                name: "width",
+                kind: FieldKind::Num,
+                desc: "Crop width",
+            },
+            Field {
+                name: "height",
+                kind: FieldKind::Num,
+                desc: "Crop height",
+            },
+            OUTPUT,
+        ],
+    },
+    Spec {
         tool: "render_document",
         cli: "render",
         about: "Render a document to a new PNG",
@@ -481,6 +551,7 @@ fn field_arg(field: &Field) -> Arg {
     }
     let long = match field.name {
         "layer_id" | "layer_ids" => "layer",
+        "new_id" => "new-id",
         "scale_x" => "scale-x",
         "scale_y" => "scale-y",
         other => other,
@@ -741,6 +812,47 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             path,
             layer_ids: ids()?,
             mode: f_str(fields, "mode")?,
+            output,
+        },
+        "duplicate_layer" => Operation::DuplicateLayer {
+            path,
+            layer_id: layer()?,
+            new_id: f_str(fields, "new_id")?,
+            output,
+        },
+        "merge_down" => Operation::MergeDown {
+            path,
+            layer_id: layer()?,
+            new_id: f_str(fields, "new_id")?,
+            output,
+        },
+        "merge_selected" => Operation::MergeSelected {
+            path,
+            layer_ids: ids()?,
+            new_id: f_str(fields, "new_id")?,
+            output,
+        },
+        "flatten" => Operation::Flatten {
+            path,
+            new_id: f_str(fields, "new_id")?,
+            output,
+        },
+        "rasterize_layer" => Operation::RasterizeLayer {
+            path,
+            layer_id: layer()?,
+            output,
+        },
+        "apply_basic_adjustment" => Operation::ApplyBasicAdjustment {
+            path,
+            layer_id: layer()?,
+            output,
+        },
+        "apply_crop" => Operation::ApplyCrop {
+            path,
+            x: f_num(fields, "x")?,
+            y: f_num(fields, "y")?,
+            width: f_num(fields, "width")?,
+            height: f_num(fields, "height")?,
             output,
         },
         "render_document" => Operation::Render { path, output },
