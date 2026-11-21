@@ -122,6 +122,7 @@ pub enum DialogId {
     Print,
     Rename,
     ResizeCanvas,
+    AgentConsent,
 }
 
 /// Export formats the dialog offers (`ImageFormat::from_export_path`).

@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -844,5 +845,213 @@ fn render_refuses_an_existing_png() -> Result<(), Box<dyn Error>> {
         .unwrap_err();
     assert_eq!(error_code(&result), "output_exists");
     assert_eq!(fs::read(&output)?, b"caller owned");
+    Ok(())
+}
+
+struct LiveApp {
+    child: std::process::Child,
+    handshake: Value,
+}
+
+impl Drop for LiveApp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn launch_live(
+    name: &str,
+    consent: Option<&str>,
+    expired: bool,
+) -> Result<LiveApp, Box<dyn Error>> {
+    let root = std::env::temp_dir().join(format!("photrez-live-{}-{}", std::process::id(), name));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root)?;
+    let handshake_path = root.join("handshake.json");
+    let cache = root.join("cache");
+    fs::create_dir_all(&cache)?;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_photrez"));
+    command
+        .args(["--shot", "shell-doc-tab"])
+        .env("PHOTREZ_AGENT_BRIDGE_FILE", &handshake_path)
+        .env("LOCALAPPDATA", &cache)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(value) = consent {
+        command.env("PHOTREZ_AGENT_BRIDGE_TEST_CONSENT", value);
+    } else {
+        command.env_remove("PHOTREZ_AGENT_BRIDGE_TEST_CONSENT");
+    }
+    if expired {
+        command.env("PHOTREZ_AGENT_BRIDGE_TEST_CONSENT_EXPIRED", "1");
+    } else {
+        command.env_remove("PHOTREZ_AGENT_BRIDGE_TEST_CONSENT_EXPIRED");
+    }
+    let child = command.spawn()?;
+
+    let mut text = String::new();
+    for _ in 0..120 {
+        if let Ok(value) = fs::read_to_string(&handshake_path) {
+            text = value;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if text.is_empty() {
+        return Err(format!("{name}: bridge handshake file was not written").into());
+    }
+    let handshake: Value = serde_json::from_str(&text)?;
+    let port = handshake["port"].as_u64().ok_or("handshake port missing")? as u16;
+    for _ in 0..40 {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(LiveApp { child, handshake })
+}
+
+fn live_request(handshake: &Value, body: Value) -> Result<Value, Box<dyn Error>> {
+    let port = handshake["port"].as_u64().ok_or("handshake port missing")? as u16;
+    let mut last_error = None;
+    for _ in 0..20 {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(mut stream) => {
+                if stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .is_err()
+                {
+                    continue;
+                }
+                if writeln!(stream, "{}", body).is_err() {
+                    last_error = Some("write failed".to_owned());
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
+                }
+                let mut line = String::new();
+                if BufReader::new(stream).read_line(&mut line).is_err() || line.is_empty() {
+                    last_error = Some("read failed".to_owned());
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
+                }
+                return Ok(serde_json::from_str(line.trim())?);
+            }
+            Err(error) => {
+                last_error = Some(error.to_string());
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+    Err(format!("bridge request failed after retries: {last_error:?}").into())
+}
+
+fn raw_body(handshake: &Value, method: &str, params: Value) -> Value {
+    json!({
+        "session_id": handshake["session_id"],
+        "token": handshake["token"],
+        "method": method,
+        "params": params,
+    })
+}
+
+fn run_live_cli(handshake_path: &std::path::Path, args: &[&str]) -> Result<Value, Box<dyn Error>> {
+    let binary = env!("CARGO_BIN_EXE_photrez-agent");
+    let path = handshake_path.to_string_lossy();
+    let mut command = Command::new(binary);
+    command
+        .arg("live")
+        .arg("--handshake")
+        .arg(path.as_ref())
+        .args(args);
+    let output = command.output()?;
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[test]
+fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
+    let root = std::env::temp_dir().join(format!("photrez-live-{}-write", std::process::id()));
+    let app = launch_live("write", Some("write"), false)?;
+    let handshake_path = root.join("handshake.json");
+
+    let state = run_live_cli(&handshake_path, &["--method", "state"])?;
+    assert_eq!(state["ok"], true);
+    let version = state["result"]["document_version"]
+        .as_u64()
+        .ok_or("document version missing")?;
+    let layer = state["result"]["layers"]
+        .as_array()
+        .and_then(|layers| layers.first())
+        .ok_or("layers missing")?;
+    let layer_id = layer["layer_id"]
+        .as_str()
+        .ok_or("layer id missing")?
+        .to_owned();
+
+    let changed = run_live_cli(
+        &handshake_path,
+        &[
+            "--method",
+            "set-layer-visibility",
+            "--layer",
+            &layer_id,
+            "--visible",
+            "false",
+            "--expected-version",
+            &version.to_string(),
+        ],
+    )?;
+    assert_eq!(changed["ok"], true);
+
+    let after = live_request(&app.handshake, raw_body(&app.handshake, "state", json!({})))?;
+    assert_eq!(after["result"]["document_version"], version + 1);
+    assert_eq!(after["result"]["layers"][0]["visible"], false);
+
+    let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
+    wrong_session["session_id"] = json!("other-session");
+    let result = live_request(&app.handshake, wrong_session)?;
+    assert_eq!(result["error"]["code"], "session_unknown");
+
+    let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
+    wrong_token["token"] = json!("wrong-token");
+    let result = live_request(&app.handshake, wrong_token)?;
+    assert_eq!(result["error"]["code"], "token_rejected");
+
+    let conflict = live_request(
+        &app.handshake,
+        raw_body(
+            &app.handshake,
+            "set-layer-visibility",
+            json!({"layer_id": layer_id.clone(), "visible": true, "expected_version": 0}),
+        ),
+    )?;
+    assert_eq!(conflict["error"]["code"], "version_conflict");
+
+    let current = after["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    let undone = live_request(
+        &app.handshake,
+        raw_body(&app.handshake, "undo", json!({"expected_version": current})),
+    )?;
+    assert_eq!(undone["ok"], true);
+
+    drop(app);
+
+    let no_consent = launch_live("noconsent", None, false)?;
+    let result = live_request(
+        &no_consent.handshake,
+        raw_body(&no_consent.handshake, "state", json!({})),
+    )?;
+    assert_eq!(result["error"]["code"], "consent_required");
+    drop(no_consent);
+
+    let expired = launch_live("expired", Some("read"), true)?;
+    let result = live_request(
+        &expired.handshake,
+        raw_body(&expired.handshake, "state", json!({})),
+    )?;
+    assert_eq!(result["error"]["code"], "consent_expired");
     Ok(())
 }

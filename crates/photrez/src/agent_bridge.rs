@@ -1,0 +1,407 @@
+//! Opt-in loopback bridge for live editor control.
+//!
+//! The bridge never writes files and never owns document state. Requests are
+//! executed against the open session's core registry on the UI thread, through
+//! the same authority the application uses. No listener exists unless a live
+//! session is explicitly started.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gpui_kit::{App as AppContext, Context, Entity, WeakEntity};
+use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
+use serde_json::{Value, json};
+
+use crate::app::App as PhotrezApp;
+
+const CONSENT_LIFETIME: Duration = Duration::from_secs(30 * 60);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BridgeConsent {
+    None,
+    Read,
+    ReadWrite,
+}
+
+pub(crate) struct BridgeRequest {
+    pub session_id: String,
+    pub token: String,
+    pub method: String,
+    pub params: Value,
+    pub reply: Sender<Value>,
+}
+
+pub(crate) struct Bridge {
+    pub session_id: String,
+    pub token: String,
+    pub consent: BridgeConsent,
+    pub consent_expires: Option<Instant>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+fn error(code: &str, message: &str) -> Value {
+    json!({"ok": false, "error": {"code": code, "message": message}})
+}
+
+fn respond(reply: Sender<Value>, value: Value) {
+    let _ = reply.send(value);
+}
+
+fn handle_connection(mut stream: TcpStream, requests: Sender<BridgeRequest>) {
+    let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+    let Ok(clone) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(clone);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let parsed: Value = match serde_json::from_str(line.trim()) {
+        Ok(value) => value,
+        Err(_) => {
+            let _ = stream.write_all(b"{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"message\":\"Malformed request\"}}\n");
+            return;
+        }
+    };
+    let (reply_tx, reply_rx) = channel();
+    let request = BridgeRequest {
+        session_id: parsed
+            .get("session_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        token: parsed
+            .get("token")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        method: parsed
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        params: parsed.get("params").cloned().unwrap_or_else(|| json!({})),
+        reply: reply_tx,
+    };
+    if requests.send(request).is_err() {
+        return;
+    }
+    let response = match reply_rx.recv() {
+        Ok(value) => value,
+        Err(_) => error("request_cancelled", "The request was cancelled"),
+    };
+    let mut text = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_owned());
+    text.push('\n');
+    let _ = stream.write_all(text.as_bytes());
+}
+
+fn serve(listener: TcpListener, cancel: Arc<AtomicBool>, requests: Sender<BridgeRequest>) {
+    let _ = listener.set_nonblocking(true);
+    while !cancel.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((stream, _)) => handle_connection(stream, requests.clone()),
+            Err(ref kind) if kind.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(POLL_INTERVAL);
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// Start the bridge only when the process was launched with an explicit live
+/// session request. The environment variables carry the handshake file, never
+/// a fixed port, so a second process cannot guess the endpoint.
+pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
+    let Ok(file) = std::env::var("PHOTREZ_AGENT_BRIDGE_FILE") else {
+        return;
+    };
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener,
+        Err(_) => return,
+    };
+    let port = match listener.local_addr() {
+        Ok(address) => address.port(),
+        Err(_) => return,
+    };
+    let session_id = format!("session-{}", std::process::id());
+    let token = format!("token-{}-{}", std::process::id(), port);
+    let handshake = json!({"session_id": session_id, "token": token, "port": port});
+    if std::fs::write(&file, serde_json::to_string(&handshake).unwrap_or_default()).is_err() {
+        return;
+    }
+
+    let (requests_tx, requests_rx) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let thread_cancel = Arc::clone(&cancel);
+    thread::spawn(move || serve(listener, thread_cancel, requests_tx));
+
+    let weak: WeakEntity<PhotrezApp> = entity.downgrade();
+    let task = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(POLL_INTERVAL).await;
+            let Ok(request) = requests_rx.try_recv() else {
+                continue;
+            };
+            let _ = weak.update(cx, |app, cx| app.handle_bridge_request(request, cx));
+        }
+    });
+
+    #[cfg(debug_assertions)]
+    let test_consent = match std::env::var("PHOTREZ_AGENT_BRIDGE_TEST_CONSENT").as_deref() {
+        Ok("read") => BridgeConsent::Read,
+        Ok("write") => BridgeConsent::ReadWrite,
+        _ => BridgeConsent::None,
+    };
+    #[cfg(not(debug_assertions))]
+    let test_consent = BridgeConsent::None;
+
+    let bridge = Bridge {
+        session_id,
+        token,
+        consent: test_consent,
+        consent_expires: if test_consent == BridgeConsent::None {
+            None
+        } else if cfg!(debug_assertions)
+            && std::env::var("PHOTREZ_AGENT_BRIDGE_TEST_CONSENT_EXPIRED").is_ok()
+        {
+            Some(Instant::now())
+        } else {
+            Some(Instant::now() + CONSENT_LIFETIME)
+        },
+        cancel,
+    };
+    entity.update(cx, |app, cx| {
+        app.install_bridge(task, bridge, cx);
+    });
+}
+
+impl PhotrezApp {
+    fn install_bridge(&mut self, task: gpui_kit::Task<()>, bridge: Bridge, cx: &mut AppContext) {
+        let needs_dialog = bridge.consent == BridgeConsent::None;
+        self.bridge_task = Some(task);
+        self.bridge = Some(bridge);
+        if needs_dialog {
+            self.state.update(cx, |state, cx| {
+                state.active_dialog = Some(crate::state::DialogId::AgentConsent);
+                cx.notify();
+            });
+        }
+    }
+
+    pub(crate) fn bridge_consent(&self) -> BridgeConsent {
+        self.bridge
+            .as_ref()
+            .map(|bridge| bridge.consent)
+            .unwrap_or(BridgeConsent::None)
+    }
+
+    pub(crate) fn allow_bridge_read(&mut self, cx: &mut Context<Self>) {
+        if let Some(bridge) = self.bridge.as_mut() {
+            bridge.consent = BridgeConsent::Read;
+            bridge.consent_expires = Some(Instant::now() + CONSENT_LIFETIME);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn allow_bridge_write(&mut self, cx: &mut Context<Self>) {
+        if let Some(bridge) = self.bridge.as_mut() {
+            bridge.consent = BridgeConsent::ReadWrite;
+            bridge.consent_expires = Some(Instant::now() + CONSENT_LIFETIME);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn deny_bridge(&mut self, cx: &mut Context<Self>) {
+        self.revoke_bridge(cx);
+    }
+
+    pub(crate) fn revoke_bridge(&mut self, cx: &mut Context<Self>) {
+        if let Some(bridge) = self.bridge.take() {
+            bridge.cancel.store(true, Ordering::Relaxed);
+        }
+        self.bridge_task.take();
+        self.close_active_dialog(cx);
+        cx.notify();
+    }
+
+    fn authorize(&self, request: &BridgeRequest, write: bool) -> Result<(), Value> {
+        let Some(bridge) = self.bridge.as_ref() else {
+            return Err(error("session_unknown", "No live bridge session is active"));
+        };
+        if request.session_id != bridge.session_id {
+            return Err(error("session_unknown", "The session id does not match"));
+        }
+        if request.token != bridge.token {
+            return Err(error("token_rejected", "The session token does not match"));
+        }
+        if bridge.consent == BridgeConsent::None {
+            return Err(error(
+                "consent_required",
+                "The editor has not granted consent",
+            ));
+        }
+        if bridge.consent_expires.is_none_or(|at| Instant::now() >= at) {
+            return Err(error("consent_expired", "The consent grant has expired"));
+        }
+        if write && bridge.consent != BridgeConsent::ReadWrite {
+            return Err(error("consent_required", "Write consent was not granted"));
+        }
+        Ok(())
+    }
+
+    fn active_core(&self) -> Result<(String, u64, bool, Vec<Value>), Value> {
+        let doc_id = self
+            .active_document
+            .as_ref()
+            .map(|document| document.doc_id.clone())
+            .ok_or_else(|| error("session_unknown", "No document is open"))?;
+        let session = self
+            .sessions
+            .get(&doc_id)
+            .ok_or_else(|| error("session_unknown", "The active session is missing"))?;
+        let loaded = session.loaded_document();
+        let version = loaded.registry.get_history_version(&doc_id).unwrap_or(0);
+        let content = loaded.content_snapshot().ok_or_else(|| {
+            error(
+                "internal_error",
+                "The canonical document content is missing",
+            )
+        })?;
+        let layers: Vec<Value> = content
+            .layers
+            .iter()
+            .map(|layer| {
+                json!({
+                    "layer_id": layer.id,
+                    "name": layer.name,
+                    "visible": layer.visible,
+                })
+            })
+            .collect();
+        Ok((doc_id, version, session.is_dirty(), layers))
+    }
+
+    fn check_version(&self, expected: Option<u64>, actual: u64) -> Result<(), Value> {
+        let Some(expected) = expected else {
+            return Err(error("invalid_input", "expected_version is required"));
+        };
+        if expected != actual {
+            return Err(error(
+                "version_conflict",
+                "The document changed since it was read",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn handle_bridge_request(
+        &mut self,
+        request: BridgeRequest,
+        cx: &mut Context<Self>,
+    ) -> Value {
+        let method = request.method.clone();
+        let params = request.params.clone();
+        let write = matches!(
+            method.as_str(),
+            "set_layer_visibility" | "set-layer-visibility" | "undo" | "redo"
+        );
+        let outcome = match self.authorize(&request, write) {
+            Ok(()) => self.execute_bridge_request(&method, &params, cx),
+            Err(value) => value,
+        };
+        respond(request.reply, outcome.clone());
+        outcome
+    }
+
+    fn execute_bridge_request(
+        &mut self,
+        method: &str,
+        params: &Value,
+        cx: &mut Context<Self>,
+    ) -> Value {
+        let (doc_id, version, dirty, layers) = match self.active_core() {
+            Ok(value) => value,
+            Err(value) => return value,
+        };
+        let expected = params.get("expected_version").and_then(Value::as_u64);
+        match method {
+            "state" => json!({
+                "ok": true,
+                "result": {
+                    "document_id": doc_id,
+                    "document_version": version,
+                    "dirty": dirty,
+                    "layers": layers,
+                },
+            }),
+            "set_layer_visibility" | "set-layer-visibility" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some(layer_id) = params.get("layer_id").and_then(Value::as_str) else {
+                    return error("invalid_input", "layer_id is required");
+                };
+                let Some(visible) = params.get("visible").and_then(Value::as_bool) else {
+                    return error("invalid_input", "visible must be a boolean");
+                };
+                if !layers.iter().any(|layer| layer["layer_id"] == layer_id) {
+                    return error("unknown_layer", "No layer with that id is open");
+                }
+                let envelope = CommandEnvelope {
+                    contract_version: CONTRACT_VERSION,
+                    expected_version: Some(version),
+                    command: Command::SetLayersVisible {
+                        ids: vec![layer_id.to_owned()],
+                        visible,
+                    },
+                };
+                let applied = self
+                    .sessions
+                    .get_mut(&doc_id)
+                    .and_then(|session| {
+                        session
+                            .loaded_document_mut()
+                            .registry
+                            .apply_command(&doc_id, envelope)
+                            .ok()
+                    })
+                    .is_some();
+                if !applied {
+                    return error("internal_error", "The core refused the command");
+                }
+                let _ = self.sessions.mark_history_dirty(&doc_id);
+                cx.notify();
+                json!({"ok": true, "result": {"changed": true, "document_version": version + 1}})
+            }
+            "undo" | "redo" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let undo = method == "undo";
+                match self.step_history(undo, cx) {
+                    Ok(moved) => json!({"ok": true, "result": {"changed": moved}}),
+                    Err(message) => error("internal_error", message.as_str()),
+                }
+            }
+            _ => error("invalid_input", "Unknown bridge method"),
+        }
+    }
+}
+
+impl Drop for PhotrezApp {
+    fn drop(&mut self) {
+        if let Some(bridge) = self.bridge.as_ref() {
+            bridge.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}

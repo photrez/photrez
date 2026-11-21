@@ -97,6 +97,7 @@ pub(crate) fn render(
     transform_readout: Option<crate::state::LayerTransformReadout>,
     frame: status_bar::FrameMetrics,
     status_tip: String,
+    bridge_granted: bool,
     cx: &mut Context<crate::app::App>,
 ) -> impl IntoElement {
     // One read of the live state; every field the shell branches on is `Copy`.
@@ -452,6 +453,7 @@ pub(crate) fn render(
                 resize_focus,
                 new_document_focus,
                 dialog_focus,
+                bridge_granted,
                 window,
                 cx,
             ))

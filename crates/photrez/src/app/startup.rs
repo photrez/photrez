@@ -406,6 +406,8 @@ impl App {
             saved_at: None,
             settings,
             sessions: SessionRegistry::default(),
+            bridge: None,
+            bridge_task: None,
             file_io,
             retired_textures: Vec::new(),
             canvas_refresh_active: false,

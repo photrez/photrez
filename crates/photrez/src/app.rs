@@ -152,8 +152,8 @@ pub(crate) struct ToggleSidePanelsAction;
 /// points (focus loss, quit) always write, so the final position is never lost.
 const WRITE_INTERVAL: Duration = Duration::from_millis(500);
 
-struct ActiveDocument {
-    doc_id: String,
+pub(crate) struct ActiveDocument {
+    pub(crate) doc_id: String,
     canvas: CanvasImage,
     /// The full-resolution tile cache lags the core after a large edit. The
     /// viewport projection paints the current pixels until a reader needs the
@@ -239,7 +239,7 @@ pub fn load_fonts(cx: &mut gpui_kit::App) {
 /// from the empty state. `probe_document_size()` is kept as an
 /// in-process wiring proof that `photrez-core`'s JSON reader works.
 pub struct App {
-    state: Entity<AppState>,
+    pub(crate) state: Entity<AppState>,
     canvas_focus_handle: gpui_kit::FocusHandle,
     /// Focus target for the layer-rename prompt.
     rename_focus: gpui_kit::FocusHandle,
@@ -270,7 +270,7 @@ pub struct App {
     /// and paints it; document truth stays in core. `None` is defined
     /// behaviour: the canvas area falls back to its flat colour.
     demo_canvas: Option<CanvasImage>,
-    active_document: Option<ActiveDocument>,
+    pub(crate) active_document: Option<ActiveDocument>,
     /// Open-document tab order and per-document camera (the viewport is
     /// session state, restored when the tab becomes active again).
     document_tabs: Vec<String>,
@@ -354,7 +354,11 @@ pub struct App {
     settings: Option<FileSettings>,
     /// The open document lives here, not in the view state: the session owns
     /// the loaded core registry and its save/dirty lifecycle.
-    sessions: SessionRegistry,
+    pub(crate) sessions: SessionRegistry,
+    /// Opt-in live bridge. `None` means no listener exists at all.
+    pub(crate) bridge: Option<crate::agent_bridge::Bridge>,
+    /// UI task that drains bridge requests on the app thread.
+    pub(crate) bridge_task: Option<gpui_kit::Task<()>>,
     /// The file boundary that opened the active document. Save writes through
     /// the same boundary, so an unapproved path cannot become a save target.
     file_io: Option<Arc<dyn FileIo>>,
@@ -823,6 +827,7 @@ impl Render for App {
             transform_readout,
             frame,
             self.status_tip(cx),
+            self.bridge_consent() != crate::agent_bridge::BridgeConsent::None,
             cx,
         )
     }

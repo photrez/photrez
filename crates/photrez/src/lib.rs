@@ -18,6 +18,7 @@
 //! `photrez-core`), canvas painting (`display/`), or input policy (`input_policy/`).
 
 pub mod agent;
+pub(crate) mod agent_bridge;
 pub mod app;
 pub mod components;
 pub(crate) mod crop_aspect;
@@ -290,7 +291,9 @@ pub fn run() {
         #[allow(clippy::expect_used)]
         // startup cannot proceed without a window; the message is the diagnostic
         gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| app::App::new(window, settings, open_path, cx))
+            let app = cx.new(|cx| app::App::new(window, settings, open_path, cx));
+            agent_bridge::start(&app, cx);
+            app
         })
         .expect("failed to open window");
     });
