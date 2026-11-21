@@ -355,6 +355,10 @@ pub struct App {
     /// The open document lives here, not in the view state: the session owns
     /// the loaded core registry and its save/dirty lifecycle.
     pub(crate) sessions: SessionRegistry,
+    /// Last accessibility snapshot captured from the rendered window.
+    pub(crate) a11y_snapshot: Option<String>,
+    /// Whether assistive technology was active when the snapshot was captured.
+    pub(crate) a11y_active: bool,
     /// Opt-in live bridge. `None` means no listener exists at all.
     pub(crate) bridge: Option<crate::agent_bridge::Bridge>,
     /// UI task that drains bridge requests on the app thread.
@@ -692,6 +696,11 @@ impl Render for App {
             window.remove_window();
         }
         self.window_scale = window.scale_factor();
+        self.a11y_active = window.is_a11y_active();
+        self.a11y_snapshot = window.debug_a11y_tree_json();
+        if self.a11y_active && self.a11y_snapshot.is_none() {
+            window.refresh();
+        }
         self.maybe_schedule_viewport_projection(cx);
         self.maybe_schedule_crop_preview(cx);
         if self.state.read(cx).overlay_owns_canvas() {
