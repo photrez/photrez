@@ -611,7 +611,13 @@ fn cli() -> Command {
                     .long("method")
                     .value_name("METHOD")
                     .num_args(1)
-                    .value_parser(["state", "set-layer-visibility", "undo", "redo"])
+                    .value_parser([
+                        "state",
+                        "set-layer-visibility",
+                        "undo",
+                        "redo",
+                        "ui-snapshot",
+                    ])
                     .required(true)
                     .help("Live operation to run"),
             )

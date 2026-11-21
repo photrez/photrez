@@ -236,7 +236,14 @@ photrez-agent live --handshake <file> --method set-layer-visibility \
   --layer <layer-id> --visible false --expected-version <n>
 photrez-agent live --handshake <file> --method undo --expected-version <n>
 photrez-agent live --handshake <file> --method redo --expected-version <n>
+photrez-agent live --handshake <file> --method ui-snapshot
 ```
+
+`ui-snapshot` is read-only. It lists accessibility controls with their roles,
+labels, and enabled state, the current focus, and whether undo and redo are
+available. It requires an assistive technology client attached to the editor;
+otherwise it returns `ui_unavailable`. Debug accessibility trees do not carry
+rectangle bounds, so the `bounds` field is `null` in this slice.
 
 Every write or history step requires the version last read from `state`. A
 stale request is refused with `version_conflict`. Other refusals are

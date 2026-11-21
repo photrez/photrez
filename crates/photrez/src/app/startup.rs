@@ -406,6 +406,8 @@ impl App {
             saved_at: None,
             settings,
             sessions: SessionRegistry::default(),
+            a11y_snapshot: None,
+            a11y_active: false,
             bridge: None,
             bridge_task: None,
             file_io,

@@ -48,7 +48,16 @@ pub(crate) struct Bridge {
 }
 
 fn error(code: &str, message: &str) -> Value {
-    json!({"ok": false, "error": {"code": code, "message": message}})
+    let next_action = match code {
+        "ui_unavailable" => "Connect assistive technology to the editor or retry on a later frame.",
+        "consent_required" => "Grant read or write access in the editor consent dialog.",
+        "consent_expired" => "Grant access again in the editor consent dialog.",
+        "version_conflict" => "Read state again and retry with the new document_version.",
+        "session_unknown" => "Start a new live session from the editor.",
+        "token_rejected" => "Use the token from the current handshake file.",
+        _ => "Check the request and retry.",
+    };
+    json!({"ok": false, "error": {"code": code, "message": message, "next_action": next_action}})
 }
 
 fn respond(reply: Sender<Value>, value: Value) {
@@ -259,6 +268,74 @@ impl PhotrezApp {
         Ok(())
     }
 
+    fn ui_snapshot(&self, cx: &Context<Self>) -> Result<Value, Value> {
+        if !self.a11y_active {
+            return Err(error(
+                "ui_unavailable",
+                "No assistive technology is connected to the editor window",
+            ));
+        }
+        let raw = self.a11y_snapshot.as_deref().ok_or_else(|| {
+            error(
+                "ui_unavailable",
+                "The accessibility tree has not been captured for this frame",
+            )
+        })?;
+        let tree: Value = serde_json::from_str(raw).map_err(|_| {
+            error(
+                "ui_unavailable",
+                "The captured accessibility tree is not valid JSON",
+            )
+        })?;
+        let nodes = tree
+            .get("nodes")
+            .and_then(Value::as_object)
+            .ok_or_else(|| error("ui_unavailable", "The accessibility tree has no nodes"))?;
+        let focus = tree.get("gpui_focus").cloned();
+        let mut controls = Vec::new();
+        for (id, node) in nodes.iter() {
+            let aria = node.get("aria");
+            let role = aria
+                .and_then(|value| value.get("role"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let label = aria
+                .and_then(|value| value.get("label"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let enabled = !aria
+                .and_then(|value| value.get("disabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            controls.push(json!({
+                "id": id,
+                "role": role,
+                "label": label,
+                "enabled": enabled,
+                "bounds": Value::Null,
+            }));
+        }
+        if controls.is_empty() {
+            return Err(error(
+                "ui_unavailable",
+                "The accessibility tree contains no controls",
+            ));
+        }
+        let command_availability = json!({
+            "undo": self.can_undo_document(cx),
+            "redo": self.can_redo_document(cx),
+        });
+        Ok(json!({
+            "ok": true,
+            "result": {
+                "controls": controls,
+                "focus": focus,
+                "command_availability": command_availability,
+                "a11y_active": self.a11y_active,
+            },
+        }))
+    }
+
     fn active_core(&self) -> Result<(String, u64, bool, Vec<Value>), Value> {
         let doc_id = self
             .active_document
@@ -335,6 +412,10 @@ impl PhotrezApp {
         };
         let expected = params.get("expected_version").and_then(Value::as_u64);
         match method {
+            "ui_snapshot" | "ui-snapshot" => match self.ui_snapshot(cx) {
+                Ok(value) => value,
+                Err(value) => value,
+            },
             "state" => json!({
                 "ok": true,
                 "result": {

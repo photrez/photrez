@@ -834,6 +834,67 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
+    let app = launch_live_inner("snapshot", Some("write"), false, true)?;
+    let result = live_request(
+        &app.handshake,
+        raw_body(&app.handshake, "ui-snapshot", json!({})),
+    )?;
+    assert_eq!(result["ok"], true);
+    let controls = result["result"]["controls"]
+        .as_array()
+        .ok_or("controls missing")?;
+    assert!(!controls.is_empty());
+    assert!(controls.iter().any(|control| {
+        let role = control["role"].as_str().unwrap_or("");
+        role != "Window" && role != "unknown"
+    }));
+    assert!(result["result"]["a11y_active"].as_bool().unwrap_or(false));
+    assert!(result["result"]["command_availability"].is_object());
+    assert_eq!(result["result"]["command_availability"]["undo"], false);
+    assert_eq!(result["result"]["command_availability"]["redo"], false);
+
+    let root = std::env::temp_dir().join(format!("photrez-live-{}-snapshot", std::process::id()));
+    let handshake_path = root.join("handshake.json");
+    let via_cli = run_live_cli(&handshake_path, &["--method", "ui-snapshot"])?;
+    assert_eq!(via_cli["ok"], true);
+
+    let changed = run_live_cli(
+        &handshake_path,
+        &[
+            "--method",
+            "set-layer-visibility",
+            "--layer",
+            "background",
+            "--visible",
+            "false",
+            "--expected-version",
+            "0",
+        ],
+    )?;
+    assert_eq!(changed["ok"], true);
+    let after_edit = live_request(
+        &app.handshake,
+        raw_body(&app.handshake, "ui-snapshot", json!({})),
+    )?;
+    assert_eq!(after_edit["result"]["command_availability"]["undo"], true);
+    drop(app);
+
+    let inactive = launch_live("inactive", Some("read"), false)?;
+    let result = live_request(
+        &inactive.handshake,
+        raw_body(&inactive.handshake, "ui-snapshot", json!({})),
+    )?;
+    assert_eq!(result["error"]["code"], "ui_unavailable");
+    assert!(
+        result["error"]["next_action"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+    Ok(())
+}
+
+#[test]
 fn render_refuses_an_existing_png() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let input = workspace.fixture("input.ptz")?;
@@ -860,10 +921,11 @@ impl Drop for LiveApp {
     }
 }
 
-fn launch_live(
+fn launch_live_inner(
     name: &str,
     consent: Option<&str>,
     expired: bool,
+    a11y: bool,
 ) -> Result<LiveApp, Box<dyn Error>> {
     let root = std::env::temp_dir().join(format!("photrez-live-{}-{}", std::process::id(), name));
     let _ = fs::remove_dir_all(&root);
@@ -889,6 +951,11 @@ fn launch_live(
     } else {
         command.env_remove("PHOTREZ_AGENT_BRIDGE_TEST_CONSENT_EXPIRED");
     }
+    if a11y {
+        command.env("GPUI_A11Y_ACTIVE", "1");
+    } else {
+        command.env_remove("GPUI_A11Y_ACTIVE");
+    }
     let child = command.spawn()?;
 
     let mut text = String::new();
@@ -911,6 +978,14 @@ fn launch_live(
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     Ok(LiveApp { child, handshake })
+}
+
+fn launch_live(
+    name: &str,
+    consent: Option<&str>,
+    expired: bool,
+) -> Result<LiveApp, Box<dyn Error>> {
+    launch_live_inner(name, consent, expired, false)
 }
 
 fn live_request(handshake: &Value, body: Value) -> Result<Value, Box<dyn Error>> {
