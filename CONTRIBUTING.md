@@ -204,6 +204,13 @@ MCP `2026-07-28`. stdout carries protocol messages only, so diagnostics go to
 stderr. Operation failures return `isError: true` with the same JSON result as
 text.
 
+The server also exposes four read-only resources: `photrez://documents` lists
+`.ptz` files under the read roots, `photrez://commands` is the command catalog
+with field types, `photrez://capabilities` reports protocol and write policy,
+and `photrez://roots` lists the configured roots. Each read returns JSON text.
+An unknown URI returns JSON-RPC `-32602`; an empty `contents` list is never used
+to signal a missing resource.
+
 ### Checks
 
 Before opening a pull request, run the workspace gates:

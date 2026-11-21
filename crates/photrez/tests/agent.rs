@@ -247,6 +247,10 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inspect_document","arguments":{"path":input_value}}}),
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"no_such_tool","arguments":{}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"resources/list","params":{}}),
+        json!({"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"photrez://documents"}}),
+        json!({"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"photrez://commands"}}),
+        json!({"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"photrez://does-not-exist"}}),
     ];
     {
         let mut stdin = child
@@ -269,14 +273,14 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             continue;
         }
         responses.push(serde_json::from_str::<Value>(&line)?);
-        if responses.len() == 4 {
+        if responses.len() == 8 {
             break;
         }
     }
     let _ = child.kill();
     let _ = child.wait();
 
-    assert_eq!(responses.len(), 4);
+    assert_eq!(responses.len(), 8);
     assert!(responses[0]["result"]["serverInfo"]["name"].is_string());
     let names: Vec<&str> = responses[1]["result"]["tools"]
         .as_array()
@@ -322,6 +326,41 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(responses[3]["id"], 4);
     assert_eq!(responses[3]["error"]["code"], -32602);
+
+    let resource_uris: Vec<&str> = responses[4]["result"]["resources"]
+        .as_array()
+        .ok_or("resources array missing")?
+        .iter()
+        .map(|resource| resource["uri"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        resource_uris,
+        vec![
+            "photrez://documents",
+            "photrez://commands",
+            "photrez://capabilities",
+            "photrez://roots",
+        ]
+    );
+    let document_text = responses[5]["result"]["contents"][0]["text"]
+        .as_str()
+        .ok_or("resource text missing")?;
+    let inventory: Value = serde_json::from_str(document_text)?;
+    assert!(
+        inventory["documents"]
+            .as_array()
+            .ok_or("inventory documents missing")?
+            .iter()
+            .any(|entry| entry["path"].as_str().unwrap_or("").ends_with("input.ptz"))
+    );
+
+    let command_text = responses[6]["result"]["contents"][0]["text"]
+        .as_str()
+        .ok_or("command catalog text missing")?;
+    let catalog: Value = serde_json::from_str(command_text)?;
+    assert_eq!(catalog["count"], 24);
+    assert_eq!(responses[7]["id"], 8);
+    assert_eq!(responses[7]["error"]["code"], -32602);
     Ok(())
 }
 

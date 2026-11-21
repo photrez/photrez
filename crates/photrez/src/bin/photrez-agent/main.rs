@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -6,8 +7,9 @@ use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use photrez::agent::{Agent, Operation, OperationError};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
-    ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListResourcesResult,
+    ListToolsResult, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::stdio;
@@ -871,14 +873,126 @@ fn schema_for(spec: &Spec) -> Map<String, Value> {
     schema
 }
 
+const DOCUMENTS_URI: &str = "photrez://documents";
+const COMMANDS_URI: &str = "photrez://commands";
+const CAPABILITIES_URI: &str = "photrez://capabilities";
+const ROOTS_URI: &str = "photrez://roots";
+
+fn documents_resource(read_roots: &[PathBuf]) -> Value {
+    let mut documents = Vec::new();
+    for root in read_roots {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("ptz") {
+                continue;
+            }
+            let size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+            documents.push(json!({"path": path.to_string_lossy(), "bytes": size}));
+        }
+    }
+    documents.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
+    json!({"read_roots": read_roots, "documents": documents})
+}
+
+fn commands_resource() -> Value {
+    let commands: Vec<Value> = SPECS
+        .iter()
+        .map(|spec| {
+            let schema = schema_for(spec);
+            let fields: Vec<Value> = spec
+                .fields
+                .iter()
+                .map(|field| {
+                    json!({
+                        "name": field.name,
+                        "type": schema["properties"][field.name]["type"],
+                        "description": field.desc,
+                    })
+                })
+                .collect();
+            json!({
+                "tool": spec.tool,
+                "name": spec.cli,
+                "description": spec.about,
+                "fields": fields,
+            })
+        })
+        .collect();
+    json!({"count": commands.len(), "commands": commands})
+}
+
+fn capabilities_resource(read_roots: &[PathBuf], write_roots: &[PathBuf]) -> Value {
+    json!({
+        "protocol": "2026-07-28",
+        "transport": "stdio",
+        "operations": SPECS.len(),
+        "read_roots": read_roots.len(),
+        "write_roots": write_roots.len(),
+        "write_policy": "no-replace",
+        "supports": ["tools", "resources"],
+        "session": false,
+    })
+}
+
+fn roots_resource(read_roots: &[PathBuf], write_roots: &[PathBuf]) -> Value {
+    json!({"read": read_roots, "write": write_roots})
+}
+
 #[derive(Clone)]
 struct AgentServer {
     agent: Arc<Agent>,
+    read_roots: Arc<Vec<PathBuf>>,
+    write_roots: Arc<Vec<PathBuf>>,
 }
 
 impl ServerHandler for AgentServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
+        )
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        Ok(ListResourcesResult {
+            resources: vec![
+                Resource::new(DOCUMENTS_URI, "document-inventory"),
+                Resource::new(COMMANDS_URI, "command-catalog"),
+                Resource::new(CAPABILITIES_URI, "capabilities"),
+                Resource::new(ROOTS_URI, "roots"),
+            ],
+            ..Default::default()
+        })
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        let value = match request.uri.as_str() {
+            DOCUMENTS_URI => documents_resource(&self.read_roots),
+            COMMANDS_URI => commands_resource(),
+            CAPABILITIES_URI => capabilities_resource(&self.read_roots, &self.write_roots),
+            ROOTS_URI => roots_resource(&self.read_roots, &self.write_roots),
+            _ => {
+                return Err(McpError::invalid_params(
+                    "resource not found",
+                    Some(json!({"uri": request.uri})),
+                ));
+            }
+        };
+        let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
+        Ok(ReadResourceResult::new(vec![ResourceContents::text(text, &request.uri)]).into())
     }
 
     async fn list_tools(
@@ -921,7 +1035,11 @@ impl ServerHandler for AgentServer {
     }
 }
 
-fn run_mcp(agent: Agent) -> Result<(), String> {
+fn run_mcp(
+    agent: Agent,
+    read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
+) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -929,6 +1047,8 @@ fn run_mcp(agent: Agent) -> Result<(), String> {
     runtime.block_on(async {
         let server = AgentServer {
             agent: Arc::new(agent),
+            read_roots: Arc::new(read_roots),
+            write_roots: Arc::new(write_roots),
         }
         .serve(stdio())
         .await
@@ -961,7 +1081,7 @@ fn main() -> ExitCode {
         Err(error) => return fail("operation", &format!("invalid roots: {error}")),
     };
     if parsed.tool.is_none() {
-        return match run_mcp(agent) {
+        return match run_mcp(agent, parsed.read_roots, parsed.write_roots) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("{message}");
