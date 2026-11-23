@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{App as AppContext, Context, Entity, WeakEntity};
 use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::app::App as PhotrezApp;
 
@@ -62,6 +62,27 @@ fn error(code: &str, message: &str) -> Value {
 
 fn respond(reply: Sender<Value>, value: Value) {
     let _ = reply.send(value);
+}
+
+fn command_enablement(entries: &[(&str, bool, &'static str)]) -> (Value, Vec<Value>, Vec<Value>) {
+    let mut map = Map::new();
+    let mut available = Vec::new();
+    let mut unavailable = Vec::new();
+    for (name, enabled, reason) in entries {
+        map.insert(
+            (*name).to_owned(),
+            json!({
+                "available": *enabled,
+                "reason": if *enabled { Value::Null } else { json!(reason) },
+            }),
+        );
+        if *enabled {
+            available.push(json!(name));
+        } else {
+            unavailable.push(json!({"name": name, "reason": reason}));
+        }
+    }
+    (Value::Object(map), available, unavailable)
 }
 
 fn handle_connection(mut stream: TcpStream, requests: Sender<BridgeRequest>) {
@@ -321,16 +342,78 @@ impl PhotrezApp {
                 "The accessibility tree contains no controls",
             ));
         }
-        let command_availability = json!({
-            "undo": self.can_undo_document(cx),
-            "redo": self.can_redo_document(cx),
-        });
+        let (doc_id, active_layer_id) = {
+            let state = self.state.read(cx);
+            let doc_id = self
+                .active_document
+                .as_ref()
+                .map(|document| document.doc_id.clone());
+            let layer_ids: Vec<String> = doc_id
+                .as_ref()
+                .and_then(|id| self.sessions.get(id))
+                .and_then(|session| session.loaded_document().content_snapshot())
+                .map(|content| {
+                    content
+                        .layers
+                        .iter()
+                        .map(|layer| layer.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let active_layer_id = state
+                .paint_target_core_id
+                .clone()
+                .or_else(|| {
+                    state
+                        .layers
+                        .iter()
+                        .find(|row| row.id == state.selected_layer)
+                        .and_then(|row| row.core_id.clone())
+                })
+                .filter(|id| layer_ids.contains(id));
+            (doc_id, active_layer_id)
+        };
+        let can_undo = doc_id.is_some() && self.can_undo_document(cx);
+        let can_redo = doc_id.is_some() && self.can_redo_document(cx);
+        let visibility = if doc_id.is_none() {
+            (false, "No document is open")
+        } else if self.bridge_consent() != BridgeConsent::ReadWrite {
+            (false, "Write consent was not granted")
+        } else if active_layer_id.is_none() {
+            (false, "No layer is selected")
+        } else {
+            (true, "")
+        };
+        let undo_reason = if doc_id.is_none() {
+            "No document is open"
+        } else if can_undo {
+            ""
+        } else {
+            "Nothing to undo"
+        };
+        let redo_reason = if doc_id.is_none() {
+            "No document is open"
+        } else if can_redo {
+            ""
+        } else {
+            "Nothing to redo"
+        };
+        let (enablement, available, unavailable) = command_enablement(&[
+            ("set_layer_visibility", visibility.0, visibility.1),
+            ("undo", can_undo, undo_reason),
+            ("redo", can_redo, redo_reason),
+        ]);
         Ok(json!({
             "ok": true,
             "result": {
                 "controls": controls,
                 "focus": focus,
-                "command_availability": command_availability,
+                "command_availability": json!({"undo": can_undo, "redo": can_redo}),
+                "command_enablement": enablement,
+                "available_commands": available,
+                "unavailable_commands": unavailable,
+                "active_document_id": doc_id.map(Value::String).unwrap_or(Value::Null),
+                "active_layer_id": active_layer_id.map(Value::String).unwrap_or(Value::Null),
                 "a11y_active": self.a11y_active,
                 "bounds_available": false,
                 "bounds_note": "The debug accessibility tree does not serialize control rectangles; bounds stay null until a bounds-bearing source exists.",
@@ -408,16 +491,18 @@ impl PhotrezApp {
         params: &Value,
         cx: &mut Context<Self>,
     ) -> Value {
+        if matches!(method, "ui_snapshot" | "ui-snapshot") {
+            return match self.ui_snapshot(cx) {
+                Ok(value) => value,
+                Err(value) => value,
+            };
+        }
         let (doc_id, version, dirty, layers) = match self.active_core() {
             Ok(value) => value,
             Err(value) => return value,
         };
         let expected = params.get("expected_version").and_then(Value::as_u64);
         match method {
-            "ui_snapshot" | "ui-snapshot" => match self.ui_snapshot(cx) {
-                Ok(value) => value,
-                Err(value) => value,
-            },
             "state" => json!({
                 "ok": true,
                 "result": {

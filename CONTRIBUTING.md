@@ -240,11 +240,18 @@ photrez-agent live --handshake <file> --method ui-snapshot
 ```
 
 `ui-snapshot` is read-only. It lists accessibility controls with their roles,
-labels, and enabled state, the current focus, and whether undo and redo are
-available. It requires an assistive technology client attached to the editor;
-otherwise it returns `ui_unavailable`. Debug accessibility trees do not carry
-rectangle bounds, so the `bounds` field is `null` and `bounds_available` is
-`false` in this slice.
+labels, and enabled state, the current focus, and command enablement. Each
+entry in `command_enablement` has an `available` flag and a `reason` that is
+`null` when the command can run. `available_commands` lists the names that can
+run now. `unavailable_commands` lists each blocked name with a stable reason.
+`active_document_id` and `active_layer_id` name the current targets, or `null`
+when none is open. Undo and redo use the editor's own enablement checks. Layer
+visibility needs write consent and a selected layer. With no document open,
+all three commands are unavailable with the reason `No document is open` and
+the snapshot still returns `ok: true`. It requires an assistive technology
+client attached to the editor; otherwise it returns `ui_unavailable`. Debug
+accessibility trees do not carry rectangle bounds, so the `bounds` field is
+`null` and `bounds_available` is `false`.
 
 Every write or history step requires the version last read from `state`. A
 stale request is refused with `version_conflict`. Other refusals are

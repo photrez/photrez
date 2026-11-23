@@ -861,6 +861,44 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     assert_eq!(result["result"]["command_availability"]["undo"], false);
     assert_eq!(result["result"]["command_availability"]["redo"], false);
 
+    let enablement = result["result"]["command_enablement"]
+        .as_object()
+        .ok_or("command_enablement missing")?;
+    assert_eq!(enablement["set_layer_visibility"]["available"], true);
+    assert!(enablement["set_layer_visibility"]["reason"].is_null());
+    assert_eq!(enablement["undo"]["available"], false);
+    assert!(
+        enablement["undo"]["reason"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+    assert_eq!(enablement["redo"]["available"], false);
+    assert!(
+        enablement["redo"]["reason"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+
+    let available = result["result"]["available_commands"]
+        .as_array()
+        .ok_or("available_commands missing")?;
+    let unavailable = result["result"]["unavailable_commands"]
+        .as_array()
+        .ok_or("unavailable_commands missing")?;
+    assert!(available.iter().any(|name| name == "set_layer_visibility"));
+    assert!(!available.iter().any(|name| name == "undo"));
+    assert!(!available.iter().any(|name| name == "redo"));
+    assert_eq!(unavailable.len(), 2);
+    assert!(unavailable.iter().all(|entry| {
+        entry["name"].as_str().is_some()
+            && entry["reason"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
+    }));
+    assert!(result["result"]["active_document_id"].as_str().is_some());
+    assert!(result["result"]["active_layer_id"].as_str().is_some());
+    assert!(controls.iter().all(|control| control["bounds"].is_null()));
+
     let root = std::env::temp_dir().join(format!("photrez-live-{}-snapshot", std::process::id()));
     let handshake_path = root.join("handshake.json");
     let via_cli = run_live_cli(&handshake_path, &["--method", "ui-snapshot"])?;
@@ -885,7 +923,71 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
         raw_body(&app.handshake, "ui-snapshot", json!({})),
     )?;
     assert_eq!(after_edit["result"]["command_availability"]["undo"], true);
+    let after_available = after_edit["result"]["available_commands"]
+        .as_array()
+        .ok_or("available_commands missing after edit")?;
+    assert!(after_available.iter().any(|name| name == "undo"));
+    assert_eq!(
+        after_edit["result"]["command_enablement"]["undo"]["available"],
+        true
+    );
+    assert!(after_edit["result"]["command_enablement"]["undo"]["reason"].is_null());
+    let after_unavailable = after_edit["result"]["unavailable_commands"]
+        .as_array()
+        .ok_or("unavailable_commands missing after edit")?;
+    assert!(
+        !after_unavailable
+            .iter()
+            .any(|entry| entry["name"] == "undo")
+    );
+
+    let after_state = live_request(&app.handshake, raw_body(&app.handshake, "state", json!({})))?;
+    let current = after_state["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    let undone = live_request(
+        &app.handshake,
+        raw_body(&app.handshake, "undo", json!({"expected_version": current})),
+    )?;
+    assert_eq!(undone["ok"], true);
+    let after_undo = live_request(
+        &app.handshake,
+        raw_body(&app.handshake, "ui-snapshot", json!({})),
+    )?;
+    assert_eq!(
+        after_undo["result"]["command_enablement"]["undo"]["available"],
+        false
+    );
+    assert_eq!(
+        after_undo["result"]["command_enablement"]["redo"]["available"],
+        true
+    );
     drop(app);
+
+    let no_document = launch_live_with_shot("no-document", Some("write"), false, true, None)?;
+    let result = live_request(
+        &no_document.handshake,
+        raw_body(&no_document.handshake, "ui-snapshot", json!({})),
+    )?;
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["result"]["active_document_id"], Value::Null);
+    assert_eq!(result["result"]["active_layer_id"], Value::Null);
+    assert_eq!(
+        result["result"]["available_commands"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+    let unavailable = result["result"]["unavailable_commands"]
+        .as_array()
+        .ok_or("unavailable_commands missing without a document")?;
+    assert_eq!(unavailable.len(), 3);
+    assert!(
+        unavailable
+            .iter()
+            .all(|entry| entry["reason"] == "No document is open")
+    );
+    drop(no_document);
 
     let inactive = launch_live("inactive", Some("read"), false)?;
     let result = live_request(
@@ -946,6 +1048,16 @@ fn launch_live_inner(
     expired: bool,
     a11y: bool,
 ) -> Result<LiveApp, Box<dyn Error>> {
+    launch_live_with_shot(name, consent, expired, a11y, Some("shell-doc-tab"))
+}
+
+fn launch_live_with_shot(
+    name: &str,
+    consent: Option<&str>,
+    expired: bool,
+    a11y: bool,
+    shot: Option<&str>,
+) -> Result<LiveApp, Box<dyn Error>> {
     let root = std::env::temp_dir().join(format!("photrez-live-{}-{}", std::process::id(), name));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root)?;
@@ -955,11 +1067,13 @@ fn launch_live_inner(
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_photrez"));
     command
-        .args(["--shot", "shell-doc-tab"])
         .env("PHOTREZ_AGENT_BRIDGE_FILE", &handshake_path)
         .env("LOCALAPPDATA", &cache)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(shot) = shot {
+        command.args(["--shot", shot]);
+    }
     if let Some(value) = consent {
         command.env("PHOTREZ_AGENT_BRIDGE_TEST_CONSENT", value);
     } else {
