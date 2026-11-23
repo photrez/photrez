@@ -528,6 +528,12 @@ static SPECS: &[Spec] = &[
         about: "Delete several layers in one entry",
         fields: &[PATH, IDS, OUTPUT],
     },
+    Spec {
+        tool: "invert_selection",
+        cli: "invert-selection",
+        about: "Invert the selection and write a new .ptz",
+        fields: &[PATH, OUTPUT],
+    },
 ];
 
 fn read_root_arg() -> Arg {
@@ -936,6 +942,7 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             layer_ids: ids()?,
             output,
         },
+        "invert_selection" => Operation::InvertSelection { path, output },
         other => return Err(format!("unknown operation {other}")),
     })
 }

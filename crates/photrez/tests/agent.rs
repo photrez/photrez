@@ -325,6 +325,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "render_document",
             "duplicate_layers",
             "delete_layers",
+            "invert_selection",
         ]
     );
     let tools = responses[1]["result"]["tools"]
@@ -352,6 +353,18 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
     assert_eq!(
         duplicate["inputSchema"]["properties"]["new_layer_ids"]["type"],
         "array"
+    );
+    let invert = tools
+        .iter()
+        .find(|tool| tool["name"] == "invert_selection")
+        .ok_or("invert_selection tool missing")?;
+    assert_eq!(
+        invert["inputSchema"]["properties"]["path"]["type"],
+        "string"
+    );
+    assert_eq!(
+        invert["inputSchema"]["properties"]["output_path"]["type"],
+        "string"
     );
     assert!(responses[1]["result"]["tools"][0]["outputSchema"].is_null());
     assert_eq!(
@@ -394,7 +407,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .as_str()
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
-    assert_eq!(catalog["count"], 33);
+    assert_eq!(catalog["count"], 34);
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32602);
     Ok(())
@@ -690,6 +703,83 @@ fn batch_structural_commands_are_reachable_from_cli() -> Result<(), Box<dyn Erro
     assert_eq!(result["ok"], true);
     let doc = agent.inspect(&deleted)?;
     assert_eq!(doc["layers"].as_array().map(Vec::len), Some(2));
+    Ok(())
+}
+
+#[test]
+fn invert_selection_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let original = fs::read(&input)?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    let empty = out("no-selection.ptz");
+    agent.run(Operation::ClearSelection {
+        path: input.clone(),
+        output: empty.clone(),
+    })?;
+    assert!(agent.inspect(&empty)?["selection"].is_null());
+
+    let inverted = out("inverted.ptz");
+    let result = agent.run(Operation::InvertSelection {
+        path: empty,
+        output: inverted.clone(),
+    })?;
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["changed"], true);
+    assert_eq!(result["document_version"], 1);
+    let doc = agent.inspect(&inverted)?;
+    assert_eq!(doc["selection"]["x"], 0.0);
+    assert_eq!(doc["selection"]["y"], 0.0);
+    assert_eq!(
+        doc["selection"]["width"].as_f64(),
+        doc["dimensions"]["width"]
+            .as_u64()
+            .map(|value| value as f64)
+    );
+    assert_eq!(
+        doc["selection"]["height"].as_f64(),
+        doc["dimensions"]["height"]
+            .as_u64()
+            .map(|value| value as f64)
+    );
+
+    let again = out("inverted-again.ptz");
+    let result = agent.run(Operation::InvertSelection {
+        path: inverted,
+        output: again.clone(),
+    })?;
+    assert_eq!(result["ok"], true);
+    assert!(
+        result["document_version"]
+            .as_u64()
+            .is_some_and(|version| version > 0)
+    );
+    let doc = agent.inspect(&again)?;
+    assert_eq!(doc["selection"]["inverted"], true);
+
+    let outside = std::env::temp_dir().join("photrez-agent-outside-invert.ptz");
+    let result = agent
+        .run(Operation::InvertSelection {
+            path: outside,
+            output: out("outside-invert.ptz"),
+        })
+        .map_err(|error| error.to_result("invert_selection"))
+        .unwrap_err();
+    assert_eq!(error_code(&result), "path_outside_root");
+
+    let taken = out("invert-output-exists.ptz");
+    fs::write(&taken, b"caller owned")?;
+    let result = agent
+        .run(Operation::InvertSelection {
+            path: input.clone(),
+            output: taken,
+        })
+        .map_err(|error| error.to_result("invert_selection"))
+        .unwrap_err();
+    assert_eq!(error_code(&result), "output_exists");
+    assert_eq!(fs::read(&input)?, original);
     Ok(())
 }
 
@@ -1062,6 +1152,7 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
     assert!(text.contains("batch") || text.contains("set-layers-opacity"));
     assert!(text.contains("duplicate-layers"));
     assert!(text.contains("delete-layers"));
+    assert!(text.contains("invert-selection"));
     Ok(())
 }
 
