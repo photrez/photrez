@@ -15,7 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App as AppContext, Context, Entity, WeakEntity};
-use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
+use photrez_core::document::content::BlendMode;
+use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope, LockKind};
 use serde_json::{Map, Value, json};
 
 use crate::app::App as PhotrezApp;
@@ -83,6 +84,10 @@ fn command_enablement(entries: &[(&str, bool, &'static str)]) -> (Value, Vec<Val
         }
     }
     (Value::Object(map), available, unavailable)
+}
+
+fn layer_by_id<'a>(layers: &'a [Value], id: &str) -> Option<&'a Value> {
+    layers.iter().find(|layer| layer["layer_id"] == id)
 }
 
 fn handle_connection(mut stream: TcpStream, requests: Sender<BridgeRequest>) {
@@ -400,6 +405,11 @@ impl PhotrezApp {
         };
         let (enablement, available, unavailable) = command_enablement(&[
             ("set_layer_visibility", visibility.0, visibility.1),
+            ("set_layer_opacity", visibility.0, visibility.1),
+            ("rename_layer", visibility.0, visibility.1),
+            ("set_layer_locked", visibility.0, visibility.1),
+            ("set_layer_blend_mode", visibility.0, visibility.1),
+            ("reorder_layer", visibility.0, visibility.1),
             ("undo", can_undo, undo_reason),
             ("redo", can_redo, redo_reason),
         ]);
@@ -447,6 +457,9 @@ impl PhotrezApp {
                     "layer_id": layer.id,
                     "name": layer.name,
                     "visible": layer.visible,
+                    "opacity": layer.opacity,
+                    "locked": layer.locked,
+                    "blend_mode": layer.blend_mode,
                 })
             })
             .collect();
@@ -466,6 +479,41 @@ impl PhotrezApp {
         Ok(())
     }
 
+    fn apply_layer_command(
+        &mut self,
+        doc_id: &str,
+        version: u64,
+        unchanged: bool,
+        command: Command,
+        cx: &mut Context<Self>,
+    ) -> Value {
+        if unchanged {
+            return json!({"ok": true, "result": {"changed": false, "document_version": version}});
+        }
+        let envelope = CommandEnvelope {
+            contract_version: CONTRACT_VERSION,
+            expected_version: Some(version),
+            command,
+        };
+        let applied = self
+            .sessions
+            .get_mut(doc_id)
+            .and_then(|session| {
+                session
+                    .loaded_document_mut()
+                    .registry
+                    .apply_command(doc_id, envelope)
+                    .ok()
+            })
+            .is_some();
+        if !applied {
+            return error("internal_error", "The core refused the command");
+        }
+        let _ = self.sessions.mark_history_dirty(doc_id);
+        cx.notify();
+        json!({"ok": true, "result": {"changed": true, "document_version": version + 1}})
+    }
+
     pub(crate) fn handle_bridge_request(
         &mut self,
         request: BridgeRequest,
@@ -475,7 +523,20 @@ impl PhotrezApp {
         let params = request.params.clone();
         let write = matches!(
             method.as_str(),
-            "set_layer_visibility" | "set-layer-visibility" | "undo" | "redo"
+            "set_layer_visibility"
+                | "set-layer-visibility"
+                | "undo"
+                | "redo"
+                | "set_layer_opacity"
+                | "set-layer-opacity"
+                | "rename_layer"
+                | "rename-layer"
+                | "set_layer_locked"
+                | "set-layer-locked"
+                | "set_layer_blend_mode"
+                | "set-layer-blend-mode"
+                | "reorder_layer"
+                | "reorder-layer"
         );
         let outcome = match self.authorize(&request, write) {
             Ok(()) => self.execute_bridge_request(&method, &params, cx),
@@ -550,6 +611,149 @@ impl PhotrezApp {
                 let _ = self.sessions.mark_history_dirty(&doc_id);
                 cx.notify();
                 json!({"ok": true, "result": {"changed": true, "document_version": version + 1}})
+            }
+            "set_layer_opacity" | "set-layer-opacity" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some(layer_id) = params.get("layer_id").and_then(Value::as_str) else {
+                    return error("invalid_input", "layer_id is required");
+                };
+                let Some(opacity) = params.get("opacity").and_then(Value::as_f64) else {
+                    return error("invalid_input", "opacity must be a number");
+                };
+                if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+                    return error("invalid_input", "opacity must be between 0 and 1");
+                }
+                let Some(layer) = layer_by_id(&layers, layer_id) else {
+                    return error("unknown_layer", "No layer with that id is open");
+                };
+                let unchanged = layer["opacity"]
+                    .as_f64()
+                    .is_some_and(|current| (current - opacity).abs() < f64::EPSILON);
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::SetOpacity {
+                        id: layer_id.to_owned(),
+                        opacity,
+                    },
+                    cx,
+                )
+            }
+            "rename_layer" | "rename-layer" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some(layer_id) = params.get("layer_id").and_then(Value::as_str) else {
+                    return error("invalid_input", "layer_id is required");
+                };
+                let Some(name) = params.get("name").and_then(Value::as_str) else {
+                    return error("invalid_input", "name is required");
+                };
+                if name.is_empty() {
+                    return error("invalid_input", "name must not be empty");
+                }
+                let Some(layer) = layer_by_id(&layers, layer_id) else {
+                    return error("unknown_layer", "No layer with that id is open");
+                };
+                let unchanged = layer["name"] == name;
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::Rename {
+                        id: layer_id.to_owned(),
+                        name: name.to_owned(),
+                    },
+                    cx,
+                )
+            }
+            "set_layer_locked" | "set-layer-locked" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some(layer_id) = params.get("layer_id").and_then(Value::as_str) else {
+                    return error("invalid_input", "layer_id is required");
+                };
+                let Some(locked) = params.get("locked").and_then(Value::as_bool) else {
+                    return error("invalid_input", "locked must be a boolean");
+                };
+                let Some(layer) = layer_by_id(&layers, layer_id) else {
+                    return error("unknown_layer", "No layer with that id is open");
+                };
+                let unchanged = layer["locked"].as_bool() == Some(locked);
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::SetLocked {
+                        id: layer_id.to_owned(),
+                        kind: LockKind::Base,
+                        locked,
+                    },
+                    cx,
+                )
+            }
+            "set_layer_blend_mode" | "set-layer-blend-mode" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some(layer_id) = params.get("layer_id").and_then(Value::as_str) else {
+                    return error("invalid_input", "layer_id is required");
+                };
+                let Some(mode) = params.get("mode").and_then(Value::as_str) else {
+                    return error("invalid_input", "mode is required");
+                };
+                let Ok(parsed) = serde_json::from_value::<BlendMode>(json!(mode)) else {
+                    return error("invalid_input", "mode is not a supported blend mode");
+                };
+                let Some(layer) = layer_by_id(&layers, layer_id) else {
+                    return error("unknown_layer", "No layer with that id is open");
+                };
+                let unchanged = layer["blend_mode"] == mode;
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::SetBlendMode {
+                        id: layer_id.to_owned(),
+                        mode: parsed,
+                    },
+                    cx,
+                )
+            }
+            "reorder_layer" | "reorder-layer" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some(layer_id) = params.get("layer_id").and_then(Value::as_str) else {
+                    return error("invalid_input", "layer_id is required");
+                };
+                let Some(to) = params.get("to").and_then(Value::as_u64) else {
+                    return error("invalid_input", "to must be a non-negative integer");
+                };
+                if to >= layers.len() as u64 {
+                    return error("invalid_input", "to is outside the layer stack");
+                }
+                let Some(index) = layers
+                    .iter()
+                    .position(|layer| layer["layer_id"] == layer_id)
+                else {
+                    return error("unknown_layer", "No layer with that id is open");
+                };
+                let unchanged = index == to as usize;
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::Reorder {
+                        id: layer_id.to_owned(),
+                        to: to as usize,
+                    },
+                    cx,
+                )
             }
             "undo" | "redo" => {
                 if let Err(value) = self.check_version(expected, version) {

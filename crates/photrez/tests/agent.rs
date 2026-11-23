@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -56,6 +56,13 @@ fn layer<'a>(document: &'a Value, id: &str) -> Result<&'a Value, Box<dyn Error>>
         .ok_or("layers is not an array")?
         .iter()
         .find(|entry| entry["layer_id"] == id)
+        .ok_or_else(|| format!("layer {id} missing").into())
+}
+
+fn live_layer<'a>(doc: &'a Value, id: &str) -> Result<&'a Value, Box<dyn Error>> {
+    doc["result"]["layers"]
+        .as_array()
+        .and_then(|layers| layers.iter().find(|layer| layer["layer_id"] == id))
         .ok_or_else(|| format!("layer {id} missing").into())
 }
 
@@ -1287,7 +1294,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     );
     drop(app);
 
-    let no_document = launch_live_with_shot("no-document", Some("write"), false, true, None)?;
+    let no_document = launch_live_with_shot("no-document", Some("write"), false, true, None, None)?;
     let result = live_request(
         &no_document.handshake,
         raw_body(&no_document.handshake, "ui-snapshot", json!({})),
@@ -1304,7 +1311,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let unavailable = result["result"]["unavailable_commands"]
         .as_array()
         .ok_or("unavailable_commands missing without a document")?;
-    assert_eq!(unavailable.len(), 3);
+    assert_eq!(unavailable.len(), 8);
     assert!(
         unavailable
             .iter()
@@ -1371,7 +1378,7 @@ fn launch_live_inner(
     expired: bool,
     a11y: bool,
 ) -> Result<LiveApp, Box<dyn Error>> {
-    launch_live_with_shot(name, consent, expired, a11y, Some("shell-doc-tab"))
+    launch_live_with_shot(name, consent, expired, a11y, Some("shell-doc-tab"), None)
 }
 
 fn launch_live_with_shot(
@@ -1380,6 +1387,7 @@ fn launch_live_with_shot(
     expired: bool,
     a11y: bool,
     shot: Option<&str>,
+    open: Option<&Path>,
 ) -> Result<LiveApp, Box<dyn Error>> {
     let root = std::env::temp_dir().join(format!("photrez-live-{}-{}", std::process::id(), name));
     let _ = fs::remove_dir_all(&root);
@@ -1396,6 +1404,9 @@ fn launch_live_with_shot(
         .stderr(Stdio::null());
     if let Some(shot) = shot {
         command.args(["--shot", shot]);
+    }
+    if let Some(path) = open {
+        command.arg("--open").arg(path);
     }
     if let Some(value) = consent {
         command.env("PHOTREZ_AGENT_BRIDGE_TEST_CONSENT", value);
@@ -1498,6 +1509,165 @@ fn run_live_cli(handshake_path: &std::path::Path, args: &[&str]) -> Result<Value
         .args(args);
     let output = command.output()?;
     Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[test]
+fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let multi = workspace.path("multi.ptz");
+    agent(&workspace)?.run(Operation::AddLayer {
+        path: input,
+        layer_id: "extra".into(),
+        name: "Extra".into(),
+        width: 2.0,
+        height: 1.0,
+        output: multi.clone(),
+    })?;
+    let app = launch_live_with_shot("metadata", Some("write"), false, true, None, Some(&multi))?;
+    let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
+        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+    };
+    let state = || req("state", json!({}));
+    let initial = state()?;
+    assert_eq!(initial["ok"], true);
+    assert_eq!(
+        initial["result"]["layers"].as_array().map(Vec::len),
+        Some(2)
+    );
+    let mut version = initial["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+
+    let before = req("ui-snapshot", json!({}))?;
+    let names = [
+        "set_layer_opacity",
+        "rename_layer",
+        "set_layer_locked",
+        "set_layer_blend_mode",
+        "reorder_layer",
+    ];
+    for name in names {
+        assert!(
+            before["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == name))
+        );
+    }
+
+    let mut mutate = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
+        let mut params = params;
+        params["expected_version"] = json!(version);
+        let result = req(method, params)?;
+        assert_eq!(result["ok"], true, "{method}: {result}");
+        assert_eq!(result["result"]["changed"], true, "{method}");
+        version = result["result"]["document_version"]
+            .as_u64()
+            .ok_or("version missing")?;
+        Ok(result)
+    };
+
+    mutate(
+        "set_layer_opacity",
+        json!({"layer_id": "raster-1", "opacity": 0.25}),
+    )?;
+    assert_eq!(
+        live_layer(&state()?, "raster-1")?["opacity"].as_f64(),
+        Some(0.25)
+    );
+    mutate(
+        "rename_layer",
+        json!({"layer_id": "extra", "name": "Renamed"}),
+    )?;
+    assert_eq!(live_layer(&state()?, "extra")?["name"], "Renamed");
+    mutate(
+        "set_layer_locked",
+        json!({"layer_id": "extra", "locked": true}),
+    )?;
+    assert_eq!(live_layer(&state()?, "extra")?["locked"], true);
+    mutate(
+        "set_layer_blend_mode",
+        json!({"layer_id": "raster-1", "mode": "multiply"}),
+    )?;
+    assert_eq!(live_layer(&state()?, "raster-1")?["blend_mode"], "multiply");
+    mutate("reorder_layer", json!({"layer_id": "raster-1", "to": 0}))?;
+    assert_eq!(state()?["result"]["layers"][0]["layer_id"], "raster-1");
+
+    let repeat = req(
+        "set_layer_opacity",
+        json!({"layer_id": "raster-1", "opacity": 0.25, "expected_version": version}),
+    )?;
+    assert_eq!(repeat["ok"], true);
+    assert_eq!(repeat["result"]["changed"], false);
+    assert_eq!(repeat["result"]["document_version"], version);
+
+    let conflict = req(
+        "rename_layer",
+        json!({"layer_id": "extra", "name": "Other", "expected_version": version - 1}),
+    )?;
+    assert_eq!(conflict["error"]["code"], "version_conflict");
+    let unknown = req(
+        "set_layer_locked",
+        json!({"layer_id": "missing", "locked": true, "expected_version": version}),
+    )?;
+    assert_eq!(unknown["error"]["code"], "unknown_layer");
+    let invalid = req(
+        "set_layer_opacity",
+        json!({"layer_id": "raster-1", "opacity": 2.0, "expected_version": version}),
+    )?;
+    assert_eq!(invalid["error"]["code"], "invalid_input");
+
+    let after = req("ui-snapshot", json!({}))?;
+    for name in names {
+        assert!(
+            after["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == name))
+        );
+    }
+
+    let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
+    wrong_session["session_id"] = json!("other-session");
+    let result = live_request(&app.handshake, wrong_session)?;
+    assert_eq!(result["error"]["code"], "session_unknown");
+    let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
+    wrong_token["token"] = json!("wrong-token");
+    let result = live_request(&app.handshake, wrong_token)?;
+    assert_eq!(result["error"]["code"], "token_rejected");
+    drop(app);
+
+    let read_only = launch_live_with_shot(
+        "metadata-read",
+        Some("read"),
+        false,
+        true,
+        None,
+        Some(&multi),
+    )?;
+    let denied = live_request(
+        &read_only.handshake,
+        raw_body(
+            &read_only.handshake,
+            "set_layer_opacity",
+            json!({"layer_id": "raster-1", "opacity": 0.5, "expected_version": 0}),
+        ),
+    )?;
+    assert_eq!(denied["error"]["code"], "consent_required");
+    let snapshot = live_request(
+        &read_only.handshake,
+        raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+    )?;
+    for name in names {
+        assert!(
+            snapshot["result"]["unavailable_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| {
+                    entry["name"] == name && entry["reason"] == "Write consent was not granted"
+                }))
+        );
+    }
+    drop(read_only);
+    Ok(())
 }
 
 #[test]
