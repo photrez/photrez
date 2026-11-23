@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App as AppContext, Context, Entity, WeakEntity};
-use photrez_core::document::content::BlendMode;
+use photrez_core::document::content::{BlendMode, SelectionState};
 use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope, LockKind};
 use serde_json::{Map, Value, json};
 
@@ -85,6 +85,15 @@ fn command_enablement(entries: &[(&str, bool, &'static str)]) -> (Value, Vec<Val
     }
     (Value::Object(map), available, unavailable)
 }
+
+type ActiveCore = (
+    String,
+    u64,
+    bool,
+    Vec<Value>,
+    Option<SelectionState>,
+    (f64, f64),
+);
 
 fn layer_by_id<'a>(layers: &'a [Value], id: &str) -> Option<&'a Value> {
     layers.iter().find(|layer| layer["layer_id"] == id)
@@ -403,6 +412,13 @@ impl PhotrezApp {
         } else {
             "Nothing to redo"
         };
+        let selection = if doc_id.is_none() {
+            (false, "No document is open")
+        } else if self.bridge_consent() != BridgeConsent::ReadWrite {
+            (false, "Write consent was not granted")
+        } else {
+            (true, "")
+        };
         let (enablement, available, unavailable) = command_enablement(&[
             ("set_layer_visibility", visibility.0, visibility.1),
             ("set_layer_opacity", visibility.0, visibility.1),
@@ -410,6 +426,10 @@ impl PhotrezApp {
             ("set_layer_locked", visibility.0, visibility.1),
             ("set_layer_blend_mode", visibility.0, visibility.1),
             ("reorder_layer", visibility.0, visibility.1),
+            ("select_all", selection.0, selection.1),
+            ("clear_selection", selection.0, selection.1),
+            ("set_selection", selection.0, selection.1),
+            ("invert_selection", selection.0, selection.1),
             ("undo", can_undo, undo_reason),
             ("redo", can_redo, redo_reason),
         ]);
@@ -431,7 +451,7 @@ impl PhotrezApp {
         }))
     }
 
-    fn active_core(&self) -> Result<(String, u64, bool, Vec<Value>), Value> {
+    fn active_core(&self) -> Result<ActiveCore, Value> {
         let doc_id = self
             .active_document
             .as_ref()
@@ -463,7 +483,14 @@ impl PhotrezApp {
                 })
             })
             .collect();
-        Ok((doc_id, version, session.is_dirty(), layers))
+        Ok((
+            doc_id,
+            version,
+            session.is_dirty(),
+            layers,
+            content.selection.clone(),
+            (content.width, content.height),
+        ))
     }
 
     fn check_version(&self, expected: Option<u64>, actual: u64) -> Result<(), Value> {
@@ -537,6 +564,14 @@ impl PhotrezApp {
                 | "set-layer-blend-mode"
                 | "reorder_layer"
                 | "reorder-layer"
+                | "select_all"
+                | "select-all"
+                | "clear_selection"
+                | "clear-selection"
+                | "set_selection"
+                | "set-selection"
+                | "invert_selection"
+                | "invert-selection"
         );
         let outcome = match self.authorize(&request, write) {
             Ok(()) => self.execute_bridge_request(&method, &params, cx),
@@ -558,7 +593,7 @@ impl PhotrezApp {
                 Err(value) => value,
             };
         }
-        let (doc_id, version, dirty, layers) = match self.active_core() {
+        let (doc_id, version, dirty, layers, selection, (doc_w, doc_h)) = match self.active_core() {
             Ok(value) => value,
             Err(value) => return value,
         };
@@ -571,6 +606,8 @@ impl PhotrezApp {
                     "document_version": version,
                     "dirty": dirty,
                     "layers": layers,
+                    "selection": selection,
+                    "dimensions": {"width": doc_w, "height": doc_h},
                 },
             }),
             "set_layer_visibility" | "set-layer-visibility" => {
@@ -754,6 +791,79 @@ impl PhotrezApp {
                     },
                     cx,
                 )
+            }
+            "select_all" | "select-all" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let full = selection.as_ref().is_some_and(|s| {
+                    s.x == 0.0
+                        && s.y == 0.0
+                        && (s.width - doc_w).abs() < f64::EPSILON
+                        && (s.height - doc_h).abs() < f64::EPSILON
+                });
+                self.apply_layer_command(&doc_id, version, full, Command::SelectAll, cx)
+            }
+            "clear_selection" | "clear-selection" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    selection.is_none(),
+                    Command::ClearSelection,
+                    cx,
+                )
+            }
+            "set_selection" | "set-selection" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let num = |key: &str| -> Option<f64> {
+                    params
+                        .get(key)
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                };
+                let (Some(x), Some(y), Some(width), Some(height), Some(angle)) = (
+                    num("x"),
+                    num("y"),
+                    num("width"),
+                    num("height"),
+                    num("angle"),
+                ) else {
+                    return error(
+                        "invalid_input",
+                        "x, y, width, height, and angle must be finite numbers",
+                    );
+                };
+                if width <= 0.0 || height <= 0.0 {
+                    return error("invalid_input", "width and height must be positive");
+                }
+                let next = SelectionState {
+                    x,
+                    y,
+                    width,
+                    height,
+                    angle,
+                    shape: None,
+                    inverted: None,
+                };
+                let unchanged = selection.as_ref() == Some(&next);
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::SetSelection { selection: next },
+                    cx,
+                )
+            }
+            "invert_selection" | "invert-selection" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                self.apply_layer_command(&doc_id, version, false, Command::InvertSelection, cx)
             }
             "undo" | "redo" => {
                 if let Err(value) = self.check_version(expected, version) {

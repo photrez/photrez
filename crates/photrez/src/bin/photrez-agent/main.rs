@@ -646,6 +646,10 @@ fn cli() -> Command {
                         "set-layer-locked",
                         "set-layer-blend-mode",
                         "reorder-layer",
+                        "select-all",
+                        "clear-selection",
+                        "set-selection",
+                        "invert-selection",
                     ])
                     .required(true)
                     .help("Live operation to run"),
@@ -707,6 +711,41 @@ fn cli() -> Command {
                     .value_name("N")
                     .num_args(1)
                     .help("Requested stack index"),
+            )
+            .arg(
+                Arg::new("x")
+                    .long("x")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Selection x"),
+            )
+            .arg(
+                Arg::new("y")
+                    .long("y")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Selection y"),
+            )
+            .arg(
+                Arg::new("width")
+                    .long("width")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Selection width"),
+            )
+            .arg(
+                Arg::new("height")
+                    .long("height")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Selection height"),
+            )
+            .arg(
+                Arg::new("angle")
+                    .long("angle")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Selection angle in radians"),
             ),
     )
 }
@@ -1068,6 +1107,21 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
                         ErrorKind::InvalidValue,
                         "to must be a non-negative integer",
                     ));
+                }
+            }
+        }
+        for key in ["x", "y", "width", "height", "angle"] {
+            if let Some(value) = subcommand.get_one::<String>(key) {
+                match value.parse::<f64>() {
+                    Ok(number) if number.is_finite() => {
+                        params.insert(key.to_owned(), json!(number));
+                    }
+                    _ => {
+                        return Err(clap::Error::raw(
+                            ErrorKind::InvalidValue,
+                            "selection values must be finite numbers",
+                        ));
+                    }
                 }
             }
         }
