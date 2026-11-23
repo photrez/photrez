@@ -59,6 +59,22 @@ fn layer<'a>(document: &'a Value, id: &str) -> Result<&'a Value, Box<dyn Error>>
         .ok_or_else(|| format!("layer {id} missing").into())
 }
 
+fn live_mutate(
+    handshake: &Value,
+    method: &str,
+    mut params: Value,
+    version: u64,
+) -> Result<(Value, u64), Box<dyn Error>> {
+    params["expected_version"] = json!(version);
+    let result = live_request(handshake, raw_body(handshake, method, params))?;
+    assert_eq!(result["ok"], true, "{method}: {result}");
+    assert_eq!(result["result"]["changed"], true, "{method}");
+    let next = result["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    Ok((result, next))
+}
+
 fn live_layer<'a>(doc: &'a Value, id: &str) -> Result<&'a Value, Box<dyn Error>> {
     doc["result"]["layers"]
         .as_array()
@@ -1311,7 +1327,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let unavailable = result["result"]["unavailable_commands"]
         .as_array()
         .ok_or("unavailable_commands missing without a document")?;
-    assert_eq!(unavailable.len(), 8);
+    assert_eq!(unavailable.len(), 12);
     assert!(
         unavailable
             .iter()
@@ -1658,6 +1674,138 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
         raw_body(&read_only.handshake, "ui-snapshot", json!({})),
     )?;
     for name in names {
+        assert!(
+            snapshot["result"]["unavailable_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| {
+                    entry["name"] == name && entry["reason"] == "Write consent was not granted"
+                }))
+        );
+    }
+    drop(read_only);
+    Ok(())
+}
+
+#[test]
+fn live_selection_operations() -> Result<(), Box<dyn Error>> {
+    let app = launch_live_inner("selection", Some("write"), false, true)?;
+    let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
+        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+    };
+    let state = || req("state", json!({}));
+    let mut version = state()?["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+
+    let before = req("ui-snapshot", json!({}))?;
+    for name in [
+        "select_all",
+        "clear_selection",
+        "set_selection",
+        "invert_selection",
+    ] {
+        assert!(
+            before["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == name))
+        );
+    }
+
+    version = live_mutate(&app.handshake, "select_all", json!({}), version)?.1;
+    let all = state()?;
+    assert!(all["result"]["selection"].is_object());
+    let repeat_all = req("select_all", json!({"expected_version": version}))?;
+    assert_eq!(repeat_all["result"]["changed"], false);
+    assert_eq!(repeat_all["result"]["document_version"], version);
+
+    version = live_mutate(
+        &app.handshake,
+        "set_selection",
+        json!({"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0, "angle": 0.0}),
+        version,
+    )?
+    .1;
+    let set = state()?;
+    assert_eq!(set["result"]["selection"]["width"], 1.0);
+    let repeat_set = req(
+        "set_selection",
+        json!({"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0, "angle": 0.0, "expected_version": version}),
+    )?;
+    assert_eq!(repeat_set["result"]["changed"], false);
+    assert_eq!(repeat_set["result"]["document_version"], version);
+
+    version = live_mutate(&app.handshake, "clear_selection", json!({}), version)?.1;
+    assert!(state()?["result"]["selection"].is_null());
+    let repeat_clear = req("clear_selection", json!({"expected_version": version}))?;
+    assert_eq!(repeat_clear["result"]["changed"], false);
+    assert_eq!(repeat_clear["result"]["document_version"], version);
+
+    version = live_mutate(
+        &app.handshake,
+        "set_selection",
+        json!({"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0, "angle": 0.0}),
+        version,
+    )?
+    .1;
+    version = live_mutate(&app.handshake, "invert_selection", json!({}), version)?.1;
+    assert_eq!(state()?["result"]["selection"]["inverted"], true);
+
+    let conflict = req("select_all", json!({"expected_version": version - 1}))?;
+    assert_eq!(conflict["error"]["code"], "version_conflict");
+    let invalid = req(
+        "set_selection",
+        json!({"x": 0.0, "y": 0.0, "width": -1.0, "height": 1.0, "angle": 0.0, "expected_version": version}),
+    )?;
+    assert_eq!(invalid["error"]["code"], "invalid_input");
+
+    let after = req("ui-snapshot", json!({}))?;
+    for name in [
+        "select_all",
+        "clear_selection",
+        "set_selection",
+        "invert_selection",
+    ] {
+        assert!(
+            after["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == name))
+        );
+    }
+
+    let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
+    wrong_session["session_id"] = json!("other");
+    assert_eq!(
+        live_request(&app.handshake, wrong_session)?["error"]["code"],
+        "session_unknown"
+    );
+    let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
+    wrong_token["token"] = json!("wrong");
+    assert_eq!(
+        live_request(&app.handshake, wrong_token)?["error"]["code"],
+        "token_rejected"
+    );
+    drop(app);
+
+    let read_only = launch_live_inner("selection-read", Some("read"), false, true)?;
+    let denied = live_request(
+        &read_only.handshake,
+        raw_body(
+            &read_only.handshake,
+            "select_all",
+            json!({"expected_version": 0}),
+        ),
+    )?;
+    assert_eq!(denied["error"]["code"], "consent_required");
+    let snapshot = live_request(
+        &read_only.handshake,
+        raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+    )?;
+    for name in [
+        "select_all",
+        "clear_selection",
+        "set_selection",
+        "invert_selection",
+    ] {
         assert!(
             snapshot["result"]["unavailable_commands"]
                 .as_array()
