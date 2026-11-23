@@ -138,7 +138,7 @@ cargo run -p photrez --bin photrez-agent -- render \
   --read-root <dir> --write-root <dir> --json <input.ptz> <new-output.png>
 ```
 
-The same boundary exposes 33 operations. Every write operation takes an input
+The same boundary exposes 34 operations. Every write operation takes an input
 `.ptz` and a new output path. CLI names are kebab-case; MCP tool names are the
 same names in snake_case.
 
@@ -177,6 +177,7 @@ same names in snake_case.
 | `render` | `render_document` | Render document pixels to a new PNG |
 | `duplicate-layers` | `duplicate_layers` | Duplicate several layers with their pixels in one history entry; pass `--layer` and `--new-layer-id` once per pair |
 | `delete-layers` | `delete_layers` | Delete several layers in one history entry; pass `--layer` once per id |
+| `invert-selection` | `invert_selection` | Invert the selection, or select the whole canvas when none is set |
 
 Run `photrez-agent --help` or `photrez-agent <operation> --help` for the full
 flag list, and `--version` for the build version.

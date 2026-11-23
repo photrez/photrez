@@ -6,8 +6,9 @@ use photrez_core::protocol::Command;
 use serde_json::{Value, json};
 
 use super::Agent;
-use super::error::OperationError;
-use super::input::load;
+use super::error::{OperationError, map_error};
+use super::input::{envelope, load};
+use super::result::success;
 
 impl Agent {
     pub fn select_all(&self, path: &Path, output: &Path) -> Result<Value, OperationError> {
@@ -99,5 +100,59 @@ impl Agent {
             },
             json!([{"layer_id": null, "field": "selection", "from": current, "to": selection}]),
         )
+    }
+
+    pub fn invert_selection(&self, path: &Path, output: &Path) -> Result<Value, OperationError> {
+        const OP: &str = "invert_selection";
+        let (_, mut document) = load(&self.files, path, OP)?;
+        let document_id = document.document_id().to_owned();
+        let current = document
+            .content_snapshot()
+            .and_then(|content| content.selection.clone());
+        // A fresh load seeds the canonical shadow but not the engine's local
+        // selection field, which is the one InvertSelection reads.
+        if let Some(selection) = &current {
+            document
+                .registry
+                .apply_command(
+                    &document_id,
+                    envelope(Command::SetSelection {
+                        selection: selection.clone(),
+                    }),
+                )
+                .map_err(|error| OperationError {
+                    code: "internal",
+                    message: format!("{OP}: core rejected the selection seed: {error:?}"),
+                    next_action: next_action("internal"),
+                })?;
+        }
+        let to = match &current {
+            Some(selection) => {
+                let mut inverted = selection.clone();
+                inverted.inverted = Some(!selection.inverted.unwrap_or(false));
+                json!(inverted)
+            }
+            None => json!("all"),
+        };
+        document
+            .registry
+            .apply_command(&document_id, envelope(Command::InvertSelection))
+            .map_err(|error| OperationError {
+                code: "internal",
+                message: format!("{OP}: core rejected the command: {error:?}"),
+                next_action: next_action("internal"),
+            })?;
+        let version = document.registry.get_history_version(&document_id);
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        Ok(success(
+            OP,
+            &document_id,
+            true,
+            json!([{"layer_id": null, "field": "selection", "from": current, "to": to}]),
+            version,
+            output,
+        ))
     }
 }

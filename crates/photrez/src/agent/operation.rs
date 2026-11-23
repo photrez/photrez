@@ -206,6 +206,10 @@ pub enum Operation {
         layer_ids: Vec<String>,
         output: PathBuf,
     },
+    InvertSelection {
+        path: PathBuf,
+        output: PathBuf,
+    },
 }
 
 impl Agent {
@@ -400,6 +404,7 @@ impl Agent {
                 layer_ids,
                 output,
             } => self.delete_layers(&path, &layer_ids, &output),
+            Operation::InvertSelection { path, output } => self.invert_selection(&path, &output),
         }
     }
 }
