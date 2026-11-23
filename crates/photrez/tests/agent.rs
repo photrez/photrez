@@ -1327,7 +1327,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let unavailable = result["result"]["unavailable_commands"]
         .as_array()
         .ok_or("unavailable_commands missing without a document")?;
-    assert_eq!(unavailable.len(), 12);
+    assert_eq!(unavailable.len(), 13);
     assert!(
         unavailable
             .iter()
@@ -1814,6 +1814,126 @@ fn live_selection_operations() -> Result<(), Box<dyn Error>> {
                 }))
         );
     }
+    drop(read_only);
+    Ok(())
+}
+
+#[test]
+fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let doc = workspace.fixture("input.ptz")?;
+    let app = launch_live_with_shot("transform", Some("write"), false, true, None, Some(&doc))?;
+    let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
+        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+    };
+    let state = || req("state", json!({}));
+    let mut version = state()?["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+
+    let before = req("ui-snapshot", json!({}))?;
+    assert!(
+        before["result"]["available_commands"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|entry| entry == "transform_layer"))
+    );
+
+    let tx = json!({
+        "layer_id": "raster-1",
+        "x": 3.0,
+        "y": 4.0,
+        "scale_x": 1.5,
+        "scale_y": 2.0,
+        "rotation": 0.25,
+        "flip_h": true,
+        "flip_v": false,
+    });
+    let mut params = tx.clone();
+    params["expected_version"] = json!(version);
+    let result = req("transform_layer", params)?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["changed"], true);
+    version = result["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    let layers = state()?;
+    let transform = live_layer(&layers, "raster-1")?["transform"].clone();
+    assert_eq!(transform["x"], 3.0);
+    assert_eq!(transform["scaleX"], 1.5);
+    assert_eq!(transform["flipH"], true);
+
+    let mut repeat = tx.clone();
+    repeat["expected_version"] = json!(version);
+    let repeat = req("transform_layer", repeat)?;
+    assert_eq!(repeat["ok"], true);
+    assert_eq!(repeat["result"]["changed"], false);
+    assert_eq!(repeat["result"]["document_version"], version);
+
+    let mut conflict = tx.clone();
+    conflict["expected_version"] = json!(version - 1);
+    assert_eq!(
+        req("transform_layer", conflict)?["error"]["code"],
+        "version_conflict"
+    );
+    let mut bad_scale = tx.clone();
+    bad_scale["scale_x"] = json!(0.0);
+    bad_scale["expected_version"] = json!(version);
+    assert_eq!(
+        req("transform_layer", bad_scale)?["error"]["code"],
+        "invalid_input"
+    );
+    let mut unknown = tx.clone();
+    unknown["layer_id"] = json!("missing");
+    unknown["expected_version"] = json!(version);
+    assert_eq!(
+        req("transform_layer", unknown)?["error"]["code"],
+        "unknown_layer"
+    );
+
+    let after = req("ui-snapshot", json!({}))?;
+    assert!(
+        after["result"]["available_commands"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|entry| entry == "transform_layer"))
+    );
+
+    let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
+    wrong_session["session_id"] = json!("other");
+    assert_eq!(
+        live_request(&app.handshake, wrong_session)?["error"]["code"],
+        "session_unknown"
+    );
+    let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
+    wrong_token["token"] = json!("wrong");
+    assert_eq!(
+        live_request(&app.handshake, wrong_token)?["error"]["code"],
+        "token_rejected"
+    );
+    drop(app);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    let read_only = launch_live_inner("transform-read", Some("read"), false, true)?;
+    let mut denied = tx.clone();
+    denied["expected_version"] = json!(0);
+    assert_eq!(
+        live_request(
+            &read_only.handshake,
+            raw_body(&read_only.handshake, "transform_layer", denied)
+        )?["error"]["code"],
+        "consent_required"
+    );
+    let snapshot = live_request(
+        &read_only.handshake,
+        raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+    )?;
+    assert!(
+        snapshot["result"]["unavailable_commands"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|entry| {
+                entry["name"] == "transform_layer"
+                    && entry["reason"] == "Write consent was not granted"
+            }))
+    );
     drop(read_only);
     Ok(())
 }

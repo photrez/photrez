@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{App as AppContext, Context, Entity, WeakEntity};
 use photrez_core::document::content::{BlendMode, SelectionState};
-use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope, LockKind};
+use photrez_core::protocol::{
+    CONTRACT_VERSION, Command, CommandEnvelope, LockKind, TransformPatch,
+};
 use serde_json::{Map, Value, json};
 
 use crate::app::App as PhotrezApp;
@@ -426,6 +428,7 @@ impl PhotrezApp {
             ("set_layer_locked", visibility.0, visibility.1),
             ("set_layer_blend_mode", visibility.0, visibility.1),
             ("reorder_layer", visibility.0, visibility.1),
+            ("transform_layer", visibility.0, visibility.1),
             ("select_all", selection.0, selection.1),
             ("clear_selection", selection.0, selection.1),
             ("set_selection", selection.0, selection.1),
@@ -480,6 +483,7 @@ impl PhotrezApp {
                     "opacity": layer.opacity,
                     "locked": layer.locked,
                     "blend_mode": layer.blend_mode,
+                    "transform": layer.transform,
                 })
             })
             .collect();
@@ -564,6 +568,8 @@ impl PhotrezApp {
                 | "set-layer-blend-mode"
                 | "reorder_layer"
                 | "reorder-layer"
+                | "transform_layer"
+                | "transform-layer"
                 | "select_all"
                 | "select-all"
                 | "clear_selection"
@@ -788,6 +794,75 @@ impl PhotrezApp {
                     Command::Reorder {
                         id: layer_id.to_owned(),
                         to: to as usize,
+                    },
+                    cx,
+                )
+            }
+            "transform_layer" | "transform-layer" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some(layer_id) = params.get("layer_id").and_then(Value::as_str) else {
+                    return error("invalid_input", "layer_id is required");
+                };
+                let num = |key: &str| -> Option<f64> {
+                    params
+                        .get(key)
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                };
+                let (Some(x), Some(y), Some(scale_x), Some(scale_y), Some(rotation)) = (
+                    num("x"),
+                    num("y"),
+                    num("scale_x"),
+                    num("scale_y"),
+                    num("rotation"),
+                ) else {
+                    return error(
+                        "invalid_input",
+                        "x, y, scale_x, scale_y, and rotation must be finite numbers",
+                    );
+                };
+                if scale_x <= 0.0 || scale_y <= 0.0 {
+                    return error("invalid_input", "scale_x and scale_y must be positive");
+                }
+                let Some(flip_h) = params.get("flip_h").and_then(Value::as_bool) else {
+                    return error("invalid_input", "flip_h must be a boolean");
+                };
+                let Some(flip_v) = params.get("flip_v").and_then(Value::as_bool) else {
+                    return error("invalid_input", "flip_v must be a boolean");
+                };
+                let Some(layer) = layer_by_id(&layers, layer_id) else {
+                    return error("unknown_layer", "No layer with that id is open");
+                };
+                let current = &layer["transform"];
+                let same = |key: &str, value: f64| {
+                    current[key]
+                        .as_f64()
+                        .is_some_and(|old| (old - value).abs() < f64::EPSILON)
+                };
+                let unchanged = same("x", x)
+                    && same("y", y)
+                    && same("scaleX", scale_x)
+                    && same("scaleY", scale_y)
+                    && same("rotation", rotation)
+                    && current["flipH"].as_bool() == Some(flip_h)
+                    && current["flipV"].as_bool() == Some(flip_v);
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::TransformLayer {
+                        id: layer_id.to_owned(),
+                        transform: TransformPatch {
+                            x,
+                            y,
+                            scale_x,
+                            scale_y,
+                            rotation,
+                            flip_h: Some(flip_h),
+                            flip_v: Some(flip_v),
+                        },
                     },
                     cx,
                 )

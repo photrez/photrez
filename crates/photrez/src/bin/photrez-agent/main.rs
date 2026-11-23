@@ -646,6 +646,7 @@ fn cli() -> Command {
                         "set-layer-locked",
                         "set-layer-blend-mode",
                         "reorder-layer",
+                        "transform-layer",
                         "select-all",
                         "clear-selection",
                         "set-selection",
@@ -746,6 +747,36 @@ fn cli() -> Command {
                     .value_name("N")
                     .num_args(1)
                     .help("Selection angle in radians"),
+            )
+            .arg(
+                Arg::new("scale-x")
+                    .long("scale-x")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Transform scale x"),
+            )
+            .arg(
+                Arg::new("scale-y")
+                    .long("scale-y")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Transform scale y"),
+            )
+            .arg(
+                Arg::new("flip-h")
+                    .long("flip-h")
+                    .value_name("BOOL")
+                    .num_args(1)
+                    .value_parser(["true", "false"])
+                    .help("Horizontal flip"),
+            )
+            .arg(
+                Arg::new("flip-v")
+                    .long("flip-v")
+                    .value_name("BOOL")
+                    .num_args(1)
+                    .value_parser(["true", "false"])
+                    .help("Vertical flip"),
             ),
     )
 }
@@ -1110,19 +1141,24 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
                 }
             }
         }
-        for key in ["x", "y", "width", "height", "angle"] {
+        for key in ["x", "y", "width", "height", "angle", "scale-x", "scale-y"] {
             if let Some(value) = subcommand.get_one::<String>(key) {
                 match value.parse::<f64>() {
                     Ok(number) if number.is_finite() => {
-                        params.insert(key.to_owned(), json!(number));
+                        params.insert(key.replace('-', "_"), json!(number));
                     }
                     _ => {
                         return Err(clap::Error::raw(
                             ErrorKind::InvalidValue,
-                            "selection values must be finite numbers",
+                            "numeric values must be finite",
                         ));
                     }
                 }
+            }
+        }
+        for key in ["flip-h", "flip-v"] {
+            if let Some(value) = subcommand.get_one::<String>(key) {
+                params.insert(key.replace('-', "_"), json!(value == "true"));
             }
         }
         if let Some(version) = subcommand.get_one::<String>("expected-version") {
