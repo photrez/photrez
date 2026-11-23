@@ -195,6 +195,17 @@ pub enum Operation {
         path: PathBuf,
         output: PathBuf,
     },
+    DuplicateLayers {
+        path: PathBuf,
+        layer_ids: Vec<String>,
+        new_layer_ids: Vec<String>,
+        output: PathBuf,
+    },
+    DeleteLayers {
+        path: PathBuf,
+        layer_ids: Vec<String>,
+        output: PathBuf,
+    },
 }
 
 impl Agent {
@@ -378,6 +389,17 @@ impl Agent {
                 height,
                 output,
             } => self.apply_crop(&path, x, y, width, height, &output),
+            Operation::DuplicateLayers {
+                path,
+                layer_ids,
+                new_layer_ids,
+                output,
+            } => self.duplicate_layers(&path, &layer_ids, &new_layer_ids, &output),
+            Operation::DeleteLayers {
+                path,
+                layer_ids,
+                output,
+            } => self.delete_layers(&path, &layer_ids, &output),
         }
     }
 }
