@@ -323,7 +323,35 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "apply_basic_adjustment",
             "apply_crop",
             "render_document",
+            "duplicate_layers",
+            "delete_layers",
         ]
+    );
+    let tools = responses[1]["result"]["tools"]
+        .as_array()
+        .ok_or("tools array missing")?;
+    for name in ["duplicate_layers", "delete_layers"] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .ok_or_else(|| format!("tool {name} missing"))?;
+        assert_eq!(
+            tool["inputSchema"]["properties"]["layer_ids"]["type"],
+            "array"
+        );
+        assert!(
+            tool["inputSchema"]["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|field| field == "layer_ids"))
+        );
+    }
+    let duplicate = tools
+        .iter()
+        .find(|tool| tool["name"] == "duplicate_layers")
+        .ok_or("duplicate_layers tool missing")?;
+    assert_eq!(
+        duplicate["inputSchema"]["properties"]["new_layer_ids"]["type"],
+        "array"
     );
     assert!(responses[1]["result"]["tools"][0]["outputSchema"].is_null());
     assert_eq!(
@@ -366,7 +394,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .as_str()
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
-    assert_eq!(catalog["count"], 31);
+    assert_eq!(catalog["count"], 33);
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32602);
     Ok(())
@@ -460,6 +488,208 @@ fn add_and_delete_layer_round_trip() -> Result<(), Box<dyn Error>> {
         output: out("with-extra.png"),
     })?;
     assert_eq!(rendered["ok"], true);
+    Ok(())
+}
+
+#[test]
+fn batch_structural_operations_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let original = fs::read(&input)?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    let with_a = out("with-a.ptz");
+    agent.run(Operation::AddLayer {
+        path: input.clone(),
+        layer_id: "a".into(),
+        name: "A".into(),
+        width: 2.0,
+        height: 1.0,
+        output: with_a.clone(),
+    })?;
+    let three = out("three.ptz");
+    agent.run(Operation::AddLayer {
+        path: with_a,
+        layer_id: "b".into(),
+        name: "B".into(),
+        width: 2.0,
+        height: 1.0,
+        output: three.clone(),
+    })?;
+    let before = agent.inspect(&three)?["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+
+    let duplicated = out("duplicated.ptz");
+    let result = agent.run(Operation::DuplicateLayers {
+        path: three.clone(),
+        layer_ids: vec!["raster-1".into(), "a".into()],
+        new_layer_ids: vec!["raster-copy".into(), "a-copy".into()],
+        output: duplicated.clone(),
+    })?;
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["changed"], true);
+    assert_eq!(result["document_version"], before + 1);
+    let dup_doc = agent.inspect(&duplicated)?;
+    assert_eq!(dup_doc["layers"].as_array().map(Vec::len), Some(5));
+    layer(&dup_doc, "raster-copy")?;
+    layer(&dup_doc, "a-copy")?;
+
+    let deleted = out("deleted.ptz");
+    let result = agent.run(Operation::DeleteLayers {
+        path: duplicated,
+        layer_ids: vec!["a".into(), "a-copy".into()],
+        output: deleted.clone(),
+    })?;
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["document_version"], before + 1);
+    let del_doc = agent.inspect(&deleted)?;
+    assert_eq!(del_doc["layers"].as_array().map(Vec::len), Some(3));
+    assert!(layer(&del_doc, "a").is_err());
+    assert!(layer(&del_doc, "a-copy").is_err());
+
+    let repeated = agent
+        .run(Operation::DeleteLayers {
+            path: deleted,
+            layer_ids: vec!["a".into()],
+            output: out("repeated.ptz"),
+        })
+        .map_err(|error| error.to_result("delete_layers"))
+        .unwrap_err();
+    assert_eq!(error_code(&repeated), "unknown_layer");
+
+    let unknown = agent
+        .run(Operation::DuplicateLayers {
+            path: three.clone(),
+            layer_ids: vec!["raster-1".into(), "missing".into()],
+            new_layer_ids: vec!["x".into(), "y".into()],
+            output: out("unknown.ptz"),
+        })
+        .map_err(|error| error.to_result("duplicate_layers"))
+        .unwrap_err();
+    assert_eq!(error_code(&unknown), "unknown_layer");
+
+    let mismatch = agent
+        .run(Operation::DuplicateLayers {
+            path: three.clone(),
+            layer_ids: vec!["raster-1".into()],
+            new_layer_ids: vec!["x".into(), "y".into()],
+            output: out("mismatch.ptz"),
+        })
+        .map_err(|error| error.to_result("duplicate_layers"))
+        .unwrap_err();
+    assert_eq!(error_code(&mismatch), "invalid_input");
+
+    let taken = agent
+        .run(Operation::DuplicateLayers {
+            path: three.clone(),
+            layer_ids: vec!["raster-1".into()],
+            new_layer_ids: vec!["raster-1".into()],
+            output: out("taken-id.ptz"),
+        })
+        .map_err(|error| error.to_result("duplicate_layers"))
+        .unwrap_err();
+    assert_eq!(error_code(&taken), "invalid_input");
+
+    let outside = std::env::temp_dir().join("photrez-agent-outside-batch.ptz");
+    let result = agent
+        .run(Operation::DeleteLayers {
+            path: outside,
+            layer_ids: vec!["raster-1".into()],
+            output: out("outside-batch.ptz"),
+        })
+        .map_err(|error| error.to_result("delete_layers"))
+        .unwrap_err();
+    assert_eq!(error_code(&result), "path_outside_root");
+
+    let taken_output = out("output-exists.ptz");
+    fs::write(&taken_output, b"caller owned")?;
+    let result = agent
+        .run(Operation::DeleteLayers {
+            path: three,
+            layer_ids: vec!["b".into()],
+            output: taken_output,
+        })
+        .map_err(|error| error.to_result("delete_layers"))
+        .unwrap_err();
+    assert_eq!(error_code(&result), "output_exists");
+    assert_eq!(fs::read(&input)?, original);
+    Ok(())
+}
+
+#[test]
+fn batch_structural_commands_are_reachable_from_cli() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+    let with_a = out("cli-with-a.ptz");
+    agent.run(Operation::AddLayer {
+        path: input,
+        layer_id: "a".into(),
+        name: "A".into(),
+        width: 2.0,
+        height: 1.0,
+        output: with_a.clone(),
+    })?;
+    let root = workspace.root_arg();
+    let binary = env!("CARGO_BIN_EXE_photrez-agent");
+    let source = with_a.to_string_lossy().into_owned();
+
+    let duplicated = out("cli-duplicated.ptz");
+    let duplicated_arg = duplicated.to_string_lossy().into_owned();
+    let output = Command::new(binary)
+        .args([
+            "duplicate-layers",
+            "--read-root",
+            &root,
+            "--write-root",
+            &root,
+            "--layer",
+            "raster-1",
+            "--layer",
+            "a",
+            "--new-layer-id",
+            "copy-a",
+            "--new-layer-id",
+            "copy-b",
+            "--json",
+            &source,
+            &duplicated_arg,
+        ])
+        .output()?;
+    assert!(output.status.success());
+    let result: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(result["ok"], true);
+    let doc = agent.inspect(&duplicated)?;
+    assert_eq!(doc["layers"].as_array().map(Vec::len), Some(4));
+    layer(&doc, "copy-a")?;
+    layer(&doc, "copy-b")?;
+
+    let deleted = out("cli-deleted.ptz");
+    let deleted_arg = deleted.to_string_lossy().into_owned();
+    let output = Command::new(binary)
+        .args([
+            "delete-layers",
+            "--read-root",
+            &root,
+            "--write-root",
+            &root,
+            "--layer",
+            "a",
+            "--layer",
+            "copy-b",
+            "--json",
+            &duplicated_arg,
+            &deleted_arg,
+        ])
+        .output()?;
+    assert!(output.status.success());
+    let result: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(result["ok"], true);
+    let doc = agent.inspect(&deleted)?;
+    assert_eq!(doc["layers"].as_array().map(Vec::len), Some(2));
     Ok(())
 }
 
@@ -830,6 +1060,8 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
     let text = String::from_utf8_lossy(&help.stdout);
     assert!(text.contains("set-layer-opacity"));
     assert!(text.contains("batch") || text.contains("set-layers-opacity"));
+    assert!(text.contains("duplicate-layers"));
+    assert!(text.contains("delete-layers"));
     Ok(())
 }
 

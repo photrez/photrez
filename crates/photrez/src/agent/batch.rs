@@ -1,15 +1,17 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use super::error::next_action;
 use super::input::parse_blend;
-use std::path::Path;
 
 use photrez_core::document::content::BlendMode;
 use photrez_core::protocol::{Command, LockKind};
 use serde_json::{Value, json};
 
 use super::Agent;
-use super::error::OperationError;
-use super::input::{layer_by_id, load};
-use super::result::change;
+use super::error::{OperationError, map_error};
+use super::input::{envelope, layer_by_id, load, require_new_id, seed_pixels};
+use super::result::{change, success};
 
 impl Agent {
     pub fn set_layers_visibility(
@@ -208,6 +210,134 @@ impl Agent {
             Command::SetLayersBlendMode {
                 ids: layer_ids.to_vec(),
                 mode: target,
+            },
+            json!(changes),
+        )
+    }
+
+    pub fn duplicate_layers(
+        &self,
+        path: &Path,
+        layer_ids: &[String],
+        new_layer_ids: &[String],
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "duplicate_layers";
+        if layer_ids.is_empty() || layer_ids.len() != new_layer_ids.len() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: one new layer id is required per source id"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        if layer_ids.iter().collect::<BTreeSet<_>>().len() != layer_ids.len()
+            || new_layer_ids.iter().collect::<BTreeSet<_>>().len() != new_layer_ids.len()
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: a layer id appears more than once"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let (_, mut document) = load(&self.files, path, OP)?;
+        for id in layer_ids {
+            if layer_by_id(&document, id).is_none() {
+                return Err(OperationError {
+                    code: "unknown_layer",
+                    message: format!("{OP}: no layer with id {id}"),
+                    next_action: next_action("unknown_layer"),
+                });
+            }
+        }
+        for id in new_layer_ids {
+            require_new_id(&document, id, OP)?;
+        }
+        for (id, new_id) in layer_ids.iter().zip(new_layer_ids.iter()) {
+            let (width, height, pixels) = {
+                let canonical = document
+                    .registry
+                    .get_layer(document.document_id(), id)
+                    .ok_or_else(|| OperationError {
+                        code: "invalid_input",
+                        message: format!("{OP}: source layer {id} has no raster buffer"),
+                        next_action: next_action("invalid_input"),
+                    })?;
+                (canonical.width, canonical.height, canonical.pixels.clone())
+            };
+            seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
+        }
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::DuplicateLayers {
+                    ids: layer_ids.to_vec(),
+                    new_ids: new_layer_ids.to_vec(),
+                }),
+            )
+            .map_err(|error| OperationError {
+                code: "internal",
+                message: format!("{OP}: core rejected the command: {error:?}"),
+                next_action: next_action("internal"),
+            })?;
+        let version = document.registry.get_history_version(&document_id);
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        let changes: Vec<Value> = layer_ids
+            .iter()
+            .zip(new_layer_ids.iter())
+            .map(|(source, new_id)| {
+                json!({"layer_id": source, "field": OP, "from": true, "to": false, "result_id": new_id})
+            })
+            .collect();
+        Ok(success(
+            OP,
+            &document_id,
+            true,
+            json!(changes),
+            version,
+            output,
+        ))
+    }
+
+    pub fn delete_layers(
+        &self,
+        path: &Path,
+        layer_ids: &[String],
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "delete_layers";
+        if layer_ids.is_empty()
+            || layer_ids.iter().collect::<BTreeSet<_>>().len() != layer_ids.len()
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: at least one distinct layer id is required"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let (_, document) = load(&self.files, path, OP)?;
+        for id in layer_ids {
+            if layer_by_id(&document, id).is_none() {
+                return Err(OperationError {
+                    code: "unknown_layer",
+                    message: format!("{OP}: no layer with id {id}"),
+                    next_action: next_action("unknown_layer"),
+                });
+            }
+        }
+        let changes: Vec<Value> = layer_ids
+            .iter()
+            .map(|id| json!({"layer_id": id, "field": OP, "from": true, "to": false}))
+            .collect();
+        self.mutate(
+            OP,
+            path,
+            output,
+            Command::DeleteLayers {
+                ids: layer_ids.to_vec(),
             },
             json!(changes),
         )

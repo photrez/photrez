@@ -64,6 +64,11 @@ const NEW_ID: Field = Field {
     kind: FieldKind::Str,
     desc: "Id for the layer created by this operation",
 };
+const NEW_IDS: Field = Field {
+    name: "new_layer_ids",
+    kind: FieldKind::StrList,
+    desc: "Id for each duplicated layer, in source order; repeatable",
+};
 
 static SPECS: &[Spec] = &[
     Spec {
@@ -511,6 +516,18 @@ static SPECS: &[Spec] = &[
         about: "Render a document to a new PNG",
         fields: &[PATH, OUTPUT],
     },
+    Spec {
+        tool: "duplicate_layers",
+        cli: "duplicate-layers",
+        about: "Duplicate several layers with their pixels in one entry",
+        fields: &[PATH, IDS, NEW_IDS, OUTPUT],
+    },
+    Spec {
+        tool: "delete_layers",
+        cli: "delete-layers",
+        about: "Delete several layers in one entry",
+        fields: &[PATH, IDS, OUTPUT],
+    },
 ];
 
 fn read_root_arg() -> Arg {
@@ -554,6 +571,7 @@ fn field_arg(field: &Field) -> Arg {
     let long = match field.name {
         "layer_id" | "layer_ids" => "layer",
         "new_id" => "new-id",
+        "new_layer_ids" => "new-layer-id",
         "scale_x" => "scale-x",
         "scale_y" => "scale-y",
         other => other,
@@ -907,6 +925,17 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             output,
         },
         "render_document" => Operation::Render { path, output },
+        "duplicate_layers" => Operation::DuplicateLayers {
+            path,
+            layer_ids: ids()?,
+            new_layer_ids: f_list(fields, "new_layer_ids")?,
+            output,
+        },
+        "delete_layers" => Operation::DeleteLayers {
+            path,
+            layer_ids: ids()?,
+            output,
+        },
         other => return Err(format!("unknown operation {other}")),
     })
 }
