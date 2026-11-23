@@ -641,6 +641,11 @@ fn cli() -> Command {
                         "undo",
                         "redo",
                         "ui-snapshot",
+                        "set-layer-opacity",
+                        "rename-layer",
+                        "set-layer-locked",
+                        "set-layer-blend-mode",
+                        "reorder-layer",
                     ])
                     .required(true)
                     .help("Live operation to run"),
@@ -666,6 +671,42 @@ fn cli() -> Command {
                     .value_name("N")
                     .num_args(1)
                     .help("Version observed in the last state read"),
+            )
+            .arg(
+                Arg::new("opacity")
+                    .long("opacity")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Requested opacity from 0 to 1"),
+            )
+            .arg(
+                Arg::new("name")
+                    .long("name")
+                    .value_name("TEXT")
+                    .num_args(1)
+                    .help("Requested layer name"),
+            )
+            .arg(
+                Arg::new("locked")
+                    .long("locked")
+                    .value_name("BOOL")
+                    .num_args(1)
+                    .value_parser(["true", "false"])
+                    .help("Requested base lock state"),
+            )
+            .arg(
+                Arg::new("mode")
+                    .long("mode")
+                    .value_name("MODE")
+                    .num_args(1)
+                    .help("Requested blend mode"),
+            )
+            .arg(
+                Arg::new("to")
+                    .long("to")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Requested stack index"),
             ),
     )
 }
@@ -994,6 +1035,41 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
         }
         if let Some(visible) = subcommand.get_one::<String>("visible") {
             params.insert("visible".to_owned(), json!(visible == "true"));
+        }
+        if let Some(name) = subcommand.get_one::<String>("name") {
+            params.insert("name".to_owned(), json!(name));
+        }
+        if let Some(locked) = subcommand.get_one::<String>("locked") {
+            params.insert("locked".to_owned(), json!(locked == "true"));
+        }
+        if let Some(mode) = subcommand.get_one::<String>("mode") {
+            params.insert("mode".to_owned(), json!(mode));
+        }
+        if let Some(opacity) = subcommand.get_one::<String>("opacity") {
+            match opacity.parse::<f64>() {
+                Ok(value) if value.is_finite() => {
+                    params.insert("opacity".to_owned(), json!(value));
+                }
+                _ => {
+                    return Err(clap::Error::raw(
+                        ErrorKind::InvalidValue,
+                        "opacity must be a finite number",
+                    ));
+                }
+            }
+        }
+        if let Some(to) = subcommand.get_one::<String>("to") {
+            match to.parse::<u64>() {
+                Ok(value) => {
+                    params.insert("to".to_owned(), json!(value));
+                }
+                Err(_) => {
+                    return Err(clap::Error::raw(
+                        ErrorKind::InvalidValue,
+                        "to must be a non-negative integer",
+                    ));
+                }
+            }
         }
         if let Some(version) = subcommand.get_one::<String>("expected-version") {
             match version.parse::<u64>() {

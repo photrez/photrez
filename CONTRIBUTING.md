@@ -229,8 +229,9 @@ the editor then writes a short-lived handshake file containing a session id, a
 random token, and a loopback port. No bridge listens without that launch.
 
 The editor presents a consent dialog. Read access allows state inspection only.
-Write access is a separate grant and allows layer visibility changes and
-history steps. The dialog stays open so access can be revoked at any time.
+Write access is a separate grant and allows layer visibility, opacity, name,
+lock, blend mode, and stack order changes, plus history steps. The dialog stays
+open so access can be revoked at any time.
 Live edits never write a `.ptz` file and never overwrite an existing file.
 
 ```bash
@@ -239,6 +240,16 @@ photrez-agent live --handshake <file> --method set-layer-visibility \
   --layer <layer-id> --visible false --expected-version <n>
 photrez-agent live --handshake <file> --method undo --expected-version <n>
 photrez-agent live --handshake <file> --method redo --expected-version <n>
+photrez-agent live --handshake <file> --method set-layer-opacity \
+  --layer <layer-id> --opacity <0-1> --expected-version <n>
+photrez-agent live --handshake <file> --method rename-layer \
+  --layer <layer-id> --name <text> --expected-version <n>
+photrez-agent live --handshake <file> --method set-layer-locked \
+  --layer <layer-id> --locked true --expected-version <n>
+photrez-agent live --handshake <file> --method set-layer-blend-mode \
+  --layer <layer-id> --mode <mode> --expected-version <n>
+photrez-agent live --handshake <file> --method reorder-layer \
+  --layer <layer-id> --to <index> --expected-version <n>
 photrez-agent live --handshake <file> --method ui-snapshot
 ```
 
