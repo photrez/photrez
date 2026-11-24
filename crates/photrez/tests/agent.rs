@@ -1364,7 +1364,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let unavailable = result["result"]["unavailable_commands"]
         .as_array()
         .ok_or("unavailable_commands missing without a document")?;
-    assert_eq!(unavailable.len(), 16);
+    assert_eq!(unavailable.len(), 19);
     assert!(
         unavailable
             .iter()
@@ -2124,6 +2124,151 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
         "clear_layer_adjustment",
         "rasterize_layer",
     ] {
+        assert!(
+            snapshot["result"]["unavailable_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| {
+                    entry["name"] == name && entry["reason"] == "Write consent was not granted"
+                }))
+        );
+    }
+    drop(read_only);
+    Ok(())
+}
+
+#[test]
+fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let doc = workspace.fixture("canvas.ptz")?;
+    let app = launch_live_with_shot("canvas", Some("write"), false, true, None, Some(&doc))?;
+    let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
+        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+    };
+    let state = || req("state", json!({}));
+    let mut version = state()?["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    assert_eq!(state()?["result"]["dimensions"]["width"], 2.0);
+
+    let before = req("ui-snapshot", json!({}))?;
+    for name in ["resize_canvas", "crop_canvas", "apply_crop"] {
+        assert!(
+            before["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == name))
+        );
+    }
+
+    let mut resize = json!({"width": 6.0, "height": 3.0});
+    resize["expected_version"] = json!(version);
+    let result = req("resize_canvas", resize)?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["changed"], true);
+    version = result["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    assert_eq!(state()?["result"]["dimensions"]["width"], 6.0);
+    let mut resize_repeat = json!({"width": 6.0, "height": 3.0});
+    resize_repeat["expected_version"] = json!(version);
+    let repeat = req("resize_canvas", resize_repeat)?;
+    assert_eq!(repeat["result"]["changed"], false);
+    assert_eq!(repeat["result"]["document_version"], version);
+
+    let before_crop = state()?;
+    let layer_x_before = live_layer(&before_crop, "raster-1")?["transform"]["x"]
+        .as_f64()
+        .ok_or("layer x missing")?;
+
+    let mut crop = json!({"x": 1.0, "y": 0.0, "width": 4.0, "height": 2.0});
+    crop["expected_version"] = json!(version);
+    let result = req("crop_canvas", crop)?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["changed"], true);
+    version = result["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    let after_crop = state()?;
+    assert_eq!(after_crop["result"]["dimensions"]["width"], 4.0);
+    let layer_x_after = live_layer(&after_crop, "raster-1")?["transform"]["x"]
+        .as_f64()
+        .ok_or("layer x missing")?;
+    assert_eq!(layer_x_after, layer_x_before - 1.0);
+
+    let render_before = after_crop["result"]["render_bytes"]
+        .as_array()
+        .ok_or("render bytes missing")?
+        .clone();
+    assert!(!render_before.is_empty());
+    let mut apply = json!({"x": 0.0, "y": 0.0, "width": 2.0, "height": 1.0});
+    apply["expected_version"] = json!(version);
+    let result = req("apply_crop", apply)?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["changed"], true);
+    version = result["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    let dims = state()?;
+    assert_eq!(dims["result"]["dimensions"]["width"], 2.0);
+    assert_eq!(dims["result"]["dimensions"]["height"], 1.0);
+    let render_after = dims["result"]["render_bytes"]
+        .as_array()
+        .ok_or("render bytes missing")?;
+    assert!(!render_after.is_empty());
+    assert_ne!(render_after, &render_before);
+    let mut apply_repeat = json!({"x": 0.0, "y": 0.0, "width": 2.0, "height": 1.0});
+    apply_repeat["expected_version"] = json!(version);
+    assert_eq!(req("apply_crop", apply_repeat)?["result"]["changed"], false);
+
+    let mut bad = json!({"width": 0.0, "height": 3.0});
+    bad["expected_version"] = json!(version);
+    assert_eq!(req("resize_canvas", bad)?["error"]["code"], "invalid_input");
+    let mut conflict = json!({"width": 8.0, "height": 8.0});
+    conflict["expected_version"] = json!(version - 1);
+    assert_eq!(
+        req("resize_canvas", conflict)?["error"]["code"],
+        "version_conflict"
+    );
+
+    let after = req("ui-snapshot", json!({}))?;
+    for name in ["resize_canvas", "crop_canvas", "apply_crop"] {
+        assert!(
+            after["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == name))
+        );
+    }
+
+    let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
+    wrong_session["session_id"] = json!("other");
+    assert_eq!(
+        live_request(&app.handshake, wrong_session)?["error"]["code"],
+        "session_unknown"
+    );
+    let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
+    wrong_token["token"] = json!("wrong");
+    assert_eq!(
+        live_request(&app.handshake, wrong_token)?["error"]["code"],
+        "token_rejected"
+    );
+    drop(app);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    let read_only =
+        launch_live_with_shot("canvas-read", Some("read"), false, true, None, Some(&doc))?;
+    let mut denied = json!({"width": 4.0, "height": 4.0});
+    denied["expected_version"] = json!(0);
+    assert_eq!(
+        live_request(
+            &read_only.handshake,
+            raw_body(&read_only.handshake, "resize_canvas", denied)
+        )?["error"]["code"],
+        "consent_required"
+    );
+    let snapshot = live_request(
+        &read_only.handshake,
+        raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+    )?;
+    for name in ["resize_canvas", "crop_canvas", "apply_crop"] {
         assert!(
             snapshot["result"]["unavailable_commands"]
                 .as_array()
