@@ -214,9 +214,26 @@ MCP `2026-07-28`. stdout carries protocol messages only, so diagnostics go to
 stderr. Operation failures return `isError: true` with the same JSON result as
 text.
 
+Each tool carries discovery annotations. `inspect_document` is read-only;
+operations that discard or overwrite pixels are marked destructive; `set_*`
+and `clear_*` operations are marked idempotent because an unchanged value
+returns `changed: false`. All tools are closed-world.
+
+A live session is also reachable from MCP. The opt-in editor writes a handshake
+file; pass its path and a live method to the `live_call` tool:
+
+```bash
+photrez-agent mcp   # then call live_call with {handshake, method, params}
+```
+
+`live_call` uses the same loopback bridge and consent rules as `photrez-agent
+live`. It adds no listener, transport, or file write. A refusal from the bridge
+returns `isError: true` with the same JSON body, and a missing or malformed
+handshake is an MCP invalid-params error.
+
 The server also exposes four read-only resources: `photrez://documents` lists
 `.ptz` files under the read roots, `photrez://commands` is the command catalog
-with field types, `photrez://capabilities` reports protocol and write policy,
+with field types, `photrez://capabilities` reports protocol, write policy, live session support, and the live method list,
 and `photrez://roots` lists the configured roots. Each read returns JSON text.
 An unknown URI returns JSON-RPC `-32602`; an empty `contents` list is never used
 to signal a missing resource.
