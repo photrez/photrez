@@ -11,7 +11,7 @@ use photrez::agent::{Agent, Operation, OperationError};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListResourcesResult,
     ListToolsResult, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
-    ResourceContents, ServerCapabilities, ServerConfig, Tool,
+    ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::stdio;
@@ -1324,6 +1324,82 @@ fn schema_for(spec: &Spec) -> Map<String, Value> {
     schema
 }
 
+fn annotations_for(tool: &str) -> ToolAnnotations {
+    let read_only = tool == "inspect_document";
+    let destructive = matches!(
+        tool,
+        "delete_layer"
+            | "delete_layers"
+            | "flatten"
+            | "merge_down"
+            | "merge_selected"
+            | "rasterize_layer"
+            | "apply_basic_adjustment"
+            | "apply_crop"
+    );
+    let idempotent = (tool.starts_with("set_") || tool.starts_with("clear_"))
+        && !matches!(tool, "set_selection" | "clear_selection");
+    ToolAnnotations::new()
+        .read_only(read_only)
+        .destructive(destructive && !read_only)
+        .idempotent(idempotent && !read_only)
+        .open_world(false)
+}
+
+fn live_annotations() -> ToolAnnotations {
+    ToolAnnotations::new()
+        .read_only(false)
+        .destructive(true)
+        .idempotent(false)
+        .open_world(false)
+}
+
+const LIVE_CALL_TOOL: &str = "live_call";
+const LIVE_METHODS: &[&str] = &[
+    "state",
+    "set_layer_visibility",
+    "set_layer_opacity",
+    "rename_layer",
+    "set_layer_locked",
+    "set_layer_blend_mode",
+    "reorder_layer",
+    "transform_layer",
+    "set_layer_adjustment",
+    "clear_layer_adjustment",
+    "rasterize_layer",
+    "resize_canvas",
+    "crop_canvas",
+    "apply_crop",
+    "select_all",
+    "clear_selection",
+    "set_selection",
+    "invert_selection",
+    "undo",
+    "redo",
+    "ui-snapshot",
+];
+
+fn live_call_schema() -> Map<String, Value> {
+    let mut schema = Map::new();
+    schema.insert("type".to_owned(), json!("object"));
+    let mut properties = Map::new();
+    properties.insert(
+        "handshake".to_owned(),
+        json!({"type": "string", "description": "Path to the editor handshake file"}),
+    );
+    properties.insert(
+        "method".to_owned(),
+        json!({"type": "string", "enum": LIVE_METHODS, "description": "Live method to run"}),
+    );
+    properties.insert(
+        "params".to_owned(),
+        json!({"type": "object", "description": "Method arguments such as layer_id and expected_version"}),
+    );
+    schema.insert("properties".to_owned(), Value::Object(properties));
+    schema.insert("required".to_owned(), json!(["handshake", "method"]));
+    schema
+}
+
 const DOCUMENTS_URI: &str = "photrez://documents";
 const COMMANDS_URI: &str = "photrez://commands";
 const CAPABILITIES_URI: &str = "photrez://capabilities";
@@ -1384,7 +1460,10 @@ fn capabilities_resource(read_roots: &[PathBuf], write_roots: &[PathBuf]) -> Val
         "write_roots": write_roots.len(),
         "write_policy": "no-replace",
         "supports": ["tools", "resources"],
-        "session": false,
+        "session": true,
+        "live_transport": "loopback",
+        "live_methods": LIVE_METHODS,
+        "live_note": "Live control is opt-in. The editor writes a handshake file when launched for live access; pass its path to live_call.",
     })
 }
 
@@ -1451,10 +1530,21 @@ impl ServerHandler for AgentServer {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let tools = SPECS
+        let mut tools: Vec<Tool> = SPECS
             .iter()
-            .map(|spec| Tool::new(spec.tool, spec.about, Arc::new(schema_for(spec))))
+            .map(|spec| {
+                Tool::new(spec.tool, spec.about, Arc::new(schema_for(spec)))
+                    .with_annotations(annotations_for(spec.tool))
+            })
             .collect();
+        tools.push(
+            Tool::new(
+                LIVE_CALL_TOOL,
+                "Run one live editor operation through the opt-in handshake",
+                Arc::new(live_call_schema()),
+            )
+            .with_annotations(live_annotations()),
+        );
         Ok(ListToolsResult {
             tools,
             ..Default::default()
@@ -1468,6 +1558,29 @@ impl ServerHandler for AgentServer {
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.as_ref();
         let fields = request.arguments.clone().unwrap_or_default();
+        if name == LIVE_CALL_TOOL {
+            let handshake = fields
+                .get("handshake")
+                .and_then(Value::as_str)
+                .ok_or_else(|| McpError::invalid_params("handshake is required", None))?;
+            let method = fields
+                .get("method")
+                .and_then(Value::as_str)
+                .ok_or_else(|| McpError::invalid_params("method is required", None))?;
+            if !LIVE_METHODS.contains(&method) {
+                return Err(McpError::invalid_params("unknown live method", None));
+            }
+            let params = fields.get("params").cloned().unwrap_or_else(|| json!({}));
+            let value = request_live(std::path::Path::new(handshake), method, &params)
+                .map_err(|message| McpError::invalid_params(message, None))?;
+            let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
+            return Ok(if ok {
+                CallToolResult::success(vec![ContentBlock::text(text)]).into()
+            } else {
+                CallToolResult::error(vec![ContentBlock::text(text)]).into()
+            });
+        }
         let operation = operation_from_fields(name, &fields)
             .map_err(|message| McpError::invalid_params(message, None))?;
         let result = self.agent.run(operation);
@@ -1512,15 +1625,15 @@ fn run_mcp(
     })
 }
 
-fn run_live(params: &LiveParams) -> ExitCode {
-    let handshake = match fs::read_to_string(&params.handshake) {
-        Ok(text) => text,
-        Err(error) => return fail("live", &format!("cannot read handshake file: {error}")),
-    };
-    let handshake: Value = match serde_json::from_str(&handshake) {
-        Ok(value) => value,
-        Err(error) => return fail("live", &format!("invalid handshake file: {error}")),
-    };
+fn request_live(
+    handshake_path: &std::path::Path,
+    method: &str,
+    params: &Value,
+) -> Result<Value, String> {
+    let handshake = fs::read_to_string(handshake_path)
+        .map_err(|error| format!("cannot read handshake file: {error}"))?;
+    let handshake: Value = serde_json::from_str(&handshake)
+        .map_err(|error| format!("invalid handshake file: {error}"))?;
     let session = handshake
         .get("session_id")
         .and_then(Value::as_str)
@@ -1528,34 +1641,33 @@ fn run_live(params: &LiveParams) -> ExitCode {
     let token = handshake.get("token").and_then(Value::as_str).unwrap_or("");
     let port = handshake.get("port").and_then(Value::as_u64).unwrap_or(0);
     if session.is_empty() || token.is_empty() || port == 0 {
-        return fail("live", "handshake file is missing session, token, or port");
+        return Err("handshake file is missing session, token, or port".to_owned());
     }
-    let address = format!("127.0.0.1:{port}");
-    let mut stream = match TcpStream::connect(&address) {
-        Ok(stream) => stream,
-        Err(error) => return fail("live", &format!("cannot reach the editor bridge: {error}")),
-    };
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
+        .map_err(|error| format!("cannot reach the editor bridge: {error}"))?;
     let request = json!({
         "session_id": session,
         "token": token,
-        "method": params.method,
-        "params": params.params,
+        "method": method,
+        "params": params,
     });
     let mut line = serde_json::to_string(&request).unwrap_or_else(|_| "{}".to_owned());
     line.push('\n');
-    if stream.write_all(line.as_bytes()).is_err() {
-        return fail(
-            "live",
-            "the editor bridge closed before the request was sent",
-        );
-    }
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|_| "the editor bridge closed before the request was sent".to_owned())?;
     let mut response = String::new();
-    if BufReader::new(stream).read_line(&mut response).is_err() {
-        return fail("live", "the editor bridge closed before a response arrived");
-    }
-    let value: Value = match serde_json::from_str(response.trim()) {
+    BufReader::new(stream)
+        .read_line(&mut response)
+        .map_err(|_| "the editor bridge closed before a response arrived".to_owned())?;
+    serde_json::from_str(response.trim())
+        .map_err(|error| format!("invalid bridge response: {error}"))
+}
+
+fn run_live(params: &LiveParams) -> ExitCode {
+    let value = match request_live(&params.handshake, &params.method, &params.params) {
         Ok(value) => value,
-        Err(error) => return fail("live", &format!("invalid bridge response: {error}")),
+        Err(message) => return fail("live", &message),
     };
     let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
     println!(

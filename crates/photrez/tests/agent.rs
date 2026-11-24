@@ -312,6 +312,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         json!({"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"photrez://documents"}}),
         json!({"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"photrez://commands"}}),
         json!({"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"photrez://does-not-exist"}}),
+        json!({"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"photrez://capabilities"}}),
     ];
     {
         let mut stdin = child
@@ -334,14 +335,14 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             continue;
         }
         responses.push(serde_json::from_str::<Value>(&line)?);
-        if responses.len() == 8 {
+        if responses.len() == 9 {
             break;
         }
     }
     let _ = child.kill();
     let _ = child.wait();
 
-    assert_eq!(responses.len(), 8);
+    assert_eq!(responses.len(), 9);
     assert!(responses[0]["result"]["serverInfo"]["name"].is_string());
     let names: Vec<&str> = responses[1]["result"]["tools"]
         .as_array()
@@ -386,6 +387,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "duplicate_layers",
             "delete_layers",
             "invert_selection",
+            "live_call",
         ]
     );
     let tools = responses[1]["result"]["tools"]
@@ -425,6 +427,43 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
     assert_eq!(
         invert["inputSchema"]["properties"]["output_path"]["type"],
         "string"
+    );
+    let annotation = |name: &str| -> Result<Value, Box<dyn Error>> {
+        Ok(tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .ok_or_else(|| format!("tool {name} missing"))?["annotations"]
+            .clone())
+    };
+    let inspect = annotation("inspect_document")?;
+    assert_eq!(inspect["readOnlyHint"], true);
+    assert_eq!(inspect["destructiveHint"], false);
+    assert_eq!(inspect["idempotentHint"], false);
+    assert_eq!(inspect["openWorldHint"], false);
+    let crop = annotation("apply_crop")?;
+    assert_eq!(crop["readOnlyHint"], false);
+    assert_eq!(crop["destructiveHint"], true);
+    assert_eq!(crop["idempotentHint"], false);
+    let visibility = annotation("set_layer_visibility")?;
+    assert_eq!(visibility["destructiveHint"], false);
+    assert_eq!(visibility["idempotentHint"], true);
+    let live = annotation("live_call")?;
+    assert_eq!(live["readOnlyHint"], false);
+    assert_eq!(live["destructiveHint"], true);
+    assert_eq!(live["idempotentHint"], false);
+    assert_eq!(live["openWorldHint"], false);
+    let live_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "live_call")
+        .ok_or("live_call tool missing")?;
+    assert_eq!(
+        live_tool["inputSchema"]["properties"]["method"]["type"],
+        "string"
+    );
+    assert!(
+        live_tool["inputSchema"]["properties"]["method"]["enum"]
+            .as_array()
+            .is_some_and(|methods| methods.len() == 21)
     );
     assert!(responses[1]["result"]["tools"][0]["outputSchema"].is_null());
     assert_eq!(
@@ -470,6 +509,16 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
     assert_eq!(catalog["count"], 34);
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32602);
+    let capabilities_text = responses[8]["result"]["contents"][0]["text"]
+        .as_str()
+        .ok_or("capabilities text missing")?;
+    let capabilities: Value = serde_json::from_str(capabilities_text)?;
+    assert_eq!(capabilities["session"], true);
+    assert_eq!(capabilities["live_transport"], "loopback");
+    assert_eq!(
+        capabilities["live_methods"].as_array().map(Vec::len),
+        Some(21)
+    );
     Ok(())
 }
 
@@ -2278,6 +2327,125 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
         );
     }
     drop(read_only);
+    Ok(())
+}
+
+fn mcp_call(
+    binary: &str,
+    handshake: &std::path::Path,
+    method: &str,
+    params: Value,
+) -> Result<Value, Box<dyn Error>> {
+    let handshake_arg = handshake.to_string_lossy().into_owned();
+    let mut child = Command::new(binary)
+        .args(["mcp", "--read-root", &handshake_arg])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let arguments = json!({
+        "handshake": handshake_arg,
+        "method": method,
+        "params": params,
+    });
+    {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("MCP stdin is not piped"))?;
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"test","version":"0"}}})
+        )?;
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+        )?;
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"live_call","arguments":arguments}})
+        )?;
+    }
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("MCP stdout is not piped"))?;
+    let mut value = None;
+    for line in BufReader::new(stdout).lines() {
+        let response: Value = serde_json::from_str(&line?)?;
+        if response["id"] == 2 {
+            value = Some(response);
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    value.ok_or_else(|| "no MCP response".into())
+}
+
+#[test]
+fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let app = launch_live_inner("mcp-live", Some("write"), false, true)?;
+    let binary = env!("CARGO_BIN_EXE_photrez-agent");
+    let handshake = std::env::temp_dir().join(format!(
+        "photrez-live-{}-mcp-live/handshake.json",
+        std::process::id()
+    ));
+
+    let state = mcp_call(binary, &handshake, "state", json!({}))?;
+    assert_eq!(state["result"]["isError"], false);
+    let state_text = state["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or("state text missing")?;
+    let state_value: Value = serde_json::from_str(state_text)?;
+    assert_eq!(state_value["ok"], true);
+    let version = state_value["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+
+    let snapshot = mcp_call(binary, &handshake, "ui-snapshot", json!({}))?;
+    assert_eq!(snapshot["result"]["isError"], false);
+
+    let changed = mcp_call(
+        binary,
+        &handshake,
+        "select_all",
+        json!({"expected_version": version}),
+    )?;
+    assert_eq!(changed["result"]["isError"], false);
+    let changed_text = changed["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or("changed text missing")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(changed_text)?["result"]["changed"],
+        true
+    );
+    let mut rejected_handshake: Value = serde_json::from_str(&fs::read_to_string(&handshake)?)?;
+    rejected_handshake["token"] = json!("wrong-token");
+    let rejected_path = workspace.path("rejected-handshake.json");
+    fs::write(&rejected_path, rejected_handshake.to_string())?;
+    let rejected = mcp_call(binary, &rejected_path, "state", json!({}))?;
+    assert_eq!(rejected["result"]["isError"], true);
+    let rejected_text = rejected["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or("rejected text missing")?;
+    assert_eq!(
+        serde_json::from_str::<Value>(rejected_text)?["error"]["code"],
+        "token_rejected"
+    );
+    drop(app);
+
+    let missing = mcp_call(
+        binary,
+        &std::env::temp_dir().join("photrez-mcp-missing-handshake.json"),
+        "state",
+        json!({}),
+    )?;
+    assert_eq!(missing["error"]["code"], -32602);
     Ok(())
 }
 
