@@ -95,7 +95,40 @@ type ActiveCore = (
     Vec<Value>,
     Option<SelectionState>,
     (f64, f64),
+    Vec<Value>,
 );
+
+fn render_bytes(loaded: &crate::services::document::LoadedDocument) -> Vec<Value> {
+    let Some(content) = loaded.content_snapshot() else {
+        return Vec::new();
+    };
+    let Ok(rendered) = photrez_core::render::compositor::composite_layers_with_font_data(
+        content,
+        &loaded.registry,
+        Some(crate::INTER),
+    ) else {
+        return Vec::new();
+    };
+    rendered
+        .pixels
+        .iter()
+        .map(|byte| Value::from(*byte))
+        .collect()
+}
+
+fn crop_params(params: &Value) -> Option<(f64, f64, f64, f64)> {
+    let num = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+    };
+    let (x, y, width, height) = (num("x"), num("y"), num("width"), num("height"));
+    if width.is_some_and(|value| value < 1.0) || height.is_some_and(|value| value < 1.0) {
+        return None;
+    }
+    Some((x?, y?, width?, height?))
+}
 
 fn layer_by_id<'a>(layers: &'a [Value], id: &str) -> Option<&'a Value> {
     layers.iter().find(|layer| layer["layer_id"] == id)
@@ -432,6 +465,9 @@ impl PhotrezApp {
             ("set_layer_adjustment", visibility.0, visibility.1),
             ("clear_layer_adjustment", visibility.0, visibility.1),
             ("rasterize_layer", visibility.0, visibility.1),
+            ("resize_canvas", selection.0, selection.1),
+            ("crop_canvas", selection.0, selection.1),
+            ("apply_crop", selection.0, selection.1),
             ("select_all", selection.0, selection.1),
             ("clear_selection", selection.0, selection.1),
             ("set_selection", selection.0, selection.1),
@@ -500,6 +536,7 @@ impl PhotrezApp {
             layers,
             content.selection.clone(),
             (content.width, content.height),
+            render_bytes(loaded),
         ))
     }
 
@@ -582,6 +619,12 @@ impl PhotrezApp {
                 | "clear-layer-adjustment"
                 | "rasterize_layer"
                 | "rasterize-layer"
+                | "resize_canvas"
+                | "resize-canvas"
+                | "crop_canvas"
+                | "crop-canvas"
+                | "apply_crop"
+                | "apply-crop"
                 | "select_all"
                 | "select-all"
                 | "clear_selection"
@@ -611,10 +654,11 @@ impl PhotrezApp {
                 Err(value) => value,
             };
         }
-        let (doc_id, version, dirty, layers, selection, (doc_w, doc_h)) = match self.active_core() {
-            Ok(value) => value,
-            Err(value) => return value,
-        };
+        let (doc_id, version, dirty, layers, selection, (doc_w, doc_h), render_bytes) =
+            match self.active_core() {
+                Ok(value) => value,
+                Err(value) => return value,
+            };
         let expected = params.get("expected_version").and_then(Value::as_u64);
         match method {
             "state" => json!({
@@ -626,6 +670,7 @@ impl PhotrezApp {
                     "layers": layers,
                     "selection": selection,
                     "dimensions": {"width": doc_w, "height": doc_h},
+                    "render_bytes": render_bytes,
                 },
             }),
             "set_layer_visibility" | "set-layer-visibility" => {
@@ -918,6 +963,92 @@ impl PhotrezApp {
                             height: f64::from(height),
                             rgba,
                         }),
+                    },
+                    cx,
+                )
+            }
+            "resize_canvas" | "resize-canvas" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let num = |key: &str| -> Option<f64> {
+                    params
+                        .get(key)
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                };
+                let (Some(width), Some(height)) = (num("width"), num("height")) else {
+                    return error("invalid_input", "width and height must be finite numbers");
+                };
+                let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+                if width < 1.0 || height < 1.0 || width > limit || height > limit {
+                    return error("invalid_input", "dimensions must be within the layer limit");
+                }
+                let unchanged =
+                    (doc_w - width).abs() < f64::EPSILON && (doc_h - height).abs() < f64::EPSILON;
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::ResizeCanvas { width, height },
+                    cx,
+                )
+            }
+            "crop_canvas" | "crop-canvas" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some((x, y, width, height)) = crop_params(params) else {
+                    return error(
+                        "invalid_input",
+                        "crop needs finite values and a positive size",
+                    );
+                };
+                let unchanged = x == 0.0
+                    && y == 0.0
+                    && (doc_w - width).abs() < f64::EPSILON
+                    && (doc_h - height).abs() < f64::EPSILON;
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::CropCanvas {
+                        width,
+                        height,
+                        x,
+                        y,
+                    },
+                    cx,
+                )
+            }
+            "apply_crop" | "apply-crop" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some((x, y, width, height)) = crop_params(params) else {
+                    return error(
+                        "invalid_input",
+                        "crop needs finite values and a positive size",
+                    );
+                };
+                let unchanged = x == 0.0
+                    && y == 0.0
+                    && (doc_w - width).abs() < f64::EPSILON
+                    && (doc_h - height).abs() < f64::EPSILON;
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::ApplyCrop {
+                        x,
+                        y,
+                        width,
+                        height,
+                        rotation: None,
+                        target_width: None,
+                        target_height: None,
+                        delete_cropped_pixels: true,
+                        fill_background: None,
                     },
                     cx,
                 )

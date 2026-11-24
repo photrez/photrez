@@ -230,7 +230,7 @@ random token, and a loopback port. No bridge listens without that launch.
 
 The editor presents a consent dialog. Read access allows state inspection only.
 Write access is a separate grant and allows layer visibility, opacity, name,
-lock, blend mode, stack order, transform and adjustment changes, selection changes, pixel baking, and history steps.
+lock, blend mode, stack order, transform and adjustment changes, selection changes, pixel baking, canvas resize and crop, and history steps.
 The dialog stays open so access can be revoked at any time.
 Live edits never write a `.ptz` file and never overwrite an existing file.
 
@@ -260,6 +260,12 @@ photrez-agent live --handshake <file> --method clear-layer-adjustment \
   --layer <layer-id> --expected-version <n>
 photrez-agent live --handshake <file> --method rasterize-layer \
   --layer <layer-id> --expected-version <n>
+photrez-agent live --handshake <file> --method resize-canvas \
+  --width <n> --height <n> --expected-version <n>
+photrez-agent live --handshake <file> --method crop-canvas \
+  --x <n> --y <n> --width <n> --height <n> --expected-version <n>
+photrez-agent live --handshake <file> --method apply-crop \
+  --x <n> --y <n> --width <n> --height <n> --expected-version <n>
 photrez-agent live --handshake <file> --method select-all --expected-version <n>
 photrez-agent live --handshake <file> --method clear-selection --expected-version <n>
 photrez-agent live --handshake <file> --method set-selection \
