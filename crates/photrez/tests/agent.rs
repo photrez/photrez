@@ -59,6 +59,43 @@ fn layer<'a>(document: &'a Value, id: &str) -> Result<&'a Value, Box<dyn Error>>
         .ok_or_else(|| format!("layer {id} missing").into())
 }
 
+fn shape_document(path: &Path) -> Result<(), Box<dyn Error>> {
+    let document = json!({
+        "format": "photrez-ptz",
+        "version": 3,
+        "id": "shape-doc",
+        "name": "Shape document",
+        "width": 8,
+        "height": 8,
+        "layers": [{
+            "id": "shape-1",
+            "name": "Shape",
+            "type": "shape",
+            "visible": true,
+            "opacity": 1.0,
+            "locked": false,
+            "blendMode": "normal",
+            "transform": {"x": 0.0, "y": 0.0, "scaleX": 1.0, "scaleY": 1.0, "rotation": 0.0, "flipH": false, "flipV": false},
+            "width": 8,
+            "height": 8,
+            "shapeParams": {
+                "kind": "rect",
+                "width": 8.0,
+                "height": 8.0,
+                "radius": 0.0,
+                "fill": {"kind": "solid", "color": "#FF0000"},
+                "stroke": {"enabled": false, "color": "#000000", "width": 0.0},
+                "arrowHead": false,
+            },
+        }],
+    });
+    let mut writer = zip::ZipWriter::new(fs::File::create(path)?);
+    writer.start_file("document.json", zip::write::SimpleFileOptions::default())?;
+    writer.write_all(document.to_string().as_bytes())?;
+    writer.finish()?;
+    Ok(())
+}
+
 fn live_mutate(
     handshake: &Value,
     method: &str,
@@ -1327,7 +1364,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let unavailable = result["result"]["unavailable_commands"]
         .as_array()
         .ok_or("unavailable_commands missing without a document")?;
-    assert_eq!(unavailable.len(), 13);
+    assert_eq!(unavailable.len(), 16);
     assert!(
         unavailable
             .iter()
@@ -1934,6 +1971,167 @@ fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
                     && entry["reason"] == "Write consent was not granted"
             }))
     );
+    drop(read_only);
+    Ok(())
+}
+
+#[test]
+fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let doc = workspace.path("shape.ptz");
+    shape_document(&doc)?;
+    let app = launch_live_with_shot("baking", Some("write"), false, true, None, Some(&doc))?;
+    let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
+        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+    };
+    let state = || req("state", json!({}));
+    let mut version = state()?["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    assert_eq!(live_layer(&state()?, "shape-1")?["layer_type"], "shape");
+
+    let before = req("ui-snapshot", json!({}))?;
+    for name in [
+        "set_layer_adjustment",
+        "clear_layer_adjustment",
+        "rasterize_layer",
+    ] {
+        assert!(
+            before["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == name))
+        );
+    }
+
+    let adjust =
+        json!({"layer_id": "shape-1", "brightness": 0.2, "contrast": 0.1, "saturation": 0.0});
+    let mut params = adjust.clone();
+    params["expected_version"] = json!(version);
+    let result = req("set_layer_adjustment", params)?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["changed"], true);
+    version = result["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    let adjusted_state = state()?;
+    let layer = live_layer(&adjusted_state, "shape-1")?;
+    assert_eq!(layer["has_adjustments"], true);
+    assert_eq!(layer["basic_adjustment"]["brightness"], 0.2);
+
+    let mut repeat = adjust.clone();
+    repeat["expected_version"] = json!(version);
+    let repeat = req("set_layer_adjustment", repeat)?;
+    assert_eq!(repeat["result"]["changed"], false);
+    assert_eq!(repeat["result"]["document_version"], version);
+
+    let mut bad = adjust.clone();
+    bad["brightness"] = json!(f64::NAN);
+    bad["expected_version"] = json!(version);
+    assert_eq!(
+        req("set_layer_adjustment", bad)?["error"]["code"],
+        "invalid_input"
+    );
+
+    let mut clear = json!({"layer_id": "shape-1"});
+    clear["expected_version"] = json!(version);
+    let result = req("clear_layer_adjustment", clear)?;
+    assert_eq!(result["result"]["changed"], true);
+    version = result["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    assert!(live_layer(&state()?, "shape-1")?["basic_adjustment"].is_null());
+    let mut clear_repeat = json!({"layer_id": "shape-1"});
+    clear_repeat["expected_version"] = json!(version);
+    assert_eq!(
+        req("clear_layer_adjustment", clear_repeat)?["result"]["changed"],
+        false
+    );
+
+    let mut raster = json!({"layer_id": "shape-1"});
+    raster["expected_version"] = json!(version);
+    let result = req("rasterize_layer", raster)?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["changed"], true);
+    version = result["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    assert_eq!(live_layer(&state()?, "shape-1")?["layer_type"], "raster");
+    let mut raster_repeat = json!({"layer_id": "shape-1"});
+    raster_repeat["expected_version"] = json!(version);
+    assert_eq!(
+        req("rasterize_layer", raster_repeat)?["result"]["changed"],
+        false
+    );
+
+    let mut conflict = json!({"layer_id": "shape-1"});
+    conflict["expected_version"] = json!(version - 1);
+    assert_eq!(
+        req("clear_layer_adjustment", conflict)?["error"]["code"],
+        "version_conflict"
+    );
+    let mut unknown = json!({"layer_id": "missing"});
+    unknown["expected_version"] = json!(version);
+    assert_eq!(
+        req("clear_layer_adjustment", unknown)?["error"]["code"],
+        "unknown_layer"
+    );
+
+    let after = req("ui-snapshot", json!({}))?;
+    for name in [
+        "set_layer_adjustment",
+        "clear_layer_adjustment",
+        "rasterize_layer",
+    ] {
+        assert!(
+            after["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == name))
+        );
+    }
+
+    let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
+    wrong_session["session_id"] = json!("other");
+    assert_eq!(
+        live_request(&app.handshake, wrong_session)?["error"]["code"],
+        "session_unknown"
+    );
+    let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
+    wrong_token["token"] = json!("wrong");
+    assert_eq!(
+        live_request(&app.handshake, wrong_token)?["error"]["code"],
+        "token_rejected"
+    );
+    drop(app);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    let read_only =
+        launch_live_with_shot("baking-read", Some("read"), false, true, None, Some(&doc))?;
+    let mut denied = json!({"layer_id": "shape-1"});
+    denied["expected_version"] = json!(0);
+    assert_eq!(
+        live_request(
+            &read_only.handshake,
+            raw_body(&read_only.handshake, "rasterize_layer", denied)
+        )?["error"]["code"],
+        "consent_required"
+    );
+    let snapshot = live_request(
+        &read_only.handshake,
+        raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+    )?;
+    for name in [
+        "set_layer_adjustment",
+        "clear_layer_adjustment",
+        "rasterize_layer",
+    ] {
+        assert!(
+            snapshot["result"]["unavailable_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| {
+                    entry["name"] == name && entry["reason"] == "Write consent was not granted"
+                }))
+        );
+    }
     drop(read_only);
     Ok(())
 }
