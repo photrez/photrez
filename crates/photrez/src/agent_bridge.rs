@@ -130,6 +130,18 @@ fn crop_params(params: &Value) -> Option<(f64, f64, f64, f64)> {
     Some((x?, y?, width?, height?))
 }
 
+fn viewport_value(app: &PhotrezApp) -> Value {
+    let Some(camera) = app.effective_camera() else {
+        return Value::Null;
+    };
+    let viewport = app.viewport_size();
+    json!({
+        "camera": {"x": camera.x, "y": camera.y, "zoom": camera.zoom},
+        "viewport": viewport.map(|(width, height)| json!({"width": width, "height": height}))
+            .unwrap_or(Value::Null),
+    })
+}
+
 fn layer_by_id<'a>(layers: &'a [Value], id: &str) -> Option<&'a Value> {
     layers.iter().find(|layer| layer["layer_id"] == id)
 }
@@ -454,6 +466,13 @@ impl PhotrezApp {
         } else {
             (true, "")
         };
+        let viewport_state = if doc_id.is_none() {
+            (false, "No document is open")
+        } else if self.effective_camera().is_none() || self.viewport_size().is_none() {
+            (false, "Viewport is unavailable")
+        } else {
+            (true, "")
+        };
         let (enablement, available, unavailable) = command_enablement(&[
             ("set_layer_visibility", visibility.0, visibility.1),
             ("set_layer_opacity", visibility.0, visibility.1),
@@ -468,6 +487,9 @@ impl PhotrezApp {
             ("resize_canvas", selection.0, selection.1),
             ("crop_canvas", selection.0, selection.1),
             ("apply_crop", selection.0, selection.1),
+            ("viewport_state", viewport_state.0, viewport_state.1),
+            ("set_zoom", viewport_state.0, viewport_state.1),
+            ("fit_to_screen", viewport_state.0, viewport_state.1),
             ("select_all", selection.0, selection.1),
             ("clear_selection", selection.0, selection.1),
             ("set_selection", selection.0, selection.1),
@@ -671,6 +693,7 @@ impl PhotrezApp {
                     "selection": selection,
                     "dimensions": {"width": doc_w, "height": doc_h},
                     "render_bytes": render_bytes,
+                    "viewport": viewport_value(self),
                 },
             }),
             "set_layer_visibility" | "set-layer-visibility" => {
@@ -1121,6 +1144,55 @@ impl PhotrezApp {
                     },
                     cx,
                 )
+            }
+            "viewport_state" | "viewport-state" => {
+                let Some(value) = self.effective_camera().map(|_| viewport_value(self)) else {
+                    return error("invalid_input", "Viewport is unavailable");
+                };
+                json!({"ok": true, "result": value})
+            }
+            "set_zoom" | "set-zoom" => {
+                let Some(requested) = params.get("zoom").and_then(Value::as_f64) else {
+                    return error("invalid_input", "zoom must be a number");
+                };
+                if !requested.is_finite() {
+                    return error("invalid_input", "zoom must be finite");
+                }
+                let Some(before) = self.effective_camera() else {
+                    return error("invalid_input", "Viewport is unavailable");
+                };
+                let clamped = requested.clamp(
+                    f64::from(crate::app::NAV_ZOOM_MIN),
+                    f64::from(crate::app::NAV_ZOOM_MAX),
+                ) as f32;
+                let unchanged = (before.zoom - clamped).abs() < f64::EPSILON as f32;
+                if !unchanged {
+                    self.set_zoom(clamped, cx);
+                }
+                json!({"ok": true, "result": {"changed": !unchanged, "document_version": version}})
+            }
+            "fit_to_screen" | "fit-to-screen" => {
+                let Some(before) = self.effective_camera() else {
+                    return error("invalid_input", "Viewport is unavailable");
+                };
+                let Some((viewport_w, viewport_h)) = self.viewport_size() else {
+                    return error("invalid_input", "Viewport is unavailable");
+                };
+                let Some(target) = crate::display::canvas_bridge::Camera::fit(
+                    viewport_w,
+                    viewport_h,
+                    doc_w as f32,
+                    doc_h as f32,
+                ) else {
+                    return error("invalid_input", "Viewport is unavailable");
+                };
+                let unchanged = (before.x - target.x).abs() < f64::EPSILON as f32
+                    && (before.y - target.y).abs() < f64::EPSILON as f32
+                    && (before.zoom - target.zoom).abs() < f64::EPSILON as f32;
+                if !unchanged {
+                    self.fit_to_screen(cx);
+                }
+                json!({"ok": true, "result": {"changed": !unchanged, "document_version": version}})
             }
             "select_all" | "select-all" => {
                 if let Err(value) = self.check_version(expected, version) {
