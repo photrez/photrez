@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App as AppContext, Context, Entity, WeakEntity};
-use photrez_core::document::content::{BlendMode, SelectionState};
+use photrez_core::document::content::{BasicAdjustment, BlendMode, LayerType, SelectionState};
 use photrez_core::protocol::{
     CONTRACT_VERSION, Command, CommandEnvelope, LockKind, TransformPatch,
 };
@@ -429,6 +429,9 @@ impl PhotrezApp {
             ("set_layer_blend_mode", visibility.0, visibility.1),
             ("reorder_layer", visibility.0, visibility.1),
             ("transform_layer", visibility.0, visibility.1),
+            ("set_layer_adjustment", visibility.0, visibility.1),
+            ("clear_layer_adjustment", visibility.0, visibility.1),
+            ("rasterize_layer", visibility.0, visibility.1),
             ("select_all", selection.0, selection.1),
             ("clear_selection", selection.0, selection.1),
             ("set_selection", selection.0, selection.1),
@@ -484,6 +487,9 @@ impl PhotrezApp {
                     "locked": layer.locked,
                     "blend_mode": layer.blend_mode,
                     "transform": layer.transform,
+                    "layer_type": layer.layer_type,
+                    "basic_adjustment": layer.basic_adjustment,
+                    "has_adjustments": layer.has_adjustments,
                 })
             })
             .collect();
@@ -570,6 +576,12 @@ impl PhotrezApp {
                 | "reorder-layer"
                 | "transform_layer"
                 | "transform-layer"
+                | "set_layer_adjustment"
+                | "set-layer-adjustment"
+                | "clear_layer_adjustment"
+                | "clear-layer-adjustment"
+                | "rasterize_layer"
+                | "rasterize-layer"
                 | "select_all"
                 | "select-all"
                 | "clear_selection"
@@ -794,6 +806,118 @@ impl PhotrezApp {
                     Command::Reorder {
                         id: layer_id.to_owned(),
                         to: to as usize,
+                    },
+                    cx,
+                )
+            }
+            "set_layer_adjustment" | "set-layer-adjustment" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some(layer_id) = params.get("layer_id").and_then(Value::as_str) else {
+                    return error("invalid_input", "layer_id is required");
+                };
+                let num = |key: &str| -> Option<f64> {
+                    params
+                        .get(key)
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                };
+                let (Some(brightness), Some(contrast), Some(saturation)) =
+                    (num("brightness"), num("contrast"), num("saturation"))
+                else {
+                    return error(
+                        "invalid_input",
+                        "brightness, contrast, and saturation must be finite numbers",
+                    );
+                };
+                let Some(layer) = layer_by_id(&layers, layer_id) else {
+                    return error("unknown_layer", "No layer with that id is open");
+                };
+                let adjustment = BasicAdjustment {
+                    brightness,
+                    contrast,
+                    saturation,
+                };
+                let unchanged = layer["basic_adjustment"] == json!(adjustment);
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::SetAdjustment {
+                        id: layer_id.to_owned(),
+                        adjustment: Some(adjustment),
+                    },
+                    cx,
+                )
+            }
+            "clear_layer_adjustment" | "clear-layer-adjustment" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some(layer_id) = params.get("layer_id").and_then(Value::as_str) else {
+                    return error("invalid_input", "layer_id is required");
+                };
+                let Some(layer) = layer_by_id(&layers, layer_id) else {
+                    return error("unknown_layer", "No layer with that id is open");
+                };
+                let unchanged = layer["basic_adjustment"].is_null();
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    unchanged,
+                    Command::SetAdjustment {
+                        id: layer_id.to_owned(),
+                        adjustment: None,
+                    },
+                    cx,
+                )
+            }
+            "rasterize_layer" | "rasterize-layer" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
+                let Some(layer_id) = params.get("layer_id").and_then(Value::as_str) else {
+                    return error("invalid_input", "layer_id is required");
+                };
+                let Some(layer) = layer_by_id(&layers, layer_id) else {
+                    return error("unknown_layer", "No layer with that id is open");
+                };
+                let layer_type = layer["layer_type"].as_str().unwrap_or("");
+                if layer_type != "shape" && layer_type != "text" {
+                    return json!({"ok": true, "result": {"changed": false, "document_version": version}});
+                }
+                let rendered = self.sessions.get(&doc_id).and_then(|session| {
+                    let content = session.loaded_document().content_snapshot()?;
+                    let source = content.layers.iter().find(|l| l.id == layer_id)?;
+                    match source.layer_type {
+                        LayerType::Text => source.text_data.as_ref().and_then(|data| {
+                            photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
+                        }),
+                        LayerType::Shape => source
+                            .shape_params
+                            .as_ref()
+                            .and_then(photrez_core::render::rasterize_shape_preview),
+                        _ => None,
+                    }
+                });
+                let Some((width, height, rgba)) = rendered else {
+                    return error(
+                        "invalid_input",
+                        "The layer's content cannot be rendered to pixels",
+                    );
+                };
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    false,
+                    Command::RasterizeLayer {
+                        id: layer_id.to_owned(),
+                        pixels: Some(photrez_core::protocol::RasterizePixels {
+                            width: f64::from(width),
+                            height: f64::from(height),
+                            rgba,
+                        }),
                     },
                     cx,
                 )

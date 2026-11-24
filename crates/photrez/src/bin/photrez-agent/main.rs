@@ -647,6 +647,9 @@ fn cli() -> Command {
                         "set-layer-blend-mode",
                         "reorder-layer",
                         "transform-layer",
+                        "set-layer-adjustment",
+                        "clear-layer-adjustment",
+                        "rasterize-layer",
                         "select-all",
                         "clear-selection",
                         "set-selection",
@@ -777,6 +780,27 @@ fn cli() -> Command {
                     .num_args(1)
                     .value_parser(["true", "false"])
                     .help("Vertical flip"),
+            )
+            .arg(
+                Arg::new("brightness")
+                    .long("brightness")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Adjustment brightness"),
+            )
+            .arg(
+                Arg::new("contrast")
+                    .long("contrast")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Adjustment contrast"),
+            )
+            .arg(
+                Arg::new("saturation")
+                    .long("saturation")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Adjustment saturation"),
             ),
     )
 }
@@ -1141,7 +1165,18 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
                 }
             }
         }
-        for key in ["x", "y", "width", "height", "angle", "scale-x", "scale-y"] {
+        for key in [
+            "x",
+            "y",
+            "width",
+            "height",
+            "angle",
+            "scale-x",
+            "scale-y",
+            "brightness",
+            "contrast",
+            "saturation",
+        ] {
             if let Some(value) = subcommand.get_one::<String>(key) {
                 match value.parse::<f64>() {
                     Ok(number) if number.is_finite() => {
