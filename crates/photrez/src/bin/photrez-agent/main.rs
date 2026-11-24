@@ -653,6 +653,9 @@ fn cli() -> Command {
                         "resize-canvas",
                         "crop-canvas",
                         "apply-crop",
+                        "viewport-state",
+                        "set-zoom",
+                        "fit-to-screen",
                         "select-all",
                         "clear-selection",
                         "set-selection",
@@ -804,6 +807,13 @@ fn cli() -> Command {
                     .value_name("N")
                     .num_args(1)
                     .help("Adjustment saturation"),
+            )
+            .arg(
+                Arg::new("zoom")
+                    .long("zoom")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Requested viewport zoom"),
             ),
     )
 }
@@ -1179,6 +1189,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
             "brightness",
             "contrast",
             "saturation",
+            "zoom",
         ] {
             if let Some(value) = subcommand.get_one::<String>(key) {
                 match value.parse::<f64>() {
@@ -1370,6 +1381,9 @@ const LIVE_METHODS: &[&str] = &[
     "resize_canvas",
     "crop_canvas",
     "apply_crop",
+    "viewport_state",
+    "set_zoom",
+    "fit_to_screen",
     "select_all",
     "clear_selection",
     "set_selection",

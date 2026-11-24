@@ -463,7 +463,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
     assert!(
         live_tool["inputSchema"]["properties"]["method"]["enum"]
             .as_array()
-            .is_some_and(|methods| methods.len() == 21)
+            .is_some_and(|methods| methods.len() == 24)
     );
     assert!(responses[1]["result"]["tools"][0]["outputSchema"].is_null());
     assert_eq!(
@@ -517,7 +517,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
     assert_eq!(capabilities["live_transport"], "loopback");
     assert_eq!(
         capabilities["live_methods"].as_array().map(Vec::len),
-        Some(21)
+        Some(24)
     );
     Ok(())
 }
@@ -1413,7 +1413,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let unavailable = result["result"]["unavailable_commands"]
         .as_array()
         .ok_or("unavailable_commands missing without a document")?;
-    assert_eq!(unavailable.len(), 19);
+    assert_eq!(unavailable.len(), 22);
     assert!(
         unavailable
             .iter()
@@ -1611,6 +1611,88 @@ fn run_live_cli(handshake_path: &std::path::Path, args: &[&str]) -> Result<Value
         .args(args);
     let output = command.output()?;
     Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[test]
+fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
+    let app = launch_live_inner("viewport", Some("read"), false, true)?;
+    let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
+        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+    };
+    let state = || req("state", json!({}));
+    let version = state()?["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+
+    let before = req("ui-snapshot", json!({}))?;
+    for name in ["viewport_state", "set_zoom", "fit_to_screen"] {
+        assert!(
+            before["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == name))
+        );
+    }
+
+    let initial = req("viewport_state", json!({}))?;
+    assert_eq!(initial["ok"], true);
+    let zoom_before = initial["result"]["camera"]["zoom"]
+        .as_f64()
+        .ok_or("camera zoom missing")?;
+    assert!(zoom_before.is_finite());
+
+    let changed = req("set_zoom", json!({"zoom": 1.25}))?;
+    assert_eq!(changed["ok"], true, "{changed}");
+    assert_eq!(changed["result"]["changed"], true);
+    assert_eq!(changed["result"]["document_version"], version);
+    let zoom_after = req("viewport_state", json!({}))?["result"]["camera"]["zoom"]
+        .as_f64()
+        .ok_or("camera zoom missing")?;
+    assert!(zoom_after > zoom_before);
+
+    let repeat = req("set_zoom", json!({"zoom": 1.25}))?;
+    assert_eq!(repeat["result"]["changed"], false);
+    assert_eq!(repeat["result"]["document_version"], version);
+
+    let bad = req("set_zoom", json!({"zoom": f64::NAN}))?;
+    assert_eq!(bad["error"]["code"], "invalid_input");
+    let clamped = req("set_zoom", json!({"zoom": 999.0}))?;
+    assert_eq!(clamped["result"]["changed"], true);
+    let clamped_zoom = req("viewport_state", json!({}))?["result"]["camera"]["zoom"]
+        .as_f64()
+        .ok_or("camera zoom missing")?;
+    assert!(clamped_zoom <= 4.0);
+
+    let fit = req("fit_to_screen", json!({}))?;
+    assert_eq!(fit["ok"], true, "{fit}");
+    assert_eq!(fit["result"]["document_version"], version);
+    let fit_repeat = req("fit_to_screen", json!({}))?;
+    assert_eq!(fit_repeat["result"]["changed"], false);
+
+    assert_eq!(state()?["result"]["document_version"], version);
+    assert!(state()?["result"]["viewport"].is_object());
+
+    let mut wrong_session = raw_body(&app.handshake, "viewport_state", json!({}));
+    wrong_session["session_id"] = json!("other");
+    assert_eq!(
+        live_request(&app.handshake, wrong_session)?["error"]["code"],
+        "session_unknown"
+    );
+    let mut wrong_token = raw_body(&app.handshake, "viewport_state", json!({}));
+    wrong_token["token"] = json!("wrong");
+    assert_eq!(
+        live_request(&app.handshake, wrong_token)?["error"]["code"],
+        "token_rejected"
+    );
+    drop(app);
+
+    let no_consent = launch_live_inner("viewport-noconsent", None, false, true)?;
+    let denied = live_request(
+        &no_consent.handshake,
+        raw_body(&no_consent.handshake, "viewport_state", json!({})),
+    )?;
+    assert_eq!(denied["error"]["code"], "consent_required");
+    drop(no_consent);
+    Ok(())
 }
 
 #[test]
