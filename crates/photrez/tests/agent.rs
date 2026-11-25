@@ -387,6 +387,10 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "duplicate_layers",
             "delete_layers",
             "invert_selection",
+            "prepare_destructive",
+            "delete_file",
+            "overwrite_file",
+            "restore_quarantine",
             "live_call",
         ]
     );
@@ -506,7 +510,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .as_str()
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
-    assert_eq!(catalog["count"], 34);
+    assert_eq!(catalog["count"], 38);
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32602);
     let capabilities_text = responses[8]["result"]["contents"][0]["text"]
@@ -1444,6 +1448,285 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
         "Grant read or write access in the editor consent dialog."
     );
     drop(no_read);
+    Ok(())
+}
+
+struct DestructiveMcp {
+    child: std::process::Child,
+    reader: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl DestructiveMcp {
+    fn start_with_ttl(
+        workspace: &Workspace,
+        allow: bool,
+        ttl_ms: Option<&str>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let binary = env!("CARGO_BIN_EXE_photrez-agent");
+        let root = workspace.root_arg();
+        let mut command = Command::new(binary);
+        command.args(["mcp", "--read-root", &root, "--write-root", &root]);
+        if allow {
+            command.arg("--allow-destructive");
+        }
+        if let Some(ttl) = ttl_ms {
+            command.env("PHOTREZ_DESTRUCTIVE_TTL_MS", ttl);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let reader = BufReader::new(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| std::io::Error::other("MCP stdout is not piped"))?,
+        );
+        let mut session = Self {
+            child,
+            reader,
+            next_id: 1,
+        };
+        session.call("initialize", json!({"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"destructive-test","version":"0"}}))?;
+        session.notify("notifications/initialized")?;
+        Ok(session)
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, Box<dyn Error>> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut stdin = self
+            .child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("MCP stdin is not piped"))?;
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )?;
+        self.child.stdin = Some(stdin);
+        let mut response = None;
+        loop {
+            let mut line = String::new();
+            let read = self.reader.read_line(&mut line)?;
+            if read == 0 {
+                break;
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            let value: Value = serde_json::from_str(line.trim())?;
+            if value["id"] == id {
+                response = Some(value);
+                break;
+            }
+        }
+        response.ok_or_else(|| format!("no MCP response for {method}").into())
+    }
+
+    fn notify(&mut self, method: &str) -> Result<(), Box<dyn Error>> {
+        let mut stdin = self
+            .child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("MCP stdin is not piped"))?;
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","method":method}))?;
+        self.child.stdin = Some(stdin);
+        Ok(())
+    }
+
+    fn tool(&mut self, name: &str, arguments: Value) -> Result<Value, Box<dyn Error>> {
+        self.call("tools/call", json!({"name": name, "arguments": arguments}))
+    }
+
+    fn start(workspace: &Workspace, allow: bool) -> Result<Self, Box<dyn Error>> {
+        Self::start_with_ttl(workspace, allow, None)
+    }
+}
+
+impl Drop for DestructiveMcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn destructive_result(call: Value) -> Result<Value, Box<dyn Error>> {
+    let text = call["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or("tool response text missing")?;
+    Ok(serde_json::from_str(text)?)
+}
+
+fn destructive_code(call: Value) -> Result<String, Box<dyn Error>> {
+    let value = destructive_result(call)?;
+    Ok(value["error"]["code"]
+        .as_str()
+        .unwrap_or("MISSING_ERROR_CODE")
+        .to_owned())
+}
+
+fn destructive_token(
+    session: &mut DestructiveMcp,
+    operation: &str,
+    path: &str,
+) -> Result<String, Box<dyn Error>> {
+    let call = session.tool(
+        "prepare_destructive",
+        json!({"operation": operation, "path": path}),
+    )?;
+    let value = destructive_result(call)?;
+    if value["ok"] != true {
+        return Err(format!("prepare failed: {value}").into());
+    }
+    Ok(value["result"]["confirmation_token"]
+        .as_str()
+        .ok_or("confirmation token missing")?
+        .to_owned())
+}
+
+#[test]
+fn destructive_operations_require_opt_in_and_recovery() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let source = workspace.fixture("source.ptz")?;
+    let target = workspace.path("target.ptz");
+    fs::write(&target, b"original target")?;
+    let original = fs::read(&target)?;
+    let target_path = target.to_string_lossy().into_owned();
+    let source_path = source.to_string_lossy().into_owned();
+
+    let mut denied = DestructiveMcp::start(&workspace, false)?;
+    let call = denied.tool("delete_file", json!({"path": target_path}))?;
+    assert_eq!(destructive_code(call)?, "destructive_not_allowed");
+    assert_eq!(fs::read(&target)?, original);
+    drop(denied);
+
+    let mut session = DestructiveMcp::start(&workspace, true)?;
+    let token = destructive_token(&mut session, "delete_file", &target_path)?;
+
+    let call = session.tool(
+        "overwrite_file",
+        json!({"source": source_path, "path": target_path, "confirmation_token": token}),
+    )?;
+    assert_eq!(destructive_code(call)?, "confirmation_mismatch");
+    assert_eq!(fs::read(&target)?, original);
+
+    let call = session.tool(
+        "delete_file",
+        json!({"path": target_path, "confirmation_token": token}),
+    )?;
+    let value = destructive_result(call)?;
+    assert_eq!(value["ok"], true, "{value}");
+    let entry_id = value["result"]["entry_id"]
+        .as_str()
+        .ok_or("entry id missing")?
+        .to_owned();
+    assert!(!target.exists());
+    let quarantine = workspace.path(".photrez-quarantine");
+    assert!(quarantine.join(format!("{entry_id}.bin")).exists());
+    assert!(quarantine.join(format!("{entry_id}.json")).exists());
+
+    let call = session.tool(
+        "delete_file",
+        json!({"path": target_path, "confirmation_token": token}),
+    )?;
+    assert_eq!(destructive_code(call)?, "confirmation_replay");
+
+    let call = session.tool("restore_quarantine", json!({"entry_id": entry_id}))?;
+    let value = destructive_result(call)?;
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(fs::read(&target)?, original);
+    assert!(!quarantine.join(format!("{entry_id}.bin")).exists());
+    Ok(())
+}
+
+#[test]
+fn destructive_operations_require_a_confirmation_token() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let target = workspace.path("target.ptz");
+    fs::write(&target, b"still here")?;
+    let target_path = target.to_string_lossy().into_owned();
+
+    let mut session = DestructiveMcp::start(&workspace, true)?;
+    let call = session.tool("delete_file", json!({"path": target_path}))?;
+    assert_eq!(destructive_code(call)?, "confirmation_required");
+
+    let call = session.tool("overwrite_file", json!({"path": target_path}))?;
+    assert_eq!(destructive_code(call)?, "invalid_input");
+
+    let call = session.tool("restore_quarantine", json!({}))?;
+    assert_eq!(destructive_code(call)?, "invalid_input");
+    assert_eq!(fs::read(&target)?, b"still here");
+    Ok(())
+}
+
+#[test]
+fn destructive_overwrite_keeps_the_old_file_and_refuses_occupied_restore()
+-> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let source = workspace.fixture("source.ptz")?;
+    let target = workspace.path("target.ptz");
+    fs::write(&target, b"old target")?;
+    let source_bytes = fs::read(&source)?;
+    let target_path = target.to_string_lossy().into_owned();
+    let source_path = source.to_string_lossy().into_owned();
+
+    let mut session = DestructiveMcp::start(&workspace, true)?;
+    let token = destructive_token(&mut session, "overwrite_file", &target_path)?;
+    let call = session.tool(
+        "overwrite_file",
+        json!({"source": source_path, "path": target_path, "confirmation_token": token}),
+    )?;
+    let value = destructive_result(call)?;
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(fs::read(&target)?, source_bytes);
+    let entry_id = value["result"]["entry_id"]
+        .as_str()
+        .ok_or("entry id missing")?
+        .to_owned();
+
+    let call = session.tool("restore_quarantine", json!({"entry_id": entry_id}))?;
+    assert_eq!(destructive_code(call)?, "output_exists");
+    assert_eq!(fs::read(&target)?, source_bytes);
+    Ok(())
+}
+
+#[test]
+fn destructive_confirmation_expires_and_staging_failure_keeps_original()
+-> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let target = workspace.path("target.ptz");
+    fs::write(&target, b"keep me")?;
+    let original = fs::read(&target)?;
+    let target_path = target.to_string_lossy().into_owned();
+
+    let mut session = DestructiveMcp::start_with_ttl(&workspace, true, Some("1"))?;
+    let token = destructive_token(&mut session, "delete_file", &target_path)?;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let call = session.tool(
+        "delete_file",
+        json!({"path": target_path, "confirmation_token": token}),
+    )?;
+    assert_eq!(destructive_code(call)?, "confirmation_expired");
+    assert_eq!(fs::read(&target)?, original);
+    drop(session);
+
+    let workspace2 = Workspace::new()?;
+    fs::write(workspace2.path(".photrez-quarantine"), b"not a directory")?;
+    let file = workspace2.path("file.ptz");
+    fs::write(&file, b"untouched")?;
+    let file_path = file.to_string_lossy().into_owned();
+    let mut session2 = DestructiveMcp::start(&workspace2, true)?;
+    let token2 = destructive_token(&mut session2, "delete_file", &file_path)?;
+    let call = session2.tool(
+        "delete_file",
+        json!({"path": file_path, "confirmation_token": token2}),
+    )?;
+    assert_eq!(destructive_code(call)?, "recovery_failed");
+    assert_eq!(fs::read(&file)?, b"untouched");
     Ok(())
 }
 
