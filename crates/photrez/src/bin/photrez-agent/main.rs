@@ -1,4 +1,6 @@
 use std::fs;
+mod destructive;
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -68,6 +70,26 @@ const NEW_IDS: Field = Field {
     name: "new_layer_ids",
     kind: FieldKind::StrList,
     desc: "Id for each duplicated layer, in source order; repeatable",
+};
+const TOKEN: Field = Field {
+    name: "confirmation_token",
+    kind: FieldKind::Str,
+    desc: "Single-use token from prepare_destructive",
+};
+const SOURCE: Field = Field {
+    name: "source",
+    kind: FieldKind::Str,
+    desc: "Source .ptz inside a read root",
+};
+const OPERATION: Field = Field {
+    name: "operation",
+    kind: FieldKind::Str,
+    desc: "Destructive operation to prepare",
+};
+const ENTRY_ID: Field = Field {
+    name: "entry_id",
+    kind: FieldKind::Str,
+    desc: "Quarantine entry to restore",
 };
 
 static SPECS: &[Spec] = &[
@@ -534,6 +556,30 @@ static SPECS: &[Spec] = &[
         about: "Invert the selection and write a new .ptz",
         fields: &[PATH, OUTPUT],
     },
+    Spec {
+        tool: "prepare_destructive",
+        cli: "prepare-destructive",
+        about: "Preview a destructive operation and issue a single-use token",
+        fields: &[OPERATION, PATH],
+    },
+    Spec {
+        tool: "delete_file",
+        cli: "delete-file",
+        about: "Move a file into quarantine after confirmation",
+        fields: &[PATH, TOKEN],
+    },
+    Spec {
+        tool: "overwrite_file",
+        cli: "overwrite-file",
+        about: "Replace a file after confirmation, keeping the old one in quarantine",
+        fields: &[SOURCE, PATH, TOKEN],
+    },
+    Spec {
+        tool: "restore_quarantine",
+        cli: "restore-quarantine",
+        about: "Restore a quarantined file to its original path",
+        fields: &[ENTRY_ID],
+    },
 ];
 
 fn read_root_arg() -> Arg {
@@ -578,6 +624,8 @@ fn field_arg(field: &Field) -> Arg {
         "layer_id" | "layer_ids" => "layer",
         "new_id" => "new-id",
         "new_layer_ids" => "new-layer-id",
+        "confirmation_token" => "confirmation-token",
+        "entry_id" => "entry-id",
         "scale_x" => "scale-x",
         "scale_y" => "scale-y",
         other => other,
@@ -590,7 +638,11 @@ fn field_arg(field: &Field) -> Arg {
     if matches!(field.kind, FieldKind::StrList) {
         arg = arg.action(ArgAction::Append);
     }
-    arg.required(true)
+    if destructive::is_optional_field(field.name) {
+        arg
+    } else {
+        arg.required(true)
+    }
 }
 
 fn cli() -> Command {
@@ -611,13 +663,27 @@ fn cli() -> Command {
         for field in spec.fields {
             command = command.arg(field_arg(field));
         }
+        if destructive::is_destructive(spec.tool) {
+            command = command.arg(
+                Arg::new("allow-destructive")
+                    .long("allow-destructive")
+                    .action(ArgAction::SetTrue)
+                    .help("Allow this destructive operation with an explicit confirmation token"),
+            );
+        }
         app = app.subcommand(command);
     }
     app.subcommand(
         Command::new("mcp")
             .about("Serve the same operations as an MCP stdio server")
             .arg(read_root_arg())
-            .arg(write_root_arg()),
+            .arg(write_root_arg())
+            .arg(
+                Arg::new("allow-destructive")
+                    .long("allow-destructive")
+                    .action(ArgAction::SetTrue)
+                    .help("Expose confirmed destructive operations over MCP"),
+            ),
     )
     .subcommand(
         Command::new("live")
@@ -1106,6 +1172,8 @@ struct Parsed {
     json: bool,
     op: Option<Operation>,
     live: Option<LiveParams>,
+    destructive: Option<(String, Map<String, Value>, bool)>,
+    allow_destructive: bool,
     read_roots: Vec<PathBuf>,
     write_roots: Vec<PathBuf>,
 }
@@ -1131,8 +1199,10 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
             json: false,
             op: None,
             live: None,
+            destructive: None,
             read_roots: roots(subcommand, "read-root"),
             write_roots: roots(subcommand, "write-root"),
+            allow_destructive: subcommand.get_flag("allow-destructive"),
         });
     }
     if name == "live" {
@@ -1227,6 +1297,8 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
             tool: None,
             json: false,
             op: None,
+            destructive: None,
+            allow_destructive: false,
             live: Some(LiveParams {
                 handshake: PathBuf::from(subcommand.get_one::<String>("handshake").ok_or_else(
                     || clap::Error::raw(ErrorKind::InvalidValue, "handshake is required"),
@@ -1248,6 +1320,22 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
         )
     })?;
     let fields = fields_from_matches(spec, subcommand);
+    if destructive::is_destructive(spec.tool) {
+        return Ok(Parsed {
+            tool: Some(spec.tool),
+            json: subcommand.get_flag("json"),
+            op: None,
+            live: None,
+            destructive: Some((
+                spec.tool.to_owned(),
+                fields,
+                subcommand.get_flag("allow-destructive"),
+            )),
+            allow_destructive: false,
+            read_roots: roots(subcommand, "read-root"),
+            write_roots: roots(subcommand, "write-root"),
+        });
+    }
     let op = operation_from_fields(spec.tool, &fields)
         .map_err(|message| clap::Error::raw(ErrorKind::InvalidValue, message))?;
     Ok(Parsed {
@@ -1255,6 +1343,8 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
         json: subcommand.get_flag("json"),
         op: Some(op),
         live: None,
+        destructive: None,
+        allow_destructive: false,
         read_roots: roots(subcommand, "read-root"),
         write_roots: roots(subcommand, "write-root"),
     })
@@ -1347,7 +1437,7 @@ fn annotations_for(tool: &str) -> ToolAnnotations {
             | "rasterize_layer"
             | "apply_basic_adjustment"
             | "apply_crop"
-    );
+    ) || destructive::is_destructive(tool);
     let idempotent = (tool.starts_with("set_") || tool.starts_with("clear_"))
         && !matches!(tool, "set_selection" | "clear_selection");
     ToolAnnotations::new()
@@ -1490,6 +1580,7 @@ struct AgentServer {
     agent: Arc<Agent>,
     read_roots: Arc<Vec<PathBuf>>,
     write_roots: Arc<Vec<PathBuf>>,
+    allow_destructive: bool,
 }
 
 impl ServerHandler for AgentServer {
@@ -1572,6 +1663,22 @@ impl ServerHandler for AgentServer {
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.as_ref();
         let fields = request.arguments.clone().unwrap_or_default();
+        if destructive::is_destructive(name) {
+            let value = destructive::execute(
+                name,
+                &fields,
+                self.allow_destructive,
+                &self.read_roots,
+                &self.write_roots,
+            );
+            let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
+            return Ok(if ok {
+                CallToolResult::success(vec![ContentBlock::text(text)]).into()
+            } else {
+                CallToolResult::error(vec![ContentBlock::text(text)]).into()
+            });
+        }
         if name == LIVE_CALL_TOOL {
             let handshake = fields
                 .get("handshake")
@@ -1617,6 +1724,7 @@ fn run_mcp(
     agent: Agent,
     read_roots: Vec<PathBuf>,
     write_roots: Vec<PathBuf>,
+    allow_destructive: bool,
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1627,6 +1735,7 @@ fn run_mcp(
             agent: Arc::new(agent),
             read_roots: Arc::new(read_roots),
             write_roots: Arc::new(write_roots),
+            allow_destructive,
         }
         .serve(stdio())
         .await
@@ -1717,8 +1826,23 @@ fn main() -> ExitCode {
     if let Some(live) = parsed.live.as_ref() {
         return run_live(live);
     }
+    if let Some((tool, fields, allowed)) = parsed.destructive.as_ref() {
+        let result = destructive::execute(
+            tool,
+            fields,
+            *allowed,
+            &parsed.read_roots,
+            &parsed.write_roots,
+        );
+        return emit(&result, parsed.json);
+    }
     if parsed.tool.is_none() {
-        return match run_mcp(agent, parsed.read_roots, parsed.write_roots) {
+        return match run_mcp(
+            agent,
+            parsed.read_roots,
+            parsed.write_roots,
+            parsed.allow_destructive,
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("{message}");

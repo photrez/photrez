@@ -138,9 +138,19 @@ cargo run -p photrez --bin photrez-agent -- render \
   --read-root <dir> --write-root <dir> --json <input.ptz> <new-output.png>
 ```
 
-The same boundary exposes 34 operations. Every write operation takes an input
+The same boundary exposes 38 operations. Every write operation takes an input
 `.ptz` and a new output path. CLI names are kebab-case; MCP tool names are the
 same names in snake_case.
+
+Four operations are destructive and disabled by default. Start the process with
+`--allow-destructive` to expose them. `prepare-destructive` previews the
+canonical path and returns a single-use confirmation token bound to one
+operation and one path. `delete-file` and `overwrite-file` consume that token
+before touching anything. `restore-quarantine` undoes a delete or overwrite.
+Before a mutation, the old file moves into `.photrez-quarantine` inside the
+write root together with metadata naming its original path. A failed staging
+leaves the original untouched. Existing outputs are still refused without this
+opt-in.
 
 | CLI subcommand | MCP tool | Effect |
 | --- | --- | --- |
