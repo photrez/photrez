@@ -2,7 +2,11 @@ use super::error::map_error;
 use super::error::next_action;
 use super::input::composite_subset;
 use super::input::{envelope, require_new_id, seed_pixels};
-use photrez_core::document::content::{LayerType, PtzLayer};
+use photrez_core::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
+use photrez_core::document::layer_params::{
+    ShapeFill, ShapeFillKind, ShapeKind, ShapeParams, ShapeStroke, TextAlign, TextBoxMode,
+    TextData, TextFontStyle, TextStroke,
+};
 use std::path::Path;
 
 use photrez_core::protocol::{Command, RasterizePixels};
@@ -125,6 +129,345 @@ impl Agent {
             &document_id,
             true,
             json!([{"layer_id": layer_id, "field": "added", "from": false, "to": true}]),
+            version,
+            output,
+        ))
+    }
+
+    fn validated_layer_size(
+        &self,
+        operation: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<(), OperationError> {
+        let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+        if !width.is_finite()
+            || !height.is_finite()
+            || width < 1.0
+            || height < 1.0
+            || width > limit
+            || height > limit
+            || width.fract() != 0.0
+            || height.fract() != 0.0
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!(
+                    "{operation}: width and height must be whole pixels within the layer limit"
+                ),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_text_layer(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        name: &str,
+        width: f64,
+        height: f64,
+        x: f64,
+        y: f64,
+        content: &str,
+        font_family: &str,
+        font_size: f64,
+        color: &str,
+        font_weight: Option<f64>,
+        font_style: Option<&str>,
+        align: Option<&str>,
+        line_height: Option<f64>,
+        letter_spacing: Option<f64>,
+        box_mode: Option<&str>,
+        box_width: Option<f64>,
+        box_height: Option<f64>,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "add_text_layer";
+        self.validated_layer_size(OP, width, height)?;
+        if layer_id.is_empty() || name.is_empty() || content.is_empty() || color.is_empty() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: layer_id, name, content, and color are required"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        if font_family.is_empty() || !font_size.is_finite() || font_size <= 0.0 {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: font_family is required and font_size must be positive"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        for value in [x, y] {
+            if !value.is_finite() {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!("{OP}: x and y must be finite"),
+                    next_action: next_action("invalid_input"),
+                });
+            }
+        }
+        let numeric = [
+            ("font_weight", font_weight),
+            ("line_height", line_height),
+            ("letter_spacing", letter_spacing),
+            ("box_width", box_width),
+            ("box_height", box_height),
+        ];
+        for (field, value) in numeric {
+            if value.is_some_and(|number| !number.is_finite()) {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!("{OP}: {field} must be finite"),
+                    next_action: next_action("invalid_input"),
+                });
+            }
+        }
+        let parse_enum =
+            |field: &str, value: &str, allowed: &[&str]| -> Result<(), OperationError> {
+                if !allowed.contains(&value) {
+                    return Err(OperationError {
+                        code: "invalid_input",
+                        message: format!("{OP}: unsupported {field}: {value}"),
+                        next_action: next_action("invalid_input"),
+                    });
+                }
+                Ok(())
+            };
+        if let Some(style) = font_style {
+            parse_enum("font_style", style, &["normal", "italic"])?;
+        }
+        if let Some(value) = align {
+            parse_enum("align", value, &["left", "center", "right"])?;
+        }
+        if let Some(value) = box_mode {
+            parse_enum("box_mode", value, &["point", "area"])?;
+            if value == "area" {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!("{OP}: area text boxes cannot be rendered"),
+                    next_action: next_action("invalid_input"),
+                });
+            }
+        }
+        if font_weight.is_some_and(|weight| (weight - 400.0).abs() >= f64::EPSILON)
+            || font_style == Some("italic")
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: only normal 400-weight text can be rendered"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_id(&document, layer_id, OP)?;
+        let text_data = TextData {
+            content: content.to_owned(),
+            font_family: font_family.to_owned(),
+            font_size,
+            font_weight: font_weight.unwrap_or(400.0),
+            font_style: match font_style {
+                Some("italic") => TextFontStyle::Italic,
+                _ => TextFontStyle::Normal,
+            },
+            color: color.to_owned(),
+            align: match align {
+                Some("center") => TextAlign::Center,
+                Some("right") => TextAlign::Right,
+                _ => TextAlign::Left,
+            },
+            line_height: line_height.unwrap_or(1.2),
+            letter_spacing: letter_spacing.unwrap_or(0.0),
+            box_mode: match box_mode {
+                Some("area") => TextBoxMode::Area,
+                _ => TextBoxMode::Point,
+            },
+            box_width: box_width.unwrap_or(0.0),
+            box_height: box_height.unwrap_or(0.0),
+            stroke: TextStroke::default(),
+            underline: Some(false),
+            strikethrough: Some(false),
+            uppercase: Some(false),
+        };
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::AddLayerWithState {
+                    id: layer_id.to_owned(),
+                    name: name.to_owned(),
+                    width,
+                    height,
+                    index: 0,
+                    transform: Transform2D {
+                        x,
+                        y,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Text),
+                    shape_params: None,
+                    text_data: Some(text_data),
+                }),
+            )
+            .map_err(|error| OperationError {
+                code: "internal",
+                message: format!("{OP}: core rejected the command: {error:?}"),
+                next_action: next_action("internal"),
+            })?;
+        let version = document.registry.get_history_version(&document_id);
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        Ok(success(
+            OP,
+            &document_id,
+            true,
+            json!([{"layer_id": layer_id, "field": OP, "from": false, "to": true}]),
+            version,
+            output,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_shape_layer(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        name: &str,
+        width: f64,
+        height: f64,
+        x: f64,
+        y: f64,
+        kind: &str,
+        radius: Option<f64>,
+        fill_color: Option<&str>,
+        stroke_color: Option<&str>,
+        stroke_width: Option<f64>,
+        stroke_enabled: Option<bool>,
+        arrow_head: Option<bool>,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "add_shape_layer";
+        self.validated_layer_size(OP, width, height)?;
+        if layer_id.is_empty() || name.is_empty() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: layer_id and name are required"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let known_kind = matches!(
+            kind,
+            "rect"
+                | "ellipse"
+                | "line"
+                | "triangle"
+                | "star"
+                | "block-arrow"
+                | "heart"
+                | "diamond"
+                | "speech-bubble"
+                | "hexagon"
+        );
+        if !known_kind {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: unsupported shape kind: {kind}"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        for value in [x, y, radius.unwrap_or(0.0), stroke_width.unwrap_or(0.0)] {
+            if !value.is_finite() {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!("{OP}: x, y, radius, and stroke_width must be finite"),
+                    next_action: next_action("invalid_input"),
+                });
+            }
+        }
+        let parsed_kind =
+            serde_json::from_value::<ShapeKind>(json!(kind)).map_err(|_| OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: unsupported shape kind: {kind}"),
+                next_action: next_action("invalid_input"),
+            })?;
+        let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_id(&document, layer_id, OP)?;
+        let shape_params = ShapeParams {
+            kind: parsed_kind,
+            width,
+            height,
+            radius: radius.unwrap_or(0.0),
+            fill: ShapeFill {
+                kind: if fill_color.is_some() {
+                    ShapeFillKind::Solid
+                } else {
+                    ShapeFillKind::None
+                },
+                color: fill_color.unwrap_or("#000000").to_owned(),
+            },
+            stroke: ShapeStroke {
+                enabled: stroke_enabled.unwrap_or(false),
+                color: stroke_color.unwrap_or("#000000").to_owned(),
+                width: stroke_width.unwrap_or(1.0),
+            },
+            arrow_head: arrow_head.unwrap_or(false),
+        };
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::AddLayerWithState {
+                    id: layer_id.to_owned(),
+                    name: name.to_owned(),
+                    width,
+                    height,
+                    index: 0,
+                    transform: Transform2D {
+                        x,
+                        y,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Shape),
+                    shape_params: Some(shape_params),
+                    text_data: None,
+                }),
+            )
+            .map_err(|error| OperationError {
+                code: "internal",
+                message: format!("{OP}: core rejected the command: {error:?}"),
+                next_action: next_action("internal"),
+            })?;
+        let version = document.registry.get_history_version(&document_id);
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        Ok(success(
+            OP,
+            &document_id,
+            true,
+            json!([{"layer_id": layer_id, "field": OP, "from": false, "to": true}]),
             version,
             output,
         ))

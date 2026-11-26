@@ -32,6 +32,7 @@ struct Field {
     name: &'static str,
     kind: FieldKind,
     desc: &'static str,
+    optional: bool,
 }
 
 struct Spec {
@@ -45,51 +46,103 @@ const PATH: Field = Field {
     name: "path",
     kind: FieldKind::Str,
     desc: "Input .ptz inside a read root",
+    optional: false,
 };
 const OUTPUT: Field = Field {
     name: "output_path",
     kind: FieldKind::Str,
     desc: "New output file inside a write root",
+    optional: false,
 };
 const LAYER: Field = Field {
     name: "layer_id",
     kind: FieldKind::Str,
     desc: "Layer id to change",
+    optional: false,
 };
 const IDS: Field = Field {
     name: "layer_ids",
     kind: FieldKind::StrList,
     desc: "Layer ids to change; repeatable",
+    optional: false,
 };
 const NEW_ID: Field = Field {
     name: "new_id",
     kind: FieldKind::Str,
     desc: "Id for the layer created by this operation",
+    optional: false,
 };
 const NEW_IDS: Field = Field {
     name: "new_layer_ids",
     kind: FieldKind::StrList,
     desc: "Id for each duplicated layer, in source order; repeatable",
+    optional: false,
 };
 const TOKEN: Field = Field {
     name: "confirmation_token",
     kind: FieldKind::Str,
     desc: "Single-use token from prepare_destructive",
+    optional: false,
 };
 const SOURCE: Field = Field {
     name: "source",
     kind: FieldKind::Str,
     desc: "Source .ptz inside a read root",
+    optional: false,
 };
 const OPERATION: Field = Field {
     name: "operation",
     kind: FieldKind::Str,
     desc: "Destructive operation to prepare",
+    optional: false,
+};
+const X: Field = Field {
+    name: "x",
+    kind: FieldKind::Num,
+    desc: "Layer x position",
+    optional: false,
+};
+const Y: Field = Field {
+    name: "y",
+    kind: FieldKind::Num,
+    desc: "Layer y position",
+    optional: false,
+};
+const CONTENT: Field = Field {
+    name: "content",
+    kind: FieldKind::Str,
+    desc: "Text content",
+    optional: false,
+};
+const FONT_FAMILY: Field = Field {
+    name: "font_family",
+    kind: FieldKind::Str,
+    desc: "Font family name",
+    optional: false,
+};
+const FONT_SIZE: Field = Field {
+    name: "font_size",
+    kind: FieldKind::Num,
+    desc: "Positive font size",
+    optional: false,
+};
+const COLOR: Field = Field {
+    name: "color",
+    kind: FieldKind::Str,
+    desc: "Text or fill color",
+    optional: false,
+};
+const KIND: Field = Field {
+    name: "kind",
+    kind: FieldKind::Str,
+    desc: "Shape kind from the ten supported kinds",
+    optional: false,
 };
 const ENTRY_ID: Field = Field {
     name: "entry_id",
     kind: FieldKind::Str,
     desc: "Quarantine entry to restore",
+    optional: false,
 };
 
 static SPECS: &[Spec] = &[
@@ -116,6 +169,7 @@ static SPECS: &[Spec] = &[
                 name: "visible",
                 kind: FieldKind::Bool,
                 desc: "Requested visibility",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -131,6 +185,7 @@ static SPECS: &[Spec] = &[
                 name: "opacity",
                 kind: FieldKind::Num,
                 desc: "Opacity from 0 to 1",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -146,6 +201,7 @@ static SPECS: &[Spec] = &[
                 name: "name",
                 kind: FieldKind::Str,
                 desc: "New layer name",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -161,6 +217,7 @@ static SPECS: &[Spec] = &[
                 name: "to",
                 kind: FieldKind::Num,
                 desc: "Target stack index",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -176,11 +233,13 @@ static SPECS: &[Spec] = &[
                 name: "lock",
                 kind: FieldKind::Str,
                 desc: "base, transparency, position, or rotation",
+                optional: false,
             },
             Field {
                 name: "locked",
                 kind: FieldKind::Bool,
                 desc: "Requested lock state",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -196,6 +255,7 @@ static SPECS: &[Spec] = &[
                 name: "mode",
                 kind: FieldKind::Str,
                 desc: "One of the twelve blend modes",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -223,16 +283,19 @@ static SPECS: &[Spec] = &[
                 name: "name",
                 kind: FieldKind::Str,
                 desc: "New layer name",
+                optional: false,
             },
             Field {
                 name: "width",
                 kind: FieldKind::Num,
                 desc: "Whole-pixel width",
+                optional: false,
             },
             Field {
                 name: "height",
                 kind: FieldKind::Num,
                 desc: "Whole-pixel height",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -248,36 +311,43 @@ static SPECS: &[Spec] = &[
                 name: "x",
                 kind: FieldKind::Num,
                 desc: "Origin x",
+                optional: false,
             },
             Field {
                 name: "y",
                 kind: FieldKind::Num,
                 desc: "Origin y",
+                optional: false,
             },
             Field {
                 name: "scale_x",
                 kind: FieldKind::Num,
                 desc: "Horizontal scale",
+                optional: false,
             },
             Field {
                 name: "scale_y",
                 kind: FieldKind::Num,
                 desc: "Vertical scale",
+                optional: false,
             },
             Field {
                 name: "rotation",
                 kind: FieldKind::Num,
                 desc: "Rotation in radians",
+                optional: false,
             },
             Field {
                 name: "flip_h",
                 kind: FieldKind::Bool,
                 desc: "Mirror horizontally",
+                optional: false,
             },
             Field {
                 name: "flip_v",
                 kind: FieldKind::Bool,
                 desc: "Mirror vertically",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -293,16 +363,19 @@ static SPECS: &[Spec] = &[
                 name: "brightness",
                 kind: FieldKind::Num,
                 desc: "Brightness",
+                optional: false,
             },
             Field {
                 name: "contrast",
                 kind: FieldKind::Num,
                 desc: "Contrast",
+                optional: false,
             },
             Field {
                 name: "saturation",
                 kind: FieldKind::Num,
                 desc: "Saturation",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -323,11 +396,13 @@ static SPECS: &[Spec] = &[
                 name: "width",
                 kind: FieldKind::Num,
                 desc: "New canvas width",
+                optional: false,
             },
             Field {
                 name: "height",
                 kind: FieldKind::Num,
                 desc: "New canvas height",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -342,21 +417,25 @@ static SPECS: &[Spec] = &[
                 name: "x",
                 kind: FieldKind::Num,
                 desc: "Crop origin x",
+                optional: false,
             },
             Field {
                 name: "y",
                 kind: FieldKind::Num,
                 desc: "Crop origin y",
+                optional: false,
             },
             Field {
                 name: "width",
                 kind: FieldKind::Num,
                 desc: "Crop width",
+                optional: false,
             },
             Field {
                 name: "height",
                 kind: FieldKind::Num,
                 desc: "Crop height",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -383,26 +462,31 @@ static SPECS: &[Spec] = &[
                 name: "x",
                 kind: FieldKind::Num,
                 desc: "Selection x",
+                optional: false,
             },
             Field {
                 name: "y",
                 kind: FieldKind::Num,
                 desc: "Selection y",
+                optional: false,
             },
             Field {
                 name: "width",
                 kind: FieldKind::Num,
                 desc: "Selection width",
+                optional: false,
             },
             Field {
                 name: "height",
                 kind: FieldKind::Num,
                 desc: "Selection height",
+                optional: false,
             },
             Field {
                 name: "angle",
                 kind: FieldKind::Num,
                 desc: "Selection angle in radians",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -418,6 +502,7 @@ static SPECS: &[Spec] = &[
                 name: "visible",
                 kind: FieldKind::Bool,
                 desc: "Requested visibility",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -433,6 +518,7 @@ static SPECS: &[Spec] = &[
                 name: "opacity",
                 kind: FieldKind::Num,
                 desc: "Opacity from 0 to 1",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -448,6 +534,7 @@ static SPECS: &[Spec] = &[
                 name: "locked",
                 kind: FieldKind::Bool,
                 desc: "Requested lock state",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -463,6 +550,7 @@ static SPECS: &[Spec] = &[
                 name: "mode",
                 kind: FieldKind::Str,
                 desc: "One of the twelve blend modes",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -513,21 +601,25 @@ static SPECS: &[Spec] = &[
                 name: "x",
                 kind: FieldKind::Num,
                 desc: "Crop origin x",
+                optional: false,
             },
             Field {
                 name: "y",
                 kind: FieldKind::Num,
                 desc: "Crop origin y",
+                optional: false,
             },
             Field {
                 name: "width",
                 kind: FieldKind::Num,
                 desc: "Crop width",
+                optional: false,
             },
             Field {
                 name: "height",
                 kind: FieldKind::Num,
                 desc: "Crop height",
+                optional: false,
             },
             OUTPUT,
         ],
@@ -579,6 +671,157 @@ static SPECS: &[Spec] = &[
         cli: "restore-quarantine",
         about: "Restore a quarantined file to its original path",
         fields: &[ENTRY_ID],
+    },
+    #[allow(clippy::too_many_arguments)]
+    Spec {
+        tool: "add_text_layer",
+        cli: "add-text-layer",
+        about: "Add a text layer to an existing document",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "name",
+                kind: FieldKind::Str,
+                desc: "Layer name",
+                optional: false,
+            },
+            Field {
+                name: "width",
+                kind: FieldKind::Num,
+                desc: "Layer width in whole pixels",
+                optional: false,
+            },
+            Field {
+                name: "height",
+                kind: FieldKind::Num,
+                desc: "Layer height in whole pixels",
+                optional: false,
+            },
+            X,
+            Y,
+            CONTENT,
+            FONT_FAMILY,
+            FONT_SIZE,
+            COLOR,
+            Field {
+                name: "font_weight",
+                optional: true,
+                kind: FieldKind::Num,
+                desc: "Optional font weight",
+            },
+            Field {
+                name: "font_style",
+                optional: true,
+                kind: FieldKind::Str,
+                desc: "Optional normal or italic",
+            },
+            Field {
+                name: "align",
+                optional: true,
+                kind: FieldKind::Str,
+                desc: "Optional left, center, or right",
+            },
+            Field {
+                name: "line_height",
+                optional: true,
+                kind: FieldKind::Num,
+                desc: "Optional line height",
+            },
+            Field {
+                name: "letter_spacing",
+                optional: true,
+                kind: FieldKind::Num,
+                desc: "Optional letter spacing",
+            },
+            Field {
+                name: "box_mode",
+                optional: true,
+                kind: FieldKind::Str,
+                desc: "Optional point or area",
+            },
+            Field {
+                name: "box_width",
+                optional: true,
+                kind: FieldKind::Num,
+                desc: "Optional text box width",
+            },
+            Field {
+                name: "box_height",
+                optional: true,
+                kind: FieldKind::Num,
+                desc: "Optional text box height",
+            },
+            OUTPUT,
+        ],
+    },
+    #[allow(clippy::too_many_arguments)]
+    Spec {
+        tool: "add_shape_layer",
+        cli: "add-shape-layer",
+        about: "Add a shape layer to an existing document",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "name",
+                kind: FieldKind::Str,
+                desc: "Layer name",
+                optional: false,
+            },
+            Field {
+                name: "width",
+                kind: FieldKind::Num,
+                desc: "Layer width in whole pixels",
+                optional: false,
+            },
+            Field {
+                name: "height",
+                kind: FieldKind::Num,
+                desc: "Layer height in whole pixels",
+                optional: false,
+            },
+            X,
+            Y,
+            KIND,
+            Field {
+                name: "radius",
+                optional: true,
+                kind: FieldKind::Num,
+                desc: "Optional corner radius",
+            },
+            Field {
+                name: "fill_color",
+                optional: true,
+                kind: FieldKind::Str,
+                desc: "Optional solid fill color",
+            },
+            Field {
+                name: "stroke_color",
+                optional: true,
+                kind: FieldKind::Str,
+                desc: "Optional stroke color",
+            },
+            Field {
+                name: "stroke_width",
+                optional: true,
+                kind: FieldKind::Num,
+                desc: "Optional stroke width",
+            },
+            Field {
+                name: "stroke_enabled",
+                optional: true,
+                kind: FieldKind::Bool,
+                desc: "Optional stroke toggle",
+            },
+            Field {
+                name: "arrow_head",
+                optional: true,
+                kind: FieldKind::Bool,
+                desc: "Optional arrow head toggle",
+            },
+            OUTPUT,
+        ],
     },
 ];
 
@@ -638,7 +881,7 @@ fn field_arg(field: &Field) -> Arg {
     if matches!(field.kind, FieldKind::StrList) {
         arg = arg.action(ArgAction::Append);
     }
-    if destructive::is_optional_field(field.name) {
+    if field.optional || destructive::is_optional_field(field.name) {
         arg
     } else {
         arg.required(true)
@@ -933,6 +1176,29 @@ fn f_num(fields: &Map<String, Value>, key: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("missing or invalid number {key}"))
 }
 
+fn f_opt_num(fields: &Map<String, Value>, key: &str) -> Option<f64> {
+    fields
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+}
+
+fn f_opt_str(fields: &Map<String, Value>, key: &str) -> Option<String> {
+    fields.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn f_opt_bool(fields: &Map<String, Value>, key: &str) -> Option<bool> {
+    match fields.get(key) {
+        Some(Value::Bool(value)) => Some(*value),
+        Some(Value::String(text)) => match text.as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn f_bool(fields: &Map<String, Value>, key: &str) -> Result<bool, String> {
     if let Some(value) = fields.get(key).and_then(Value::as_bool) {
         return Ok(value);
@@ -1157,6 +1423,45 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             output,
         },
         "invert_selection" => Operation::InvertSelection { path, output },
+        "add_text_layer" => Operation::AddTextLayer {
+            path,
+            layer_id: layer()?,
+            name: f_str(fields, "name")?,
+            width: f_num(fields, "width")?,
+            height: f_num(fields, "height")?,
+            x: f_num(fields, "x")?,
+            y: f_num(fields, "y")?,
+            content: f_str(fields, "content")?,
+            font_family: f_str(fields, "font_family")?,
+            font_size: f_num(fields, "font_size")?,
+            color: f_str(fields, "color")?,
+            font_weight: f_opt_num(fields, "font_weight"),
+            font_style: f_opt_str(fields, "font_style"),
+            align: f_opt_str(fields, "align"),
+            line_height: f_opt_num(fields, "line_height"),
+            letter_spacing: f_opt_num(fields, "letter_spacing"),
+            box_mode: f_opt_str(fields, "box_mode"),
+            box_width: f_opt_num(fields, "box_width"),
+            box_height: f_opt_num(fields, "box_height"),
+            output,
+        },
+        "add_shape_layer" => Operation::AddShapeLayer {
+            path,
+            layer_id: layer()?,
+            name: f_str(fields, "name")?,
+            width: f_num(fields, "width")?,
+            height: f_num(fields, "height")?,
+            x: f_num(fields, "x")?,
+            y: f_num(fields, "y")?,
+            kind: f_str(fields, "kind")?,
+            radius: f_opt_num(fields, "radius"),
+            fill_color: f_opt_str(fields, "fill_color"),
+            stroke_color: f_opt_str(fields, "stroke_color"),
+            stroke_width: f_opt_num(fields, "stroke_width"),
+            stroke_enabled: f_opt_bool(fields, "stroke_enabled"),
+            arrow_head: f_opt_bool(fields, "arrow_head"),
+            output,
+        },
         other => return Err(format!("unknown operation {other}")),
     })
 }
@@ -1418,7 +1723,9 @@ fn schema_for(spec: &Spec) -> Map<String, Value> {
             property["items"] = json!({"type": "string"});
         }
         properties.insert(field.name.to_owned(), property);
-        required.push(field.name);
+        if !field.optional && !destructive::is_optional_field(field.name) {
+            required.push(field.name);
+        }
     }
     schema.insert("properties".to_owned(), Value::Object(properties));
     schema.insert("required".to_owned(), json!(required));
