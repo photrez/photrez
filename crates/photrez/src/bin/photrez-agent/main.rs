@@ -823,6 +823,38 @@ static SPECS: &[Spec] = &[
             OUTPUT,
         ],
     },
+    Spec {
+        tool: "create_document",
+        cli: "create-document",
+        about: "Create an empty document with the given dimensions",
+        fields: &[
+            Field {
+                name: "document_id",
+                kind: FieldKind::Str,
+                desc: "Id for the new document",
+                optional: false,
+            },
+            Field {
+                name: "name",
+                kind: FieldKind::Str,
+                desc: "Name for the new document",
+                optional: false,
+            },
+            Field {
+                name: "width",
+                kind: FieldKind::Num,
+                desc: "Canvas width in whole pixels",
+                optional: false,
+            },
+            Field {
+                name: "height",
+                kind: FieldKind::Num,
+                desc: "Canvas height in whole pixels",
+                optional: false,
+            },
+            OUTPUT,
+        ],
+    },
 ];
 
 fn read_root_arg() -> Arg {
@@ -1232,6 +1264,15 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
     if name == "inspect_document" {
         return Ok(Operation::Inspect {
             path: PathBuf::from(f_str(fields, "path")?),
+        });
+    }
+    if name == "create_document" {
+        return Ok(Operation::CreateDocument {
+            document_id: f_str(fields, "document_id")?,
+            name: f_str(fields, "name")?,
+            width: f_num(fields, "width")?,
+            height: f_num(fields, "height")?,
+            output: PathBuf::from(f_str(fields, "output_path")?),
         });
     }
     let (path, output) = paths_from(fields)?;

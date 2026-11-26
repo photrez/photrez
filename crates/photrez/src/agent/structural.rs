@@ -16,8 +16,80 @@ use super::Agent;
 use super::error::OperationError;
 use super::input::{layer_by_id, load};
 use super::result::{change, structural_success, success};
+use crate::services::file_io::FileIo;
+use photrez_core::ptz::file::PtzDocument;
 
 impl Agent {
+    pub fn create_document(
+        &self,
+        document_id: &str,
+        name: &str,
+        width: f64,
+        height: f64,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "create_document";
+        if document_id.is_empty() || name.is_empty() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: document_id and name are required"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+        if !width.is_finite()
+            || !height.is_finite()
+            || width < 1.0
+            || height < 1.0
+            || width > limit
+            || height > limit
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!(
+                    "{OP}: dimensions must be finite whole pixels within the layer limit"
+                ),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let document_json = PtzDocument {
+            id: document_id.to_owned(),
+            name: name.to_owned(),
+            width,
+            height,
+            layers: Vec::new(),
+            active_layer_id: None,
+            selection: None,
+            viewport: Default::default(),
+            dirty: false,
+        }
+        .to_json()
+        .map_err(|error| OperationError {
+            code: "internal",
+            message: format!("{OP}: cannot serialize document.json: {error}"),
+            next_action: next_action("internal"),
+        })?;
+        let target = self
+            .files
+            .authorize_save_target(output)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        let handle = self
+            .save_stream
+            .begin_no_replace(target, document_json.as_bytes())
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        self.save_stream
+            .end(handle)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        Ok(success(
+            OP,
+            document_id,
+            true,
+            json!([{"layer_id": null, "field": "document", "from": null, "to": {"width": width, "height": height}}]),
+            Some(0),
+            output,
+        ))
+    }
+
     pub fn delete_layer(
         &self,
         path: &Path,

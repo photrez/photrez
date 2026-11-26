@@ -251,6 +251,13 @@ pub enum Operation {
         arrow_head: Option<bool>,
         output: PathBuf,
     },
+    CreateDocument {
+        document_id: String,
+        name: String,
+        width: f64,
+        height: f64,
+        output: PathBuf,
+    },
 }
 
 impl Agent {
@@ -522,6 +529,13 @@ impl Agent {
                 arrow_head,
                 &output,
             ),
+            Operation::CreateDocument {
+                document_id,
+                name,
+                width,
+                height,
+                output,
+            } => self.create_document(&document_id, &name, width, height, &output),
         }
     }
 }

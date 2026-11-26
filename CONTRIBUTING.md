@@ -138,7 +138,7 @@ cargo run -p photrez --bin photrez-agent -- render \
   --read-root <dir> --write-root <dir> --json <input.ptz> <new-output.png>
 ```
 
-The same boundary exposes 40 operations. Every write operation takes an input
+The same boundary exposes 41 operations. Every write operation takes an input
 `.ptz` and a new output path. CLI names are kebab-case; MCP tool names are the
 same names in snake_case.
 
@@ -154,6 +154,7 @@ opt-in.
 
 | CLI subcommand | MCP tool | Effect |
 | --- | --- | --- |
+| `create-document` | `create_document` | Create an empty .ptz with a chosen id, name, and dimensions, without an input file |
 | `inspect` | `inspect_document` | Read layers, dimensions, selection, visibility |
 | `save` | `save_document` | Copy a document to a new path |
 | `set-layer-visibility` | `set_layer_visibility` | Set one layer's visibility |

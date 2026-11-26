@@ -1,6 +1,6 @@
 use std::error::Error;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -393,6 +393,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "restore_quarantine",
             "add_text_layer",
             "add_shape_layer",
+            "create_document",
             "live_call",
         ]
     );
@@ -512,7 +513,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .as_str()
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
-    assert_eq!(catalog["count"], 40);
+    assert_eq!(catalog["count"], 41);
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32602);
     let capabilities_text = responses[8]["result"]["contents"][0]["text"]
@@ -864,6 +865,183 @@ fn optional_text_and_shape_fields_round_trip() -> Result<(), Box<dyn Error>> {
         .unwrap_err();
     assert_eq!(error_code(&unsupported), "invalid_input");
     Ok(())
+}
+
+#[test]
+fn mcp_thumbnail_pipeline_starts_from_an_empty_document() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let binary = env!("CARGO_BIN_EXE_photrez-agent");
+    let root = workspace.root_arg();
+    let mut child = Command::new(binary)
+        .args(["mcp", "--read-root", &root, "--write-root", &root])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("MCP stdin missing")?;
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"thumbnail-test","version":"0"}}})
+    )?;
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )?;
+
+    let source_doc = workspace.path("source.ptz");
+    let output_doc = workspace.path("thumbnail.ptz");
+    let blank_doc = workspace.path("blank.ptz");
+    let title_png = workspace.path("title.png");
+    let final_png = workspace.path("thumbnail.png");
+    let calls = [
+        json!({"name":"create_document","arguments":{"document_id":"agent-doc","name":"Agent Document","width":640.0,"height":360.0,"output_path":source_doc.to_string_lossy()}}),
+        json!({"name":"create_document","arguments":{"document_id":"blank-doc","name":"Blank Document","width":1280.0,"height":720.0,"output_path":blank_doc.to_string_lossy()}}),
+        json!({"name":"inspect_document","arguments":{"path":source_doc.to_string_lossy()}}),
+        json!({"name":"resize_canvas","arguments":{"path":source_doc.to_string_lossy(),"width":1280.0,"height":720.0,"output_path":output_doc.to_string_lossy()}}),
+        json!({"name":"add_text_layer","arguments":{"path":output_doc.to_string_lossy(),"layer_id":"title","name":"Title","width":1280.0,"height":200.0,"x":40.0,"y":80.0,"content":"YouTube Thumbnail","font_family":"Inter","font_size":96.0,"color":"#FFFFFF","output_path":workspace.path("with-title.ptz").to_string_lossy()}}),
+        json!({"name":"add_shape_layer","arguments":{"path":workspace.path("with-title.ptz").to_string_lossy(),"layer_id":"badge","name":"Badge","width":300.0,"height":300.0,"x":900.0,"y":300.0,"kind":"star","fill_color":"#FF0000","output_path":workspace.path("with-shape.ptz").to_string_lossy()}}),
+        json!({"name":"render_document","arguments":{"path":workspace.path("with-shape.ptz").to_string_lossy(),"output_path":title_png.to_string_lossy()}}),
+        json!({"name":"render_document","arguments":{"path":blank_doc.to_string_lossy(),"output_path":final_png.to_string_lossy()}}),
+    ];
+    for (index, call) in calls.iter().enumerate() {
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":index+2,"method":"tools/call","params":call})
+        )?;
+    }
+    child.stdin = Some(stdin);
+    let mut reader = BufReader::new(child.stdout.take().ok_or("MCP stdout missing")?);
+    let mut responses = Vec::new();
+    loop {
+        let mut bytes = Vec::new();
+        let read = reader.read_until(b'\n', &mut bytes)?;
+        if read == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&bytes);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response: Value = serde_json::from_str(line.trim())
+            .map_err(|e| format!("invalid MCP response {}: {e}", line.trim()))?;
+        if response["id"].as_u64().is_some_and(|id| id >= 2) {
+            responses.push(response);
+            if responses.len() == calls.len() {
+                break;
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(responses.len(), calls.len());
+    for response in &responses {
+        assert_eq!(response["result"]["isError"], false, "{response}");
+    }
+
+    let inspected = tool_result(&responses[2])?;
+    assert_eq!(inspected["document_id"], "agent-doc");
+    assert_eq!(inspected["dimensions"]["width"], 640.0);
+    assert_eq!(inspected["layers"].as_array().map(Vec::len), Some(0));
+
+    let title_bytes = fs::read(&title_png)?;
+    let blank_bytes = fs::read(&final_png)?;
+    assert_ne!(title_bytes, blank_bytes);
+    assert!(title_bytes.len() > 100);
+    assert_eq!(&title_bytes[..8], b"\x89PNG\r\n\x1a\n");
+    let width = u32::from_be_bytes(
+        title_bytes[16..20]
+            .try_into()
+            .map_err(|_| "PNG width bytes missing")?,
+    );
+    let height = u32::from_be_bytes(
+        title_bytes[20..24]
+            .try_into()
+            .map_err(|_| "PNG height bytes missing")?,
+    );
+    assert_eq!(width, 1280);
+    assert_eq!(height, 720);
+
+    let file = fs::File::open(&output_doc)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    let mut entry = archive.by_name("document.json")?;
+    let mut document_text = String::new();
+    entry.read_to_string(&mut document_text)?;
+    let document: Value = serde_json::from_str(&document_text)?;
+    assert_eq!(document["id"], "agent-doc");
+    assert_eq!(document["name"], "Agent Document");
+    assert_eq!(document["width"], 1280.0);
+    assert_eq!(document["height"], 720.0);
+    Ok(())
+}
+
+#[test]
+fn create_document_refuses_invalid_dimensions_existing_output_and_outside_root()
+-> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    let invalid = agent
+        .run(Operation::CreateDocument {
+            document_id: "bad".into(),
+            name: "Bad".into(),
+            width: 0.0,
+            height: 720.0,
+            output: out("invalid.ptz"),
+        })
+        .map_err(|error| error.to_result("create_document"))
+        .unwrap_err();
+    assert_eq!(error_code(&invalid), "invalid_input");
+
+    let missing_name = agent
+        .run(Operation::CreateDocument {
+            document_id: "".into(),
+            name: "No id".into(),
+            width: 640.0,
+            height: 360.0,
+            output: out("no-id.ptz"),
+        })
+        .map_err(|error| error.to_result("create_document"))
+        .unwrap_err();
+    assert_eq!(error_code(&missing_name), "invalid_input");
+
+    let taken = out("taken.ptz");
+    fs::write(&taken, b"caller owned")?;
+    let result = agent
+        .run(Operation::CreateDocument {
+            document_id: "taken".into(),
+            name: "Taken".into(),
+            width: 640.0,
+            height: 360.0,
+            output: taken,
+        })
+        .map_err(|error| error.to_result("create_document"))
+        .unwrap_err();
+    assert_eq!(error_code(&result), "output_exists");
+
+    let outside = std::env::temp_dir().join("photrez-agent-outside-create.ptz");
+    let result = agent
+        .run(Operation::CreateDocument {
+            document_id: "outside".into(),
+            name: "Outside".into(),
+            width: 640.0,
+            height: 360.0,
+            output: outside,
+        })
+        .map_err(|error| error.to_result("create_document"))
+        .unwrap_err();
+    assert_eq!(error_code(&result), "path_outside_root");
+    Ok(())
+}
+
+fn tool_result(call: &Value) -> Result<Value, Box<dyn Error>> {
+    let text = call["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or("tool response text missing")?;
+    Ok(serde_json::from_str(text)?)
 }
 
 #[test]
@@ -1553,6 +1731,7 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
     assert!(text.contains("invert-selection"));
     assert!(text.contains("add-text-layer"));
     assert!(text.contains("add-shape-layer"));
+    assert!(text.contains("create-document"));
     Ok(())
 }
 
