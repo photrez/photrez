@@ -98,6 +98,9 @@ impl Agent {
                     "transform": &layer.transform,
                     "width": layer.width,
                     "height": layer.height,
+                    "layer_type": &layer.layer_type,
+                    "text_data": &layer.text_data,
+                    "shape_params": &layer.shape_params,
                 })
             })
             .collect();

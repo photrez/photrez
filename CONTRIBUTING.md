@@ -138,7 +138,7 @@ cargo run -p photrez --bin photrez-agent -- render \
   --read-root <dir> --write-root <dir> --json <input.ptz> <new-output.png>
 ```
 
-The same boundary exposes 38 operations. Every write operation takes an input
+The same boundary exposes 40 operations. Every write operation takes an input
 `.ptz` and a new output path. CLI names are kebab-case; MCP tool names are the
 same names in snake_case.
 
@@ -165,6 +165,8 @@ opt-in.
 | `set-background-flag` | `set_background_flag` | Mark a layer as Background |
 | `delete-layer` | `delete_layer` | Delete a layer |
 | `add-layer` | `add_layer` | Add a transparent raster layer |
+| `add-text-layer` | `add_text_layer` | Add a text layer with content, font, size, and colour |
+| `add-shape-layer` | `add_shape_layer` | Add a parametric shape layer with fill and stroke |
 | `transform-layer` | `transform_layer` | Set position, scale, rotation, and flips |
 | `set-layer-adjustment` | `set_layer_adjustment` | Set brightness, contrast, saturation |
 | `clear-layer-adjustment` | `clear_layer_adjustment` | Remove a layer's adjustment |

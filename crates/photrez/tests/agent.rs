@@ -391,6 +391,8 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "delete_file",
             "overwrite_file",
             "restore_quarantine",
+            "add_text_layer",
+            "add_shape_layer",
             "live_call",
         ]
     );
@@ -510,7 +512,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .as_str()
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
-    assert_eq!(catalog["count"], 38);
+    assert_eq!(catalog["count"], 40);
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32602);
     let capabilities_text = responses[8]["result"]["contents"][0]["text"]
@@ -578,6 +580,289 @@ fn layer_metadata_operations_round_trip() -> Result<(), Box<dyn Error>> {
         output: out("blend-again.ptz"),
     })?;
     assert_eq!(idempotent["changed"], false);
+    Ok(())
+}
+
+#[test]
+fn text_and_shape_layers_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let original = fs::read(&input)?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    let text = out("text.ptz");
+    let result = agent.run(Operation::AddTextLayer {
+        path: input.clone(),
+        layer_id: "title".into(),
+        name: "Title".into(),
+        width: 64.0,
+        height: 16.0,
+        x: 1.0,
+        y: 2.0,
+        content: "Subscribe".into(),
+        font_family: "Inter".into(),
+        font_size: 12.0,
+        color: "#FFFFFF".into(),
+        font_weight: None,
+        font_style: None,
+        align: None,
+        line_height: None,
+        letter_spacing: None,
+        box_mode: None,
+        box_width: None,
+        box_height: None,
+        output: text.clone(),
+    })?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["changed"], true);
+    let text_doc = agent.inspect(&text)?;
+    assert_eq!(result["document_version"], 1);
+    assert_eq!(text_doc["document_version"], 0);
+    let title = layer(&text_doc, "title")?;
+    assert_eq!(title["layer_type"], "text");
+    assert_eq!(title["text_data"]["content"], "Subscribe");
+    assert_eq!(title["text_data"]["fontSize"], 12.0);
+
+    let shape = out("shape.ptz");
+    let result = agent.run(Operation::AddShapeLayer {
+        path: text.clone(),
+        layer_id: "badge".into(),
+        name: "Badge".into(),
+        width: 16.0,
+        height: 16.0,
+        x: 3.0,
+        y: 4.0,
+        kind: "ellipse".into(),
+        radius: None,
+        fill_color: Some("#FF0000".into()),
+        stroke_color: None,
+        stroke_width: None,
+        stroke_enabled: None,
+        arrow_head: None,
+        output: shape.clone(),
+    })?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["document_version"], 1);
+    let shape_doc = agent.inspect(&shape)?;
+    let badge = layer(&shape_doc, "badge")?;
+    assert_eq!(badge["layer_type"], "shape");
+    assert_eq!(badge["shape_params"]["kind"], "ellipse");
+    assert_eq!(badge["shape_params"]["fill"]["color"], "#FF0000");
+
+    let resized = out("thumbnail-doc.ptz");
+    agent.run(Operation::ResizeCanvas {
+        path: shape.clone(),
+        width: 1280.0,
+        height: 720.0,
+        output: resized.clone(),
+    })?;
+    let rendered = agent.run(Operation::Render {
+        path: resized,
+        output: out("thumbnail.png"),
+    })?;
+    assert_eq!(rendered["ok"], true);
+    let base_render = agent.run(Operation::Render {
+        path: input.clone(),
+        output: out("base.png"),
+    })?;
+    assert_eq!(base_render["ok"], true);
+    assert_ne!(fs::read(out("thumbnail.png"))?, fs::read(out("base.png"))?);
+
+    let duplicate = agent
+        .run(Operation::AddTextLayer {
+            path: text.clone(),
+            layer_id: "title".into(),
+            name: "Duplicate".into(),
+            width: 8.0,
+            height: 8.0,
+            x: 0.0,
+            y: 0.0,
+            content: "No".into(),
+            font_family: "Inter".into(),
+            font_size: 8.0,
+            color: "#000000".into(),
+            font_weight: None,
+            font_style: None,
+            align: None,
+            line_height: None,
+            letter_spacing: None,
+            box_mode: None,
+            box_width: None,
+            box_height: None,
+            output: out("duplicate-id.ptz"),
+        })
+        .map_err(|error| error.to_result("add_text_layer"))
+        .unwrap_err();
+    assert_eq!(error_code(&duplicate), "invalid_input");
+
+    let invalid = agent
+        .run(Operation::AddShapeLayer {
+            path: text,
+            layer_id: "invalid".into(),
+            name: "Invalid".into(),
+            width: 8.0,
+            height: 8.0,
+            x: 0.0,
+            y: 0.0,
+            kind: "unknown".into(),
+            radius: None,
+            fill_color: None,
+            stroke_color: None,
+            stroke_width: None,
+            stroke_enabled: None,
+            arrow_head: None,
+            output: out("invalid-kind.ptz"),
+        })
+        .map_err(|error| error.to_result("add_shape_layer"))
+        .unwrap_err();
+    assert_eq!(error_code(&invalid), "invalid_input");
+
+    let outside = std::env::temp_dir().join("photrez-agent-outside-text.ptz");
+    let result = agent
+        .run(Operation::AddTextLayer {
+            path: outside,
+            layer_id: "outside".into(),
+            name: "Outside".into(),
+            width: 8.0,
+            height: 8.0,
+            x: 0.0,
+            y: 0.0,
+            content: "No".into(),
+            font_family: "Inter".into(),
+            font_size: 8.0,
+            color: "#000000".into(),
+            font_weight: None,
+            font_style: None,
+            align: None,
+            line_height: None,
+            letter_spacing: None,
+            box_mode: None,
+            box_width: None,
+            box_height: None,
+            output: out("outside-text-output.ptz"),
+        })
+        .map_err(|error| error.to_result("add_text_layer"))
+        .unwrap_err();
+    assert_eq!(error_code(&result), "path_outside_root");
+
+    let taken = out("taken-shape.ptz");
+    fs::write(&taken, b"caller owned")?;
+    let result = agent
+        .run(Operation::AddShapeLayer {
+            path: shape,
+            layer_id: "taken".into(),
+            name: "Taken".into(),
+            width: 8.0,
+            height: 8.0,
+            x: 0.0,
+            y: 0.0,
+            kind: "rect".into(),
+            radius: None,
+            fill_color: None,
+            stroke_color: None,
+            stroke_width: None,
+            stroke_enabled: None,
+            arrow_head: None,
+            output: taken,
+        })
+        .map_err(|error| error.to_result("add_shape_layer"))
+        .unwrap_err();
+    assert_eq!(error_code(&result), "output_exists");
+    assert_eq!(fs::read(&input)?, original);
+    Ok(())
+}
+
+#[test]
+fn optional_text_and_shape_fields_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    let text = out("typed-text.ptz");
+    agent.run(Operation::AddTextLayer {
+        path: input.clone(),
+        layer_id: "typed".into(),
+        name: "Typed".into(),
+        width: 32.0,
+        height: 16.0,
+        x: 0.0,
+        y: 0.0,
+        content: "Typed".into(),
+        font_family: "Inter".into(),
+        font_size: 10.0,
+        color: "#FFFFFF".into(),
+        font_weight: None,
+        font_style: None,
+        align: Some("center".into()),
+        line_height: Some(1.5),
+        letter_spacing: Some(2.0),
+        box_mode: Some("point".into()),
+        box_width: None,
+        box_height: None,
+        output: text.clone(),
+    })?;
+    let doc = agent.inspect(&text)?;
+    let typed_layer = layer(&doc, "typed")?;
+    assert_eq!(typed_layer["text_data"]["fontWeight"], 400.0);
+    assert_eq!(typed_layer["text_data"]["align"], "center");
+    assert_eq!(typed_layer["text_data"]["lineHeight"], 1.5);
+    assert_eq!(typed_layer["text_data"]["letterSpacing"], 2.0);
+    assert_eq!(typed_layer["text_data"]["boxMode"], "point");
+
+    let shape = out("stroked-shape.ptz");
+    agent.run(Operation::AddShapeLayer {
+        path: text,
+        layer_id: "stroked".into(),
+        name: "Stroked".into(),
+        width: 16.0,
+        height: 16.0,
+        x: 0.0,
+        y: 0.0,
+        kind: "star".into(),
+        radius: Some(3.0),
+        fill_color: Some("#FF0000".into()),
+        stroke_color: Some("#00FF00".into()),
+        stroke_width: Some(1.5),
+        stroke_enabled: Some(true),
+        arrow_head: Some(false),
+        output: shape.clone(),
+    })?;
+    let doc = agent.inspect(&shape)?;
+    let stroked_layer = layer(&doc, "stroked")?;
+    assert_eq!(stroked_layer["shape_params"]["kind"], "star");
+    assert_eq!(stroked_layer["shape_params"]["radius"], 3.0);
+    assert_eq!(stroked_layer["shape_params"]["stroke"]["color"], "#00FF00");
+    assert_eq!(stroked_layer["shape_params"]["stroke"]["width"], 1.5);
+    assert_eq!(stroked_layer["shape_params"]["stroke"]["enabled"], true);
+
+    let unsupported = agent
+        .run(Operation::AddTextLayer {
+            path: input,
+            layer_id: "unsupported".into(),
+            name: "Unsupported".into(),
+            width: 32.0,
+            height: 16.0,
+            x: 0.0,
+            y: 0.0,
+            content: "No".into(),
+            font_family: "Inter".into(),
+            font_size: 10.0,
+            color: "#FFFFFF".into(),
+            font_weight: Some(700.0),
+            font_style: None,
+            align: None,
+            line_height: None,
+            letter_spacing: None,
+            box_mode: None,
+            box_width: None,
+            box_height: None,
+            output: out("unsupported-text.ptz"),
+        })
+        .map_err(|error| error.to_result("add_text_layer"))
+        .unwrap_err();
+    assert_eq!(error_code(&unsupported), "invalid_input");
     Ok(())
 }
 
@@ -1266,6 +1551,8 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
     assert!(text.contains("duplicate-layers"));
     assert!(text.contains("delete-layers"));
     assert!(text.contains("invert-selection"));
+    assert!(text.contains("add-text-layer"));
+    assert!(text.contains("add-shape-layer"));
     Ok(())
 }
 
