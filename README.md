@@ -231,6 +231,44 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime design. The arc
 <p>Photrez asks for a decision: Save, Discard or Cancel. Cancel keeps the document open and dirty. With no unsaved change, the tab closes immediately and the nearest tab becomes active.</p>
 </details>
 
+## Automating Photrez from an AI agent
+
+`photrez-agent` exposes the same operations as the editor through MCP over stdio. An agent can build a document, edit layers and render a PNG without starting GPUI. Add this to the MCP server block of your agent configuration:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "photrez": {
+        "type": "local",
+        "command": [
+          "D:/path/to/photrez-agent.exe",
+          "mcp",
+          "--read-root",
+          "D:/photrez/work",
+          "--write-root",
+          "D:/photrez/work"
+        ],
+        "enabled": true
+      }
+    }
+  }
+}
+```
+
+Replace the binary path and the two directories. The read root is where input documents must live. The write root is where new documents and rendered images go. A path outside either root is refused. Change both roots to a directory your agent may write to.
+
+A typical thumbnail job uses these tools in order:
+
+1. `create_document` with `document_id`, `name`, `width: 1280`, `height: 720`, and an `output_path` ending in `.ptz`.
+2. `add_text_layer` and `add_shape_layer` with the `path` of that `.ptz` and a fresh `output_path` for each step.
+3. `resize_canvas` or `crop_canvas` if the composition needs a different frame.
+4. `render_document` with the final `.ptz` and an `output_path` ending in `.png`.
+
+Every write refuses an existing destination, so give each step a new filename. `inspect_document` reports the dimensions, layer list and selection so an agent can verify a result before rendering it. Results are JSON on stdout. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full operation list, resource URIs and refusal codes.
+
+For control of the document currently open in the editor, launch Photrez with `PHOTREZ_AGENT_BRIDGE_FILE` set to a handshake path. The editor writes a session id, token and loopback port there. Pass that path to the `live_call` MCP tool with a `method` and `params`; it uses the same consent rules as `photrez-agent live` and adds no listener or file write. See [CONTRIBUTING.md](CONTRIBUTING.md) for the live method list.
+
 ## Documentation
 
 - [Documentation index](docs/README.md)
