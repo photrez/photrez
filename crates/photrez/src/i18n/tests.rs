@@ -421,7 +421,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            474,
+            476,
             "{} leaf count",
             locale.code()
         );

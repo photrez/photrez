@@ -2,6 +2,8 @@
 //! gradient, bucket and eyedropper, through the one region helper.
 
 use super::*;
+use crate::app::tool_settings::shape_gradient_from_paint;
+use crate::state::ShapeFillMode;
 
 impl App {
     pub(super) fn apply_selection(
@@ -107,6 +109,7 @@ impl App {
         let (doc_w, doc_h) = self.active_document_size()?;
         let (
             kind,
+            fill_mode,
             fill_enabled,
             stroke_enabled,
             stroke_width,
@@ -118,6 +121,7 @@ impl App {
             let state = self.state.read(cx);
             (
                 shape_tool_kind(state.shape_kind),
+                state.shape_fill_mode,
                 state.shape_fill,
                 state.shape_stroke,
                 state.shape_stroke_width,
@@ -132,14 +136,23 @@ impl App {
             width,
             height,
             radius: radius.clamp(0.0, width.min(height) / 2.0),
-            fill: ShapeFill {
-                gradient: None,
-                kind: if fill_enabled {
-                    ShapeFillKind::Solid
-                } else {
-                    ShapeFillKind::None
-                },
-                color,
+            fill: if fill_mode == ShapeFillMode::Gradient {
+                let gradient = shape_gradient_from_paint(self.state.read(cx), width, height);
+                ShapeFill {
+                    kind: ShapeFillKind::Gradient,
+                    color: gradient.stops[0].color.clone(),
+                    gradient: Some(gradient),
+                }
+            } else {
+                ShapeFill {
+                    gradient: None,
+                    kind: if fill_enabled {
+                        ShapeFillKind::Solid
+                    } else {
+                        ShapeFillKind::None
+                    },
+                    color,
+                }
             },
             stroke: ShapeStroke {
                 enabled: stroke_enabled,

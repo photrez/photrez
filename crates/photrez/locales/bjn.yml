@@ -382,6 +382,8 @@
 "tools.options.fgBg": "Muka → Likur"
 "tools.options.fgTransparent": "Muka → Binca"
 "tools.options.fillColor": "Warna isi"
+"tools.options.fillMode": "Mode isian"
+"tools.options.none": "Kada ada"
 "tools.options.fixedRatio": "Rasio Tatap"
 "tools.options.fixedSize": "Ukuran Tatap"
 "tools.options.flipHorizontal": "Balik Mandiding"

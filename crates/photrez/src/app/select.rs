@@ -2,6 +2,7 @@
 //! closes the panel. Escape closes without changing the value.
 
 use gpui_kit::{Context, Window};
+use photrez_core::document::layer_params::ShapeFillKind;
 
 use super::App;
 
@@ -115,6 +116,13 @@ impl App {
             match id {
                 "opt-gradient-type" => state.gradient_radial = index == 1,
                 "opt-gradient-preset" => state.gradient_fg_transparent = index == 1,
+                "opt-fill-mode" => {
+                    state.shape_fill_mode = match index {
+                        1 => crate::state::ShapeFillMode::Gradient,
+                        2 => crate::state::ShapeFillMode::None,
+                        _ => crate::state::ShapeFillMode::Solid,
+                    };
+                }
                 "opt-select-shape" => {
                     state.selection_shape = if index == 1 {
                         crate::state::SelectionShape::Ellipse
@@ -163,6 +171,24 @@ impl App {
                 params.arrow_head = false;
             }) {
                 self.set_status_error(Some(format!("Shape: {error}")), cx);
+            }
+        }
+        if id == "opt-fill-mode" {
+            self.set_shape_fill_mode(self.state.read(cx).shape_fill_mode, cx);
+        }
+        if matches!(id, "opt-gradient-type" | "opt-gradient-preset")
+            && self
+                .state
+                .read(cx)
+                .selected_shape
+                .as_ref()
+                .is_some_and(|params| params.fill.kind == ShapeFillKind::Gradient)
+        {
+            let state = self.state.read(cx);
+            if id == "opt-gradient-type" {
+                self.set_shape_gradient_type(state.gradient_radial, cx);
+            } else {
+                self.set_shape_gradient_preset(state.gradient_fg_transparent, cx);
             }
         }
         if id == "resize-unit" {

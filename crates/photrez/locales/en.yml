@@ -382,6 +382,8 @@
 "tools.options.fgBg": "Foreground → Background"
 "tools.options.fgTransparent": "Foreground → Transparent"
 "tools.options.fillColor": "Fill color"
+"tools.options.fillMode": "Fill mode"
+"tools.options.none": "None"
 "tools.options.fixedRatio": "Fixed Ratio"
 "tools.options.fixedSize": "Fixed Size"
 "tools.options.flipHorizontal": "Flip Horizontal"
