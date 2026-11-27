@@ -258,6 +258,15 @@ pub enum Operation {
         height: f64,
         output: PathBuf,
     },
+    AddImageLayer {
+        path: PathBuf,
+        image: PathBuf,
+        layer_id: String,
+        name: String,
+        x: f64,
+        y: f64,
+        output: PathBuf,
+    },
 }
 
 impl Agent {
@@ -536,6 +545,15 @@ impl Agent {
                 height,
                 output,
             } => self.create_document(&document_id, &name, width, height, &output),
+            Operation::AddImageLayer {
+                path,
+                image,
+                layer_id,
+                name,
+                x,
+                y,
+                output,
+            } => self.add_image_layer(&path, &image, &layer_id, &name, x, y, &output),
         }
     }
 }
