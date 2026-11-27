@@ -2,6 +2,7 @@
 //! bucket, eyedropper and the text fields.
 
 use super::*;
+use photrez_core::document::layer_params::ShapeGradientKind;
 
 #[gpui_kit::test]
 fn tolerance_slider_sets_the_value_on_click_and_drag(cx: &mut gpui_kit::TestAppContext) {
@@ -86,7 +87,9 @@ fn shape_fill_stroke_radius_and_arrow_are_live(cx: &mut gpui_kit::TestAppContext
 
         // The pill opens the popover; its header checkbox toggles the outline,
         // and the last-paint guard keeps fill or stroke on.
-        window.click("opt-fill", cx);
+        window.click("opt-fill-mode", cx);
+        window.render_frame(cx);
+        window.click("opt-fill-mode-option-2", cx);
         window.render_frame(cx);
         assert!(
             content.read(cx).state_for_test().read(cx).shape_fill,
@@ -108,7 +111,9 @@ fn shape_fill_stroke_radius_and_arrow_are_live(cx: &mut gpui_kit::TestAppContext
             content.read(cx).state_for_test().read(cx).shape_stroke,
             "the popover checkbox turns the outline on"
         );
-        window.click("opt-fill", cx);
+        window.click("opt-fill-mode", cx);
+        window.render_frame(cx);
+        window.click("opt-fill-mode-option-2", cx);
         window.render_frame(cx);
         assert!(
             !content.read(cx).state_for_test().read(cx).shape_fill,
@@ -242,7 +247,9 @@ fn shape_bar_edits_the_selected_shape_layer(cx: &mut gpui_kit::TestAppContext) {
         assert!(params.stroke.enabled);
 
         // Fill off is legal while the outline is on, and undo restores it.
-        window.click("opt-fill", cx);
+        window.click("opt-fill-mode", cx);
+        window.render_frame(cx);
+        window.click("opt-fill-mode-option-2", cx);
         window.render_frame(cx);
         let params = content
             .read(cx)
@@ -424,6 +431,166 @@ fn shape_stroke_popover_edits_color_and_width(cx: &mut gpui_kit::TestAppContext)
                 .stroke_popover_open,
             "Escape closes the popover"
         );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.1, 0.1), (0.9, 0.9), cx);
+
+        content.update(cx, |app, cx| {
+            let row = {
+                let state = app.state_for_test().read(cx);
+                state
+                    .layers
+                    .iter()
+                    .find(|row| row.name == "Shape")
+                    .map(|row| row.id)
+                    .expect("shape row")
+            };
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = row;
+                state.selected_layers = vec![row];
+            });
+            app.project_layers(cx);
+        });
+        window.render_frame(cx);
+        let cursor_start = content.read(cx).active_core_history_cursor_for_test();
+
+        window.click("opt-fill-mode", cx);
+        window.render_frame(cx);
+        window.click("opt-fill-mode-option-1", cx);
+        window.render_frame(cx);
+        let params = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .selected_shape
+            .clone()
+            .expect("shape parameters");
+        assert_eq!(params.fill.kind, ShapeFillKind::Gradient);
+        let gradient = params.fill.gradient.as_ref().expect("gradient definition");
+        assert_eq!(gradient.kind, ShapeGradientKind::Linear);
+        assert_eq!(gradient.stops.len(), 2);
+        let (fg, bg) = {
+            let state = content.read(cx).state_for_test().read(cx);
+            (state.fg_color, state.bg_color)
+        };
+        assert_eq!(gradient.stops[0].color, crate::palette::to_hex(fg));
+        assert_eq!(gradient.stops[1].color, crate::palette::to_hex(bg));
+        assert_eq!(
+            content.read(cx).active_core_history_cursor_for_test(),
+            cursor_start.map(|cursor| cursor + 1),
+            "changing fill mode is one history entry"
+        );
+
+        window.click("opt-gradient-type", cx);
+        window.render_frame(cx);
+        window.click("opt-gradient-type-option-1", cx);
+        window.render_frame(cx);
+        let params = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .selected_shape
+            .clone()
+            .expect("shape parameters");
+        assert_eq!(
+            params.fill.gradient.as_ref().expect("gradient").kind,
+            ShapeGradientKind::Radial,
+            "the type control writes the layer"
+        );
+
+        window.click("opt-gradient-preset", cx);
+        window.render_frame(cx);
+        window.click("opt-gradient-preset-option-1", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .gradient_fg_transparent,
+            "the preset control sets the shared flag"
+        );
+        let params = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .selected_shape
+            .clone()
+            .expect("shape parameters");
+        assert_eq!(
+            params.fill.gradient.as_ref().expect("gradient").stops[0].color,
+            format!("#{:02x}{:02x}{:02x}00", fg[0], fg[1], fg[2]),
+            "FG to transparent writes the first stop"
+        );
+
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        window.click("opt-reverse", cx);
+        window.render_frame(cx);
+        let params = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .selected_shape
+            .clone()
+            .expect("shape parameters");
+        assert_eq!(
+            params.fill.gradient.as_ref().expect("gradient").stops[0].color,
+            crate::palette::to_hex(bg),
+            "Reverse swaps the stops on the layer"
+        );
+
+        content.update(cx, |app, cx| {
+            assert!(app.step_history(true, cx).expect("undo gradient edit"));
+        });
+        window.render_frame(cx);
+
+        // Draw mode uses the same gradient defaults for the next shape.
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = 0;
+                state.selected_layers.clear();
+            });
+            app.project_layers(cx);
+        });
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.2, 0.2), (0.6, 0.6), cx);
+        let drawn = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .rfind(|row| row.name == "Shape")
+            .expect("a second shape")
+            .id;
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = drawn;
+                state.selected_layers = vec![drawn];
+            });
+            app.project_layers(cx);
+        });
+        window.render_frame(cx);
+        let drawn_params = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .selected_shape
+            .clone()
+            .expect("drawn shape params");
+        assert_eq!(drawn_params.fill.kind, ShapeFillKind::Gradient);
     })
     .expect("test window remains open");
 }

@@ -3,10 +3,29 @@
 use rust_i18n::t;
 
 use super::*;
+use crate::state::ShapeFillMode;
 
 pub(super) const SHAPE_KIND_OPTIONS: [&str; 10] = [
     "Rect", "Ellipse", "Line", "Triangle", "Star", "Arrow", "Heart", "Diamond", "Bubble", "Hexagon",
 ]; // i18n-exempt: not in catalog
+
+const FILL_MODE_OPTIONS: [&str; 3] = ["Solid", "Gradient", "None"]; // i18n-exempt: option-bar choices
+
+fn fill_mode_index(mode: ShapeFillMode) -> usize {
+    match mode {
+        ShapeFillMode::Solid => 0,
+        ShapeFillMode::Gradient => 1,
+        ShapeFillMode::None => 2,
+    }
+}
+
+fn fill_mode_label(mode: ShapeFillMode) -> String {
+    match mode {
+        ShapeFillMode::Solid => String::from(t!("tools.fill")),
+        ShapeFillMode::Gradient => String::from(t!("tools.gradient")),
+        ShapeFillMode::None => String::from(t!("tools.options.none")),
+    }
+}
 
 pub(super) fn shape_label(kind: ShapeTool) -> &'static str {
     match kind {
@@ -44,7 +63,7 @@ pub(super) fn shape_items(
     state: &gpui_kit::Entity<AppState>,
     row: Div,
     cx: &Context<crate::app::App>,
-    _more: &mut Option<Div>,
+    more: &mut Option<Div>,
 ) -> Div {
     use photrez_core::document::layer_params::ShapeFillKind;
 
@@ -52,8 +71,13 @@ pub(super) fn shape_items(
         kind,
         open,
         cursor,
-        fill,
+        fill_mode,
         fill_color,
+        fg_color,
+        bg_color,
+        radial,
+        fg_transparent,
+        reverse,
         stroke,
         stroke_width,
         stroke_color,
@@ -72,12 +96,19 @@ pub(super) fn shape_items(
             }),
             s.open_select,
             s.select_cursor,
-            layer.map_or(s.shape_fill, |params| {
-                params.fill.kind == ShapeFillKind::Solid
+            layer.map_or(s.shape_fill_mode, |params| match params.fill.kind {
+                ShapeFillKind::Gradient => ShapeFillMode::Gradient,
+                ShapeFillKind::Solid => ShapeFillMode::Solid,
+                ShapeFillKind::None => ShapeFillMode::None,
             }),
             layer
                 .and_then(|params| crate::palette::parse_hex(&params.fill.color))
                 .unwrap_or(s.fg_color),
+            s.fg_color,
+            s.bg_color,
+            s.gradient_radial,
+            s.gradient_fg_transparent,
+            s.gradient_reverse,
             layer.map_or(s.shape_stroke, |params| params.stroke.enabled),
             layer.map_or(s.shape_stroke_width, |params| params.stroke.width),
             layer
@@ -97,83 +128,165 @@ pub(super) fn shape_items(
                 .map(|field| field.buffer.clone()),
         )
     };
-    row.child(tool_pill(
-        icons::with_stroke(icons::RECTANGLE, STROKE_PILL),
-        PILL_LABEL_SHAPE.to_string(),
-    ))
-    .child(divider())
-    .child(tooltip(
-        state,
-        "opt-shape-kind",
-        "Select shape", // i18n-exempt: not in catalog (accessibility label only)
-        None,
-        cx,
-        live_select(
-            "opt-shape-kind",
-            Some(icons::RECTANGLE),
-            None,
-            if kind == ShapeTool::Rect {
-                String::from(t!("tools.options.shapes.rect"))
-            } else {
-                shape_label(kind).to_string()
-            },
-            &SHAPE_KIND_OPTIONS,
-            if open == Some("opt-shape-kind") {
-                cursor
-            } else {
-                shape_kind_index(kind)
-            },
-            open == Some("opt-shape-kind"),
-            state.read(cx).select_panel_bounds.clone(),
-            cx,
-        ),
-    ))
-    .child(divider())
-    .child(
-        h_flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(ITEM_GAP))
-            .child(fill_toggle(fill, cx))
-            .when(fill, |el| {
-                el.child(tooltip(
-                    state,
-                    "opt-fill-color",
-                    String::from(t!("tools.options.fillColor")),
-                    None,
-                    cx,
-                    fill_swatch(fill_color, cx),
-                ))
-            }),
-    )
-    .child(divider())
-    .child(tooltip(
-        state,
-        "opt-shape-stroke",
-        String::from(t!("tools.options.strokeOptions")),
-        None,
-        cx,
-        stroke_control(
-            state,
-            stroke,
-            stroke_width,
-            stroke_color,
-            stroke_open,
-            stroke_editing,
-            state.read(cx).num_field_focus_for("opt-stroke-width"),
-            stroke_panel_bounds,
-            cx,
-        ),
-    ))
-    .when(kind == ShapeTool::Rect, |el| {
-        el.child(divider()).child(radius_field(
-            radius,
-            editing,
-            state.read(cx).num_field_focus_for("opt-shape-radius"),
-            cx,
+    let (gradient_from, gradient_to) =
+        gradient_preview(fg_color, bg_color, fg_transparent, reverse);
+    let gradient_type_prefix = format!("{}: ", t!("tools.options.gradientType"));
+    let gradient_preset_prefix = format!("{}: ", t!("tools.options.gradientPreset"));
+    let row = row
+        .child(tool_pill(
+            icons::with_stroke(icons::RECTANGLE, STROKE_PILL),
+            PILL_LABEL_SHAPE.to_string(),
         ))
-    })
-    .when(kind == ShapeTool::Line, |el| {
-        el.child(divider()).child(shape_arrow_toggle(arrow, cx))
-    })
+        .child(divider())
+        .child(tooltip(
+            state,
+            "opt-shape-kind",
+            "Select shape", // i18n-exempt: not in catalog (accessibility label only)
+            None,
+            cx,
+            live_select(
+                "opt-shape-kind",
+                Some(icons::RECTANGLE),
+                None,
+                if kind == ShapeTool::Rect {
+                    String::from(t!("tools.options.shapes.rect"))
+                } else {
+                    shape_label(kind).to_string()
+                },
+                &SHAPE_KIND_OPTIONS,
+                if open == Some("opt-shape-kind") {
+                    cursor
+                } else {
+                    shape_kind_index(kind)
+                },
+                open == Some("opt-shape-kind"),
+                state.read(cx).select_panel_bounds.clone(),
+                cx,
+            ),
+        ))
+        .child(divider())
+        .child(tooltip(
+            state,
+            "opt-fill-mode",
+            String::from(t!("tools.options.fillMode")),
+            None,
+            cx,
+            live_select(
+                "opt-fill-mode",
+                None,
+                None,
+                fill_mode_label(fill_mode),
+                &FILL_MODE_OPTIONS,
+                fill_mode_index(fill_mode),
+                open == Some("opt-fill-mode"),
+                state.read(cx).select_panel_bounds.clone(),
+                cx,
+            ),
+        ))
+        .when(fill_mode == ShapeFillMode::Solid, |el| {
+            el.child(tooltip(
+                state,
+                "opt-fill-color",
+                String::from(t!("tools.options.fillColor")),
+                None,
+                cx,
+                fill_swatch(fill_color, cx),
+            ))
+        })
+        .when(fill_mode == ShapeFillMode::Gradient, |el| {
+            el.child(divider())
+                .child(live_select(
+                    "opt-gradient-type",
+                    None,
+                    Some(gradient_type_prefix.as_str()),
+                    if radial {
+                        String::from(t!("tools.options.radial"))
+                    } else {
+                        String::from(t!("tools.options.linear"))
+                    },
+                    &["Linear", "Radial"],
+                    if open == Some("opt-gradient-type") {
+                        cursor
+                    } else if radial {
+                        1
+                    } else {
+                        0
+                    },
+                    open == Some("opt-gradient-type"),
+                    state.read(cx).select_panel_bounds.clone(),
+                    cx,
+                ))
+                .child(live_select(
+                    "opt-gradient-preset",
+                    None,
+                    Some(gradient_preset_prefix.as_str()),
+                    if fg_transparent {
+                        String::from(t!("tools.options.fgTransparent"))
+                    } else {
+                        String::from(t!("tools.options.fgBg"))
+                    },
+                    &["FG to BG", "FG to transparent"],
+                    if open == Some("opt-gradient-preset") {
+                        cursor
+                    } else if fg_transparent {
+                        1
+                    } else {
+                        0
+                    },
+                    open == Some("opt-gradient-preset"),
+                    state.read(cx).select_panel_bounds.clone(),
+                    cx,
+                ))
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(ITEM_GAP))
+                        .child(round_swatch(gradient_from))
+                        .child(gradient_strip(gradient_from, gradient_to))
+                        .child(round_swatch(gradient_to)),
+                )
+                .when(show_main_controls(), |el| el.child(reverse_button(cx)))
+        })
+        .child(divider())
+        .child(tooltip(
+            state,
+            "opt-shape-stroke",
+            String::from(t!("tools.options.strokeOptions")),
+            None,
+            cx,
+            stroke_control(
+                state,
+                stroke,
+                stroke_width,
+                stroke_color,
+                stroke_open,
+                stroke_editing,
+                state.read(cx).num_field_focus_for("opt-stroke-width"),
+                stroke_panel_bounds,
+                cx,
+            ),
+        ))
+        .when(kind == ShapeTool::Rect, |el| {
+            el.child(divider()).child(radius_field(
+                radius,
+                editing,
+                state.read(cx).num_field_focus_for("opt-shape-radius"),
+                cx,
+            ))
+        })
+        .when(kind == ShapeTool::Line, |el| {
+            el.child(divider()).child(shape_arrow_toggle(arrow, cx))
+        });
+    if show_more_dropdown() && fill_mode == ShapeFillMode::Gradient {
+        // The inline row is clipped at the reference width; Reverse stays
+        // reachable through the same More surface other variants use.
+        *more = Some(more_dropdown_overflow(
+            state.read(cx).more_open,
+            state,
+            cx,
+            gpui_kit::base::v_flex().child(reverse_button(cx)),
+        ));
+    }
+    row
 }

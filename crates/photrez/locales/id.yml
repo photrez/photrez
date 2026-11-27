@@ -382,6 +382,8 @@
 "tools.options.fgBg": "Warna Depan → Latar Belakang"
 "tools.options.fgTransparent": "Warna Depan → Transparan"
 "tools.options.fillColor": "Warna isi"
+"tools.options.fillMode": "Mode isian"
+"tools.options.none": "Tidak ada"
 "tools.options.fixedRatio": "Rasio Tetap"
 "tools.options.fixedSize": "Ukuran Tetap"
 "tools.options.flipHorizontal": "Balik Horizontal"

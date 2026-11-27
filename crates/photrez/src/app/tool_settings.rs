@@ -7,11 +7,13 @@
 
 use gpui_kit::Context;
 use photrez_core::document::layer_params::{
-    BasicAdjustment, ShapeFillKind, ShapeKind, ShapeParams,
+    BasicAdjustment, ShapeFillKind, ShapeGradient, ShapeGradientKind, ShapeGradientStop, ShapeKind,
+    ShapeParams,
 };
 use photrez_core::protocol::{Command, TransformPatch};
 
 use super::App;
+use crate::state::ShapeFillMode;
 
 /// The weight dropdown's values, ordered smallest to largest.
 pub(crate) const TEXT_WEIGHTS: [f64; 7] = [100.0, 300.0, 400.0, 500.0, 600.0, 700.0, 900.0];
@@ -83,6 +85,55 @@ pub(crate) fn shape_tool_for_kind(kind: &ShapeKind) -> crate::state::ShapeTool {
     }
 }
 
+/// `to_hex` drops alpha; a transparent stop needs the four-byte form.
+fn stop_hex(color: [u8; 4]) -> String {
+    if color[3] == 255 {
+        crate::palette::to_hex(color)
+    } else {
+        format!(
+            "#{:02x}{:02x}{:02x}{:02x}",
+            color[0], color[1], color[2], color[3]
+        )
+    }
+}
+
+/// Build the shape gradient from the paint colours and gradient flags that
+/// the canvas tool already owns. No second set of stops is stored in state.
+pub(crate) fn shape_gradient_from_paint(
+    state: &crate::state::AppState,
+    width: f64,
+    height: f64,
+) -> ShapeGradient {
+    let mut first = state.fg_color;
+    let mut second = state.bg_color;
+    if state.gradient_fg_transparent {
+        first[3] = 0;
+    }
+    if state.gradient_reverse {
+        std::mem::swap(&mut first, &mut second);
+    }
+    ShapeGradient {
+        kind: if state.gradient_radial {
+            ShapeGradientKind::Radial
+        } else {
+            ShapeGradientKind::Linear
+        },
+        start: [0.0, 0.0],
+        end: [width, height],
+        radius: width.min(height) / 2.0,
+        stops: vec![
+            ShapeGradientStop {
+                position: 0.0,
+                color: stop_hex(first),
+            },
+            ShapeGradientStop {
+                position: 1.0,
+                color: stop_hex(second),
+            },
+        ],
+    }
+}
+
 impl App {
     pub(crate) fn toggle_tool_flag(&mut self, flag: ToolFlag, cx: &mut Context<Self>) {
         let mut arrow = None;
@@ -98,7 +149,41 @@ impl App {
         if let Some(value) = arrow {
             self.apply_shape_edit(cx, |params| params.arrow_head = value);
         }
+        if flag == ToolFlag::GradientReverse {
+            self.apply_shape_gradient(cx);
+        }
         cx.notify();
+    }
+
+    /// Rewrite the selected shape's gradient from the shared paint flags.
+    /// Draw mode only changes the next-shape defaults, so there is no core edit.
+    fn apply_shape_gradient(&mut self, cx: &mut Context<Self>) {
+        if self.shape_fill_mode(cx) != ShapeFillMode::Gradient {
+            return;
+        }
+        let (width, height) = self
+            .state
+            .read(cx)
+            .selected_shape
+            .as_ref()
+            .map_or((1.0, 1.0), |params| (params.width, params.height));
+        let gradient = shape_gradient_from_paint(self.state.read(cx), width, height);
+        self.apply_shape_edit(cx, |params| {
+            params.fill.kind = ShapeFillKind::Gradient;
+            params.fill.gradient = Some(gradient);
+        });
+    }
+
+    /// The fill mode the bar shows for the selected shape or next shape.
+    fn shape_fill_mode(&self, cx: &Context<Self>) -> ShapeFillMode {
+        self.state.read(cx).selected_shape.as_ref().map_or(
+            self.state.read(cx).shape_fill_mode,
+            |params| match params.fill.kind {
+                ShapeFillKind::Gradient => ShapeFillMode::Gradient,
+                ShapeFillKind::Solid => ShapeFillMode::Solid,
+                ShapeFillKind::None => ShapeFillMode::None,
+            },
+        )
     }
 
     /// Absolute tolerance edit from the Paint Bucket bar (0..255).
@@ -167,7 +252,15 @@ impl App {
         let color = crate::palette::parse_hex(&params.stroke.color);
         self.state.update(cx, |state, _| {
             state.shape_kind = shape_tool_for_kind(&params.kind);
-            state.shape_fill = params.fill.kind == ShapeFillKind::Solid;
+            state.shape_fill_mode = match params.fill.kind {
+                ShapeFillKind::Gradient => ShapeFillMode::Gradient,
+                ShapeFillKind::Solid => ShapeFillMode::Solid,
+                ShapeFillKind::None => ShapeFillMode::None,
+            };
+            state.shape_fill = params.fill.kind != ShapeFillKind::None;
+            if let Some(gradient) = params.fill.gradient.as_ref() {
+                state.gradient_radial = gradient.kind == ShapeGradientKind::Radial;
+            }
             state.shape_stroke = params.stroke.enabled;
             state.shape_stroke_width = params.stroke.width;
             if let Some(color) = color {
@@ -178,23 +271,54 @@ impl App {
         });
     }
 
-    /// Fill toggle: the bar refuses to turn
-    /// fill off while stroke is already off, so a shape never becomes
-    /// invisible and still hittable.
-    pub(crate) fn toggle_shape_fill(&mut self, cx: &mut Context<Self>) {
-        let (fill, stroke) = self.effective_shape_paint(cx);
-        if fill && !stroke {
+    /// Tri-state fill mode from the Shape option bar. The last-paint guard is
+    /// the same one the old fill toggle used: fill cannot leave with stroke.
+    pub(crate) fn set_shape_fill_mode(&mut self, mode: ShapeFillMode, cx: &mut Context<Self>) {
+        let (_, stroke) = self.effective_shape_paint(cx);
+        if mode == ShapeFillMode::None && !stroke {
             return;
         }
-        let next = !fill;
-        self.state.update(cx, |state, _| state.shape_fill = next);
-        self.apply_shape_edit(cx, |params| {
-            params.fill.kind = if next {
-                ShapeFillKind::Solid
-            } else {
-                ShapeFillKind::None
-            };
+        self.state.update(cx, |state, _| {
+            state.shape_fill_mode = mode;
+            state.shape_fill = mode != ShapeFillMode::None;
         });
+        let (width, height) = self
+            .state
+            .read(cx)
+            .selected_shape
+            .as_ref()
+            .map_or((1.0, 1.0), |params| (params.width, params.height));
+        let gradient = shape_gradient_from_paint(self.state.read(cx), width, height);
+        self.apply_shape_edit(cx, |params| match mode {
+            ShapeFillMode::Solid => {
+                params.fill.kind = ShapeFillKind::Solid;
+                params.fill.gradient = None;
+            }
+            ShapeFillMode::Gradient => {
+                params.fill.kind = ShapeFillKind::Gradient;
+                params.fill.gradient = Some(gradient);
+            }
+            ShapeFillMode::None => {
+                params.fill.kind = ShapeFillKind::None;
+                params.fill.gradient = None;
+            }
+        });
+        cx.notify();
+    }
+
+    /// Gradient type and preset controls write through to a selected gradient
+    /// shape; in draw mode they only update the next-shape defaults.
+    pub(crate) fn set_shape_gradient_type(&mut self, radial: bool, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, _| state.gradient_radial = radial);
+        self.apply_shape_gradient(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_shape_gradient_preset(&mut self, transparent: bool, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, _| state.gradient_fg_transparent = transparent);
+        self.apply_shape_gradient(cx);
         cx.notify();
     }
 
@@ -216,7 +340,7 @@ impl App {
         let state = self.state.read(cx);
         match state.selected_shape.as_ref() {
             Some(params) => (
-                params.fill.kind == ShapeFillKind::Solid,
+                params.fill.kind != ShapeFillKind::None,
                 params.stroke.enabled,
             ),
             None => (state.shape_fill, state.shape_stroke),
@@ -273,6 +397,7 @@ impl App {
         self.state.update(cx, |state, _| {
             state.fg_color = color;
             state.shape_fill = true;
+            state.shape_fill_mode = ShapeFillMode::Solid;
         });
         self.apply_shape_edit(cx, |params| {
             params.fill.color = hex;
