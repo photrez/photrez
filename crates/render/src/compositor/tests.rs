@@ -424,6 +424,7 @@ fn shape_layer_composites_its_bitmap_at_the_transform() {
             height: 4.0,
             radius: 0.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#ff0000".to_owned(),
             },
@@ -623,6 +624,7 @@ fn multilayer_fixture() -> (MapInput, PtzDocumentContent) {
         height: 4.0,
         radius: 0.0,
         fill: ShapeFill {
+            gradient: None,
             kind: ShapeFillKind::Solid,
             color: "#ff0000".to_owned(),
         },

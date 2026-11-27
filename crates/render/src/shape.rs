@@ -1,18 +1,21 @@
 //! Shape rasterizer: `ShapeParams` -> RGBA bitmap.
 //!
-//! Draws ten shape kinds with a solid fill, a centered stroke, round caps and
-//! joins, and anti-aliasing. `tiny-skia` is the backend, so the fill/stroke
-//! pipeline produces Skia-compatible geometry.
+//! Draws ten shape kinds with a solid or gradient fill, a centered stroke,
+//! round caps and joins, and anti-aliasing. `tiny-skia` is the backend, so the
+//! fill/stroke pipeline produces Skia-compatible geometry.
 
 #![cfg_attr(not(test), allow(dead_code))] // the production document render caller lands with the open workflow.
 
 use std::f64::consts::PI;
 
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform,
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder,
+    Pixmap, Point, RadialGradient, Rect, Shader, SpreadMode, Stroke, Transform,
 };
 
-use photrez_document::layer_params::{ShapeFillKind, ShapeKind, ShapeParams};
+use photrez_document::layer_params::{
+    ShapeFillKind, ShapeGradient, ShapeGradientKind, ShapeKind, ShapeParams,
+};
 
 const MIN_STROKE_WIDTH: f64 = 1.0;
 const MAX_SHAPE_DIM: f64 = 16_384.0;
@@ -28,6 +31,7 @@ pub(crate) struct RasterizedShape {
 pub(crate) enum ShapeError {
     InvalidDimensions,
     InvalidColor,
+    InvalidGradient,
     EmptyPath,
     Allocation,
 }
@@ -75,6 +79,62 @@ fn shape_bitmap_geometry(params: &ShapeParams) -> Result<(u32, u32, f64), ShapeE
 pub(crate) fn shape_bitmap_dimensions(params: &ShapeParams) -> Result<(u32, u32), ShapeError> {
     let (width, height, _) = shape_bitmap_geometry(params)?;
     Ok((width, height))
+}
+
+/// Build a shape-local gradient shader. The caller scales the endpoints into
+/// the supersampled bitmap, matching the transform used for the shape path.
+fn gradient_shader(
+    gradient: &ShapeGradient,
+    scale: f32,
+    margin: f32,
+) -> Result<Shader<'static>, ShapeError> {
+    if gradient.stops.len() < 2
+        || !gradient.start.iter().all(|value| value.is_finite())
+        || !gradient.end.iter().all(|value| value.is_finite())
+        || !gradient.radius.is_finite()
+    {
+        return Err(ShapeError::InvalidGradient);
+    }
+    let mut stops = Vec::with_capacity(gradient.stops.len());
+    for stop in &gradient.stops {
+        if !stop.position.is_finite() || !(0.0..=1.0).contains(&stop.position) {
+            return Err(ShapeError::InvalidGradient);
+        }
+        let color = parse_hex_color(&stop.color).ok_or(ShapeError::InvalidGradient)?;
+        stops.push(GradientStop::new(
+            stop.position as f32,
+            Color::from_rgba8(color[0], color[1], color[2], color[3]),
+        ));
+    }
+    let offset = margin * scale;
+    let start = Point::from_xy(
+        gradient.start[0] as f32 * scale + offset,
+        gradient.start[1] as f32 * scale + offset,
+    );
+    let end = Point::from_xy(
+        gradient.end[0] as f32 * scale + offset,
+        gradient.end[1] as f32 * scale + offset,
+    );
+    match gradient.kind {
+        ShapeGradientKind::Linear => {
+            LinearGradient::new(start, end, stops, SpreadMode::Pad, Transform::identity())
+                .ok_or(ShapeError::InvalidGradient)
+        }
+        ShapeGradientKind::Radial => {
+            if gradient.radius <= 0.0 {
+                return Err(ShapeError::InvalidGradient);
+            }
+            RadialGradient::new(
+                start,
+                end,
+                gradient.radius as f32 * scale,
+                stops,
+                SpreadMode::Pad,
+                Transform::identity(),
+            )
+            .ok_or(ShapeError::InvalidGradient)
+        }
+    }
 }
 
 pub(crate) fn rasterize_shape(params: &ShapeParams) -> Result<RasterizedShape, ShapeError> {
@@ -135,11 +195,30 @@ pub(crate) fn rasterize_shape(params: &ShapeParams) -> Result<RasterizedShape, S
     let transform = Transform::from_scale(scale, scale)
         .post_translate(margin as f32 * scale, margin as f32 * scale);
 
+    // Lines paint through the stroke, so only closed shapes take a gradient
+    // fill. Solid fills keep the exact paint path the captured goldens use.
+    let gradient_paint = if !is_line && params.fill.kind == ShapeFillKind::Gradient {
+        let gradient = params
+            .fill
+            .gradient
+            .as_ref()
+            .ok_or(ShapeError::InvalidGradient)?;
+        Some(Paint {
+            shader: gradient_shader(gradient, scale, margin as f32)?,
+            force_hq_pipeline: true,
+            ..Default::default()
+        })
+    } else {
+        None
+    };
+
     if let Some(color) = fill_color {
         let mut paint = Paint::default();
         paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
         paint.force_hq_pipeline = true;
         pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    } else if let Some(paint) = gradient_paint.as_ref() {
+        pixmap.fill_path(&path, paint, FillRule::Winding, transform, None);
     }
     if stroke_width > 0.0 {
         let mut paint = Paint::default();
@@ -441,7 +520,9 @@ fn push_rounded_rect(builder: &mut PathBuilder, width: f32, height: f32, radius:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use photrez_document::layer_params::{ShapeFill, ShapeStroke};
+    use photrez_document::layer_params::{
+        ShapeFill, ShapeGradient, ShapeGradientKind, ShapeGradientStop, ShapeStroke,
+    };
 
     fn params(kind: ShapeKind, width: f64, height: f64) -> ShapeParams {
         ShapeParams {
@@ -450,6 +531,7 @@ mod tests {
             height,
             radius: 0.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#ff0000".to_owned(),
             },
@@ -459,6 +541,156 @@ mod tests {
                 width: 1.0,
             },
             arrow_head: false,
+        }
+    }
+
+    fn gradient_params(kind: ShapeGradientKind) -> ShapeParams {
+        let mut shape = params(ShapeKind::Rect, 8.0, 8.0);
+        shape.fill.kind = ShapeFillKind::Gradient;
+        shape.fill.gradient = Some(ShapeGradient {
+            kind,
+            start: [0.0, 0.0],
+            end: [8.0, 8.0],
+            radius: 4.0,
+            stops: vec![
+                ShapeGradientStop {
+                    position: 0.0,
+                    color: "#ff0000".to_owned(),
+                },
+                ShapeGradientStop {
+                    position: 1.0,
+                    color: "#0000ff".to_owned(),
+                },
+            ],
+        });
+        shape
+    }
+
+    /// A gradient fill must paint pixels and differ from both a solid fill and
+    /// the other gradient kind.
+    #[test]
+    fn gradient_fill_paints_and_changes_the_raster() {
+        let solid = rasterize_shape(&params(ShapeKind::Rect, 8.0, 8.0)).expect("solid rasterizes");
+        let linear = rasterize_shape(&gradient_params(ShapeGradientKind::Linear))
+            .expect("linear gradient rasterizes");
+        let radial = rasterize_shape(&gradient_params(ShapeGradientKind::Radial))
+            .expect("radial gradient rasterizes");
+        for (name, result) in [("linear", &linear), ("radial", &radial)] {
+            assert!(
+                result
+                    .pixels
+                    .iter()
+                    .skip(3)
+                    .step_by(4)
+                    .any(|&alpha| alpha > 0),
+                "{name} gradient paints no pixels"
+            );
+            assert_ne!(result.pixels, solid.pixels, "{name} matches a solid fill");
+        }
+        assert_ne!(linear.pixels, radial.pixels, "both gradients match");
+    }
+
+    /// Invalid gradient definitions are refused instead of silently painting
+    /// nothing.
+    #[test]
+    fn gradient_fill_refuses_invalid_definitions() {
+        let base = gradient_params(ShapeGradientKind::Linear);
+        let mut no_stops = base.clone();
+        no_stops
+            .fill
+            .gradient
+            .as_mut()
+            .expect("gradient exists")
+            .stops
+            .clear();
+        assert!(matches!(
+            rasterize_shape(&no_stops),
+            Err(ShapeError::InvalidGradient)
+        ));
+
+        let mut bad_position = base.clone();
+        bad_position
+            .fill
+            .gradient
+            .as_mut()
+            .expect("gradient exists")
+            .stops[1]
+            .position = 1.5;
+        assert!(matches!(
+            rasterize_shape(&bad_position),
+            Err(ShapeError::InvalidGradient)
+        ));
+
+        let mut bad_color = base.clone();
+        bad_color
+            .fill
+            .gradient
+            .as_mut()
+            .expect("gradient exists")
+            .stops[0]
+            .color = "red".to_owned();
+        assert!(matches!(
+            rasterize_shape(&bad_color),
+            Err(ShapeError::InvalidGradient)
+        ));
+
+        let mut radial = gradient_params(ShapeGradientKind::Radial);
+        radial
+            .fill
+            .gradient
+            .as_mut()
+            .expect("gradient exists")
+            .radius = 0.0;
+        assert!(matches!(
+            rasterize_shape(&radial),
+            Err(ShapeError::InvalidGradient)
+        ));
+    }
+
+    /// A preview frame and the committed layer come from separate calls, so
+    /// both gradient kinds must agree with themselves on every platform.
+    #[test]
+    fn gradient_rasterization_is_deterministic() {
+        for kind in [ShapeGradientKind::Linear, ShapeGradientKind::Radial] {
+            let first = rasterize_shape(&gradient_params(kind.clone())).expect("first rasterizes");
+            let second = rasterize_shape(&gradient_params(kind)).expect("second rasterizes");
+            assert_eq!(
+                first.pixels, second.pixels,
+                "gradient changed between calls"
+            );
+        }
+    }
+
+    /// Pixel-exact on Windows, where the committed gradient PNGs were
+    /// captured. Other platforms keep the structural checks and the tolerated
+    /// golden comparison below, because shader coverage differs with the
+    /// platform float path.
+    #[cfg(windows)]
+    const GRADIENT_GOLDENS: &[(&str, &[u8])] = &[
+        (
+            "gradient_linear",
+            include_bytes!("../tests/goldens/shape/gradient_linear.png"),
+        ),
+        (
+            "gradient_radial",
+            include_bytes!("../tests/goldens/shape/gradient_radial.png"),
+        ),
+    ];
+
+    #[cfg(windows)]
+    #[test]
+    fn gradient_goldens_match_exactly_on_windows() {
+        for (name, png) in GRADIENT_GOLDENS {
+            let golden = image::load_from_memory(png)
+                .unwrap_or_else(|error| panic!("{name}.png decodes: {error}"))
+                .to_rgba8();
+            let result = rasterize_shape(&golden_params(name)).expect("gradient rasterizes");
+            assert_eq!(
+                (result.width, result.height),
+                golden.dimensions(),
+                "{name} dimensions"
+            );
+            assert_eq!(result.pixels.as_slice(), golden.as_raw(), "{name} pixels");
         }
     }
 
@@ -491,6 +723,14 @@ mod tests {
         ),
         ("line", include_bytes!("../tests/goldens/shape/line.png")),
         ("arrow", include_bytes!("../tests/goldens/shape/arrow.png")),
+        (
+            "gradient_linear",
+            include_bytes!("../tests/goldens/shape/gradient_linear.png"),
+        ),
+        (
+            "gradient_radial",
+            include_bytes!("../tests/goldens/shape/gradient_radial.png"),
+        ),
     ];
 
     fn golden_params(name: &str) -> ShapeParams {
@@ -522,6 +762,8 @@ mod tests {
                 shape.arrow_head = true;
                 shape
             }
+            "gradient_linear" => gradient_params(ShapeGradientKind::Linear),
+            "gradient_radial" => gradient_params(ShapeGradientKind::Radial),
             _ => unreachable!("unknown shape golden {name}"),
         }
     }
@@ -541,6 +783,7 @@ mod tests {
             "speech_bubble" => 26,
             "arrow" => 38,
             "line" => 66,
+            "gradient_linear" | "gradient_radial" => 8,
             _ => 0,
         }
     }
@@ -726,5 +969,28 @@ mod tests {
         assert_eq!(parse_hex_color("#0f08"), Some([0, 255, 0, 136]));
         assert_eq!(parse_hex_color("#11223344"), Some([17, 34, 51, 68]));
         assert_eq!(parse_hex_color("112233"), None);
+    }
+
+    /// Regenerate the gradient fixtures after an intentional shader change:
+    /// `cargo test -p photrez-render --lib -- --ignored --exact
+    /// shape::tests::write_gradient_goldens`.
+    #[test]
+    #[ignore = "fixture writer: run explicitly to regenerate the gradient goldens"]
+    fn write_gradient_goldens() {
+        for (name, kind) in [
+            ("gradient_linear", ShapeGradientKind::Linear),
+            ("gradient_radial", ShapeGradientKind::Radial),
+        ] {
+            let result = rasterize_shape(&gradient_params(kind)).expect("gradient rasterizes");
+            let path = format!(
+                "{}/tests/goldens/shape/{name}.png",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let image = image::RgbaImage::from_raw(result.width, result.height, result.pixels)
+                .unwrap_or_else(|| panic!("{name}: pixel buffer matches its dimensions"));
+            image
+                .save(&path)
+                .unwrap_or_else(|error| panic!("{path} writes: {error}"));
+        }
     }
 }

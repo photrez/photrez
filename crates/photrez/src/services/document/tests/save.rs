@@ -189,6 +189,7 @@ fn shape_layers_save_in_document_json_without_a_png_entry() {
             height: 4.0,
             radius: 0.0,
             fill: photrez_core::document::content::ShapeFill {
+                gradient: None,
                 kind: photrez_core::document::content::ShapeFillKind::Solid,
                 color: "#ff0000".to_owned(),
             },
@@ -293,6 +294,7 @@ fn multi_layer_shape_text_save_reload_preserves_composite_and_params() {
             height: 4.0,
             radius: 0.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#ff0000".to_owned(),
             },

@@ -36,12 +36,67 @@ pub enum ShapeKind {
     Hexagon,
 }
 
-/// ShapeFill.kind union ("none" | "solid").
+/// ShapeFill.kind union ("none" | "solid" | "gradient").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShapeFillKind {
     None,
     Solid,
+    Gradient,
+}
+
+/// ShapeFill.gradient.kind union ("linear" | "radial").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeGradientKind {
+    Linear,
+    Radial,
+}
+
+/// One colour stop of a shape gradient. `position` stays in 0..=1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShapeGradientStop {
+    pub position: f64,
+    pub color: String,
+}
+
+impl Default for ShapeGradientStop {
+    fn default() -> Self {
+        Self {
+            position: 0.0,
+            color: "#000000".to_owned(),
+        }
+    }
+}
+
+/// Gradient endpoints are shape-local document coordinates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShapeGradient {
+    pub kind: ShapeGradientKind,
+    pub start: [f64; 2],
+    pub end: [f64; 2],
+    pub radius: f64,
+    pub stops: Vec<ShapeGradientStop>,
+}
+
+impl Default for ShapeGradient {
+    fn default() -> Self {
+        Self {
+            kind: ShapeGradientKind::Linear,
+            start: [0.0, 0.0],
+            end: [1.0, 1.0],
+            radius: 0.0,
+            stops: vec![
+                ShapeGradientStop::default(),
+                ShapeGradientStop {
+                    position: 1.0,
+                    color: "#ffffff".to_owned(),
+                },
+            ],
+        }
+    }
 }
 
 /// TextData.fontStyle union.
@@ -118,12 +173,15 @@ impl Default for ShapeStroke {
     }
 }
 
-/// ShapeFill: kind + color.
+/// ShapeFill: kind, colour and an optional gradient definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ShapeFill {
     pub kind: ShapeFillKind,
     pub color: String,
+    /// Absent for solid and empty fills, so old files stay byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<ShapeGradient>,
 }
 
 impl Default for ShapeFill {
@@ -131,6 +189,7 @@ impl Default for ShapeFill {
         Self {
             kind: ShapeFillKind::None,
             color: "#000000".to_string(),
+            gradient: None,
         }
     }
 }

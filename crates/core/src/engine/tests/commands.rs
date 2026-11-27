@@ -526,6 +526,7 @@ pub(crate) fn shape_params() -> ShapeParams {
         height: 80.0,
         radius: 6.0,
         fill: ShapeFill {
+            gradient: None,
             kind: ShapeFillKind::Solid,
             color: "#E15A17".into(),
         },

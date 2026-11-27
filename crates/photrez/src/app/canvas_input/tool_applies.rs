@@ -133,6 +133,7 @@ impl App {
             height,
             radius: radius.clamp(0.0, width.min(height) / 2.0),
             fill: ShapeFill {
+                gradient: None,
                 kind: if fill_enabled {
                     ShapeFillKind::Solid
                 } else {

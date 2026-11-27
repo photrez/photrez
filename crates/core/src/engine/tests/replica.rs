@@ -56,6 +56,7 @@ fn canon_layer(i: usize) -> PtzLayer {
                 height: f * 40.0,
                 radius: f,
                 fill: ShapeFill {
+                    gradient: None,
                     kind: ShapeFillKind::Solid,
                     color: format!("#{:02X}0000", i * 10),
                 },
