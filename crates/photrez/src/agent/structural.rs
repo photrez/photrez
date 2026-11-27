@@ -581,6 +581,7 @@ impl Agent {
             height,
             radius: radius.unwrap_or(0.0),
             fill: ShapeFill {
+                gradient: None,
                 kind: if fill_color.is_some() {
                     ShapeFillKind::Solid
                 } else {

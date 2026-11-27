@@ -104,6 +104,7 @@ fn shape() -> PtzLayer {
             height: 100.0,
             radius: 5.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#ffffff".to_string(),
             },

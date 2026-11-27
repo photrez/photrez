@@ -638,6 +638,7 @@ fn shape_layers_render_through_the_production_loader() {
             height: 4.0,
             radius: 0.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#ff0000".to_owned(),
             },
