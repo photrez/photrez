@@ -26,6 +26,7 @@ enum FieldKind {
     Num,
     Bool,
     StrList,
+    Json,
 }
 
 struct Field {
@@ -803,6 +804,12 @@ static SPECS: &[Spec] = &[
                 desc: "Optional solid fill color",
             },
             Field {
+                name: "fill_gradient",
+                optional: true,
+                kind: FieldKind::Json,
+                desc: "Optional gradient fill object (kind, start, end, radius, stops)",
+            },
+            Field {
                 name: "stroke_color",
                 optional: true,
                 kind: FieldKind::Str,
@@ -1201,6 +1208,10 @@ fn fields_from_matches(spec: &Spec, matches: &ArgMatches) -> Map<String, Value> 
             matches
                 .get_many::<String>(field.name)
                 .map(|values| json!(values.collect::<Vec<_>>()))
+        } else if matches!(field.kind, FieldKind::Json) {
+            matches
+                .get_one::<String>(field.name)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
         } else {
             matches
                 .get_one::<String>(field.name)
@@ -1253,6 +1264,20 @@ fn f_opt_bool(fields: &Map<String, Value>, key: &str) -> Option<bool> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// MCP supplies an object; the CLI supplies a JSON string parsed by
+/// `fields_from_matches`. A malformed string surfaces as `invalid_input`
+/// instead of a panic.
+fn f_opt_json(fields: &Map<String, Value>, key: &str) -> Result<Option<Value>, String> {
+    match fields.get(key) {
+        None => Ok(None),
+        Some(Value::Object(_)) => Ok(Some(fields[key].clone())),
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
+            .map(Some)
+            .map_err(|error| format!("invalid JSON for field {key}: {error}")),
+        Some(_) => Err(format!("field {key} must be an object")),
     }
 }
 
@@ -1522,6 +1547,7 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             kind: f_str(fields, "kind")?,
             radius: f_opt_num(fields, "radius"),
             fill_color: f_opt_str(fields, "fill_color"),
+            fill_gradient: f_opt_json(fields, "fill_gradient")?,
             stroke_color: f_opt_str(fields, "stroke_color"),
             stroke_width: f_opt_num(fields, "stroke_width"),
             stroke_enabled: f_opt_bool(fields, "stroke_enabled"),
@@ -1792,6 +1818,7 @@ fn schema_for(spec: &Spec) -> Map<String, Value> {
             FieldKind::Num => "number",
             FieldKind::Bool => "boolean",
             FieldKind::StrList => "array",
+            FieldKind::Json => "object",
         };
         let mut property = json!({"type": kind, "description": field.desc});
         if matches!(field.kind, FieldKind::StrList) {

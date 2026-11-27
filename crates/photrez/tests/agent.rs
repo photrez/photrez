@@ -436,6 +436,19 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         invert["inputSchema"]["properties"]["output_path"]["type"],
         "string"
     );
+    let shape = tools
+        .iter()
+        .find(|tool| tool["name"] == "add_shape_layer")
+        .ok_or("add_shape_layer tool missing")?;
+    assert_eq!(
+        shape["inputSchema"]["properties"]["fill_gradient"]["type"],
+        "object"
+    );
+    assert!(
+        shape["inputSchema"]["required"]
+            .as_array()
+            .is_some_and(|required| !required.iter().any(|field| field == "fill_gradient"))
+    );
     let annotation = |name: &str| -> Result<Value, Box<dyn Error>> {
         Ok(tools
             .iter()
@@ -628,6 +641,7 @@ fn text_and_shape_layers_round_trip() -> Result<(), Box<dyn Error>> {
 
     let shape = out("shape.ptz");
     let result = agent.run(Operation::AddShapeLayer {
+        fill_gradient: None,
         path: text.clone(),
         layer_id: "badge".into(),
         name: "Badge".into(),
@@ -700,6 +714,7 @@ fn text_and_shape_layers_round_trip() -> Result<(), Box<dyn Error>> {
 
     let invalid = agent
         .run(Operation::AddShapeLayer {
+            fill_gradient: None,
             path: text,
             layer_id: "invalid".into(),
             name: "Invalid".into(),
@@ -752,6 +767,7 @@ fn text_and_shape_layers_round_trip() -> Result<(), Box<dyn Error>> {
     fs::write(&taken, b"caller owned")?;
     let result = agent
         .run(Operation::AddShapeLayer {
+            fill_gradient: None,
             path: shape,
             layer_id: "taken".into(),
             name: "Taken".into(),
@@ -886,6 +902,205 @@ fn styled_text_layers_round_trip() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn shape_gradient_fill_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let original = fs::read(&input)?;
+    let agent = agent(&workspace)?;
+    let linear = json!({
+        "kind": "linear",
+        "start": [0.0, 0.0],
+        "end": [128.0, 72.0],
+        "radius": 0.0,
+        "stops": [
+            {"position": 0.0, "color": "#FF0000"},
+            {"position": 1.0, "color": "#0000FF"},
+        ],
+    });
+
+    let gradient_doc = workspace.path("gradient.ptz");
+    let result = match agent.run(Operation::AddShapeLayer {
+        path: input.clone(),
+        layer_id: "gradient".into(),
+        name: "Gradient".into(),
+        width: 128.0,
+        height: 72.0,
+        x: 4.0,
+        y: 6.0,
+        kind: "rect".into(),
+        radius: None,
+        fill_color: None,
+        fill_gradient: Some(linear.clone()),
+        stroke_color: None,
+        stroke_width: None,
+        stroke_enabled: None,
+        arrow_head: None,
+        output: gradient_doc.clone(),
+    }) {
+        Ok(result) => result,
+        Err(error) => panic!(
+            "add_shape_layer refused gradient: {}",
+            error.to_result("add_shape_layer")
+        ),
+    };
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["changed"], true);
+    assert_eq!(result["document_version"], 1);
+    let document = agent.inspect(&gradient_doc)?;
+    let shape = layer(&document, "gradient")?;
+    assert_eq!(shape["shape_params"]["fill"]["kind"], "gradient");
+    assert_eq!(shape["shape_params"]["fill"]["gradient"]["kind"], "linear");
+    assert_eq!(
+        shape["shape_params"]["fill"]["gradient"]["stops"][1]["color"],
+        "#0000FF"
+    );
+    assert_eq!(fs::read(&input)?, original, "source document changed");
+
+    let radial = json!({
+        "kind": "radial",
+        "start": [64.0, 36.0],
+        "end": [64.0, 36.0],
+        "radius": 64.0,
+        "stops": [
+            {"position": 0.0, "color": "#FFFFFF"},
+            {"position": 1.0, "color": "#000000"},
+        ],
+    });
+    let radial_doc = workspace.path("radial.ptz");
+    assert_eq!(
+        agent.run(Operation::AddShapeLayer {
+            path: input.clone(),
+            layer_id: "radial".into(),
+            name: "Radial".into(),
+            width: 128.0,
+            height: 72.0,
+            x: 4.0,
+            y: 6.0,
+            kind: "ellipse".into(),
+            radius: None,
+            fill_color: None,
+            fill_gradient: Some(radial),
+            stroke_color: None,
+            stroke_width: None,
+            stroke_enabled: None,
+            arrow_head: None,
+            output: radial_doc.clone(),
+        })?["ok"],
+        true
+    );
+    let radial_document = agent.inspect(&radial_doc)?;
+    let radial_shape = layer(&radial_document, "radial")?;
+    assert_eq!(
+        radial_shape["shape_params"]["fill"]["gradient"]["kind"],
+        "radial"
+    );
+
+    let solid_doc = workspace.path("solid.ptz");
+    agent.run(Operation::AddShapeLayer {
+        path: input.clone(),
+        layer_id: "gradient".into(),
+        name: "Solid".into(),
+        width: 128.0,
+        height: 72.0,
+        x: 4.0,
+        y: 6.0,
+        kind: "rect".into(),
+        radius: None,
+        fill_color: Some("#FF0000".into()),
+        fill_gradient: None,
+        stroke_color: None,
+        stroke_width: None,
+        stroke_enabled: None,
+        arrow_head: None,
+        output: solid_doc.clone(),
+    })?;
+
+    let output = |name: &str| workspace.path(name);
+    let gradient_canvas = output("gradient-canvas.ptz");
+    let solid_canvas = output("solid-canvas.ptz");
+    agent.run(Operation::ResizeCanvas {
+        path: gradient_doc,
+        width: 256.0,
+        height: 144.0,
+        output: gradient_canvas.clone(),
+    })?;
+    agent.run(Operation::ResizeCanvas {
+        path: solid_doc,
+        width: 256.0,
+        height: 144.0,
+        output: solid_canvas.clone(),
+    })?;
+    let gradient_png = output("gradient.png");
+    let solid_png = output("solid.png");
+    assert_eq!(
+        agent.run(Operation::Render {
+            path: gradient_canvas,
+            output: gradient_png.clone(),
+        })?["ok"],
+        true
+    );
+    assert_eq!(
+        agent.run(Operation::Render {
+            path: solid_canvas,
+            output: solid_png.clone(),
+        })?["ok"],
+        true
+    );
+    assert_ne!(
+        fs::read(gradient_png)?,
+        fs::read(solid_png)?,
+        "gradient rendered identically to a solid fill"
+    );
+
+    let conflict = agent
+        .run(Operation::AddShapeLayer {
+            path: input.clone(),
+            layer_id: "conflict".into(),
+            name: "Conflict".into(),
+            width: 8.0,
+            height: 8.0,
+            x: 0.0,
+            y: 0.0,
+            kind: "rect".into(),
+            radius: None,
+            fill_color: Some("#FF0000".into()),
+            fill_gradient: Some(linear.clone()),
+            stroke_color: None,
+            stroke_width: None,
+            stroke_enabled: None,
+            arrow_head: None,
+            output: output("conflict.ptz"),
+        })
+        .map_err(|error| error.to_result("add_shape_layer"))
+        .unwrap_err();
+    assert_eq!(error_code(&conflict), "invalid_input");
+
+    let malformed = agent
+        .run(Operation::AddShapeLayer {
+            path: input,
+            layer_id: "malformed".into(),
+            name: "Malformed".into(),
+            width: 8.0,
+            height: 8.0,
+            x: 0.0,
+            y: 0.0,
+            kind: "rect".into(),
+            radius: None,
+            fill_color: None,
+            fill_gradient: Some(json!({"kind": "linear", "stops": "no"})),
+            stroke_color: None,
+            stroke_width: None,
+            stroke_enabled: None,
+            arrow_head: None,
+            output: output("malformed.ptz"),
+        })
+        .map_err(|error| error.to_result("add_shape_layer"))
+        .unwrap_err();
+    assert_eq!(error_code(&malformed), "invalid_input");
+    Ok(())
+}
+
+#[test]
 fn optional_text_and_shape_fields_round_trip() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let input = workspace.fixture("input.ptz")?;
@@ -925,6 +1140,7 @@ fn optional_text_and_shape_fields_round_trip() -> Result<(), Box<dyn Error>> {
 
     let shape = out("stroked-shape.ptz");
     agent.run(Operation::AddShapeLayer {
+        fill_gradient: None,
         path: text,
         layer_id: "stroked".into(),
         name: "Stroked".into(),
@@ -1937,6 +2153,14 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
     assert!(text.contains("add-shape-layer"));
     assert!(text.contains("create-document"));
     assert!(text.contains("add-image-layer"));
+    let shape_help = Command::new(binary)
+        .args(["add-shape-layer", "--help"])
+        .output()?;
+    assert!(shape_help.status.success());
+    assert!(
+        String::from_utf8_lossy(&shape_help.stdout).contains("fill_gradient"),
+        "add-shape-layer help must list fill_gradient"
+    );
     Ok(())
 }
 
