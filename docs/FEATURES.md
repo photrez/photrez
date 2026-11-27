@@ -64,9 +64,9 @@ because it has not been built yet.
 | --- | --- |
 | Shipped | Text tool (`T`): click starts an empty point-text session; typing is WYSIWYG through the document's own rasterizer; `Ctrl+Enter` commits one core history entry and names the layer from its content; Escape cancels; click-away commits; an empty buffer is discarded. |
 | Shipped | Text option bar and Properties typography branch carry font family, size, alignment, colour, and a stroke popover (width, colour, outside/center/inside); line height and tracking appear in edit mode. |
-| Partial | Text rendering covers regular point text fill and stroke; italic, underline, weights and area-text boxes are outside the current rasterizer subset. |
+| Shipped | Text rendering covers point and area text with fill, stroke, weight, italic, underline and strikethrough; golden PNGs pin the measured cases. |
 | Shipped | Text layers persist as re-editable metadata in `.ptz` and stay parametric across document boundaries. |
-| Shipped | Rasterize a text layer from its option bar: the rendered bitmap becomes the layer's own pixel content in one history entry, the layer then composites from those pixels, and it is no longer re-editable as text. Text the rasterizer cannot render, such as underline, strikethrough, uppercase or a bold weight, is refused with a typed error and stays a text layer. |
+| Shipped | Rasterize a text layer from its option bar: the rendered bitmap becomes the layer's own pixel content in one history entry, the layer then composites from those pixels, and it is no longer re-editable as text. Text that fails validation, such as a non-finite size, is refused with a typed error and stays a text layer. |
 
 ## Colour
 

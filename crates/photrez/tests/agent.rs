@@ -776,6 +776,116 @@ fn text_and_shape_layers_round_trip() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn styled_text_layers_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let original = fs::read(&input)?;
+    let agent = agent(&workspace)?;
+
+    let styled = workspace.path("styled.ptz");
+    let result = match agent.run(Operation::AddTextLayer {
+        path: input.clone(),
+        layer_id: "styled".into(),
+        name: "Styled".into(),
+        width: 160.0,
+        height: 80.0,
+        x: 4.0,
+        y: 6.0,
+        content: "Alpha Beta Gamma".into(),
+        font_family: "Inter".into(),
+        font_size: 16.0,
+        color: "#FFFFFF".into(),
+        font_weight: Some(700.0),
+        font_style: Some("italic".into()),
+        align: None,
+        line_height: None,
+        letter_spacing: None,
+        box_mode: Some("area".into()),
+        box_width: Some(160.0),
+        box_height: Some(80.0),
+        output: styled.clone(),
+    }) {
+        Ok(result) => result,
+        Err(error) => panic!(
+            "add_text_layer refused styled text: {}",
+            error.to_result("add_text_layer")
+        ),
+    };
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["changed"], true);
+    assert_eq!(result["document_version"], 1);
+    let document = agent.inspect(&styled)?;
+    let title = layer(&document, "styled")?;
+    assert_eq!(title["text_data"]["fontWeight"], 700.0);
+    assert_eq!(title["text_data"]["fontStyle"], "italic");
+    assert_eq!(title["text_data"]["boxMode"], "area");
+    assert_eq!(title["text_data"]["boxWidth"], 160.0);
+    assert_eq!(title["text_data"]["boxHeight"], 80.0);
+    assert_eq!(fs::read(&input)?, original, "the source document changed");
+
+    let plain = workspace.path("plain.ptz");
+    agent.run(Operation::AddTextLayer {
+        path: input.clone(),
+        layer_id: "styled".into(),
+        name: "Styled".into(),
+        width: 160.0,
+        height: 80.0,
+        x: 4.0,
+        y: 6.0,
+        content: "Alpha Beta Gamma".into(),
+        font_family: "Inter".into(),
+        font_size: 16.0,
+        color: "#FFFFFF".into(),
+        font_weight: None,
+        font_style: None,
+        align: None,
+        line_height: None,
+        letter_spacing: None,
+        box_mode: None,
+        box_width: None,
+        box_height: None,
+        output: plain.clone(),
+    })?;
+
+    let styled_canvas = workspace.path("styled-canvas.ptz");
+    let plain_canvas = workspace.path("plain-canvas.ptz");
+    agent.run(Operation::ResizeCanvas {
+        path: styled,
+        width: 256.0,
+        height: 128.0,
+        output: styled_canvas.clone(),
+    })?;
+    agent.run(Operation::ResizeCanvas {
+        path: plain,
+        width: 256.0,
+        height: 128.0,
+        output: plain_canvas.clone(),
+    })?;
+    let styled_png = workspace.path("styled.png");
+    let plain_png = workspace.path("plain.png");
+    assert_eq!(
+        agent.run(Operation::Render {
+            path: styled_canvas,
+            output: styled_png.clone(),
+        })?["ok"],
+        true
+    );
+    assert_eq!(
+        agent.run(Operation::Render {
+            path: plain_canvas,
+            output: plain_png.clone(),
+        })?["ok"],
+        true
+    );
+    assert_ne!(
+        fs::read(styled_png)?,
+        fs::read(plain_png)?,
+        "styled text rendered identically to plain text"
+    );
+    Ok(())
+}
+
+#[test]
 fn optional_text_and_shape_fields_round_trip() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let input = workspace.fixture("input.ptz")?;
@@ -839,7 +949,7 @@ fn optional_text_and_shape_fields_round_trip() -> Result<(), Box<dyn Error>> {
     assert_eq!(stroked_layer["shape_params"]["stroke"]["width"], 1.5);
     assert_eq!(stroked_layer["shape_params"]["stroke"]["enabled"], true);
 
-    let unsupported = agent
+    let area_without_box = agent
         .run(Operation::AddTextLayer {
             path: input,
             layer_id: "unsupported".into(),
@@ -852,19 +962,19 @@ fn optional_text_and_shape_fields_round_trip() -> Result<(), Box<dyn Error>> {
             font_family: "Inter".into(),
             font_size: 10.0,
             color: "#FFFFFF".into(),
-            font_weight: Some(700.0),
+            font_weight: None,
             font_style: None,
             align: None,
             line_height: None,
             letter_spacing: None,
-            box_mode: None,
+            box_mode: Some("area".into()),
             box_width: None,
             box_height: None,
             output: out("unsupported-text.ptz"),
         })
         .map_err(|error| error.to_result("add_text_layer"))
         .unwrap_err();
-    assert_eq!(error_code(&unsupported), "invalid_input");
+    assert_eq!(error_code(&area_without_box), "invalid_input");
     Ok(())
 }
 
