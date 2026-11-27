@@ -138,6 +138,12 @@ const KIND: Field = Field {
     desc: "Shape kind from the ten supported kinds",
     optional: false,
 };
+const IMAGE: Field = Field {
+    name: "image",
+    kind: FieldKind::Str,
+    desc: "Image file inside a read root",
+    optional: false,
+};
 const ENTRY_ID: Field = Field {
     name: "entry_id",
     kind: FieldKind::Str,
@@ -855,6 +861,25 @@ static SPECS: &[Spec] = &[
             OUTPUT,
         ],
     },
+    Spec {
+        tool: "add_image_layer",
+        cli: "add-image-layer",
+        about: "Add a decoded image as a raster layer",
+        fields: &[
+            PATH,
+            IMAGE,
+            LAYER,
+            Field {
+                name: "name",
+                kind: FieldKind::Str,
+                desc: "Layer name",
+                optional: false,
+            },
+            X,
+            Y,
+            OUTPUT,
+        ],
+    },
 ];
 
 fn read_root_arg() -> Arg {
@@ -1501,6 +1526,15 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             stroke_width: f_opt_num(fields, "stroke_width"),
             stroke_enabled: f_opt_bool(fields, "stroke_enabled"),
             arrow_head: f_opt_bool(fields, "arrow_head"),
+            output,
+        },
+        "add_image_layer" => Operation::AddImageLayer {
+            path,
+            image: PathBuf::from(f_str(fields, "image")?),
+            layer_id: layer()?,
+            name: f_str(fields, "name")?,
+            x: f_num(fields, "x")?,
+            y: f_num(fields, "y")?,
             output,
         },
         other => return Err(format!("unknown operation {other}")),

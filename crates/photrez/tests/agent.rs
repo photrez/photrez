@@ -394,6 +394,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "add_text_layer",
             "add_shape_layer",
             "create_document",
+            "add_image_layer",
             "live_call",
         ]
     );
@@ -513,7 +514,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .as_str()
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
-    assert_eq!(catalog["count"], 41);
+    assert_eq!(catalog["count"], 42);
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32602);
     let capabilities_text = responses[8]["result"]["contents"][0]["text"]
@@ -974,6 +975,99 @@ fn mcp_thumbnail_pipeline_starts_from_an_empty_document() -> Result<(), Box<dyn 
     assert_eq!(document["name"], "Agent Document");
     assert_eq!(document["width"], 1280.0);
     assert_eq!(document["height"], 720.0);
+    Ok(())
+}
+
+#[test]
+fn add_image_layer_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let doc = workspace.fixture("input.ptz")?;
+    let image = workspace.path("source.png");
+    let width = 4u32;
+    let height = 2u32;
+    let rgba = vec![255u8; (width * height * 4) as usize];
+    let png = photrez_core::pixel::export::encode_image(width, height, &rgba, "png", 100)
+        .map_err(|error| format!("encode test image: {error}"))?;
+    fs::write(&image, png)?;
+    let original = fs::read(&doc)?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    let result = agent.run(Operation::AddImageLayer {
+        path: doc.clone(),
+        image: image.clone(),
+        layer_id: "photo".into(),
+        name: "Photo".into(),
+        x: 0.0,
+        y: 0.0,
+        output: out("with-photo.ptz"),
+    })?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["changed"], true);
+    assert_eq!(result["document_version"], 1);
+    let updated = agent.inspect(&out("with-photo.ptz"))?;
+    let photo = layer(&updated, "photo")?;
+    assert_eq!(photo["layer_type"], "raster");
+    assert_eq!(photo["width"], 4.0);
+    assert_eq!(photo["height"], 2.0);
+
+    let rendered = agent.run(Operation::Render {
+        path: out("with-photo.ptz"),
+        output: out("with-photo.png"),
+    })?;
+    assert_eq!(rendered["ok"], true);
+    let base = agent.run(Operation::Render {
+        path: doc.clone(),
+        output: out("base.png"),
+    })?;
+    assert_eq!(base["ok"], true);
+    assert_ne!(fs::read(out("with-photo.png"))?, fs::read(out("base.png"))?);
+
+    let duplicate = agent
+        .run(Operation::AddImageLayer {
+            path: doc.clone(),
+            image: image.clone(),
+            layer_id: "raster-1".into(),
+            name: "Duplicate".into(),
+            x: 0.0,
+            y: 0.0,
+            output: out("duplicate-id.ptz"),
+        })
+        .map_err(|error| error.to_result("add_image_layer"))
+        .unwrap_err();
+    assert_eq!(error_code(&duplicate), "invalid_input");
+
+    let outside = std::env::temp_dir().join("photrez-agent-outside-image.ptz");
+    let result = agent
+        .run(Operation::AddImageLayer {
+            path: doc.clone(),
+            image: outside,
+            layer_id: "outside".into(),
+            name: "Outside".into(),
+            x: 0.0,
+            y: 0.0,
+            output: out("outside-image.ptz"),
+        })
+        .map_err(|error| error.to_result("add_image_layer"))
+        .unwrap_err();
+    assert_eq!(error_code(&result), "path_outside_root");
+
+    let taken = out("taken-image.ptz");
+    fs::write(&taken, b"caller owned")?;
+    let result = agent
+        .run(Operation::AddImageLayer {
+            path: doc.clone(),
+            image: image.clone(),
+            layer_id: "taken".into(),
+            name: "Taken".into(),
+            x: 0.0,
+            y: 0.0,
+            output: taken,
+        })
+        .map_err(|error| error.to_result("add_image_layer"))
+        .unwrap_err();
+    assert_eq!(error_code(&result), "output_exists");
+    assert_eq!(fs::read(&doc)?, original);
     Ok(())
 }
 
@@ -1732,6 +1826,7 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
     assert!(text.contains("add-text-layer"));
     assert!(text.contains("add-shape-layer"));
     assert!(text.contains("create-document"));
+    assert!(text.contains("add-image-layer"));
     Ok(())
 }
 

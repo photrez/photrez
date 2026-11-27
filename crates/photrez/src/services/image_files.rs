@@ -99,8 +99,19 @@ pub(crate) fn decode_import(
     file_io: &dyn FileIo,
     path: &Path,
 ) -> Result<DecodedImport, ServiceError> {
-    let format = ImageFormat::from_import_path(path)?;
     file_io.approve_path(path)?;
+    decode_import_authorized(file_io, path)
+}
+
+/// Same decode as [`decode_import`] for a path the caller already authorized
+/// through its own boundary. The headless agent uses this because
+/// `RootFileIo` refuses to persist UI-style path approvals; it authorizes the
+/// path with `authorize_input` before calling here.
+pub(crate) fn decode_import_authorized(
+    file_io: &dyn FileIo,
+    path: &Path,
+) -> Result<DecodedImport, ServiceError> {
+    let format = ImageFormat::from_import_path(path)?;
     let bytes = file_io.read_approved(path, MAX_IMAGE_FILE_BYTES)?;
     let meta = image_dimensions(&bytes, format.image_format())
         .map_err(|error| ServiceError::Validation(format!("image probe failed: {error}")))?;

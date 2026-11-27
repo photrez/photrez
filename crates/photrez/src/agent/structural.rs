@@ -17,6 +17,7 @@ use super::error::OperationError;
 use super::input::{layer_by_id, load};
 use super::result::{change, structural_success, success};
 use crate::services::file_io::FileIo;
+use crate::services::image_files::decode_import_authorized;
 use photrez_core::ptz::file::PtzDocument;
 
 impl Agent {
@@ -86,6 +87,107 @@ impl Agent {
             true,
             json!([{"layer_id": null, "field": "document", "from": null, "to": {"width": width, "height": height}}]),
             Some(0),
+            output,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_image_layer(
+        &self,
+        path: &Path,
+        image: &Path,
+        layer_id: &str,
+        name: &str,
+        x: f64,
+        y: f64,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "add_image_layer";
+        if layer_id.is_empty() || name.is_empty() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: layer_id and name are required"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: x and y must be finite"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let image = self
+            .files
+            .authorize_input(image)
+            .map_err(|error| map_error(&error, OP, "invalid_input"))?;
+        let decoded = decode_import_authorized(&self.files, &image).map_err(|error| {
+            let code = match error {
+                crate::services::error::ServiceError::Validation(_) => "invalid_input",
+                crate::services::error::ServiceError::ResourceLimit(_) => "resource_limit",
+                _ => "internal",
+            };
+            OperationError {
+                code,
+                message: format!("{OP}: {error}"),
+                next_action: next_action(code),
+            }
+        })?;
+        let (decoded_width, decoded_height, rgba) = (decoded.width, decoded.height, decoded.rgba);
+        let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_id(&document, layer_id, OP)?;
+        seed_pixels(
+            &mut document,
+            layer_id,
+            decoded_width,
+            decoded_height,
+            rgba,
+            OP,
+        )?;
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::AddLayerWithState {
+                    id: layer_id.to_owned(),
+                    name: name.to_owned(),
+                    width: f64::from(decoded_width),
+                    height: f64::from(decoded_height),
+                    index: 0,
+                    transform: Transform2D {
+                        x,
+                        y,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                }),
+            )
+            .map_err(|error| OperationError {
+                code: "internal",
+                message: format!("{OP}: core rejected the command: {error:?}"),
+                next_action: next_action("internal"),
+            })?;
+        let version = document.registry.get_history_version(&document_id);
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        Ok(success(
+            OP,
+            &document_id,
+            true,
+            json!([{"layer_id": layer_id, "field": OP, "from": false, "to": true}]),
+            version,
             output,
         ))
     }
