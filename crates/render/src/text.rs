@@ -1,16 +1,15 @@
 //! Text rasterizer: `TextData` -> RGBA bitmap.
 //!
-//! This path covers point mode with every alignment, letter spacing, and
-//! fill/stroke text; the committed PNGs under `tests/goldens/text/` pin
-//! the measured cases. Area wrapping, underline/strikethrough, and
-//! non-normal weights stay explicit gaps until their golden cases land.
+//! This path covers point and area mode with every alignment, letter spacing,
+//! fill/stroke text, weight, style and decoration; the committed PNGs under
+//! `tests/goldens/text/` pin the measured cases.
 
 #![cfg_attr(not(test), allow(dead_code))] // the production document render caller lands with the open workflow.
 
 use super::shape::parse_hex_color;
 use cosmic_text::{
     Align, Attrs, Buffer, Color, Command as OutlineCommand, Family, FontSystem, Metrics, Shaping,
-    SwashCache,
+    Style, SwashCache, UnderlineStyle, Weight,
 };
 use photrez_document::layer_params::{
     TextAlign, TextBoxMode, TextData, TextFontStyle, TextStrokeAlign,
@@ -45,7 +44,6 @@ pub(crate) struct RasterizedText {
 pub(crate) enum TextError {
     InvalidSize,
     InvalidColor,
-    UnsupportedFeature,
     EmptyInk,
 }
 
@@ -94,16 +92,20 @@ pub(crate) fn rasterize_text(
         || data.font_size <= 0.0
         || !data.line_height.is_finite()
         || data.line_height <= 0.0
+        || !data.font_weight.is_finite()
     {
         return Err(TextError::InvalidSize);
     }
-    if data.box_mode != TextBoxMode::Point
-        || data.underline == Some(true)
-        || data.strikethrough == Some(true)
-        || data.font_weight != 400.0
-        || data.font_style != TextFontStyle::Normal
+    let area = data.box_mode == TextBoxMode::Area;
+    let box_width_px = (data.box_width * scale) as f32;
+    let box_height_px = (data.box_height * scale) as f32;
+    if area
+        && (!box_width_px.is_finite()
+            || box_width_px <= 0.0
+            || !box_height_px.is_finite()
+            || box_height_px <= 0.0)
     {
-        return Err(TextError::UnsupportedFeature);
+        return Err(TextError::InvalidSize);
     }
     let color = parse_hex_color(&data.color).ok_or(TextError::InvalidColor)?;
     let stroke = StrokeSpec::from_data(data, scale)?;
@@ -117,7 +119,20 @@ pub(crate) fn rasterize_text(
         TextAlign::Center => Align::Center,
         TextAlign::Right => Align::Right,
     };
-    let mut attrs = Attrs::new().family(Family::Name(&data.font_family));
+    let mut attrs = Attrs::new()
+        .family(Family::Name(&data.font_family))
+        .weight(Weight((data.font_weight.round() as u16).clamp(100, 900)))
+        .style(if data.font_style == TextFontStyle::Italic {
+            Style::Italic
+        } else {
+            Style::Normal
+        });
+    if data.underline == Some(true) {
+        attrs = attrs.underline(UnderlineStyle::Single);
+    }
+    if data.strikethrough == Some(true) {
+        attrs = attrs.strikethrough();
+    }
     if data.letter_spacing != 0.0 {
         attrs = attrs.letter_spacing((data.letter_spacing / data.font_size) as f32);
     }
@@ -127,18 +142,25 @@ pub(crate) fn rasterize_text(
         data.content.clone()
     };
     let mut buffer = Buffer::new(&mut *font_system, Metrics::new(font_px, line_height_px));
-    // Point mode does not wrap. Measure the widest explicit line first, then
-    // set that width so cosmic-text can honour centre/right alignment.
-    buffer.set_size(None, None);
-    buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
-    buffer.shape_until_scroll(&mut *font_system, false);
-    let max_line_width = buffer
-        .layout_runs()
-        .map(|run| run.line_w)
-        .fold(0.0f32, f32::max);
-    buffer.set_size(Some(max_line_width.max(1.0)), None);
-    buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
-    buffer.shape_until_scroll(&mut *font_system, false);
+    if area {
+        // Area mode wraps to the request box; cosmic-text owns the line breaks.
+        buffer.set_size(Some(box_width_px), Some(box_height_px));
+        buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
+        buffer.shape_until_scroll(&mut *font_system, false);
+    } else {
+        // Point mode does not wrap. Measure the widest explicit line first, then
+        // set that width so cosmic-text can honour centre/right alignment.
+        buffer.set_size(None, None);
+        buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
+        buffer.shape_until_scroll(&mut *font_system, false);
+        let max_line_width = buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0f32, f32::max);
+        buffer.set_size(Some(max_line_width.max(1.0)), None);
+        buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
+        buffer.shape_until_scroll(&mut *font_system, false);
+    }
     let (line_widths, baselines) = {
         let mut widths = Vec::new();
         let mut baselines = Vec::new();
@@ -203,15 +225,19 @@ pub(crate) fn rasterize_text(
     }
     let ink_per_line = line_height_px.max(ascent + descent);
     let stroke_pad = stroke.as_ref().map_or(0.0, |stroke| stroke.pad);
-    let width = (line_width + PADDING * 2.0 + stroke_pad * 2.0)
+    let mut width = (line_width + PADDING * 2.0 + stroke_pad * 2.0)
         .ceil()
         .max(1.0) as u32;
-    let height = ((line_count as f32 - 1.0) * line_height_px
+    let mut height = ((line_count as f32 - 1.0) * line_height_px
         + ink_per_line
         + PADDING * 2.0
         + stroke_pad * 2.0)
         .ceil()
         .max(1.0) as u32;
+    if area {
+        width = width.min(box_width_px.ceil().max(1.0) as u32);
+        height = height.min(box_height_px.ceil().max(1.0) as u32);
+    }
     let mut pixels = vec![0u8; width as usize * height as usize * 4];
     // Top-baseline mode places the ink top at the padding. cosmic-text's line
     // box has a different top offset, so the measured ink top shifts back to
@@ -519,6 +545,23 @@ mod tests {
             "letter_spacing",
             include_bytes!("../tests/goldens/text/letter_spacing.png"),
         ),
+        (
+            "bold700",
+            include_bytes!("../tests/goldens/text/bold700.png"),
+        ),
+        ("italic", include_bytes!("../tests/goldens/text/italic.png")),
+        (
+            "underline",
+            include_bytes!("../tests/goldens/text/underline.png"),
+        ),
+        (
+            "strikethrough",
+            include_bytes!("../tests/goldens/text/strikethrough.png"),
+        ),
+        (
+            "area_wrap",
+            include_bytes!("../tests/goldens/text/area_wrap.png"),
+        ),
     ];
 
     fn base_text() -> TextData {
@@ -559,6 +602,33 @@ mod tests {
                 data.content = "Ag".to_owned();
                 data.align = TextAlign::Left;
                 data.letter_spacing = 2.0;
+                (data, 1.0)
+            }
+            "bold700" => {
+                data.content = "Ag".to_owned();
+                data.font_weight = 700.0;
+                (data, 1.0)
+            }
+            "italic" => {
+                data.content = "Ag".to_owned();
+                data.font_style = TextFontStyle::Italic;
+                (data, 1.0)
+            }
+            "underline" => {
+                data.content = "Ag".to_owned();
+                data.underline = Some(true);
+                (data, 1.0)
+            }
+            "strikethrough" => {
+                data.content = "Ag".to_owned();
+                data.strikethrough = Some(true);
+                (data, 1.0)
+            }
+            "area_wrap" => {
+                data.content = "Alpha Beta Gamma".to_owned();
+                data.box_mode = TextBoxMode::Area;
+                data.box_width = 60.0;
+                data.box_height = 40.0;
                 (data, 1.0)
             }
             _ => unreachable!("unknown text golden {name}"),
@@ -750,6 +820,69 @@ mod tests {
         );
     }
 
+    /// Each supported style must change the raster, not merely be accepted.
+    #[test]
+    fn styled_text_changes_the_raster() {
+        let plain = rasterize_text(&params(), Some(TEST_FONT), 1.0).expect("plain text rasterizes");
+        for name in ["bold700", "italic", "underline", "strikethrough"] {
+            let (data, scale) = advanced_params(name);
+            let styled = rasterize_text(&data, Some(TEST_FONT), scale)
+                .unwrap_or_else(|error| panic!("{name} rasterizes: {error:?}"));
+            assert!(alpha_sum(&styled) > 0, "{name} paints no ink");
+            assert_ne!(
+                styled.pixels, plain.pixels,
+                "{name} did not change the raster"
+            );
+        }
+    }
+
+    /// Area mode wraps to the box instead of growing one unbounded line.
+    #[test]
+    fn area_text_wraps_inside_the_box() {
+        let (data, scale) = advanced_params("area_wrap");
+        let area = rasterize_text(&data, Some(TEST_FONT), scale).expect("area text rasterizes");
+        let mut point_data = data.clone();
+        point_data.box_mode = TextBoxMode::Point;
+        let point =
+            rasterize_text(&point_data, Some(TEST_FONT), scale).expect("point text rasterizes");
+        let box_width = (data.box_width * scale) as u32;
+        let box_height = (data.box_height * scale) as u32;
+        assert!(
+            area.width <= box_width,
+            "area width {} exceeds box width {box_width}",
+            area.width
+        );
+        assert!(
+            area.height <= box_height,
+            "area height {} exceeds box height {box_height}",
+            area.height
+        );
+        assert!(
+            area.height > point.height && point.width > box_width,
+            "area must wrap several lines: area {:?}, point {:?}",
+            (area.width, area.height),
+            (point.width, point.height)
+        );
+    }
+
+    /// A box without a positive size has no finite layout target.
+    #[test]
+    fn area_text_rejects_non_positive_box_dimensions() {
+        let (base, scale) = advanced_params("area_wrap");
+        for (field, width, height) in [("width", 0.0, 40.0), ("height", 60.0, -1.0)] {
+            let mut data = base.clone();
+            data.box_width = width;
+            data.box_height = height;
+            assert!(
+                matches!(
+                    rasterize_text(&data, Some(TEST_FONT), scale),
+                    Err(TextError::InvalidSize)
+                ),
+                "{field}: a non-positive box must be rejected"
+            );
+        }
+    }
+
     fn params() -> TextData {
         TextData {
             content: "Ag".to_owned(),
@@ -891,6 +1024,11 @@ mod tests {
             "multiline_right",
             "letter_spacing",
             "scale2",
+            "bold700",
+            "italic",
+            "underline",
+            "strikethrough",
+            "area_wrap",
         ] {
             let (data, scale) = advanced_params(name);
             let first = rasterize_text(&data, Some(TEST_FONT), scale).expect("text rasterizes");

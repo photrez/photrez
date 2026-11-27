@@ -419,22 +419,18 @@ impl Agent {
         }
         if let Some(value) = box_mode {
             parse_enum("box_mode", value, &["point", "area"])?;
-            if value == "area" {
+            if value == "area"
+                && (!box_width.is_some_and(|size| size.is_finite() && size > 0.0)
+                    || !box_height.is_some_and(|size| size.is_finite() && size > 0.0))
+            {
                 return Err(OperationError {
                     code: "invalid_input",
-                    message: format!("{OP}: area text boxes cannot be rendered"),
+                    message: format!(
+                        "{OP}: area text boxes need positive box_width and box_height"
+                    ),
                     next_action: next_action("invalid_input"),
                 });
             }
-        }
-        if font_weight.is_some_and(|weight| (weight - 400.0).abs() >= f64::EPSILON)
-            || font_style == Some("italic")
-        {
-            return Err(OperationError {
-                code: "invalid_input",
-                message: format!("{OP}: only normal 400-weight text can be rendered"),
-                next_action: next_action("invalid_input"),
-            });
         }
         let (_, mut document) = load(&self.files, path, OP)?;
         require_new_id(&document, layer_id, OP)?;

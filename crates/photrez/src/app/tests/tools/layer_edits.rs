@@ -576,19 +576,12 @@ fn text_option_bar_edits_the_selected_layer_and_syncs_defaults(cx: &mut gpui_kit
 
         // The host renders the text bitmap and hands it to RasterizeLayer,
         // which materializes it as the rasterized layer's canonical buffer.
-        // A layer whose features the core rasterizer cannot render (the
-        // decorated case: underline/strikethrough/uppercase/weight) refuses
-        // the rasterize with a typed error instead of producing a Raster
-        // layer the compositor cannot paint. The pre-fix failure was that both
-        // kinds rasterized metadata-only and failed with MissingPixels.)
+        // Decorated text rasterizes through the same path as plain text. The
+        // pre-fix failure was that both kinds rasterized metadata-only and
+        // failed with MissingPixels.
         content.update(cx, |app, cx| {
-            let error = app
-                .rasterize_selected_layer(cx)
-                .expect_err("a decorated text layer refuses the rasterize");
-            assert!(
-                error.contains("cannot be rendered"),
-                "typed refusal, got {error}"
-            );
+            app.rasterize_selected_layer(cx)
+                .expect("a decorated text layer rasterizes");
         });
         window.render_frame(cx);
         let layer_type = content
@@ -599,12 +592,12 @@ fn text_option_bar_edits_the_selected_layer_and_syncs_defaults(cx: &mut gpui_kit
             .expect("selected layer");
         assert_eq!(
             layer_type,
-            photrez_core::document::content::LayerType::Text,
-            "the refused rasterize leaves the layer parametric"
+            photrez_core::document::content::LayerType::Raster,
+            "the decorated layer materializes as raster"
         );
-        // Not proven here: that the option-bar trigger reports this refusal. The
+        // Not proven here: that the option-bar trigger reports success. The
         // trigger is present but not visible in this fixture once the decoration
-        // flags are set, so a click cannot reach it. The handler now forwards
+        // flags are set, so a click cannot reach it. The handler forwards
         // through `report_layer_op_for_view`, the same path every sibling layer
         // action uses; a fixture where the trigger is clickable is the check that
         // proves the reporting end to end.
