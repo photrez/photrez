@@ -167,7 +167,7 @@ opt-in.
 | `delete-layer` | `delete_layer` | Delete a layer |
 | `add-layer` | `add_layer` | Add a transparent raster layer |
 | `add-text-layer` | `add_text_layer` | Add a text layer with content, font, size, and colour |
-| `add-shape-layer` | `add_shape_layer` | Add a parametric shape layer with fill and stroke |
+| `add-shape-layer` | `add_shape_layer` | Add a parametric shape layer with fill and stroke; `fill_gradient` writes a linear or radial gradient fill |
 | `add-image-layer` | `add_image_layer` | Add a decoded PNG, JPEG, WebP or BMP as a raster layer |
 | `transform-layer` | `transform_layer` | Set position, scale, rotation, and flips |
 | `set-layer-adjustment` | `set_layer_adjustment` | Set brightness, contrast, saturation |

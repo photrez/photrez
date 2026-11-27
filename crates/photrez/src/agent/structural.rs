@@ -4,8 +4,8 @@ use super::input::composite_subset;
 use super::input::{envelope, require_new_id, seed_pixels};
 use photrez_core::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
 use photrez_core::document::layer_params::{
-    ShapeFill, ShapeFillKind, ShapeKind, ShapeParams, ShapeStroke, TextAlign, TextBoxMode,
-    TextData, TextFontStyle, TextStroke,
+    ShapeFill, ShapeFillKind, ShapeGradient, ShapeKind, ShapeParams, ShapeStroke, TextAlign,
+    TextBoxMode, TextData, TextFontStyle, TextStroke,
 };
 use std::path::Path;
 
@@ -523,6 +523,7 @@ impl Agent {
         kind: &str,
         radius: Option<f64>,
         fill_color: Option<&str>,
+        fill_gradient: Option<&Value>,
         stroke_color: Option<&str>,
         stroke_width: Option<f64>,
         stroke_enabled: Option<bool>,
@@ -567,6 +568,41 @@ impl Agent {
                 });
             }
         }
+        if fill_color.is_some() && fill_gradient.is_some() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: fill_color and fill_gradient are mutually exclusive"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let gradient = fill_gradient
+            .map(|value| {
+                let parsed =
+                    serde_json::from_value::<ShapeGradient>(value.clone()).map_err(|error| {
+                        OperationError {
+                            code: "invalid_input",
+                            message: format!("{OP}: invalid fill_gradient: {error}"),
+                            next_action: next_action("invalid_input"),
+                        }
+                    })?;
+                if !parsed.start.iter().all(|value| value.is_finite())
+                    || !parsed.end.iter().all(|value| value.is_finite())
+                    || !parsed.radius.is_finite()
+                    || !parsed.stops.iter().all(|stop| {
+                        stop.position.is_finite() && (0.0..=1.0).contains(&stop.position)
+                    })
+                {
+                    return Err(OperationError {
+                        code: "invalid_input",
+                        message: format!(
+                            "{OP}: fill_gradient has non-finite or out-of-range values"
+                        ),
+                        next_action: next_action("invalid_input"),
+                    });
+                }
+                Ok(parsed)
+            })
+            .transpose()?;
         let parsed_kind =
             serde_json::from_value::<ShapeKind>(json!(kind)).map_err(|_| OperationError {
                 code: "invalid_input",
@@ -580,14 +616,25 @@ impl Agent {
             width,
             height,
             radius: radius.unwrap_or(0.0),
-            fill: ShapeFill {
-                gradient: None,
-                kind: if fill_color.is_some() {
-                    ShapeFillKind::Solid
-                } else {
-                    ShapeFillKind::None
-                },
-                color: fill_color.unwrap_or("#000000").to_owned(),
+            fill: if let Some(gradient) = gradient {
+                ShapeFill {
+                    kind: ShapeFillKind::Gradient,
+                    color: gradient
+                        .stops
+                        .first()
+                        .map_or_else(|| "#000000".to_owned(), |stop| stop.color.clone()),
+                    gradient: Some(gradient),
+                }
+            } else {
+                ShapeFill {
+                    gradient: None,
+                    kind: if fill_color.is_some() {
+                        ShapeFillKind::Solid
+                    } else {
+                        ShapeFillKind::None
+                    },
+                    color: fill_color.unwrap_or("#000000").to_owned(),
+                }
             },
             stroke: ShapeStroke {
                 enabled: stroke_enabled.unwrap_or(false),
