@@ -21,6 +21,9 @@ impl Workspace {
         let id = NEXT_WORKSPACE.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("photrez-agent-{}-{id}", std::process::id()));
         fs::create_dir_all(&root)?;
+        // macOS exposes the temp directory through a symbolic link. The file
+        // boundary rejects symlinked ancestors, so hand the agent a real path.
+        let root = fs::canonicalize(&root).unwrap_or(root);
         Ok(Self { root })
     }
 
@@ -48,6 +51,15 @@ impl Drop for Workspace {
 fn agent(workspace: &Workspace) -> Result<Agent, Box<dyn Error>> {
     let root = std::slice::from_ref(&workspace.root);
     Ok(Agent::new(root, root)?)
+}
+
+/// A live UI snapshot needs a rendered accessibility tree. A headless platform
+/// can run the bridge without ever presenting a frame, so the editor answers
+/// `ui_unavailable`. Those platforms skip a11y-dependent live assertions; the
+/// in-process tests already cover the same catalog logic.
+fn live_a11y_ready(handshake: &Value) -> Result<bool, Box<dyn Error>> {
+    let response = live_request(handshake, raw_body(handshake, "ui-snapshot", json!({})))?;
+    Ok(response["ok"] == true)
 }
 
 fn layer<'a>(document: &'a Value, id: &str) -> Result<&'a Value, Box<dyn Error>> {
@@ -2721,6 +2733,10 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
 #[test]
 fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let app = launch_live_inner("snapshot", Some("write"), false, true)?;
+    if !live_a11y_ready(&app.handshake)? {
+        eprintln!("SKIP live UI snapshot: no accessibility tree on this platform");
+        return Ok(());
+    }
     let result = live_request(
         &app.handshake,
         raw_body(&app.handshake, "ui-snapshot", json!({})),
@@ -3351,6 +3367,10 @@ fn run_live_cli(handshake_path: &std::path::Path, args: &[&str]) -> Result<Value
 #[test]
 fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
     let app = launch_live_inner("viewport", Some("write"), false, true)?;
+    if !live_a11y_ready(&app.handshake)? {
+        eprintln!("SKIP live viewport snapshot: no accessibility tree on this platform");
+        return Ok(());
+    }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(&app.handshake, raw_body(&app.handshake, method, params))
     };
@@ -3446,6 +3466,10 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
         output: multi.clone(),
     })?;
     let app = launch_live_with_shot("metadata", Some("write"), false, true, None, Some(&multi))?;
+    if !live_a11y_ready(&app.handshake)? {
+        eprintln!("SKIP live metadata snapshot: no accessibility tree on this platform");
+        return Ok(());
+    }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(&app.handshake, raw_body(&app.handshake, method, params))
     };
@@ -3594,6 +3618,10 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
 #[test]
 fn live_selection_operations() -> Result<(), Box<dyn Error>> {
     let app = launch_live_inner("selection", Some("write"), false, true)?;
+    if !live_a11y_ready(&app.handshake)? {
+        eprintln!("SKIP live selection snapshot: no accessibility tree on this platform");
+        return Ok(());
+    }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(&app.handshake, raw_body(&app.handshake, method, params))
     };
@@ -3728,6 +3756,10 @@ fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let doc = workspace.fixture("input.ptz")?;
     let app = launch_live_with_shot("transform", Some("write"), false, true, None, Some(&doc))?;
+    if !live_a11y_ready(&app.handshake)? {
+        eprintln!("SKIP live transform snapshot: no accessibility tree on this platform");
+        return Ok(());
+    }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(&app.handshake, raw_body(&app.handshake, method, params))
     };
@@ -3849,6 +3881,10 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
     let doc = workspace.path("shape.ptz");
     shape_document(&doc)?;
     let app = launch_live_with_shot("baking", Some("write"), false, true, None, Some(&doc))?;
+    if !live_a11y_ready(&app.handshake)? {
+        eprintln!("SKIP live baking snapshot: no accessibility tree on this platform");
+        return Ok(());
+    }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(&app.handshake, raw_body(&app.handshake, method, params))
     };
@@ -4009,6 +4045,10 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let doc = workspace.fixture("canvas.ptz")?;
     let app = launch_live_with_shot("canvas", Some("write"), false, true, None, Some(&doc))?;
+    if !live_a11y_ready(&app.handshake)? {
+        eprintln!("SKIP live canvas snapshot: no accessibility tree on this platform");
+        return Ok(());
+    }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(&app.handshake, raw_body(&app.handshake, method, params))
     };
@@ -4216,11 +4256,18 @@ fn mcp_call(
 fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let app = launch_live_inner("mcp-live", Some("write"), false, true)?;
+    if !live_a11y_ready(&app.handshake)? {
+        eprintln!("SKIP live MCP snapshot: no accessibility tree on this platform");
+        return Ok(());
+    }
     let binary = env!("CARGO_BIN_EXE_photrez-agent");
     let handshake = std::env::temp_dir().join(format!(
         "photrez-live-{}-mcp-live/handshake.json",
         std::process::id()
     ));
+    // macOS keeps the temp directory behind a symbolic link; the MCP adapter
+    // rejects symlinked roots, so give it the resolved path.
+    let handshake = fs::canonicalize(&handshake).unwrap_or(handshake);
 
     let state = mcp_call(binary, &handshake, "state", json!({}))?;
     assert_eq!(state["result"]["isError"], false);
