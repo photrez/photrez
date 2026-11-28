@@ -292,6 +292,7 @@ impl PhotrezApp {
     pub(crate) fn bridge_consent(&self) -> BridgeConsent {
         self.bridge
             .as_ref()
+            .filter(|bridge| bridge.consent_expires.is_none_or(|at| Instant::now() < at))
             .map(|bridge| bridge.consent)
             .unwrap_or(BridgeConsent::None)
     }
@@ -357,7 +358,7 @@ impl PhotrezApp {
                 "No assistive technology is connected to the editor window",
             ));
         }
-        let raw = self.a11y_snapshot.as_deref().ok_or_else(|| {
+        let (captured_doc, raw) = self.a11y_snapshot.as_ref().ok_or_else(|| {
             error(
                 "ui_unavailable",
                 "The accessibility tree has not been captured for this frame",
@@ -434,8 +435,21 @@ impl PhotrezApp {
                 .filter(|id| layer_ids.contains(id));
             (doc_id, active_layer_id)
         };
-        let can_undo = doc_id.is_some() && self.can_undo_document(cx);
-        let can_redo = doc_id.is_some() && self.can_redo_document(cx);
+        if captured_doc.as_ref() != doc_id.as_ref() {
+            return Err(error(
+                "ui_unavailable",
+                "The captured accessibility tree belongs to another document",
+            ));
+        }
+        let history = if doc_id.is_none() {
+            (false, "No document is open")
+        } else if self.bridge_consent() != BridgeConsent::ReadWrite {
+            (false, "Write consent was not granted")
+        } else {
+            (true, "")
+        };
+        let can_undo = history.0 && self.can_undo_document(cx);
+        let can_redo = history.0 && self.can_redo_document(cx);
         let visibility = if doc_id.is_none() {
             (false, "No document is open")
         } else if self.bridge_consent() != BridgeConsent::ReadWrite {
@@ -445,15 +459,15 @@ impl PhotrezApp {
         } else {
             (true, "")
         };
-        let undo_reason = if doc_id.is_none() {
-            "No document is open"
+        let undo_reason = if !history.0 {
+            history.1
         } else if can_undo {
             ""
         } else {
             "Nothing to undo"
         };
-        let redo_reason = if doc_id.is_none() {
-            "No document is open"
+        let redo_reason = if !history.0 {
+            history.1
         } else if can_redo {
             ""
         } else {
@@ -562,6 +576,16 @@ impl PhotrezApp {
         ))
     }
 
+    /// Core has already accepted the edit; a failed visual refresh must not
+    /// rewrite the bridge result or the document version.
+    fn refresh_bridge_ui(&mut self, cx: &mut Context<Self>) {
+        self.project_layers(cx);
+        if let Err(error) = self.refresh_after_edit(cx) {
+            self.set_status_error(Some(format!("Live edit refresh failed: {error}")), cx);
+        }
+        cx.notify();
+    }
+
     fn check_version(&self, expected: Option<u64>, actual: u64) -> Result<(), Value> {
         let Some(expected) = expected else {
             return Err(error("invalid_input", "expected_version is required"));
@@ -606,7 +630,7 @@ impl PhotrezApp {
             return error("internal_error", "The core refused the command");
         }
         let _ = self.sessions.mark_history_dirty(doc_id);
-        cx.notify();
+        self.refresh_bridge_ui(cx);
         json!({"ok": true, "result": {"changed": true, "document_version": version + 1}})
     }
 
@@ -655,6 +679,10 @@ impl PhotrezApp {
                 | "set-selection"
                 | "invert_selection"
                 | "invert-selection"
+                | "set_zoom"
+                | "set-zoom"
+                | "fit_to_screen"
+                | "fit-to-screen"
         );
         let outcome = match self.authorize(&request, write) {
             Ok(()) => self.execute_bridge_request(&method, &params, cx),
@@ -732,7 +760,7 @@ impl PhotrezApp {
                     return error("internal_error", "The core refused the command");
                 }
                 let _ = self.sessions.mark_history_dirty(&doc_id);
-                cx.notify();
+                self.refresh_bridge_ui(cx);
                 json!({"ok": true, "result": {"changed": true, "document_version": version + 1}})
             }
             "set_layer_opacity" | "set-layer-opacity" => {
@@ -1054,14 +1082,12 @@ impl PhotrezApp {
                         "crop needs finite values and a positive size",
                     );
                 };
-                let unchanged = x == 0.0
-                    && y == 0.0
-                    && (doc_w - width).abs() < f64::EPSILON
-                    && (doc_h - height).abs() < f64::EPSILON;
+                // A full-frame destructive crop can still discard pixels
+                // outside the canvas. Let core decide whether it changes data.
                 self.apply_layer_command(
                     &doc_id,
                     version,
-                    unchanged,
+                    false,
                     Command::ApplyCrop {
                         x,
                         y,
@@ -1152,6 +1178,9 @@ impl PhotrezApp {
                 json!({"ok": true, "result": value})
             }
             "set_zoom" | "set-zoom" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
                 let Some(requested) = params.get("zoom").and_then(Value::as_f64) else {
                     return error("invalid_input", "zoom must be a number");
                 };
@@ -1172,6 +1201,9 @@ impl PhotrezApp {
                 json!({"ok": true, "result": {"changed": !unchanged, "document_version": version}})
             }
             "fit_to_screen" | "fit-to-screen" => {
+                if let Err(value) = self.check_version(expected, version) {
+                    return value;
+                }
                 let Some(before) = self.effective_camera() else {
                     return error("invalid_input", "Viewport is unavailable");
                 };
@@ -1201,6 +1233,12 @@ impl PhotrezApp {
                 let full = selection.as_ref().is_some_and(|s| {
                     s.x == 0.0
                         && s.y == 0.0
+                        && s.angle == 0.0
+                        && s.inverted != Some(true)
+                        && matches!(
+                            s.shape,
+                            None | Some(photrez_core::document::content::SelectionShape::Rect)
+                        )
                         && (s.width - doc_w).abs() < f64::EPSILON
                         && (s.height - doc_h).abs() < f64::EPSILON
                 });

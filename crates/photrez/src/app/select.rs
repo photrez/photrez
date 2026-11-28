@@ -112,17 +112,17 @@ impl App {
     }
 
     pub(crate) fn choose_select(&mut self, id: &'static str, index: usize, cx: &mut Context<Self>) {
+        // The setter owns both fill fields, so keep the requested mode local
+        // until its last-paint guard accepts the change.
+        let fill_mode = (id == "opt-fill-mode").then_some(match index {
+            1 => crate::state::ShapeFillMode::Gradient,
+            2 => crate::state::ShapeFillMode::None,
+            _ => crate::state::ShapeFillMode::Solid,
+        });
         self.state.update(cx, |state, _| {
             match id {
                 "opt-gradient-type" => state.gradient_radial = index == 1,
                 "opt-gradient-preset" => state.gradient_fg_transparent = index == 1,
-                "opt-fill-mode" => {
-                    state.shape_fill_mode = match index {
-                        1 => crate::state::ShapeFillMode::Gradient,
-                        2 => crate::state::ShapeFillMode::None,
-                        _ => crate::state::ShapeFillMode::Solid,
-                    };
-                }
                 "opt-select-shape" => {
                     state.selection_shape = if index == 1 {
                         crate::state::SelectionShape::Ellipse
@@ -173,8 +173,8 @@ impl App {
                 self.set_status_error(Some(format!("Shape: {error}")), cx);
             }
         }
-        if id == "opt-fill-mode" {
-            self.set_shape_fill_mode(self.state.read(cx).shape_fill_mode, cx);
+        if let Some(mode) = fill_mode {
+            self.set_shape_fill_mode(mode, cx);
         }
         if matches!(id, "opt-gradient-type" | "opt-gradient-preset")
             && self

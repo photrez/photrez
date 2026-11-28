@@ -1311,9 +1311,11 @@ fn fields_from_matches(spec: &Spec, matches: &ArgMatches) -> Map<String, Value> 
                 .get_many::<String>(field.name)
                 .map(|values| json!(values.collect::<Vec<_>>()))
         } else if matches!(field.kind, FieldKind::Json) {
+            // Keep the raw string; f_opt_json reports a malformed payload as
+            // invalid input instead of treating it as an omitted field.
             matches
                 .get_one::<String>(field.name)
-                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .map(|text| Value::String(text.clone()))
         } else {
             matches
                 .get_one::<String>(field.name)
@@ -1454,7 +1456,17 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
         "reorder_layer" => Operation::ReorderLayer {
             path,
             layer_id: layer()?,
-            to: f_num(fields, "to")? as usize,
+            to: {
+                let value = f_num(fields, "to")?;
+                if !value.is_finite()
+                    || value < 0.0
+                    || value.fract() != 0.0
+                    || value > usize::MAX as f64
+                {
+                    return Err("to must be a non-negative integer".to_owned());
+                }
+                value as usize
+            },
             output,
         },
         "set_layer_locked" => Operation::SetLayerLocked {
@@ -1897,9 +1909,23 @@ fn emit(result: &Value, json_mode: bool) -> ExitCode {
             .get("changed")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        match result.get("output_path").and_then(Value::as_str) {
-            Some(path) => println!("{operation}: ok, changed={changed}, output={path}"),
-            None => println!("{operation}: ok, changed={changed}"),
+        if operation == "prepare_destructive" {
+            let path = result
+                .get("result")
+                .and_then(|value| value.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let token = result
+                .get("result")
+                .and_then(|value| value.get("confirmation_token"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            println!("{operation}: ok, changed={changed}, path={path}, confirmation_token={token}");
+        } else {
+            match result.get("output_path").and_then(Value::as_str) {
+                Some(path) => println!("{operation}: ok, changed={changed}, output={path}"),
+                None => println!("{operation}: ok, changed={changed}"),
+            }
         }
     } else if let Some(error) = result.get("error") {
         let code = error
@@ -2171,6 +2197,7 @@ impl ServerHandler for AgentServer {
     ) -> Result<ListToolsResult, McpError> {
         let mut tools: Vec<Tool> = SPECS
             .iter()
+            .filter(|spec| self.allow_destructive || !destructive::is_destructive(spec.tool))
             .map(|spec| {
                 Tool::new(spec.tool, spec.about, Arc::new(schema_for(spec)))
                     .with_annotations(annotations_for(spec.tool))
@@ -2355,6 +2382,13 @@ fn main() -> ExitCode {
     };
     let agent = match Agent::new(&parsed.read_roots, &parsed.write_roots) {
         Ok(agent) => agent,
+        Err(error)
+            if parsed.tool.is_none() && parsed.live.is_none() && parsed.destructive.is_none() =>
+        {
+            // MCP stdout carries only protocol messages.
+            eprintln!("invalid roots: {error}");
+            return ExitCode::FAILURE;
+        }
         Err(error) => return fail("operation", &format!("invalid roots: {error}")),
     };
     if let Some(live) = parsed.live.as_ref() {

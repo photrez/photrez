@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::error::next_action;
-use super::input::parse_blend;
+use super::input::{blend_name, parse_blend};
 
 use photrez_core::document::content::BlendMode;
 use photrez_core::protocol::{Command, LockKind};
@@ -13,6 +13,17 @@ use super::error::{OperationError, map_error};
 use super::input::{envelope, layer_by_id, load, require_new_id, seed_pixels};
 use super::result::{change, success};
 
+fn require_unique_ids(operation: &str, ids: &[String]) -> Result<(), OperationError> {
+    if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!("{operation}: layer ids must be unique"),
+            next_action: next_action("invalid_input"),
+        });
+    }
+    Ok(())
+}
+
 impl Agent {
     pub fn set_layers_visibility(
         &self,
@@ -22,6 +33,7 @@ impl Agent {
         output: &Path,
     ) -> Result<Value, OperationError> {
         const OP: &str = "set_layers_visibility";
+        require_unique_ids(OP, layer_ids)?;
         let (_, document) = load(&self.files, path, OP)?;
         let states: Vec<Option<bool>> = layer_ids
             .iter()
@@ -67,6 +79,7 @@ impl Agent {
         output: &Path,
     ) -> Result<Value, OperationError> {
         const OP: &str = "set_layers_opacity";
+        require_unique_ids(OP, layer_ids)?;
         if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
             return Err(OperationError {
                 code: "invalid_input",
@@ -122,6 +135,7 @@ impl Agent {
         output: &Path,
     ) -> Result<Value, OperationError> {
         const OP: &str = "set_layers_locked";
+        require_unique_ids(OP, layer_ids)?;
         let (_, document) = load(&self.files, path, OP)?;
         let states: Vec<Option<bool>> = layer_ids
             .iter()
@@ -168,6 +182,7 @@ impl Agent {
         output: &Path,
     ) -> Result<Value, OperationError> {
         const OP: &str = "set_layers_blend_mode";
+        require_unique_ids(OP, layer_ids)?;
         let Some(target) = parse_blend(mode) else {
             return Err(OperationError {
                 code: "invalid_input",
@@ -197,7 +212,7 @@ impl Agent {
                 Some(value) if **value != target => Some(change(
                     "blend_mode",
                     id,
-                    json!(format!("{value:?}").to_lowercase()),
+                    json!(blend_name(value)),
                     json!(mode),
                 )),
                 _ => None,

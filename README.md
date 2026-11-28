@@ -261,7 +261,7 @@ Replace the binary path and the two directories. The read root is where input do
 A typical thumbnail job uses these tools in order:
 
 1. `create_document` with `document_id`, `name`, `width: 1280`, `height: 720`, and an `output_path` ending in `.ptz`.
-2. `add_text_layer` and `add_shape_layer` with the `path` of that `.ptz` and a fresh `output_path` for each step.
+2. `add_text_layer` and `add_shape_layer`. Pass the previous step's `output_path` as this step's `path`, and choose a fresh `output_path` so both layers accumulate in one document.
 3. `resize_canvas` or `crop_canvas` if the composition needs a different frame.
 4. `render_document` with the final `.ptz` and an `output_path` ending in `.png`.
 

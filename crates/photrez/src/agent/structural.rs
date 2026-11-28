@@ -1,11 +1,11 @@
 use super::error::map_error;
 use super::error::next_action;
 use super::input::composite_subset;
-use super::input::{envelope, require_new_id, seed_pixels};
+use super::input::{envelope, parse_rgba_hex, require_new_id, seed_pixels};
 use photrez_core::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
 use photrez_core::document::layer_params::{
-    ShapeFill, ShapeFillKind, ShapeGradient, ShapeKind, ShapeParams, ShapeStroke, TextAlign,
-    TextBoxMode, TextData, TextFontStyle, TextStroke, TextStrokeAlign,
+    ShapeFill, ShapeFillKind, ShapeGradient, ShapeGradientKind, ShapeKind, ShapeParams,
+    ShapeStroke, TextAlign, TextBoxMode, TextData, TextFontStyle, TextStroke, TextStrokeAlign,
 };
 use std::path::Path;
 
@@ -37,22 +37,7 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
-        let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
-        if !width.is_finite()
-            || !height.is_finite()
-            || width < 1.0
-            || height < 1.0
-            || width > limit
-            || height > limit
-        {
-            return Err(OperationError {
-                code: "invalid_input",
-                message: format!(
-                    "{OP}: dimensions must be finite whole pixels within the layer limit"
-                ),
-                next_action: next_action("invalid_input"),
-            });
-        }
+        self.validated_layer_size(OP, width, height)?;
         let document_json = PtzDocument {
             id: document_id.to_owned(),
             name: name.to_owned(),
@@ -78,9 +63,12 @@ impl Agent {
             .save_stream
             .begin_no_replace(target, document_json.as_bytes())
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
-        self.save_stream
-            .end(handle)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        if let Err(error) = self.save_stream.end(handle) {
+            // A failed finalization leaves the session in CleanupOnly. Cancel
+            // it so the target reservation and temp file are released.
+            let _ = self.save_stream.cancel(handle);
+            return Err(map_error(&error, OP, "write_failed"));
+        }
         Ok(success(
             OP,
             document_id,
@@ -740,11 +728,15 @@ impl Agent {
                             next_action: next_action("invalid_input"),
                         }
                     })?;
-                if !parsed.start.iter().all(|value| value.is_finite())
+                if parsed.stops.len() < 2
+                    || (parsed.kind == ShapeGradientKind::Radial && parsed.radius <= 0.0)
+                    || !parsed.start.iter().all(|value| value.is_finite())
                     || !parsed.end.iter().all(|value| value.is_finite())
                     || !parsed.radius.is_finite()
                     || !parsed.stops.iter().all(|stop| {
-                        stop.position.is_finite() && (0.0..=1.0).contains(&stop.position)
+                        stop.position.is_finite()
+                            && (0.0..=1.0).contains(&stop.position)
+                            && parse_rgba_hex(&stop.color).is_some()
                     })
                 {
                     return Err(OperationError {

@@ -355,8 +355,8 @@ pub struct App {
     /// The open document lives here, not in the view state: the session owns
     /// the loaded core registry and its save/dirty lifecycle.
     pub(crate) sessions: SessionRegistry,
-    /// Last accessibility snapshot captured from the rendered window.
-    pub(crate) a11y_snapshot: Option<String>,
+    /// Last accessibility snapshot: (open document id at capture, tree JSON).
+    pub(crate) a11y_snapshot: Option<(Option<String>, String)>,
     /// Whether assistive technology was active when the snapshot was captured.
     pub(crate) a11y_active: bool,
     /// Opt-in live bridge. `None` means no listener exists at all.
@@ -697,7 +697,10 @@ impl Render for App {
         }
         self.window_scale = window.scale_factor();
         self.a11y_active = window.is_a11y_active();
-        self.a11y_snapshot = window.debug_a11y_tree_json();
+        let captured_doc = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
+        self.a11y_snapshot = window
+            .debug_a11y_tree_json()
+            .map(|tree| (captured_doc, tree));
         if self.a11y_active && self.a11y_snapshot.is_none() {
             window.refresh();
         }

@@ -85,6 +85,24 @@ pub(super) fn parse_blend(value: &str) -> Option<BlendMode> {
     }
 }
 
+/// The inverse of `parse_blend`, so change records can be fed back into setters.
+pub(super) fn blend_name(mode: &BlendMode) -> &'static str {
+    match mode {
+        BlendMode::Normal => "normal",
+        BlendMode::Multiply => "multiply",
+        BlendMode::Screen => "screen",
+        BlendMode::Overlay => "overlay",
+        BlendMode::Darken => "darken",
+        BlendMode::Lighten => "lighten",
+        BlendMode::ColorDodge => "color-dodge",
+        BlendMode::ColorBurn => "color-burn",
+        BlendMode::SoftLight => "soft-light",
+        BlendMode::HardLight => "hard-light",
+        BlendMode::Difference => "difference",
+        BlendMode::Exclusion => "exclusion",
+    }
+}
+
 pub(super) fn parse_lock(value: &str) -> Option<LockKind> {
     match value {
         "base" => Some(LockKind::Base),

@@ -296,7 +296,14 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
     let root = workspace.root_arg();
     let input_value = input.to_string_lossy().into_owned();
     let mut child = Command::new(env!("CARGO_BIN_EXE_photrez-agent"))
-        .args(["mcp", "--read-root", &root, "--write-root", &root])
+        .args([
+            "mcp",
+            "--read-root",
+            &root,
+            "--write-root",
+            &root,
+            "--allow-destructive",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3340,7 +3347,7 @@ fn run_live_cli(handshake_path: &std::path::Path, args: &[&str]) -> Result<Value
 
 #[test]
 fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
-    let app = launch_live_inner("viewport", Some("read"), false, true)?;
+    let app = launch_live_inner("viewport", Some("write"), false, true)?;
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(&app.handshake, raw_body(&app.handshake, method, params))
     };
@@ -3365,7 +3372,9 @@ fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
         .ok_or("camera zoom missing")?;
     assert!(zoom_before.is_finite());
 
-    let changed = req("set_zoom", json!({"zoom": 1.25}))?;
+    let zoom_params = |zoom: f64| json!({"zoom": zoom, "expected_version": version});
+    let fit_params = || json!({"expected_version": version});
+    let changed = req("set_zoom", zoom_params(1.25))?;
     assert_eq!(changed["ok"], true, "{changed}");
     assert_eq!(changed["result"]["changed"], true);
     assert_eq!(changed["result"]["document_version"], version);
@@ -3374,23 +3383,23 @@ fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
         .ok_or("camera zoom missing")?;
     assert!(zoom_after > zoom_before);
 
-    let repeat = req("set_zoom", json!({"zoom": 1.25}))?;
+    let repeat = req("set_zoom", zoom_params(1.25))?;
     assert_eq!(repeat["result"]["changed"], false);
     assert_eq!(repeat["result"]["document_version"], version);
 
-    let bad = req("set_zoom", json!({"zoom": f64::NAN}))?;
+    let bad = req("set_zoom", zoom_params(f64::NAN))?;
     assert_eq!(bad["error"]["code"], "invalid_input");
-    let clamped = req("set_zoom", json!({"zoom": 999.0}))?;
+    let clamped = req("set_zoom", zoom_params(999.0))?;
     assert_eq!(clamped["result"]["changed"], true);
     let clamped_zoom = req("viewport_state", json!({}))?["result"]["camera"]["zoom"]
         .as_f64()
         .ok_or("camera zoom missing")?;
     assert!(clamped_zoom <= 4.0);
 
-    let fit = req("fit_to_screen", json!({}))?;
+    let fit = req("fit_to_screen", fit_params())?;
     assert_eq!(fit["ok"], true, "{fit}");
     assert_eq!(fit["result"]["document_version"], version);
-    let fit_repeat = req("fit_to_screen", json!({}))?;
+    let fit_repeat = req("fit_to_screen", fit_params())?;
     assert_eq!(fit_repeat["result"]["changed"], false);
 
     assert_eq!(state()?["result"]["document_version"], version);
@@ -4073,7 +4082,14 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
     assert_ne!(render_after, &render_before);
     let mut apply_repeat = json!({"x": 0.0, "y": 0.0, "width": 2.0, "height": 1.0});
     apply_repeat["expected_version"] = json!(version);
-    assert_eq!(req("apply_crop", apply_repeat)?["result"]["changed"], false);
+    let repeated = req("apply_crop", apply_repeat)?;
+    assert_eq!(
+        repeated["result"]["changed"], true,
+        "core owns crop idempotency"
+    );
+    version = repeated["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing after repeated crop")?;
 
     let mut bad = json!({"width": 0.0, "height": 3.0});
     bad["expected_version"] = json!(version);

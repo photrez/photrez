@@ -435,7 +435,10 @@ pub(crate) fn publish_no_replace(temp_path: &Path, final_path: &Path) -> Result<
         }
         _ => ServiceError::Io(error),
     })?;
-    remove_temp_file(temp_path)
+    // The destination is live once the link exists. A failed temp cleanup must
+    // not turn a successful publication into a reported write failure.
+    let _ = remove_temp_file(temp_path);
+    Ok(())
 }
 
 fn release_path_lock(path: &Path) {
