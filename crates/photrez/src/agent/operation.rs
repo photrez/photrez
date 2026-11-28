@@ -274,6 +274,17 @@ pub enum Operation {
         y: f64,
         output: PathBuf,
     },
+    PaintGradient {
+        path: PathBuf,
+        layer_id: String,
+        name: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        gradient: Value,
+        output: PathBuf,
+    },
 }
 
 impl Agent {
@@ -575,6 +586,19 @@ impl Agent {
                 y,
                 output,
             } => self.add_image_layer(&path, &image, &layer_id, &name, x, y, &output),
+            Operation::PaintGradient {
+                path,
+                layer_id,
+                name,
+                x,
+                y,
+                width,
+                height,
+                gradient,
+                output,
+            } => self.paint_gradient(
+                &path, &layer_id, &name, x, y, width, height, &gradient, &output,
+            ),
         }
     }
 }

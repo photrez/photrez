@@ -137,6 +137,36 @@ fn gradient_shader(
     }
 }
 
+/// Fill a full bitmap with a gradient. This is the raster half of the canvas
+/// Gradient tool: the agent seeds it as a raster layer instead of painting
+/// through the live canvas.
+pub(crate) fn rasterize_gradient(
+    width: f64,
+    height: f64,
+    gradient: &ShapeGradient,
+) -> Result<RasterizedShape, ShapeError> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err(ShapeError::InvalidDimensions);
+    }
+    let width = bitmap_dimension(width);
+    let height = bitmap_dimension(height);
+    let shader = gradient_shader(gradient, 1.0, 0.0)?;
+    let mut pixmap = Pixmap::new(width, height).ok_or(ShapeError::Allocation)?;
+    let rect = Rect::from_xywh(0.0, 0.0, width as f32, height as f32)
+        .ok_or(ShapeError::InvalidDimensions)?;
+    let paint = Paint {
+        shader,
+        force_hq_pipeline: true,
+        ..Default::default()
+    };
+    pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+    Ok(RasterizedShape {
+        width,
+        height,
+        pixels: downsample(&pixmap, width, height, 1),
+    })
+}
+
 pub(crate) fn rasterize_shape(params: &ShapeParams) -> Result<RasterizedShape, ShapeError> {
     let is_line = params.kind == ShapeKind::Line;
     let (width, height, margin) = shape_bitmap_geometry(params)?;
@@ -647,8 +677,30 @@ mod tests {
         ));
     }
 
-    /// A preview frame and the committed layer come from separate calls, so
-    /// both gradient kinds must agree with themselves on every platform.
+    #[test]
+    fn gradient_bitmap_fills_the_requested_size() {
+        let gradient = gradient_params(ShapeGradientKind::Linear)
+            .fill
+            .gradient
+            .expect("gradient exists");
+        let bitmap = rasterize_gradient(16.0, 8.0, &gradient).expect("gradient bitmap");
+        assert_eq!((bitmap.width, bitmap.height), (16, 8));
+        assert_eq!(bitmap.pixels.len(), 16 * 8 * 4);
+        assert!(
+            bitmap
+                .pixels
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .any(|&alpha| alpha > 0),
+            "the gradient bitmap has no coverage"
+        );
+        assert_eq!(
+            rasterize_gradient(0.0, 8.0, &gradient).unwrap_err(),
+            ShapeError::InvalidDimensions
+        );
+    }
+
     #[test]
     fn gradient_rasterization_is_deterministic() {
         for kind in [ShapeGradientKind::Linear, ShapeGradientKind::Radial] {

@@ -192,6 +192,123 @@ impl Agent {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_gradient(
+        &self,
+        path: &Path,
+        layer_id: &str,
+        name: &str,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        gradient: &Value,
+        output: &Path,
+    ) -> Result<Value, OperationError> {
+        const OP: &str = "paint_gradient";
+        self.validated_layer_size(OP, width, height)?;
+        if layer_id.is_empty() || name.is_empty() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: layer_id and name are required"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: x and y must be finite"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let gradient =
+            serde_json::from_value::<ShapeGradient>(gradient.clone()).map_err(|error| {
+                OperationError {
+                    code: "invalid_input",
+                    message: format!("{OP}: invalid gradient: {error}"),
+                    next_action: next_action("invalid_input"),
+                }
+            })?;
+        if !gradient.start.iter().all(|value| value.is_finite())
+            || !gradient.end.iter().all(|value| value.is_finite())
+            || !gradient.radius.is_finite()
+            || !gradient
+                .stops
+                .iter()
+                .all(|stop| stop.position.is_finite() && (0.0..=1.0).contains(&stop.position))
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: gradient has non-finite or out-of-range values"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let (bitmap_width, bitmap_height, rgba) = photrez_core::render::rasterize_gradient_preview(
+            width, height, &gradient,
+        )
+        .ok_or(OperationError {
+            code: "invalid_input",
+            message: format!("{OP}: the gradient could not be rasterized"),
+            next_action: next_action("invalid_input"),
+        })?;
+        let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_id(&document, layer_id, OP)?;
+        seed_pixels(
+            &mut document,
+            layer_id,
+            bitmap_width,
+            bitmap_height,
+            rgba,
+            OP,
+        )?;
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::AddLayerWithState {
+                    id: layer_id.to_owned(),
+                    name: name.to_owned(),
+                    width: f64::from(bitmap_width),
+                    height: f64::from(bitmap_height),
+                    index: 0,
+                    transform: Transform2D {
+                        x,
+                        y,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    opacity: 1.0,
+                    blend_mode: BlendMode::Normal,
+                    visible: true,
+                    locked: false,
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                }),
+            )
+            .map_err(|error| OperationError {
+                code: "internal",
+                message: format!("{OP}: core rejected the command: {error:?}"),
+                next_action: next_action("internal"),
+            })?;
+        let version = document.registry.get_history_version(&document_id);
+        document
+            .save_to_no_replace(&self.files, output, &self.save_stream)
+            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        Ok(success(
+            OP,
+            &document_id,
+            true,
+            json!([{"layer_id": layer_id, "field": OP, "from": false, "to": true}]),
+            version,
+            output,
+        ))
+    }
+
     pub fn delete_layer(
         &self,
         path: &Path,

@@ -126,7 +126,7 @@ because it has not been built yet.
 
 | Status | Capability |
 | --- | --- |
-| Shipped | `photrez-agent` inspects and edits `.ptz` files and renders PNGs without starting the editor. CLI and MCP call one shared operation core. File access is limited to approved roots, and a write never replaces an existing destination. MCP serves a deterministic tool list over stdio. |
+| Shipped | `photrez-agent` inspects and edits `.ptz` files and renders PNGs without starting the editor. CLI and MCP call one shared operation core. File access is limited to approved roots, and a write never replaces an existing destination. MCP serves a deterministic 43-tool list over stdio, including text strokes, decorations, gradient paint and advanced crop. |
 | Shipped | Live editor control is opt-in. The editor writes a handshake file only for a launched session, and the agent presents a session id and token. Read consent allows state inspection; write consent allows layer visibility changes and history steps. Every write carries the version last read from the open document. Live edits never write a `.ptz` file. |
 | Shipped | `ui-snapshot` is a read-only view of the live editor. It lists accessibility controls and focus, reports enablement and a short reason for `set-layer-visibility`, `undo` and `redo`, and names the active document and layer. It needs a live session, a valid token, read consent and an active accessibility tree. With no document open the snapshot still succeeds and marks all three commands unavailable. Control bounds stay `null` because the debug accessibility tree does not carry rectangles. |
 

@@ -923,6 +923,42 @@ static SPECS: &[Spec] = &[
             OUTPUT,
         ],
     },
+    Spec {
+        tool: "paint_gradient",
+        cli: "paint-gradient",
+        about: "Paint a gradient as a raster layer",
+        fields: &[
+            PATH,
+            LAYER,
+            Field {
+                name: "name",
+                kind: FieldKind::Str,
+                desc: "Layer name",
+                optional: false,
+            },
+            X,
+            Y,
+            Field {
+                name: "width",
+                kind: FieldKind::Num,
+                desc: "Gradient width in whole pixels",
+                optional: false,
+            },
+            Field {
+                name: "height",
+                kind: FieldKind::Num,
+                desc: "Gradient height in whole pixels",
+                optional: false,
+            },
+            Field {
+                name: "gradient",
+                optional: false,
+                kind: FieldKind::Json,
+                desc: "Gradient object (kind, start, end, radius, stops)",
+            },
+            OUTPUT,
+        ],
+    },
 ];
 
 fn read_root_arg() -> Arg {
@@ -1603,6 +1639,18 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             name: f_str(fields, "name")?,
             x: f_num(fields, "x")?,
             y: f_num(fields, "y")?,
+            output,
+        },
+        "paint_gradient" => Operation::PaintGradient {
+            path,
+            layer_id: layer()?,
+            name: f_str(fields, "name")?,
+            x: f_num(fields, "x")?,
+            y: f_num(fields, "y")?,
+            width: f_num(fields, "width")?,
+            height: f_num(fields, "height")?,
+            gradient: f_opt_json(fields, "gradient")?
+                .ok_or_else(|| "missing or invalid field gradient".to_owned())?,
             output,
         },
         other => return Err(format!("unknown operation {other}")),
