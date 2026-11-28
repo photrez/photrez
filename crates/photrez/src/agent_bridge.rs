@@ -439,10 +439,11 @@ impl PhotrezApp {
                 .filter(|id| layer_ids.contains(id));
             (doc_id, active_layer_id)
         };
-        // A snapshot captured before a document finished loading has no id;
-        // only reject when both sides name a document and disagree.
-        if let (Some(captured), Some(current)) = (captured_doc.as_ref(), doc_id.as_ref())
-            && captured != current
+        // A tree captured before a document loads has no id and is still
+        // usable. Once it names a document it must match the open document;
+        // a closed document leaves a stale tree in the frame buffer.
+        if let Some(captured) = captured_doc.as_ref()
+            && doc_id.as_ref().is_none_or(|current| captured != current)
         {
             return Err(error(
                 "ui_unavailable",
