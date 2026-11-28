@@ -435,7 +435,11 @@ impl PhotrezApp {
                 .filter(|id| layer_ids.contains(id));
             (doc_id, active_layer_id)
         };
-        if captured_doc.as_ref() != doc_id.as_ref() {
+        // A snapshot captured before a document finished loading has no id;
+        // only reject when both sides name a document and disagree.
+        if let (Some(captured), Some(current)) = (captured_doc.as_ref(), doc_id.as_ref())
+            && captured != current
+        {
             return Err(error(
                 "ui_unavailable",
                 "The captured accessibility tree belongs to another document",
