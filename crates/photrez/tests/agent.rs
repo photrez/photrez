@@ -449,6 +449,23 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             .as_array()
             .is_some_and(|required| !required.iter().any(|field| field == "fill_gradient"))
     );
+    let text_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "add_text_layer")
+        .ok_or("add_text_layer tool missing")?;
+    for field in [
+        "stroke_width",
+        "stroke_color",
+        "stroke_align",
+        "underline",
+        "strikethrough",
+        "uppercase",
+    ] {
+        assert!(
+            text_tool["inputSchema"]["properties"][field] != serde_json::Value::Null,
+            "add_text_layer schema missing {field}"
+        );
+    }
     let annotation = |name: &str| -> Result<Value, Box<dyn Error>> {
         Ok(tools
             .iter()
@@ -608,6 +625,12 @@ fn text_and_shape_layers_round_trip() -> Result<(), Box<dyn Error>> {
 
     let text = out("text.ptz");
     let result = agent.run(Operation::AddTextLayer {
+        stroke_width: None,
+        stroke_color: None,
+        stroke_align: None,
+        underline: None,
+        strikethrough: None,
+        uppercase: None,
         path: input.clone(),
         layer_id: "title".into(),
         name: "Title".into(),
@@ -687,6 +710,12 @@ fn text_and_shape_layers_round_trip() -> Result<(), Box<dyn Error>> {
 
     let duplicate = agent
         .run(Operation::AddTextLayer {
+            stroke_width: None,
+            stroke_color: None,
+            stroke_align: None,
+            underline: None,
+            strikethrough: None,
+            uppercase: None,
             path: text.clone(),
             layer_id: "title".into(),
             name: "Duplicate".into(),
@@ -738,6 +767,12 @@ fn text_and_shape_layers_round_trip() -> Result<(), Box<dyn Error>> {
     let outside = std::env::temp_dir().join("photrez-agent-outside-text.ptz");
     let result = agent
         .run(Operation::AddTextLayer {
+            stroke_width: None,
+            stroke_color: None,
+            stroke_align: None,
+            underline: None,
+            strikethrough: None,
+            uppercase: None,
             path: outside,
             layer_id: "outside".into(),
             name: "Outside".into(),
@@ -800,6 +835,12 @@ fn styled_text_layers_round_trip() -> Result<(), Box<dyn Error>> {
 
     let styled = workspace.path("styled.ptz");
     let result = match agent.run(Operation::AddTextLayer {
+        stroke_width: None,
+        stroke_color: None,
+        stroke_align: None,
+        underline: None,
+        strikethrough: None,
+        uppercase: None,
         path: input.clone(),
         layer_id: "styled".into(),
         name: "Styled".into(),
@@ -841,6 +882,12 @@ fn styled_text_layers_round_trip() -> Result<(), Box<dyn Error>> {
 
     let plain = workspace.path("plain.ptz");
     agent.run(Operation::AddTextLayer {
+        stroke_width: None,
+        stroke_color: None,
+        stroke_align: None,
+        underline: None,
+        strikethrough: None,
+        uppercase: None,
         path: input.clone(),
         layer_id: "styled".into(),
         name: "Styled".into(),
@@ -898,6 +945,165 @@ fn styled_text_layers_round_trip() -> Result<(), Box<dyn Error>> {
         fs::read(plain_png)?,
         "styled text rendered identically to plain text"
     );
+    Ok(())
+}
+
+#[test]
+fn text_stroke_and_decorations_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let original = fs::read(&input)?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    let styled = out("styled-text.ptz");
+    let result = agent.run(Operation::AddTextLayer {
+        path: input.clone(),
+        layer_id: "styled".into(),
+        name: "Styled".into(),
+        width: 220.0,
+        height: 80.0,
+        x: 4.0,
+        y: 6.0,
+        content: "stroke and decor".into(),
+        font_family: "Inter".into(),
+        font_size: 32.0,
+        color: "#FFFFFF".into(),
+        font_weight: None,
+        font_style: None,
+        align: None,
+        line_height: None,
+        letter_spacing: None,
+        box_mode: None,
+        box_width: None,
+        box_height: None,
+        stroke_width: Some(4.0),
+        stroke_color: Some("#FF0000".into()),
+        stroke_align: Some("inside".into()),
+        underline: Some(true),
+        strikethrough: Some(true),
+        uppercase: Some(true),
+        output: styled.clone(),
+    });
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => panic!(
+            "add_text_layer refused stroke: {}",
+            error.to_result("add_text_layer")
+        ),
+    };
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["changed"], true);
+    assert_eq!(result["document_version"], 1);
+
+    let document = agent.inspect(&styled)?;
+    let text = layer(&document, "styled")?;
+    assert_eq!(text["text_data"]["stroke"]["width"], 4.0);
+    assert_eq!(text["text_data"]["stroke"]["color"], "#FF0000");
+    assert_eq!(text["text_data"]["stroke"]["align"], "inside");
+    assert_eq!(text["text_data"]["underline"], true);
+    assert_eq!(text["text_data"]["strikethrough"], true);
+    assert_eq!(text["text_data"]["uppercase"], true);
+    assert_eq!(fs::read(&input)?, original, "source document changed");
+
+    let plain = out("plain-text.ptz");
+    agent.run(Operation::AddTextLayer {
+        path: input.clone(),
+        layer_id: "styled".into(),
+        name: "Plain".into(),
+        width: 220.0,
+        height: 80.0,
+        x: 4.0,
+        y: 6.0,
+        content: "stroke and decor".into(),
+        font_family: "Inter".into(),
+        font_size: 32.0,
+        color: "#FFFFFF".into(),
+        font_weight: None,
+        font_style: None,
+        align: None,
+        line_height: None,
+        letter_spacing: None,
+        box_mode: None,
+        box_width: None,
+        box_height: None,
+        stroke_width: None,
+        stroke_color: None,
+        stroke_align: None,
+        underline: None,
+        strikethrough: None,
+        uppercase: None,
+        output: plain.clone(),
+    })?;
+
+    let styled_canvas = out("styled-text-canvas.ptz");
+    let plain_canvas = out("plain-text-canvas.ptz");
+    agent.run(Operation::ResizeCanvas {
+        path: styled,
+        width: 256.0,
+        height: 128.0,
+        output: styled_canvas.clone(),
+    })?;
+    agent.run(Operation::ResizeCanvas {
+        path: plain,
+        width: 256.0,
+        height: 128.0,
+        output: plain_canvas.clone(),
+    })?;
+    let styled_png = out("styled-text.png");
+    let plain_png = out("plain-text.png");
+    agent.run(Operation::Render {
+        path: styled_canvas,
+        output: styled_png.clone(),
+    })?;
+    agent.run(Operation::Render {
+        path: plain_canvas,
+        output: plain_png.clone(),
+    })?;
+    assert_ne!(
+        fs::read(styled_png)?,
+        fs::read(plain_png)?,
+        "stroke and decorations rendered identically to plain text"
+    );
+
+    for (label, width, color, align) in [
+        ("negative", Some(-1.0), None, None),
+        ("color", Some(2.0), Some("nope".into()), None),
+        ("align", Some(2.0), None, Some("diagonal".into())),
+    ] {
+        let error = agent
+            .run(Operation::AddTextLayer {
+                path: input.clone(),
+                layer_id: "invalid".into(),
+                name: "Invalid".into(),
+                width: 32.0,
+                height: 16.0,
+                x: 0.0,
+                y: 0.0,
+                content: "No".into(),
+                font_family: "Inter".into(),
+                font_size: 10.0,
+                color: "#FFFFFF".into(),
+                font_weight: None,
+                font_style: None,
+                align: None,
+                line_height: None,
+                letter_spacing: None,
+                box_mode: None,
+                box_width: None,
+                box_height: None,
+                stroke_width: width,
+                stroke_color: color,
+                stroke_align: align,
+                underline: None,
+                strikethrough: None,
+                uppercase: None,
+                output: out("invalid-text.ptz"),
+            })
+            .map_err(|error| error.to_result("add_text_layer"))
+            .unwrap_err();
+        assert_eq!(error_code(&error), "invalid_input", "{label}");
+    }
     Ok(())
 }
 
@@ -1109,6 +1315,12 @@ fn optional_text_and_shape_fields_round_trip() -> Result<(), Box<dyn Error>> {
 
     let text = out("typed-text.ptz");
     agent.run(Operation::AddTextLayer {
+        stroke_width: None,
+        stroke_color: None,
+        stroke_align: None,
+        underline: None,
+        strikethrough: None,
+        uppercase: None,
         path: input.clone(),
         layer_id: "typed".into(),
         name: "Typed".into(),
@@ -1167,6 +1379,12 @@ fn optional_text_and_shape_fields_round_trip() -> Result<(), Box<dyn Error>> {
 
     let area_without_box = agent
         .run(Operation::AddTextLayer {
+            stroke_width: None,
+            stroke_color: None,
+            stroke_align: None,
+            underline: None,
+            strikethrough: None,
+            uppercase: None,
             path: input,
             layer_id: "unsupported".into(),
             name: "Unsupported".into(),
@@ -2161,6 +2379,24 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
         String::from_utf8_lossy(&shape_help.stdout).contains("fill_gradient"),
         "add-shape-layer help must list fill_gradient"
     );
+    let text_help = Command::new(binary)
+        .args(["add-text-layer", "--help"])
+        .output()?;
+    assert!(text_help.status.success());
+    let text_help = String::from_utf8_lossy(&text_help.stdout);
+    for flag in [
+        "stroke_width",
+        "stroke_color",
+        "stroke_align",
+        "underline",
+        "strikethrough",
+        "uppercase",
+    ] {
+        assert!(
+            text_help.contains(flag),
+            "add-text-layer help must list {flag}"
+        );
+    }
     Ok(())
 }
 

@@ -5,7 +5,7 @@ use super::input::{envelope, require_new_id, seed_pixels};
 use photrez_core::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
 use photrez_core::document::layer_params::{
     ShapeFill, ShapeFillKind, ShapeGradient, ShapeKind, ShapeParams, ShapeStroke, TextAlign,
-    TextBoxMode, TextData, TextFontStyle, TextStroke,
+    TextBoxMode, TextData, TextFontStyle, TextStroke, TextStrokeAlign,
 };
 use std::path::Path;
 
@@ -357,6 +357,12 @@ impl Agent {
         box_mode: Option<&str>,
         box_width: Option<f64>,
         box_height: Option<f64>,
+        stroke_width: Option<f64>,
+        stroke_color: Option<&str>,
+        stroke_align: Option<&str>,
+        underline: Option<bool>,
+        strikethrough: Option<bool>,
+        uppercase: Option<bool>,
         output: &Path,
     ) -> Result<Value, OperationError> {
         const OP: &str = "add_text_layer";
@@ -390,6 +396,7 @@ impl Agent {
             ("letter_spacing", letter_spacing),
             ("box_width", box_width),
             ("box_height", box_height),
+            ("stroke_width", stroke_width),
         ];
         for (field, value) in numeric {
             if value.is_some_and(|number| !number.is_finite()) {
@@ -416,6 +423,25 @@ impl Agent {
         }
         if let Some(value) = align {
             parse_enum("align", value, &["left", "center", "right"])?;
+        }
+        if let Some(value) = stroke_align {
+            parse_enum("stroke_align", value, &["outside", "center", "inside"])?;
+        }
+        if stroke_width.is_some_and(|width| width < 0.0) {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: stroke_width must not be negative"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        if let Some(value) = stroke_color
+            && crate::palette::parse_hex(value).is_none()
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: invalid stroke_color: {value}"),
+                next_action: next_action("invalid_input"),
+            });
         }
         if let Some(value) = box_mode {
             parse_enum("box_mode", value, &["point", "area"])?;
@@ -457,10 +483,22 @@ impl Agent {
             },
             box_width: box_width.unwrap_or(0.0),
             box_height: box_height.unwrap_or(0.0),
-            stroke: TextStroke::default(),
-            underline: Some(false),
-            strikethrough: Some(false),
-            uppercase: Some(false),
+            stroke: if stroke_width.is_some_and(|width| width > 0.0) {
+                TextStroke {
+                    width: stroke_width.unwrap_or_default(),
+                    color: stroke_color.unwrap_or("#000000").to_owned(),
+                    align: match stroke_align {
+                        Some("center") => Some(TextStrokeAlign::Center),
+                        Some("inside") => Some(TextStrokeAlign::Inside),
+                        _ => Some(TextStrokeAlign::Outside),
+                    },
+                }
+            } else {
+                TextStroke::default()
+            },
+            underline: Some(underline.unwrap_or(false)),
+            strikethrough: Some(strikethrough.unwrap_or(false)),
+            uppercase: Some(uppercase.unwrap_or(false)),
         };
         let document_id = document.document_id().to_owned();
         document
