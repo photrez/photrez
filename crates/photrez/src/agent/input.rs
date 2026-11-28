@@ -10,6 +10,21 @@ use crate::services::error::ServiceError;
 use crate::services::file_io::RootFileIo;
 use crate::services::save_stream::SaveStream;
 
+/// Accept `#RGB`, `#RRGGBB`, and the four-byte `#RRGGBBAA` form used by
+/// destructive crop's background fill.
+pub(super) fn parse_rgba_hex(value: &str) -> Option<[u8; 4]> {
+    if let Some(mut color) = crate::palette::parse_hex(value) {
+        color[3] = 255;
+        return Some(color);
+    }
+    let digits = value.strip_prefix('#').unwrap_or(value);
+    if digits.len() != 8 {
+        return None;
+    }
+    let channel = |index: usize| u8::from_str_radix(&digits[index..index + 2], 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?, channel(6)?])
+}
+
 pub(super) fn load(
     files: &RootFileIo,
     path: &Path,

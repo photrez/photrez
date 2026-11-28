@@ -601,7 +601,7 @@ static SPECS: &[Spec] = &[
     Spec {
         tool: "apply_crop",
         cli: "apply-crop",
-        about: "Destructively crop the canvas and discard outside pixels",
+        about: "Crop the canvas with optional straighten, target size, and fill",
         fields: &[
             PATH,
             Field {
@@ -627,6 +627,36 @@ static SPECS: &[Spec] = &[
                 kind: FieldKind::Num,
                 desc: "Crop height",
                 optional: false,
+            },
+            Field {
+                name: "rotation",
+                kind: FieldKind::Num,
+                desc: "Optional straighten angle in degrees",
+                optional: true,
+            },
+            Field {
+                name: "target_width",
+                kind: FieldKind::Num,
+                desc: "Optional output width after rotation",
+                optional: true,
+            },
+            Field {
+                name: "target_height",
+                kind: FieldKind::Num,
+                desc: "Optional output height after rotation",
+                optional: true,
+            },
+            Field {
+                name: "delete_cropped_pixels",
+                kind: FieldKind::Bool,
+                desc: "Optional destructive pixel discard, on by default",
+                optional: true,
+            },
+            Field {
+                name: "fill_background",
+                kind: FieldKind::Str,
+                desc: "Optional background fill colour under the crop",
+                optional: true,
             },
             OUTPUT,
         ],
@@ -1571,6 +1601,11 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             y: f_num(fields, "y")?,
             width: f_num(fields, "width")?,
             height: f_num(fields, "height")?,
+            rotation: f_opt_num(fields, "rotation"),
+            target_width: f_opt_num(fields, "target_width"),
+            target_height: f_opt_num(fields, "target_height"),
+            delete_cropped_pixels: f_opt_bool(fields, "delete_cropped_pixels"),
+            fill_background: f_opt_str(fields, "fill_background"),
             output,
         },
         "render_document" => Operation::Render { path, output },
