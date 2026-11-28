@@ -395,6 +395,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "add_shape_layer",
             "create_document",
             "add_image_layer",
+            "paint_gradient",
             "live_call",
         ]
     );
@@ -466,6 +467,14 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "add_text_layer schema missing {field}"
         );
     }
+    let gradient_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "paint_gradient")
+        .ok_or("paint_gradient tool missing")?;
+    assert_eq!(
+        gradient_tool["inputSchema"]["properties"]["gradient"]["type"],
+        "object"
+    );
     let annotation = |name: &str| -> Result<Value, Box<dyn Error>> {
         Ok(tools
             .iter()
@@ -544,7 +553,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .as_str()
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
-    assert_eq!(catalog["count"], 42);
+    assert_eq!(catalog["count"], 43);
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32602);
     let capabilities_text = responses[8]["result"]["contents"][0]["text"]
@@ -1101,6 +1110,137 @@ fn text_stroke_and_decorations_round_trip() -> Result<(), Box<dyn Error>> {
                 output: out("invalid-text.ptz"),
             })
             .map_err(|error| error.to_result("add_text_layer"))
+            .unwrap_err();
+        assert_eq!(error_code(&error), "invalid_input", "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn paint_gradient_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let original = fs::read(&input)?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+    let gradient = json!({
+        "kind": "linear",
+        "start": [0.0, 0.0],
+        "end": [128.0, 0.0],
+        "radius": 0.0,
+        "stops": [
+            {"position": 0.0, "color": "#000000"},
+            {"position": 1.0, "color": "#FFFFFF"},
+        ],
+    });
+
+    let painted = out("painted.ptz");
+    let result = match agent.run(Operation::PaintGradient {
+        path: input.clone(),
+        layer_id: "gradient".into(),
+        name: "Gradient".into(),
+        x: 4.0,
+        y: 6.0,
+        width: 128.0,
+        height: 64.0,
+        gradient: gradient.clone(),
+        output: painted.clone(),
+    }) {
+        Ok(result) => result,
+        Err(error) => panic!(
+            "paint_gradient refused: {}",
+            error.to_result("paint_gradient")
+        ),
+    };
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["changed"], true);
+    assert_eq!(result["document_version"], 1);
+    let document = agent.inspect(&painted)?;
+    let layer = layer(&document, "gradient")?;
+    assert_eq!(layer["layer_type"], "raster");
+    assert_eq!(layer["width"], 128.0);
+    assert_eq!(layer["height"], 64.0);
+    assert_eq!(fs::read(&input)?, original, "source document changed");
+
+    let reversed = json!({
+        "kind": "linear",
+        "start": [0.0, 0.0],
+        "end": [128.0, 0.0],
+        "radius": 0.0,
+        "stops": [
+            {"position": 0.0, "color": "#FFFFFF"},
+            {"position": 1.0, "color": "#000000"},
+        ],
+    });
+    let other = out("reversed.ptz");
+    agent.run(Operation::PaintGradient {
+        path: input.clone(),
+        layer_id: "gradient".into(),
+        name: "Reversed".into(),
+        x: 4.0,
+        y: 6.0,
+        width: 128.0,
+        height: 64.0,
+        gradient: reversed,
+        output: other.clone(),
+    })?;
+
+    let painted_canvas = out("painted-canvas.ptz");
+    let other_canvas = out("reversed-canvas.ptz");
+    agent.run(Operation::ResizeCanvas {
+        path: painted,
+        width: 256.0,
+        height: 128.0,
+        output: painted_canvas.clone(),
+    })?;
+    agent.run(Operation::ResizeCanvas {
+        path: other,
+        width: 256.0,
+        height: 128.0,
+        output: other_canvas.clone(),
+    })?;
+    let painted_png = out("painted.png");
+    let other_png = out("reversed.png");
+    agent.run(Operation::Render {
+        path: painted_canvas,
+        output: painted_png.clone(),
+    })?;
+    agent.run(Operation::Render {
+        path: other_canvas,
+        output: other_png.clone(),
+    })?;
+    assert_ne!(
+        fs::read(painted_png)?,
+        fs::read(other_png)?,
+        "reversed gradient rendered identically"
+    );
+
+    for (label, bad) in [
+        ("empty", json!({"kind":"linear","stops":[]})),
+        (
+            "range",
+            json!({
+                "kind":"linear",
+                "start":[0.0,0.0],
+                "end":[8.0,8.0],
+                "radius":0.0,
+                "stops":[{"position":0.0,"color":"#000000"},{"position":2.0,"color":"#FFFFFF"}]
+            }),
+        ),
+    ] {
+        let error = agent
+            .run(Operation::PaintGradient {
+                path: input.clone(),
+                layer_id: "invalid".into(),
+                name: "Invalid".into(),
+                x: 0.0,
+                y: 0.0,
+                width: 8.0,
+                height: 8.0,
+                gradient: bad,
+                output: out("invalid-gradient.ptz"),
+            })
+            .map_err(|error| error.to_result("paint_gradient"))
             .unwrap_err();
         assert_eq!(error_code(&error), "invalid_input", "{label}");
     }
@@ -2371,6 +2511,7 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
     assert!(text.contains("add-shape-layer"));
     assert!(text.contains("create-document"));
     assert!(text.contains("add-image-layer"));
+    assert!(text.contains("paint-gradient"));
     let shape_help = Command::new(binary)
         .args(["add-shape-layer", "--help"])
         .output()?;
