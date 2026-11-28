@@ -3259,18 +3259,21 @@ fn launch_live_with_shot(
     }
     let child = command.spawn()?;
 
-    let mut text = String::new();
+    // The editor writes the handshake in place. A reader can observe a partial
+    // JSON document, so wait until the file parses rather than until it exists.
+    let mut handshake: Option<Value> = None;
     for _ in 0..120 {
-        if let Ok(value) = fs::read_to_string(&handshake_path) {
-            text = value;
+        if let Ok(text) = fs::read_to_string(&handshake_path)
+            && let Ok(value) = serde_json::from_str(&text)
+        {
+            handshake = Some(value);
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    if text.is_empty() {
-        return Err(format!("{name}: bridge handshake file was not written").into());
-    }
-    let handshake: Value = serde_json::from_str(&text)?;
+    let handshake: Value = handshake.ok_or_else(|| -> Box<dyn Error> {
+        format!("{name}: bridge handshake file was not written").into()
+    })?;
     let port = handshake["port"].as_u64().ok_or("handshake port missing")? as u16;
     for _ in 0..40 {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
