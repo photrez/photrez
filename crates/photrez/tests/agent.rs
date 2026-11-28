@@ -475,6 +475,22 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         gradient_tool["inputSchema"]["properties"]["gradient"]["type"],
         "object"
     );
+    let crop_tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "apply_crop")
+        .ok_or("apply_crop tool missing")?;
+    for field in [
+        "rotation",
+        "target_width",
+        "target_height",
+        "delete_cropped_pixels",
+        "fill_background",
+    ] {
+        assert!(
+            crop_tool["inputSchema"]["properties"][field] != serde_json::Value::Null,
+            "apply_crop schema missing {field}"
+        );
+    }
     let annotation = |name: &str| -> Result<Value, Box<dyn Error>> {
         Ok(tools
             .iter()
@@ -1110,6 +1126,136 @@ fn text_stroke_and_decorations_round_trip() -> Result<(), Box<dyn Error>> {
                 output: out("invalid-text.ptz"),
             })
             .map_err(|error| error.to_result("add_text_layer"))
+            .unwrap_err();
+        assert_eq!(error_code(&error), "invalid_input", "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn apply_crop_fill_is_not_a_noop() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let original = fs::read(&input)?;
+    let agent = agent(&workspace)?;
+    let output = workspace.path("filled-crop.ptz");
+
+    let result = agent.run(Operation::ApplyCrop {
+        path: input.clone(),
+        x: 0.0,
+        y: 0.0,
+        width: 2.0,
+        height: 1.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: None,
+        fill_background: Some("#FF000080".into()),
+        output: output.clone(),
+    })?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(
+        result["changed"], true,
+        "a background fill must change the document"
+    );
+    assert_eq!(result["document_version"], 1);
+    assert_eq!(fs::read(&input)?, original, "source document changed");
+
+    let document = agent.inspect(&output)?;
+    let layers = document["layers"]
+        .as_array()
+        .ok_or("layers missing from inspect result")?;
+    assert!(
+        layers.iter().any(|layer| layer["is_background"] == true),
+        "the fill must create or mark a background layer"
+    );
+    Ok(())
+}
+
+#[test]
+fn advanced_crop_options_round_trip() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let original = fs::read(&input)?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    let advanced = out("advanced-crop.ptz");
+    let result = match agent.run(Operation::ApplyCrop {
+        path: input.clone(),
+        x: 0.0,
+        y: 0.0,
+        width: 2.0,
+        height: 1.0,
+        rotation: Some(30.0),
+        target_width: Some(4.0),
+        target_height: Some(3.0),
+        delete_cropped_pixels: Some(false),
+        fill_background: Some("#FF000080".into()),
+        output: advanced.clone(),
+    }) {
+        Ok(result) => result,
+        Err(error) => panic!(
+            "apply_crop refused advanced options: {}",
+            error.to_result("apply_crop")
+        ),
+    };
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["changed"], true);
+    let document = agent.inspect(&advanced)?;
+    assert_eq!(document["dimensions"]["width"], 4.0);
+    assert_eq!(document["dimensions"]["height"], 3.0);
+    assert_eq!(fs::read(&input)?, original, "source document changed");
+
+    let plain = out("plain-crop.ptz");
+    agent.run(Operation::ApplyCrop {
+        path: input.clone(),
+        x: 0.0,
+        y: 0.0,
+        width: 2.0,
+        height: 1.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: None,
+        fill_background: None,
+        output: plain.clone(),
+    })?;
+    let advanced_png = out("advanced-crop.png");
+    let plain_png = out("plain-crop.png");
+    agent.run(Operation::Render {
+        path: advanced,
+        output: advanced_png.clone(),
+    })?;
+    agent.run(Operation::Render {
+        path: plain,
+        output: plain_png.clone(),
+    })?;
+    assert_ne!(
+        fs::read(advanced_png)?,
+        fs::read(plain_png)?,
+        "advanced crop rendered identically to plain crop"
+    );
+
+    for (label, width, fill) in [
+        ("target", Some(0.0), None),
+        ("fill", None, Some("nope".into())),
+    ] {
+        let error = agent
+            .run(Operation::ApplyCrop {
+                path: input.clone(),
+                x: 0.0,
+                y: 0.0,
+                width: 2.0,
+                height: 1.0,
+                rotation: None,
+                target_width: width,
+                target_height: None,
+                delete_cropped_pixels: None,
+                fill_background: fill,
+                output: out("invalid-crop.ptz"),
+            })
+            .map_err(|error| error.to_result("apply_crop"))
             .unwrap_err();
         assert_eq!(error_code(&error), "invalid_input", "{label}");
     }
@@ -2455,6 +2601,11 @@ fn apply_crop_discards_outside_pixels() -> Result<(), Box<dyn Error>> {
     let out = |name: &str| workspace.path(name);
 
     let result = agent.run(Operation::ApplyCrop {
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: None,
+        fill_background: None,
         path: input.clone(),
         x: 0.0,
         y: 0.0,
@@ -2481,6 +2632,11 @@ fn apply_crop_discards_outside_pixels() -> Result<(), Box<dyn Error>> {
     );
 
     let idempotent = agent.run(Operation::ApplyCrop {
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: None,
+        fill_background: None,
         path: out("cropped.ptz"),
         x: 0.0,
         y: 0.0,
@@ -2537,6 +2693,20 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
             text_help.contains(flag),
             "add-text-layer help must list {flag}"
         );
+    }
+    let crop_help = Command::new(binary)
+        .args(["apply-crop", "--help"])
+        .output()?;
+    assert!(crop_help.status.success());
+    let crop_help = String::from_utf8_lossy(&crop_help.stdout);
+    for flag in [
+        "rotation",
+        "target_width",
+        "target_height",
+        "delete_cropped_pixels",
+        "fill_background",
+    ] {
+        assert!(crop_help.contains(flag), "apply-crop help must list {flag}");
     }
     Ok(())
 }

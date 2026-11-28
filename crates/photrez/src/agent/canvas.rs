@@ -9,7 +9,7 @@ use crate::services::image_files::write_export_new;
 
 use super::Agent;
 use super::error::{OperationError, map_error};
-use super::input::load;
+use super::input::{load, parse_rgba_hex};
 use super::result::display_path;
 
 impl Agent {
@@ -132,6 +132,7 @@ impl Agent {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_crop(
         &self,
         path: &Path,
@@ -139,6 +140,11 @@ impl Agent {
         y: f64,
         width: f64,
         height: f64,
+        rotation: Option<f64>,
+        target_width: Option<f64>,
+        target_height: Option<f64>,
+        delete_cropped_pixels: Option<bool>,
+        fill_background: Option<&str>,
         output: &Path,
     ) -> Result<Value, OperationError> {
         const OP: &str = "apply_crop";
@@ -150,13 +156,38 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
+        if rotation.is_some_and(|value| !value.is_finite())
+            || target_width.is_some_and(|value| !value.is_finite() || value <= 0.0)
+            || target_height.is_some_and(|value| !value.is_finite() || value <= 0.0)
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: rotation and target size must be finite"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let fill = fill_background
+            .map(|value| {
+                parse_rgba_hex(value).ok_or_else(|| OperationError {
+                    code: "invalid_input",
+                    message: format!("{OP}: invalid fill_background: {value}"),
+                    next_action: next_action("invalid_input"),
+                })
+            })
+            .transpose()?;
+        let extra = rotation.is_some()
+            || target_width.is_some()
+            || target_height.is_some()
+            || delete_cropped_pixels.is_some()
+            || fill.is_some();
         let (_, document) = load(&self.files, path, OP)?;
         let content = document.content_snapshot().ok_or_else(|| OperationError {
             code: "internal",
             message: format!("{OP}: canonical content is missing"),
             next_action: next_action("internal"),
         })?;
-        if x == 0.0
+        if !extra
+            && x == 0.0
             && y == 0.0
             && (content.width - width).abs() < f64::EPSILON
             && (content.height - height).abs() < f64::EPSILON
@@ -172,11 +203,11 @@ impl Agent {
                 y,
                 width,
                 height,
-                rotation: None,
-                target_width: None,
-                target_height: None,
-                delete_cropped_pixels: true,
-                fill_background: None,
+                rotation,
+                target_width,
+                target_height,
+                delete_cropped_pixels: delete_cropped_pixels.unwrap_or(true),
+                fill_background: fill,
             },
             json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height}}]),
         )
