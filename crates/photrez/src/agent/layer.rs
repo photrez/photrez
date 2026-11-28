@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::Agent;
 use super::error::OperationError;
-use super::input::{layer_by_id, load, parse_blend, parse_lock};
+use super::input::{blend_name, layer_by_id, load, parse_blend, parse_lock};
 use super::result::change;
 
 impl Agent {
@@ -167,6 +167,13 @@ impl Agent {
             message: format!("{OP}: canonical content is missing"),
             next_action: next_action("internal"),
         })?;
+        if to >= content.layers.len() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: target index is out of range"),
+                next_action: next_action("invalid_input"),
+            });
+        }
         let from = content
             .layers
             .iter()
@@ -223,6 +230,12 @@ impl Agent {
         if current == locked {
             return self.unchanged(OP, path, output, json!([]));
         }
+        let field = match kind {
+            LockKind::Base => "locked",
+            LockKind::Transparency => "lock_transparency",
+            LockKind::Position => "lock_position",
+            LockKind::Rotation => "lock_rotation",
+        };
         self.mutate(
             OP,
             path,
@@ -232,7 +245,7 @@ impl Agent {
                 kind,
                 locked,
             },
-            json!([change("locked", layer_id, json!(current), json!(locked))]),
+            json!([change(field, layer_id, json!(current), json!(locked))]),
         )
     }
 
@@ -271,7 +284,7 @@ impl Agent {
             json!([change(
                 "blend_mode",
                 layer_id,
-                json!(format!("{:?}", layer.blend_mode).to_lowercase()),
+                json!(blend_name(&layer.blend_mode)),
                 json!(mode)
             )]),
         )

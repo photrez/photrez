@@ -177,7 +177,11 @@ pub(super) fn shape_items(
                 None,
                 fill_mode_label(fill_mode),
                 &FILL_MODE_OPTIONS,
-                fill_mode_index(fill_mode),
+                if open == Some("opt-fill-mode") {
+                    cursor
+                } else {
+                    fill_mode_index(fill_mode)
+                },
                 open == Some("opt-fill-mode"),
                 state.read(cx).select_panel_bounds.clone(),
                 cx,

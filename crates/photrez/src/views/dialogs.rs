@@ -596,7 +596,7 @@ pub fn render_dialog(
                     } else {
                         div()
                             .child("An agent requested access to the open document.")
-                            .child(div().child("Read allows state inspection. Write also allows visibility changes and history steps. No file is written."))
+                            .child(div().child("Read allows state inspection. Write allows broad edits to the open document, including changes that discard pixels. The bridge does not write files."))
                     },
                     if granted { vec![deny] } else { vec![deny, read, write] },
                     chrome::dialog_close_button(cx.listener(
