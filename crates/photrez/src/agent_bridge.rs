@@ -25,6 +25,10 @@ use crate::app::App as PhotrezApp;
 
 const CONSENT_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+// A UI snapshot can serialize a large accessibility tree. A short write
+// timeout truncates that response on slower machines, so keep a separate,
+// generous ceiling for replies.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +152,7 @@ fn layer_by_id<'a>(layers: &'a [Value], id: &str) -> Option<&'a Value> {
 
 fn handle_connection(mut stream: TcpStream, requests: Sender<BridgeRequest>) {
     let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(RESPONSE_TIMEOUT));
     let Ok(clone) = stream.try_clone() else {
         return;
     };
