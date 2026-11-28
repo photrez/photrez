@@ -1121,9 +1121,9 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         };
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::RasterizeLayer {
                 id: layer_id.to_owned(),
@@ -1187,9 +1187,9 @@ impl Agent {
                 ),
             })
         };
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::ApplyBasicAdjustment {
                 id: layer_id.to_owned(),

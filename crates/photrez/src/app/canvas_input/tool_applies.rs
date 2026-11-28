@@ -137,7 +137,7 @@ impl App {
             height,
             radius: radius.clamp(0.0, width.min(height) / 2.0),
             fill: if fill_mode == ShapeFillMode::Gradient {
-                let gradient = shape_gradient_from_paint(self.state.read(cx), width, height);
+                let gradient = shape_gradient_from_paint(self.state.read(cx), width, height, None);
                 ShapeFill {
                     kind: ShapeFillKind::Gradient,
                     color: gradient.stops[0].color.clone(),
