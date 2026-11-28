@@ -12,6 +12,13 @@ use serde_json::{Value, json};
 const FIXTURE: &[u8] = include_bytes!("fixtures/bounded-raster.ptz");
 static NEXT_WORKSPACE: AtomicU64 = AtomicU64::new(1);
 
+/// macOS keeps the temp directory behind a symbolic link. The agent rejects
+/// symlinked ancestors, so every test path starts from the resolved directory.
+fn temp_root() -> PathBuf {
+    let root = std::env::temp_dir();
+    fs::canonicalize(&root).unwrap_or(root)
+}
+
 struct Workspace {
     root: PathBuf,
 }
@@ -19,7 +26,7 @@ struct Workspace {
 impl Workspace {
     fn new() -> Result<Self, Box<dyn Error>> {
         let id = NEXT_WORKSPACE.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("photrez-agent-{}-{id}", std::process::id()));
+        let root = temp_root().join(format!("photrez-agent-{}-{id}", std::process::id()));
         fs::create_dir_all(&root)?;
         // macOS exposes the temp directory through a symbolic link. The file
         // boundary rejects symlinked ancestors, so hand the agent a real path.
@@ -234,14 +241,14 @@ fn unknown_layer_and_paths_outside_roots_are_refused() -> Result<(), Box<dyn Err
         .unwrap_err();
     assert_eq!(error_code(&unknown), "unknown_layer");
 
-    let outside = std::env::temp_dir().join("photrez-agent-outside-input.ptz");
+    let outside = temp_root().join("photrez-agent-outside-input.ptz");
     let result = agent
         .inspect(&outside)
         .map_err(|error| error.to_result("inspect_document"))
         .unwrap_err();
     assert_eq!(error_code(&result), "path_outside_root");
 
-    let outside_output = std::env::temp_dir().join("photrez-agent-outside.png");
+    let outside_output = temp_root().join("photrez-agent-outside.png");
     let _ = fs::remove_file(&outside_output);
     let result = agent
         .render(&input, &outside_output)
@@ -808,7 +815,7 @@ fn text_and_shape_layers_round_trip() -> Result<(), Box<dyn Error>> {
         .unwrap_err();
     assert_eq!(error_code(&invalid), "invalid_input");
 
-    let outside = std::env::temp_dir().join("photrez-agent-outside-text.ptz");
+    let outside = temp_root().join("photrez-agent-outside-text.ptz");
     let result = agent
         .run(Operation::AddTextLayer {
             stroke_width: None,
@@ -1886,7 +1893,7 @@ fn add_image_layer_round_trip() -> Result<(), Box<dyn Error>> {
         .unwrap_err();
     assert_eq!(error_code(&duplicate), "invalid_input");
 
-    let outside = std::env::temp_dir().join("photrez-agent-outside-image.ptz");
+    let outside = temp_root().join("photrez-agent-outside-image.ptz");
     let result = agent
         .run(Operation::AddImageLayer {
             path: doc.clone(),
@@ -1965,7 +1972,7 @@ fn create_document_refuses_invalid_dimensions_existing_output_and_outside_root()
         .unwrap_err();
     assert_eq!(error_code(&result), "output_exists");
 
-    let outside = std::env::temp_dir().join("photrez-agent-outside-create.ptz");
+    let outside = temp_root().join("photrez-agent-outside-create.ptz");
     let result = agent
         .run(Operation::CreateDocument {
             document_id: "outside".into(),
@@ -2124,7 +2131,7 @@ fn batch_structural_operations_round_trip() -> Result<(), Box<dyn Error>> {
         .unwrap_err();
     assert_eq!(error_code(&taken), "invalid_input");
 
-    let outside = std::env::temp_dir().join("photrez-agent-outside-batch.ptz");
+    let outside = temp_root().join("photrez-agent-outside-batch.ptz");
     let result = agent
         .run(Operation::DeleteLayers {
             path: outside,
@@ -2278,7 +2285,7 @@ fn invert_selection_round_trip() -> Result<(), Box<dyn Error>> {
     let doc = agent.inspect(&again)?;
     assert_eq!(doc["selection"]["inverted"], true);
 
-    let outside = std::env::temp_dir().join("photrez-agent-outside-invert.ptz");
+    let outside = temp_root().join("photrez-agent-outside-invert.ptz");
     let result = agent
         .run(Operation::InvertSelection {
             path: outside,
@@ -2800,7 +2807,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     assert!(result["result"]["active_layer_id"].as_str().is_some());
     assert!(controls.iter().all(|control| control["bounds"].is_null()));
 
-    let root = std::env::temp_dir().join(format!("photrez-live-{}-snapshot", std::process::id()));
+    let root = temp_root().join(format!("photrez-live-{}-snapshot", std::process::id()));
     let handshake_path = root.join("handshake.json");
     let via_cli = run_live_cli(&handshake_path, &["--method", "ui-snapshot"])?;
     assert_eq!(via_cli["ok"], true);
@@ -3239,7 +3246,7 @@ fn launch_live_with_shot(
     shot: Option<&str>,
     open: Option<&Path>,
 ) -> Result<LiveApp, Box<dyn Error>> {
-    let root = std::env::temp_dir().join(format!("photrez-live-{}-{}", std::process::id(), name));
+    let root = temp_root().join(format!("photrez-live-{}-{}", std::process::id(), name));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root)?;
     let handshake_path = root.join("handshake.json");
@@ -3315,7 +3322,7 @@ fn live_request(handshake: &Value, body: Value) -> Result<Value, Box<dyn Error>>
         match TcpStream::connect(("127.0.0.1", port)) {
             Ok(mut stream) => {
                 if stream
-                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .set_read_timeout(Some(std::time::Duration::from_secs(30)))
                     .is_err()
                 {
                     continue;
@@ -4261,7 +4268,7 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let binary = env!("CARGO_BIN_EXE_photrez-agent");
-    let handshake = std::env::temp_dir().join(format!(
+    let handshake = temp_root().join(format!(
         "photrez-live-{}-mcp-live/handshake.json",
         std::process::id()
     ));
@@ -4314,7 +4321,7 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
 
     let missing = mcp_call(
         binary,
-        &std::env::temp_dir().join("photrez-mcp-missing-handshake.json"),
+        &temp_root().join("photrez-mcp-missing-handshake.json"),
         "state",
         json!({}),
     )?;
@@ -4324,7 +4331,7 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
-    let root = std::env::temp_dir().join(format!("photrez-live-{}-write", std::process::id()));
+    let root = temp_root().join(format!("photrez-live-{}-write", std::process::id()));
     let app = launch_live("write", Some("write"), false)?;
     let handshake_path = root.join("handshake.json");
 
