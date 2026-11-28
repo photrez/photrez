@@ -103,6 +103,7 @@ pub(crate) fn shape_gradient_from_paint(
     state: &crate::state::AppState,
     width: f64,
     height: f64,
+    stored: Option<&ShapeGradient>,
 ) -> ShapeGradient {
     let mut first = state.fg_color;
     let mut second = state.bg_color;
@@ -118,9 +119,9 @@ pub(crate) fn shape_gradient_from_paint(
         } else {
             ShapeGradientKind::Linear
         },
-        start: [0.0, 0.0],
-        end: [width, height],
-        radius: width.min(height) / 2.0,
+        start: stored.map_or([0.0, 0.0], |gradient| gradient.start),
+        end: stored.map_or([width, height], |gradient| gradient.end),
+        radius: stored.map_or(width.min(height) / 2.0, |gradient| gradient.radius),
         stops: vec![
             ShapeGradientStop {
                 position: 0.0,
@@ -167,7 +168,14 @@ impl App {
             .selected_shape
             .as_ref()
             .map_or((1.0, 1.0), |params| (params.width, params.height));
-        let gradient = shape_gradient_from_paint(self.state.read(cx), width, height);
+        let stored = self
+            .state
+            .read(cx)
+            .selected_shape
+            .as_ref()
+            .and_then(|params| params.fill.gradient.clone());
+        let gradient =
+            shape_gradient_from_paint(self.state.read(cx), width, height, stored.as_ref());
         self.apply_shape_edit(cx, |params| {
             params.fill.kind = ShapeFillKind::Gradient;
             params.fill.gradient = Some(gradient);
@@ -288,7 +296,14 @@ impl App {
             .selected_shape
             .as_ref()
             .map_or((1.0, 1.0), |params| (params.width, params.height));
-        let gradient = shape_gradient_from_paint(self.state.read(cx), width, height);
+        let stored = self
+            .state
+            .read(cx)
+            .selected_shape
+            .as_ref()
+            .and_then(|params| params.fill.gradient.clone());
+        let gradient =
+            shape_gradient_from_paint(self.state.read(cx), width, height, stored.as_ref());
         self.apply_shape_edit(cx, |params| match mode {
             ShapeFillMode::Solid => {
                 params.fill.kind = ShapeFillKind::Solid;

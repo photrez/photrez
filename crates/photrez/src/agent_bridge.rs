@@ -487,6 +487,13 @@ impl PhotrezApp {
         } else {
             (true, "")
         };
+        let viewport_write = if doc_id.is_none() {
+            (false, "No document is open")
+        } else if self.bridge_consent() != BridgeConsent::ReadWrite {
+            (false, "Write consent was not granted")
+        } else {
+            viewport_state
+        };
         let (enablement, available, unavailable) = command_enablement(&[
             ("set_layer_visibility", visibility.0, visibility.1),
             ("set_layer_opacity", visibility.0, visibility.1),
@@ -502,8 +509,8 @@ impl PhotrezApp {
             ("crop_canvas", selection.0, selection.1),
             ("apply_crop", selection.0, selection.1),
             ("viewport_state", viewport_state.0, viewport_state.1),
-            ("set_zoom", viewport_state.0, viewport_state.1),
-            ("fit_to_screen", viewport_state.0, viewport_state.1),
+            ("set_zoom", viewport_write.0, viewport_write.1),
+            ("fit_to_screen", viewport_write.0, viewport_write.1),
             ("select_all", selection.0, selection.1),
             ("clear_selection", selection.0, selection.1),
             ("set_selection", selection.0, selection.1),

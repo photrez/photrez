@@ -13,6 +13,10 @@ default-run = "photrez"
 [package.metadata.dist]
 dist = true
 
+# The catalog merge macro names gpui_component without a Rust `use`.
+[package.metadata.cargo-machete]
+ignored = ["gpui-component"]
+
 [features]
 input-measurement = []
 

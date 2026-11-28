@@ -5347,8 +5347,6 @@ dependencies = [
 name = "photrez-core"
 version = "0.1.0"
 dependencies = [
- "cosmic-text",
- "image",
  "photrez-document",
  "photrez-format",
  "photrez-raster",
@@ -5356,7 +5354,6 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
- "tiny-skia",
  "uuid",
 ]
 

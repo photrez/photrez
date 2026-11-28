@@ -18,7 +18,7 @@ pub(super) fn parse_rgba_hex(value: &str) -> Option<[u8; 4]> {
         return Some(color);
     }
     let digits = value.strip_prefix('#').unwrap_or(value);
-    if digits.len() != 8 {
+    if digits.len() != 8 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let channel = |index: usize| u8::from_str_radix(&digits[index..index + 2], 16).ok();

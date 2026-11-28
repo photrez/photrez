@@ -3,6 +3,7 @@ use super::error::map_error;
 use super::error::{OperationError, next_action};
 use super::input::envelope;
 use super::input::load;
+use crate::services::document::LoadedDocument;
 use photrez_core::protocol::Command;
 use std::path::Path;
 
@@ -128,7 +129,20 @@ impl Agent {
         command: Command,
         changes: Value,
     ) -> Result<Value, OperationError> {
-        let (_, mut document) = load(&self.files, path, operation)?;
+        let (_, document) = load(&self.files, path, operation)?;
+        self.mutate_loaded(operation, document, output, command, changes)
+    }
+
+    /// Apply a command to an already loaded snapshot. Callers that baked pixels
+    /// from that snapshot must use this path so the saved document matches.
+    pub(super) fn mutate_loaded(
+        &self,
+        operation: &'static str,
+        mut document: LoadedDocument,
+        output: &Path,
+        command: Command,
+        changes: Value,
+    ) -> Result<Value, OperationError> {
         let document_id = document.document_id().to_owned();
         document
             .registry
