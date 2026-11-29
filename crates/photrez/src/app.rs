@@ -613,6 +613,12 @@ impl App {
             state.has_document = true;
         });
         self.reset_transient_for_active_document(cx);
+        // A write prepared from the previous document's state must not be
+        // applied after a replacement, even if its serialized id is reused.
+        if let Some(bridge) = self.bridge.as_mut() {
+            bridge.state_doc_id = None;
+            bridge.state_generation = bridge.state_generation.wrapping_add(1);
+        }
         if let Some(path) = recent_path.as_deref() {
             self.record_recent_file(path, cx);
         }
@@ -843,6 +849,7 @@ impl Render for App {
             frame,
             self.status_tip(cx),
             self.bridge_consent() != crate::agent_bridge::BridgeConsent::None,
+            self.bridge_consent_expired(),
             cx,
         )
     }

@@ -2550,18 +2550,20 @@ fn read_live_response(
     if end > limit {
         if method == "state" {
             let prefix = &response[..limit];
-            if let (Some(document_id), Some(document_version)) = (
+            if let (Some(document_id), Some(document_version), Some(session_generation)) = (
                 json_string_field_after(prefix, "document_id"),
                 json_u64_field_after(prefix, "document_version"),
+                json_u64_field_after(prefix, "session_generation"),
             ) {
                 // The pixel array is the oversized part. Return its metadata
-                // and a bounded preview so the document id and version stay
-                // readable for the next write.
+                // and a bounded preview so the next write still has the full
+                // document binding (id, version and session generation).
                 return Ok(json!({
                     "ok": true,
                     "result": {
                         "document_id": document_id,
                         "document_version": document_version,
+                        "session_generation": session_generation,
                         "pixels_truncated": true,
                         "render_bytes": [],
                     }
@@ -2774,6 +2776,39 @@ mod tests {
         (port, handle)
     }
 
+    /// RED proof: `is_optional_field` marked every shared field name optional,
+    /// so the MCP schema advertised `entry_id` and `source` as optional although
+    /// the runtime rejects requests without them. Green: only the token stays
+    /// optional, preserving its dedicated confirmation_required response.
+    #[test]
+    fn destructive_schema_requires_operation_fields_but_not_the_token() {
+        fn spec(tool: &str) -> &'static Spec {
+            SPECS
+                .iter()
+                .find(|candidate| candidate.tool == tool)
+                .expect("spec exists")
+        }
+        fn required(schema: &Map<String, Value>) -> Vec<&str> {
+            schema["required"]
+                .as_array()
+                .expect("required array")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect()
+        }
+
+        let restore = schema_for(spec("restore_quarantine"));
+        assert!(required(&restore).contains(&"entry_id"));
+
+        let overwrite = schema_for(spec("overwrite_file"));
+        assert!(required(&overwrite).contains(&"source"));
+
+        for tool in ["delete_file", "overwrite_file"] {
+            let schema = schema_for(spec(tool));
+            assert!(!required(&schema).contains(&"confirmation_token"));
+        }
+    }
+
     #[test]
     fn f_opt_bool_defaults_only_when_the_key_is_absent() {
         // Red: an explicit null defaulted like an absent key, so a provided
@@ -2824,7 +2859,7 @@ mod tests {
     #[test]
     fn oversized_state_response_keeps_the_document_binding() {
         let mut payload = String::from(
-            "{\"ok\":true,\"result\":{\"document_id\":\"doc-7\",\"document_version\":9,\"render_bytes\":[",
+            "{\"ok\":true,\"result\":{\"document_id\":\"doc-7\",\"document_version\":9,\"session_generation\":4,\"render_bytes\":[",
         );
         payload.push_str(&"0,".repeat(400));
         payload.push_str("]}}\n");
@@ -2844,6 +2879,7 @@ mod tests {
         .expect("bounded state frame");
         assert_eq!(value["result"]["document_id"], "doc-7");
         assert_eq!(value["result"]["document_version"], 9);
+        assert_eq!(value["result"]["session_generation"], 4);
         assert_eq!(value["result"]["pixels_truncated"], true);
     }
 
