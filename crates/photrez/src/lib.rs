@@ -292,7 +292,14 @@ pub fn run() {
         // startup cannot proceed without a window; the message is the diagnostic
         gpui_kit::open_window(options, cx, move |window, cx| {
             let app = cx.new(|cx| app::App::new(window, settings, open_path, cx));
+            let recovery_at_startup =
+                app.read(cx).state.read(cx).active_dialog == Some(crate::state::DialogId::Recovery);
             agent_bridge::start(&app, cx);
+            // The bridge can install consent over the startup recovery choice.
+            // Keep recovery in front and release consent when it closes.
+            if recovery_at_startup {
+                app.update(cx, |app, cx| app.defer_bridge_consent(cx));
+            }
             app
         })
         .expect("failed to open window");

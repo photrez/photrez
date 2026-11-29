@@ -363,6 +363,9 @@ pub struct App {
     pub(crate) bridge: Option<crate::agent_bridge::Bridge>,
     /// UI task that drains bridge requests on the app thread.
     pub(crate) bridge_task: Option<gpui_kit::Task<()>>,
+    /// A consent prompt the startup bridge installed while Recovery was open.
+    /// It is shown once that dialog closes, never over the recovery choice.
+    pending_bridge_consent: bool,
     /// The file boundary that opened the active document. Save writes through
     /// the same boundary, so an unapproved path cannot become a save target.
     file_io: Option<Arc<dyn FileIo>>,
