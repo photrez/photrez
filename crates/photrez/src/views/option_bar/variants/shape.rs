@@ -27,6 +27,20 @@ fn fill_mode_label(mode: ShapeFillMode) -> String {
     }
 }
 
+/// Preview-only colour parse. The transparent gradient preset stores an
+/// 8-digit `#rrggbbaa` stop, which the shared swatch parser rejects by design.
+fn preview_stop_color(text: &str) -> Option<[u8; 4]> {
+    if let Some(color) = crate::palette::parse_hex(text) {
+        return Some(color);
+    }
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if digits.len() != 8 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let channel = |index: usize| u8::from_str_radix(&digits[index..index + 2], 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?, channel(6)?])
+}
+
 /// In edit mode the preview strip shows the selected shape's own stops. The
 /// tool swatches are defaults and only paint the next shape drawn.
 fn shape_preview_endpoints(
@@ -44,8 +58,8 @@ fn shape_preview_endpoints(
         .and_then(|gradient| {
             let first = gradient.stops.first()?;
             let last = gradient.stops.last()?;
-            let from = crate::palette::parse_hex(&first.color)?;
-            let to = crate::palette::parse_hex(&last.color)?;
+            let from = preview_stop_color(&first.color)?;
+            let to = preview_stop_color(&last.color)?;
             Some((crate::palette::hsla(from), crate::palette::hsla(to)))
         })
         .unwrap_or_else(|| gradient_preview(fg, bg, fg_transparent, reverse))
@@ -380,6 +394,32 @@ mod shape_preview_tests {
         assert!(close(from, crate::palette::hsla([255, 0, 0, 255])));
         assert!(close(to, crate::palette::hsla([0, 0, 255, 255])));
         assert!(!close(from, crate::palette::hsla(fg)));
+    }
+
+    #[test]
+    fn transparent_eight_digit_stops_keep_their_own_colours() {
+        let gradient = ShapeGradient {
+            stops: vec![
+                ShapeGradientStop {
+                    position: 0.0,
+                    color: "#ff000080".into(),
+                },
+                ShapeGradientStop {
+                    position: 1.0,
+                    color: "#0000ff".into(),
+                },
+            ],
+            ..ShapeGradient::default()
+        };
+        let (from, to) = shape_preview_endpoints(
+            Some(&selected(ShapeFillKind::Gradient, Some(gradient))),
+            [20, 200, 10, 255],
+            [10, 20, 200, 255],
+            false,
+            false,
+        );
+        assert!(close(from, crate::palette::hsla([255, 0, 0, 128])));
+        assert!(close(to, crate::palette::hsla([0, 0, 255, 255])));
     }
 
     #[test]
