@@ -1163,6 +1163,13 @@ fn cli() -> Command {
                     .help("Version observed in the last state read"),
             )
             .arg(
+                Arg::new("document-id")
+                    .long("document-id")
+                    .value_name("ID")
+                    .num_args(1)
+                    .help("Document id observed in the last state read; required for writes"),
+            )
+            .arg(
                 Arg::new("opacity")
                     .long("opacity")
                     .value_name("N")
@@ -1378,11 +1385,14 @@ fn f_opt_str(fields: &Map<String, Value>, key: &str) -> Option<String> {
 }
 
 // Red: a misspelled boolean value parsed as absent, so the agent applied the
-// destructive default. Green: a malformed supplied boolean is rejected and
-// explicit `false` stays non-destructive.
+// destructive default. An explicit null did the same, although null is not an
+// omission in the live parser or the boolean schema. Green: only absence
+// defaults; null and other malformed values are rejected and explicit `false`
+// stays non-destructive.
 fn f_opt_bool(fields: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
     match fields.get(key) {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
+        Some(Value::Null) => Err(format!("invalid boolean for field {key}")),
         Some(Value::Bool(value)) => Ok(Some(*value)),
         Some(Value::String(text)) => match text.as_str() {
             "true" => Ok(Some(true)),
@@ -1859,6 +1869,9 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
                 }
             }
         }
+        if let Some(document_id) = subcommand.get_one::<String>("document-id") {
+            params.insert("document_id".to_owned(), json!(document_id));
+        }
         return Ok(Parsed {
             tool: None,
             json: false,
@@ -2085,7 +2098,7 @@ fn live_call_schema() -> Map<String, Value> {
     );
     properties.insert(
         "params".to_owned(),
-        json!({"type": "object", "description": "Method arguments such as layer_id and expected_version"}),
+        json!({"type": "object", "description": "Method arguments such as layer_id, document_id from the last state read, and expected_version"}),
     );
     schema.insert("properties".to_owned(), Value::Object(properties));
     schema.insert("required".to_owned(), json!(["handshake", "method"]));
@@ -2308,8 +2321,32 @@ impl ServerHandler for AgentServer {
             .await
             .map_err(|error| {
                 McpError::invalid_params(format!("bridge request task failed: {error}"), None)
-            })?
-            .map_err(|message| McpError::invalid_params(message, None))?;
+            })?;
+            // Red: a write that timed out was reported as invalid_params, which
+            // tells the client its input was rejected and nothing was applied.
+            // The editor may still apply a write that arrived before the reply
+            // was lost. Green: report an unknown outcome for a timed-out write
+            // instead of a parameter rejection.
+            let value = match value {
+                Ok(value) => value,
+                Err(failure) => {
+                    if is_live_write(method) && matches!(failure, LiveFailure::Unknown(_)) {
+                        let payload = json!({
+                            "ok": false,
+                            "error": {
+                                "code": "unknown_outcome",
+                                "message": failure.message(),
+                            },
+                            "write_may_have_applied": true,
+                        });
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(
+                            payload.to_string(),
+                        )])
+                        .into());
+                    }
+                    return Err(McpError::invalid_params(failure.message().to_owned(), None));
+                }
+            };
             let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
             let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
             return Ok(if ok {
@@ -2368,6 +2405,161 @@ const MAX_HANDSHAKE_BYTES: u64 = 64 * 1024;
 const LIVE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_LIVE_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
+/// A write that timed out may still land in the editor. Keep that case apart
+/// from a refusal so no caller reports it as rejected input.
+#[derive(Debug)]
+enum LiveFailure {
+    /// The request was refused, or never left this process. Nothing was applied.
+    Rejected(String),
+    /// The request was sent, but no reply arrived. A write may still apply.
+    Unknown(String),
+}
+
+impl LiveFailure {
+    fn message(&self) -> &str {
+        match self {
+            Self::Rejected(message) | Self::Unknown(message) => message,
+        }
+    }
+}
+
+fn is_live_write(method: &str) -> bool {
+    !matches!(
+        method,
+        "state" | "viewport_state" | "viewport-state" | "ui-snapshot" | "ui_snapshot"
+    )
+}
+
+fn field_value_start<'a>(prefix: &'a [u8], key: &str) -> Option<&'a [u8]> {
+    let needle = format!("\"{key}\":");
+    let at = prefix
+        .windows(needle.len())
+        .position(|window| window == needle.as_bytes())?
+        + needle.len();
+    let rest = &prefix[at..];
+    let skip = rest.iter().position(|byte| !byte.is_ascii_whitespace())?;
+    Some(&rest[skip..])
+}
+
+fn json_string_field_after(prefix: &[u8], key: &str) -> Option<String> {
+    let rest = field_value_start(prefix, key)?;
+    if rest.first() != Some(&b'"') {
+        return None;
+    }
+    let mut escaped = false;
+    for (index, byte) in rest.iter().enumerate().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if *byte == b'\\' {
+            escaped = true;
+        } else if *byte == b'"' {
+            return serde_json::from_slice(&rest[..=index]).ok();
+        }
+    }
+    None
+}
+
+fn json_u64_field_after(prefix: &[u8], key: &str) -> Option<u64> {
+    let rest = field_value_start(prefix, key)?;
+    let end = rest
+        .iter()
+        .position(|byte| !byte.is_ascii_digit())
+        .unwrap_or(rest.len());
+    std::str::from_utf8(&rest[..end]).ok()?.parse().ok()
+}
+
+fn read_live_response(
+    stream: &mut TcpStream,
+    method: &str,
+    deadline: Instant,
+    limit: usize,
+) -> Result<Value, LiveFailure> {
+    let timeout_message = || {
+        if is_live_write(method) {
+            "timed out waiting for the editor bridge response after the write was sent"
+        } else {
+            "timed out waiting for the editor bridge response"
+        }
+        .to_owned()
+    };
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 4096];
+    // Red: every read rescanned all buffered bytes for a newline, so a long
+    // frame cost O(n^2). Green: find the newline once in the new chunk and
+    // check the byte limit against that first frame.
+    let mut first_newline: Option<usize> = None;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(LiveFailure::Unknown(timeout_message()));
+        }
+        stream.set_read_timeout(Some(remaining)).map_err(|error| {
+            LiveFailure::Rejected(format!("cannot set bridge read timeout: {error}"))
+        })?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                let start = response.len();
+                response.extend_from_slice(&chunk[..count]);
+                if first_newline.is_none() {
+                    first_newline = response[start..]
+                        .iter()
+                        .position(|byte| *byte == b'\n')
+                        .map(|at| start + at);
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(LiveFailure::Unknown(timeout_message()));
+            }
+            Err(error) => {
+                return Err(LiveFailure::Rejected(format!(
+                    "cannot read the editor bridge response: {error}"
+                )));
+            }
+        }
+        let end = first_newline.unwrap_or(response.len());
+        if end > limit || first_newline.is_some() {
+            break;
+        }
+    }
+    // EOF also ends a frame; the editor may close after writing JSON.
+    let end = first_newline.unwrap_or(response.len());
+    if end > limit {
+        if method == "state" {
+            let prefix = &response[..limit];
+            if let (Some(document_id), Some(document_version)) = (
+                json_string_field_after(prefix, "document_id"),
+                json_u64_field_after(prefix, "document_version"),
+            ) {
+                // The pixel array is the oversized part. Return its metadata
+                // and a bounded preview so the document id and version stay
+                // readable for the next write.
+                return Ok(json!({
+                    "ok": true,
+                    "result": {
+                        "document_id": document_id,
+                        "document_version": document_version,
+                        "pixels_truncated": true,
+                        "render_bytes": [],
+                    }
+                }));
+            }
+        }
+        return Err(LiveFailure::Rejected(
+            "editor bridge response is too large".to_owned(),
+        ));
+    }
+    let response = std::str::from_utf8(&response[..end])
+        .map_err(|error| LiveFailure::Rejected(format!("invalid bridge response: {error}")))?;
+    serde_json::from_str(response.trim())
+        .map_err(|error| LiveFailure::Rejected(format!("invalid bridge response: {error}")))
+}
+
 // Read a handshake through a capability handle opened from a configured read
 // root. The relative path is resolved beneath the handle, so a swapped
 // ancestor cannot redirect the read outside the root.
@@ -2403,9 +2595,9 @@ fn read_handshake_under_root(
     Err("handshake path is outside the configured read roots".to_owned())
 }
 
-fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, String> {
+fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, LiveFailure> {
     let handshake: Value = serde_json::from_str(handshake)
-        .map_err(|error| format!("invalid handshake file: {error}"))?;
+        .map_err(|error| LiveFailure::Rejected(format!("invalid handshake file: {error}")))?;
     let session = handshake
         .get("session_id")
         .and_then(Value::as_str)
@@ -2413,13 +2605,18 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
     let token = handshake.get("token").and_then(Value::as_str).unwrap_or("");
     let port = handshake.get("port").and_then(Value::as_u64).unwrap_or(0);
     if session.is_empty() || token.is_empty() || port == 0 {
-        return Err("handshake file is missing session, token, or port".to_owned());
+        return Err(LiveFailure::Rejected(
+            "handshake file is missing session, token, or port".to_owned(),
+        ));
     }
-    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
-        .map_err(|error| format!("cannot reach the editor bridge: {error}"))?;
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).map_err(|error| {
+        LiveFailure::Rejected(format!("cannot reach the editor bridge: {error}"))
+    })?;
     stream
         .set_write_timeout(Some(LIVE_RESPONSE_TIMEOUT))
-        .map_err(|error| format!("cannot set bridge write timeout: {error}"))?;
+        .map_err(|error| {
+            LiveFailure::Rejected(format!("cannot set bridge write timeout: {error}"))
+        })?;
     let request = json!({
         "session_id": session,
         "token": token,
@@ -2428,55 +2625,14 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
     });
     let mut line = serde_json::to_string(&request).unwrap_or_else(|_| "{}".to_owned());
     line.push('\n');
-    stream
-        .write_all(line.as_bytes())
-        .map_err(|_| "the editor bridge closed before the request was sent".to_owned())?;
+    stream.write_all(line.as_bytes()).map_err(|_| {
+        LiveFailure::Rejected("the editor bridge closed before the request was sent".to_owned())
+    })?;
     // Red: a stalled bridge blocked read_line forever and stalled the MCP
     // runtime. Green: reads use a deadline and a size limit; callers run this
     // blocking transport off the runtime thread.
     let deadline = Instant::now() + LIVE_RESPONSE_TIMEOUT;
-    let mut response = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("timed out waiting for the editor bridge response".to_owned());
-        }
-        stream
-            .set_read_timeout(Some(remaining))
-            .map_err(|error| format!("cannot set bridge read timeout: {error}"))?;
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(count) => response.extend_from_slice(&chunk[..count]),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                return Err("timed out waiting for the editor bridge response".to_owned());
-            }
-            Err(error) => {
-                return Err(format!("cannot read the editor bridge response: {error}"));
-            }
-        }
-        if response.len() > MAX_LIVE_RESPONSE_BYTES || response.contains(&b'\n') {
-            break;
-        }
-    }
-    // The editor may close the stream after writing JSON without a newline.
-    // Accept EOF as the end of the response, as read_line did before.
-    let end = response
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .unwrap_or(response.len());
-    if end > MAX_LIVE_RESPONSE_BYTES {
-        return Err("editor bridge response is too large".to_owned());
-    }
-    let response = std::str::from_utf8(&response[..end])
-        .map_err(|error| format!("invalid bridge response: {error}"))?;
-    serde_json::from_str(response.trim())
-        .map_err(|error| format!("invalid bridge response: {error}"))
+    read_live_response(&mut stream, method, deadline, MAX_LIVE_RESPONSE_BYTES)
 }
 
 fn run_live(params: &LiveParams) -> ExitCode {
@@ -2486,7 +2642,15 @@ fn run_live(params: &LiveParams) -> ExitCode {
     };
     let value = match request_live(&handshake, &params.method, &params.params) {
         Ok(value) => value,
-        Err(message) => return fail("live", &message),
+        Err(failure) => {
+            let message =
+                if is_live_write(&params.method) && matches!(failure, LiveFailure::Unknown(_)) {
+                    format!("write outcome is unknown: {}", failure.message())
+                } else {
+                    failure.message().to_owned()
+                };
+            return fail("live", &message);
+        }
     };
     let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
     println!(
@@ -2559,5 +2723,148 @@ fn main() -> ExitCode {
             Err(error) => emit(&error.to_result(tool), parsed.json),
         },
         _ => fail("operation", "operation was not parsed"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn reply_server(bytes: Vec<u8>) -> (u16, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let port = listener.local_addr().expect("local address").port();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept test client");
+            stream.write_all(&bytes).expect("write test reply");
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn f_opt_bool_defaults_only_when_the_key_is_absent() {
+        // Red: an explicit null defaulted like an absent key, so a provided
+        // null could reach the destructive default.
+        let mut fields = Map::new();
+        fields.insert("delete_cropped_pixels".to_owned(), Value::Null);
+        assert!(f_opt_bool(&fields, "delete_cropped_pixels").is_err());
+
+        // Green: absence defaults; explicit false and its CLI string stay false.
+        assert_eq!(f_opt_bool(&Map::new(), "delete_cropped_pixels"), Ok(None));
+        fields.insert("delete_cropped_pixels".to_owned(), json!(false));
+        assert_eq!(
+            f_opt_bool(&fields, "delete_cropped_pixels"),
+            Ok(Some(false))
+        );
+        fields.insert("delete_cropped_pixels".to_owned(), json!("false"));
+        assert_eq!(
+            f_opt_bool(&fields, "delete_cropped_pixels"),
+            Ok(Some(false))
+        );
+        fields.insert("delete_cropped_pixels".to_owned(), json!(true));
+        assert_eq!(f_opt_bool(&fields, "delete_cropped_pixels"), Ok(Some(true)));
+    }
+
+    #[test]
+    fn read_live_response_holds_the_first_frame_under_the_cap() {
+        let first = json!({"ok": true});
+        let payload = format!("{}\n{}\n", first, json!({"ok": false}));
+        let (port, server) = reply_server(payload.into_bytes());
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect test server");
+        server.join().expect("reply server");
+
+        // Red: the loop measured the whole buffer, so trailing frames pushed it
+        // over the cap and every read rescanned all bytes for a newline.
+        // Green: the cap is checked against the first frame and the newline is
+        // remembered from the chunk that carried it.
+        let limit = first.to_string().len() + 1;
+        let value = read_live_response(
+            &mut stream,
+            "state",
+            Instant::now() + Duration::from_secs(2),
+            limit,
+        )
+        .expect("first frame");
+        assert_eq!(value["ok"], true);
+    }
+
+    #[test]
+    fn oversized_state_response_keeps_the_document_binding() {
+        let mut payload = String::from(
+            "{\"ok\":true,\"result\":{\"document_id\":\"doc-7\",\"document_version\":9,\"render_bytes\":[",
+        );
+        payload.push_str(&"0,".repeat(400));
+        payload.push_str("]}}\n");
+        let (port, server) = reply_server(payload.into_bytes());
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect test server");
+        server.join().expect("reply server");
+
+        // Red: an oversized frame returned "editor bridge response is too
+        // large", so the caller never saw document_id or document_version.
+        // Green: metadata and a bounded preview stay readable.
+        let value = read_live_response(
+            &mut stream,
+            "state",
+            Instant::now() + Duration::from_secs(2),
+            128,
+        )
+        .expect("bounded state frame");
+        assert_eq!(value["result"]["document_id"], "doc-7");
+        assert_eq!(value["result"]["document_version"], 9);
+        assert_eq!(value["result"]["pixels_truncated"], true);
+    }
+
+    #[test]
+    fn timed_out_write_is_unknown_not_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let port = listener.local_addr().expect("local address").port();
+        let server = thread::spawn(move || {
+            let (_stream, _) = listener.accept().expect("accept test client");
+            thread::sleep(Duration::from_millis(400));
+        });
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect test server");
+
+        // Red: a timeout surfaced as a plain string and callers mapped it to
+        // invalid_params, implying the write was refused. Green: a sent write
+        // that times out is an unknown outcome.
+        let result = read_live_response(
+            &mut stream,
+            "select_all",
+            Instant::now() + Duration::from_millis(100),
+            MAX_LIVE_RESPONSE_BYTES,
+        );
+        match result {
+            Err(LiveFailure::Unknown(message)) => {
+                assert!(message.contains("after the write was sent"), "{message}");
+            }
+            other => panic!("expected an unknown write outcome, got {other:?}"),
+        }
+        server.join().expect("stall server");
+    }
+
+    #[test]
+    fn live_write_accepts_the_prepared_document_id() {
+        // The bridge refuses writes that do not name the document from the
+        // last state read. The CLI must carry that id through parse_args.
+        let args: Vec<String> = [
+            "photrez-agent",
+            "live",
+            "--handshake",
+            "handshake.json",
+            "--method",
+            "set-layer-visibility",
+            "--document-id",
+            "doc-9",
+            "--expected-version",
+            "3",
+        ]
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect();
+        let parsed = parse_args(&args).expect("parse live write");
+        let live = parsed.live.expect("live params");
+        assert_eq!(live.params["document_id"], "doc-9");
+        assert_eq!(live.params["expected_version"], 3);
     }
 }

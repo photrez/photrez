@@ -140,26 +140,34 @@ pub(crate) fn shape_gradient_from_paint(
 enum GradientEdit {
     /// Rebuild stops from the paint flags: a new gradient or a preset.
     Paint,
-    /// Keep the stored stops; refresh only the kind from the radial flag.
+    /// Change the gradient type: keep stops, take the kind from the radial flag.
     KeepStops,
     /// Mirror the stored stops and their positions (Reverse).
     Reverse,
+    /// Re-select Gradient on an existing shape: keep stops and kind.
+    SelectMode,
 }
 
 /// Refresh an existing gradient's controls without discarding its stops.
-/// `reverse` mirrors each position around the gradient and reverses the list,
+/// `Reverse` mirrors each position around the gradient and reverses the list,
 /// so a three-stop red/green/blue gradient becomes blue/green/red.
+/// Only a type change takes the kind from the radial flag; other edits keep
+/// the kind the stored gradient already has.
 fn shape_gradient_from_stored(
     state: &crate::state::AppState,
     stored: &ShapeGradient,
-    reverse: bool,
+    edit: GradientEdit,
 ) -> ShapeGradient {
-    let kind = if state.gradient_radial {
-        ShapeGradientKind::Radial
+    let kind = if edit == GradientEdit::KeepStops {
+        if state.gradient_radial {
+            ShapeGradientKind::Radial
+        } else {
+            ShapeGradientKind::Linear
+        }
     } else {
-        ShapeGradientKind::Linear
+        stored.kind.clone()
     };
-    let stops = if reverse {
+    let stops = if edit == GradientEdit::Reverse {
         stored
             .stops
             .iter()
@@ -217,9 +225,10 @@ impl App {
         let gradient = {
             let state = self.state.read(cx);
             match (edit, stored.as_ref()) {
-                (GradientEdit::KeepStops | GradientEdit::Reverse, Some(existing)) => {
-                    shape_gradient_from_stored(state, existing, edit == GradientEdit::Reverse)
-                }
+                (
+                    GradientEdit::KeepStops | GradientEdit::Reverse | GradientEdit::SelectMode,
+                    Some(existing),
+                ) => shape_gradient_from_stored(state, existing, edit),
                 // No stored gradient yet: construct one from the paint flags.
                 _ => shape_gradient_from_paint(state, width, height, stored.as_ref()),
             }
@@ -355,7 +364,9 @@ impl App {
         let gradient = {
             let state = self.state.read(cx);
             match stored.as_ref() {
-                Some(existing) => shape_gradient_from_stored(state, existing, false),
+                Some(existing) => {
+                    shape_gradient_from_stored(state, existing, GradientEdit::SelectMode)
+                }
                 None => shape_gradient_from_paint(state, width, height, None),
             }
         };
@@ -1094,7 +1105,8 @@ mod tests {
             gradient_radial: true,
             ..Default::default()
         };
-        let result = shape_gradient_from_stored(&state, &stored_gradient(), false);
+        let result =
+            shape_gradient_from_stored(&state, &stored_gradient(), GradientEdit::KeepStops);
         assert_eq!(result.kind, ShapeGradientKind::Radial);
         assert_eq!(result.stops, stored_gradient().stops);
         assert_eq!(result.start, [2.0, 3.0]);
@@ -1108,7 +1120,7 @@ mod tests {
     #[test]
     fn reverse_mirrors_stored_stops_and_positions() {
         let state = crate::state::AppState::default();
-        let result = shape_gradient_from_stored(&state, &stored_gradient(), true);
+        let result = shape_gradient_from_stored(&state, &stored_gradient(), GradientEdit::Reverse);
         assert_eq!(
             result.stops,
             vec![
@@ -1128,6 +1140,34 @@ mod tests {
         );
         assert_eq!(result.start, [2.0, 3.0]);
         assert_eq!(result.end, [40.0, 40.0]);
+    }
+
+    /// RED: Reverse used the radial flag for `kind`, so toggling Reverse on a
+    /// linear gradient overwrote its stored kind when radial was selected.
+    /// GREEN: Reverse keeps the stored kind and only mirrors the stops.
+    #[test]
+    fn reverse_keeps_stored_kind() {
+        let state = crate::state::AppState {
+            gradient_radial: true,
+            ..Default::default()
+        };
+        let result = shape_gradient_from_stored(&state, &stored_gradient(), GradientEdit::Reverse);
+        assert_eq!(result.kind, ShapeGradientKind::Linear);
+    }
+
+    /// RED: re-selecting Gradient used the radial flag for `kind`, so the
+    /// stored kind changed without an explicit type edit.
+    /// GREEN: selecting an existing gradient keeps both its stops and its kind.
+    #[test]
+    fn selecting_existing_gradient_keeps_stored_kind() {
+        let state = crate::state::AppState {
+            gradient_radial: true,
+            ..Default::default()
+        };
+        let result =
+            shape_gradient_from_stored(&state, &stored_gradient(), GradientEdit::SelectMode);
+        assert_eq!(result.kind, ShapeGradientKind::Linear);
+        assert_eq!(result.stops, stored_gradient().stops);
     }
 
     /// New gradients and presets still build their two stops from paint.
