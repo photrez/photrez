@@ -5,7 +5,7 @@ use photrez_core::pixel::export::encode_image;
 use photrez_core::protocol::Command;
 use serde_json::{Value, json};
 
-use crate::services::image_files::write_export_new;
+use crate::services::image_files::write_export_new_target;
 
 use super::Agent;
 use super::error::{OperationError, map_error};
@@ -15,10 +15,11 @@ use super::result::display_path;
 impl Agent {
     pub fn render(&self, path: &Path, output: &Path) -> Result<Value, OperationError> {
         let (input, document) = load(&self.files, path, "render_document")?;
-        let output_path = self
+        let target = self
             .files
-            .authorize_output(output)
+            .authorize_output_target(output)
             .map_err(|error| map_error(&error, "render_document", "write_failed"))?;
+        let output_path = target.as_path();
         let (width, height, rgba) = document.canonical_rgba();
         let png =
             encode_image(width, height, rgba, "png", 100).map_err(|error| OperationError {
@@ -26,7 +27,7 @@ impl Agent {
                 message: format!("render_document: PNG encode failed: {error}"),
                 next_action: next_action("internal"),
             })?;
-        write_export_new(&output_path, &png)
+        write_export_new_target(&target, &png)
             .map_err(|error| map_error(&error, "render_document", "write_failed"))?;
         let version = document
             .registry
@@ -39,7 +40,7 @@ impl Agent {
             "changes": [],
             "document_version": version,
             "source_path": display_path(&input),
-            "output_path": display_path(&output_path),
+            "output_path": display_path(output_path),
             "dimensions": {"width": width, "height": height},
             "error": null,
         }))

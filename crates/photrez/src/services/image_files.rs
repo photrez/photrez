@@ -168,13 +168,17 @@ pub(crate) fn write_export(path: &Path, bytes: &[u8]) -> Result<(), ServiceError
     write_export_with(path, bytes, false)
 }
 
-/// Agent export: refuse an existing destination instead of replacing it.
-pub(crate) fn write_export_new(path: &Path, bytes: &[u8]) -> Result<(), ServiceError> {
-    write_export_with(path, bytes, true)
+fn write_export_with(path: &Path, bytes: &[u8], no_replace: bool) -> Result<(), ServiceError> {
+    super::save_stream::write_file_atomic_path(path, bytes, no_replace)
 }
 
-fn write_export_with(path: &Path, bytes: &[u8], no_replace: bool) -> Result<(), ServiceError> {
-    super::save_stream::write_file_atomic(path, bytes, no_replace)
+/// Agent export: the target carries the trusted root handle acquired during
+/// authorization, so ancestor pathnames cannot redirect this write.
+pub(crate) fn write_export_new_target(
+    target: &crate::services::file_io::SaveTarget,
+    bytes: &[u8],
+) -> Result<(), ServiceError> {
+    super::save_stream::write_file_atomic(target, bytes, true)
 }
 
 #[cfg(test)]
