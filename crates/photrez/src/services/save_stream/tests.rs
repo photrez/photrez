@@ -392,8 +392,11 @@ fn finalize_failure_retains_handle_for_cancel() {
     stream.cancel(next).expect("new session cancels");
 }
 
+/// The lock exists to serialize one save per destination, not to keep a
+/// cancelled session alive after cleanup fails. A failed cleanup is reported,
+/// but the reservation is released so the next save can proceed.
 #[test]
-fn cancel_retries_temp_cleanup_using_the_same_handle() {
+fn cancel_releases_the_path_lock_when_temp_cleanup_fails() {
     let directory = TestDir::new("cleanup-retry");
     let final_path = directory.path().join("retry.ptz");
     let stream = SaveStream;
@@ -407,20 +410,10 @@ fn cancel_retries_temp_cleanup_using_the_same_handle() {
             .expect_err("injected temp removal error is returned"),
         "E_IO",
     );
-    assert_code(
-        stream
-            .begin(target(directory.path(), "retry.ptz"), b"{}")
-            .expect_err("path stays locked while temp cleanup is uncertain"),
-        "E_CONFLICT",
-    );
-    assert!(!final_path.exists());
-    stream
-        .cancel(handle)
-        .expect("same handle retries and completes temp cleanup");
     assert!(!final_path.exists());
     let next = stream
         .begin(target(directory.path(), "retry.ptz"), b"{}")
-        .expect("successful retry releases path lock");
+        .expect("failed cleanup does not keep the path locked");
     stream.cancel(next).expect("new session cancels");
 }
 
@@ -614,4 +607,22 @@ fn an_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
         .expect("mirrored directory reads")
         .collect();
     assert!(entries.is_empty(), "no file lands outside the root");
+}
+
+/// RED proof: the old cancel path returned on the cleanup error before
+/// removing the session and releasing the path lock, so the next save to the
+/// same path failed with E_CONFLICT. The error is still reported.
+#[test]
+fn failed_temp_cleanup_does_not_keep_the_path_reservation() {
+    let directory = TestDir::new("cleanup-lock");
+    let stream = SaveStream;
+    let first = stream
+        .begin(target(directory.path(), "cleanup-lock.ptz"), b"{}")
+        .expect("first save starts");
+    fail_next_temp_removal(first);
+    assert!(stream.cancel(first).is_err(), "cleanup failure is reported");
+    let second = stream
+        .begin(target(directory.path(), "cleanup-lock.ptz"), b"{}")
+        .expect("failed cleanup still releases the reservation");
+    stream.end(second).expect("second save commits");
 }

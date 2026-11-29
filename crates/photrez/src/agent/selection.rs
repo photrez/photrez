@@ -10,6 +10,19 @@ use super::error::{OperationError, map_error};
 use super::input::{envelope, load};
 use super::result::success;
 
+/// SelectAll builds an unrotated, non-inverted full-canvas rectangle with no
+/// shape override. Only that exact state can be skipped as a no-op; matching
+/// bounds alone leave inverted, rotated or elliptical selections in place.
+fn is_full_rect_selection(selection: &SelectionState, width: f64, height: f64) -> bool {
+    selection.x == 0.0
+        && selection.y == 0.0
+        && (selection.width - width).abs() < f64::EPSILON
+        && (selection.height - height).abs() < f64::EPSILON
+        && selection.angle == 0.0
+        && selection.shape.is_none()
+        && !selection.inverted.unwrap_or(false)
+}
+
 impl Agent {
     pub fn select_all(&self, path: &Path, output: &Path) -> Result<Value, OperationError> {
         const OP: &str = "select_all";
@@ -20,21 +33,13 @@ impl Agent {
             next_action: next_action("internal"),
         })?;
         let full = content.selection.as_ref().is_some_and(|selection| {
-            selection.x == 0.0
-                && selection.y == 0.0
-                && (selection.width - content.width).abs() < f64::EPSILON
-                && (selection.height - content.height).abs() < f64::EPSILON
+            is_full_rect_selection(selection, content.width, content.height)
         });
         if full {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
-            OP,
-            path,
-            output,
-            Command::SelectAll,
-            json!([{"layer_id": null, "field": "selection", "from": content.selection, "to": "all"}]),
-        )
+        let changes = json!([{"layer_id": null, "field": "selection", "from": content.selection, "to": "all"}]);
+        self.mutate_loaded(OP, document, output, Command::SelectAll, changes)
     }
 
     pub fn clear_selection(&self, path: &Path, output: &Path) -> Result<Value, OperationError> {
@@ -46,9 +51,9 @@ impl Agent {
         if current.is_none() {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::ClearSelection,
             json!([{"layer_id": null, "field": "selection", "from": current, "to": null}]),
@@ -91,9 +96,9 @@ impl Agent {
         if current.as_ref() == Some(&selection) {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetSelection {
                 selection: selection.clone(),
@@ -154,5 +159,75 @@ impl Agent {
             version,
             output,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_full_rect_selection;
+    use photrez_core::document::content::{SelectionShape, SelectionState};
+
+    fn full() -> SelectionState {
+        SelectionState {
+            x: 0.0,
+            y: 0.0,
+            width: 8.0,
+            height: 8.0,
+            angle: 0.0,
+            shape: None,
+            inverted: None,
+        }
+    }
+
+    // Red/green proof: the old bounds-only check accepted every mask below, so
+    // select_all reported changed:false and left the mask in place. The strict
+    // predicate rejects all non-canonical states.
+    #[test]
+    fn full_rect_check_rejects_non_canonical_masks_with_matching_bounds() {
+        assert!(is_full_rect_selection(&full(), 8.0, 8.0));
+        assert!(is_full_rect_selection(
+            &SelectionState {
+                inverted: Some(false),
+                ..full()
+            },
+            8.0,
+            8.0
+        ));
+
+        let inverted = SelectionState {
+            inverted: Some(true),
+            ..full()
+        };
+        assert!(
+            !is_full_rect_selection(&inverted, 8.0, 8.0),
+            "inverted full canvas must not skip"
+        );
+
+        let rotated = SelectionState {
+            angle: 30.0,
+            ..full()
+        };
+        assert!(
+            !is_full_rect_selection(&rotated, 8.0, 8.0),
+            "rotated full canvas must not skip"
+        );
+
+        let ellipse = SelectionState {
+            shape: Some(SelectionShape::Ellipse),
+            ..full()
+        };
+        assert!(
+            !is_full_rect_selection(&ellipse, 8.0, 8.0),
+            "elliptical full canvas must not skip"
+        );
+
+        let rect_shape = SelectionState {
+            shape: Some(SelectionShape::Rect),
+            ..full()
+        };
+        assert!(
+            !is_full_rect_selection(&rect_shape, 8.0, 8.0),
+            "shape override must not skip"
+        );
     }
 }

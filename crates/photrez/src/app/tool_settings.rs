@@ -135,6 +135,50 @@ pub(crate) fn shape_gradient_from_paint(
     }
 }
 
+/// Which gradient control changed, so unrelated edits keep the stored stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GradientEdit {
+    /// Rebuild stops from the paint flags: a new gradient or a preset.
+    Paint,
+    /// Keep the stored stops; refresh only the kind from the radial flag.
+    KeepStops,
+    /// Mirror the stored stops and their positions (Reverse).
+    Reverse,
+}
+
+/// Refresh an existing gradient's controls without discarding its stops.
+/// `reverse` mirrors each position around the gradient and reverses the list,
+/// so a three-stop red/green/blue gradient becomes blue/green/red.
+fn shape_gradient_from_stored(
+    state: &crate::state::AppState,
+    stored: &ShapeGradient,
+    reverse: bool,
+) -> ShapeGradient {
+    let kind = if state.gradient_radial {
+        ShapeGradientKind::Radial
+    } else {
+        ShapeGradientKind::Linear
+    };
+    let stops = if reverse {
+        stored
+            .stops
+            .iter()
+            .rev()
+            .map(|stop| ShapeGradientStop {
+                position: 1.0 - stop.position,
+                color: stop.color.clone(),
+            })
+            .collect()
+    } else {
+        stored.stops.clone()
+    };
+    ShapeGradient {
+        kind,
+        stops,
+        ..stored.clone()
+    }
+}
+
 impl App {
     pub(crate) fn toggle_tool_flag(&mut self, flag: ToolFlag, cx: &mut Context<Self>) {
         let mut arrow = None;
@@ -151,31 +195,35 @@ impl App {
             self.apply_shape_edit(cx, |params| params.arrow_head = value);
         }
         if flag == ToolFlag::GradientReverse {
-            self.apply_shape_gradient(cx);
+            self.apply_shape_gradient(cx, GradientEdit::Reverse);
         }
         cx.notify();
     }
 
-    /// Rewrite the selected shape's gradient from the shared paint flags.
-    /// Draw mode only changes the next-shape defaults, so there is no core edit.
-    fn apply_shape_gradient(&mut self, cx: &mut Context<Self>) {
+    /// Rewrite the selected shape's gradient controls. Draw mode only changes
+    /// the next-shape defaults, so there is no core edit.
+    fn apply_shape_gradient(&mut self, cx: &mut Context<Self>, edit: GradientEdit) {
         if self.shape_fill_mode(cx) != ShapeFillMode::Gradient {
             return;
         }
-        let (width, height) = self
-            .state
-            .read(cx)
-            .selected_shape
-            .as_ref()
-            .map_or((1.0, 1.0), |params| (params.width, params.height));
-        let stored = self
-            .state
-            .read(cx)
-            .selected_shape
-            .as_ref()
-            .and_then(|params| params.fill.gradient.clone());
-        let gradient =
-            shape_gradient_from_paint(self.state.read(cx), width, height, stored.as_ref());
+        let ((width, height), stored) = {
+            let state = self.state.read(cx);
+            let shape = state.selected_shape.as_ref();
+            (
+                shape.map_or((1.0, 1.0), |params| (params.width, params.height)),
+                shape.and_then(|params| params.fill.gradient.clone()),
+            )
+        };
+        let gradient = {
+            let state = self.state.read(cx);
+            match (edit, stored.as_ref()) {
+                (GradientEdit::KeepStops | GradientEdit::Reverse, Some(existing)) => {
+                    shape_gradient_from_stored(state, existing, edit == GradientEdit::Reverse)
+                }
+                // No stored gradient yet: construct one from the paint flags.
+                _ => shape_gradient_from_paint(state, width, height, stored.as_ref()),
+            }
+        };
         self.apply_shape_edit(cx, |params| {
             params.fill.kind = ShapeFillKind::Gradient;
             params.fill.gradient = Some(gradient);
@@ -302,8 +350,15 @@ impl App {
             .selected_shape
             .as_ref()
             .and_then(|params| params.fill.gradient.clone());
-        let gradient =
-            shape_gradient_from_paint(self.state.read(cx), width, height, stored.as_ref());
+        // Re-selecting Gradient on an existing shape keeps its stops; only a
+        // newly created gradient is built from the shared paint flags.
+        let gradient = {
+            let state = self.state.read(cx);
+            match stored.as_ref() {
+                Some(existing) => shape_gradient_from_stored(state, existing, false),
+                None => shape_gradient_from_paint(state, width, height, None),
+            }
+        };
         self.apply_shape_edit(cx, |params| match mode {
             ShapeFillMode::Solid => {
                 params.fill.kind = ShapeFillKind::Solid;
@@ -322,18 +377,19 @@ impl App {
     }
 
     /// Gradient type and preset controls write through to a selected gradient
-    /// shape; in draw mode they only update the next-shape defaults.
+    /// shape; in draw mode they only update the next-shape defaults. Changing
+    /// type keeps the stored stops, while a preset rebuilds them from paint.
     pub(crate) fn set_shape_gradient_type(&mut self, radial: bool, cx: &mut Context<Self>) {
         self.state
             .update(cx, |state, _| state.gradient_radial = radial);
-        self.apply_shape_gradient(cx);
+        self.apply_shape_gradient(cx, GradientEdit::KeepStops);
         cx.notify();
     }
 
     pub(crate) fn set_shape_gradient_preset(&mut self, transparent: bool, cx: &mut Context<Self>) {
         self.state
             .update(cx, |state, _| state.gradient_fg_transparent = transparent);
-        self.apply_shape_gradient(cx);
+        self.apply_shape_gradient(cx, GradientEdit::Paint);
         cx.notify();
     }
 
@@ -999,5 +1055,94 @@ impl App {
         self.state
             .update(cx, |state, _| state.text_stroke_popover_open = false);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored_gradient() -> ShapeGradient {
+        ShapeGradient {
+            kind: ShapeGradientKind::Linear,
+            start: [2.0, 3.0],
+            end: [40.0, 40.0],
+            radius: 20.0,
+            stops: vec![
+                ShapeGradientStop {
+                    position: 0.0,
+                    color: "#FF0000".to_owned(),
+                },
+                ShapeGradientStop {
+                    position: 0.25,
+                    color: "#00FF00".to_owned(),
+                },
+                ShapeGradientStop {
+                    position: 1.0,
+                    color: "#0000FF".to_owned(),
+                },
+            ],
+        }
+    }
+
+    /// RED: the old type-change path rebuilt stops from paint defaults, so a
+    /// stored three-stop red/green/blue gradient became two default stops.
+    /// GREEN: every stored stop and position survives; only the kind updates.
+    #[test]
+    fn type_change_keeps_every_stored_stop_and_position() {
+        let state = crate::state::AppState {
+            gradient_radial: true,
+            ..Default::default()
+        };
+        let result = shape_gradient_from_stored(&state, &stored_gradient(), false);
+        assert_eq!(result.kind, ShapeGradientKind::Radial);
+        assert_eq!(result.stops, stored_gradient().stops);
+        assert_eq!(result.start, [2.0, 3.0]);
+        assert_eq!(result.end, [40.0, 40.0]);
+        assert_eq!(result.radius, 20.0);
+    }
+
+    /// RED: the old Reverse path swapped only the paint fg/bg colours and
+    /// discarded stored stops. GREEN: Reverse mirrors positions and reverses
+    /// the stop list, including off-centre positions.
+    #[test]
+    fn reverse_mirrors_stored_stops_and_positions() {
+        let state = crate::state::AppState::default();
+        let result = shape_gradient_from_stored(&state, &stored_gradient(), true);
+        assert_eq!(
+            result.stops,
+            vec![
+                ShapeGradientStop {
+                    position: 0.0,
+                    color: "#0000FF".to_owned(),
+                },
+                ShapeGradientStop {
+                    position: 0.75,
+                    color: "#00FF00".to_owned(),
+                },
+                ShapeGradientStop {
+                    position: 1.0,
+                    color: "#FF0000".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(result.start, [2.0, 3.0]);
+        assert_eq!(result.end, [40.0, 40.0]);
+    }
+
+    /// New gradients and presets still build their two stops from paint.
+    #[test]
+    fn paint_constructor_still_builds_two_stops_for_a_new_gradient() {
+        let state = crate::state::AppState {
+            fg_color: [255, 0, 0, 255],
+            bg_color: [0, 0, 255, 255],
+            ..Default::default()
+        };
+        let gradient = shape_gradient_from_paint(&state, 40.0, 40.0, None);
+        assert_eq!(gradient.stops.len(), 2);
+        assert_eq!(gradient.stops[0].color, "#FF0000");
+        assert_eq!(gradient.stops[1].color, "#0000FF");
+        assert_eq!(gradient.end, [40.0, 40.0]);
+        assert_eq!(gradient.radius, 20.0);
     }
 }

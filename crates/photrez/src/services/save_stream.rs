@@ -280,6 +280,7 @@ impl SaveStream {
 
     pub fn cancel(&self, handle: SaveHandle) -> Result<(), ServiceError> {
         let mut registry = registry();
+        let mut cleanup_error = None;
         let final_path = {
             let session = registry
                 .sessions
@@ -295,12 +296,19 @@ impl SaveStream {
                     ));
                 }
             }
-            remove_session_temp_file(session)?;
+            // A failed temp removal still ends the session: keeping the
+            // reservation would block every later save to the same path.
+            if let Err(error) = remove_session_temp_file(session) {
+                cleanup_error = Some(error);
+            }
             session.final_path.clone()
         };
         registry.sessions.remove(&handle);
         release_path_lock_from_registry(&mut registry, &final_path);
-        Ok(())
+        match cleanup_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -398,6 +406,7 @@ fn remove_temp_file(dir: &Dir, name: &Path) -> Result<(), ServiceError> {
 }
 
 fn abort_session(registry: &mut Registry, handle: SaveHandle) -> Result<(), ServiceError> {
+    let mut cleanup_error = None;
     let final_path = {
         let session = registry
             .sessions
@@ -413,12 +422,18 @@ fn abort_session(registry: &mut Registry, handle: SaveHandle) -> Result<(), Serv
                 ));
             }
         }
-        remove_session_temp_file(session)?;
+        // Report the cleanup failure, but always release the reservation.
+        if let Err(error) = remove_session_temp_file(session) {
+            cleanup_error = Some(error);
+        }
         session.final_path.clone()
     };
     registry.sessions.remove(&handle);
     release_path_lock_from_registry(registry, &final_path);
-    Ok(())
+    match cleanup_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 fn remove_session_temp_file(session: &mut Session) -> Result<(), ServiceError> {
