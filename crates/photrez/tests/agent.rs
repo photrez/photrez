@@ -5,12 +5,70 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use photrez::agent::{Agent, Operation};
 use serde_json::{Value, json};
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/bounded-raster.ptz");
 static NEXT_WORKSPACE: AtomicU64 = AtomicU64::new(1);
+
+// Red: read_until/read_line on the test thread hung when a server never
+// answered. Green: a worker thread parses stdout into a channel; the receiver
+// applies a deadline, kills the child, and names the pending request id.
+const MCP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+type ResponseLines = mpsc::Receiver<Result<Value, String>>;
+
+fn spawn_response_reader(stdout: std::process::ChildStdout) -> ResponseLines {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut bytes = Vec::new();
+            let read = match reader.read_until(b'\n', &mut bytes) {
+                Ok(read) => read,
+                Err(error) => {
+                    let _ = tx.send(Err(format!("cannot read MCP response: {error}")));
+                    break;
+                }
+            };
+            if read == 0 {
+                break;
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let parsed = serde_json::from_str::<Value>(text)
+                .map_err(|error| format!("invalid MCP response {text}: {error}"));
+            if tx.send(parsed).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn next_response(
+    lines: &ResponseLines,
+    child: &mut std::process::Child,
+    pending_id: u64,
+) -> Result<Value, Box<dyn Error>> {
+    match lines.recv_timeout(MCP_RESPONSE_TIMEOUT) {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(message)) => Err(message.into()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(format!("MCP stdout closed before request {pending_id} was answered").into())
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!("timed out waiting for MCP response to request {pending_id}").into())
+        }
+    }
+}
 
 /// macOS keeps the temp directory behind a symbolic link. The agent rejects
 /// symlinked ancestors, so every test path starts from the resolved directory.
@@ -1782,25 +1840,14 @@ fn mcp_thumbnail_pipeline_starts_from_an_empty_document() -> Result<(), Box<dyn 
         )?;
     }
     child.stdin = Some(stdin);
-    let mut reader = BufReader::new(child.stdout.take().ok_or("MCP stdout missing")?);
+    let stdout = child.stdout.take().ok_or("MCP stdout missing")?;
+    let lines = spawn_response_reader(stdout);
     let mut responses = Vec::new();
-    loop {
-        let mut bytes = Vec::new();
-        let read = reader.read_until(b'\n', &mut bytes)?;
-        if read == 0 {
-            break;
-        }
-        let line = String::from_utf8_lossy(&bytes);
-        if line.trim().is_empty() {
-            continue;
-        }
-        let response: Value = serde_json::from_str(line.trim())
-            .map_err(|e| format!("invalid MCP response {}: {e}", line.trim()))?;
+    while responses.len() < calls.len() {
+        let pending_id = (responses.len() + 2) as u64;
+        let response = next_response(&lines, &mut child, pending_id)?;
         if response["id"].as_u64().is_some_and(|id| id >= 2) {
             responses.push(response);
-            if responses.len() == calls.len() {
-                break;
-            }
         }
     }
     let _ = child.kill();
@@ -2937,7 +2984,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
 
 struct DestructiveMcp {
     child: std::process::Child,
-    reader: BufReader<std::process::ChildStdout>,
+    lines: ResponseLines,
     next_id: u64,
 }
 
@@ -2962,15 +3009,13 @@ impl DestructiveMcp {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let reader = BufReader::new(
-            child
-                .stdout
-                .take()
-                .ok_or_else(|| std::io::Error::other("MCP stdout is not piped"))?,
-        );
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("MCP stdout is not piped"))?;
         let mut session = Self {
             child,
-            reader,
+            lines: spawn_response_reader(stdout),
             next_id: 1,
         };
         session.call("initialize", json!({"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"destructive-test","version":"0"}}))?;
@@ -2992,23 +3037,12 @@ impl DestructiveMcp {
             json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
         )?;
         self.child.stdin = Some(stdin);
-        let mut response = None;
         loop {
-            let mut line = String::new();
-            let read = self.reader.read_line(&mut line)?;
-            if read == 0 {
-                break;
-            }
-            if line.trim().is_empty() {
-                continue;
-            }
-            let value: Value = serde_json::from_str(line.trim())?;
+            let value = next_response(&self.lines, &mut self.child, id)?;
             if value["id"] == id {
-                response = Some(value);
-                break;
+                return Ok(value);
             }
         }
-        response.ok_or_else(|| format!("no MCP response for {method}").into())
     }
 
     fn notify(&mut self, method: &str) -> Result<(), Box<dyn Error>> {

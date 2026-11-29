@@ -1,12 +1,13 @@
 use std::fs;
 mod destructive;
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use cap_std::fs::{Dir, OpenOptions};
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use photrez::agent::{Agent, Operation, OperationError};
@@ -2269,14 +2270,19 @@ impl ServerHandler for AgentServer {
                 McpError::invalid_params(format!("invalid read roots: {error}"), None)
             })?;
             let handshake_path = files
-                .authorize_input(std::path::Path::new(handshake))
+                .authorize_input(Path::new(handshake))
                 .map_err(|error| {
                     McpError::invalid_params(
                         format!("handshake path is outside the configured read roots: {error}"),
                         None,
                     )
                 })?;
-            let value = request_live(&handshake_path, method, &params)
+            // Red: authorize_input followed by a separate path open let an
+            // ancestor swap escape the read root. Green: resolution stays
+            // beneath a trusted read-root handle.
+            let contents = read_handshake_under_root(&handshake_path, self.read_roots.as_slice())
+                .map_err(|message| McpError::invalid_params(message, None))?;
+            let value = request_live(&contents, method, &params)
                 .map_err(|message| McpError::invalid_params(message, None))?;
             let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
             let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
@@ -2332,14 +2338,45 @@ fn run_mcp(
     })
 }
 
-fn request_live(
-    handshake_path: &std::path::Path,
-    method: &str,
-    params: &Value,
-) -> Result<Value, String> {
-    let handshake = fs::read_to_string(handshake_path)
-        .map_err(|error| format!("cannot read handshake file: {error}"))?;
-    let handshake: Value = serde_json::from_str(&handshake)
+const MAX_HANDSHAKE_BYTES: u64 = 64 * 1024;
+
+// Read a handshake through a capability handle opened from a configured read
+// root. The relative path is resolved beneath the handle, so a swapped
+// ancestor cannot redirect the read outside the root.
+fn read_handshake_under_root(
+    handshake_path: &Path,
+    read_roots: &[PathBuf],
+) -> Result<String, String> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    for root in read_roots {
+        let canonical_root = match fs::canonicalize(root) {
+            Ok(root) => root,
+            Err(_) => continue,
+        };
+        let Ok(relative) = handshake_path.strip_prefix(&canonical_root) else {
+            continue;
+        };
+        let dir = Dir::open_ambient_dir(&canonical_root, cap_std::ambient_authority())
+            .map_err(|error| format!("cannot read handshake file: {error}"))?;
+        let file = dir
+            .open_with(relative, &options)
+            .map_err(|error| format!("cannot read handshake file: {error}"))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_HANDSHAKE_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("cannot read handshake file: {error}"))?;
+        if bytes.len() as u64 > MAX_HANDSHAKE_BYTES {
+            return Err("cannot read handshake file: handshake is too large".to_owned());
+        }
+        return String::from_utf8(bytes)
+            .map_err(|error| format!("cannot read handshake file: {error}"));
+    }
+    Err("handshake path is outside the configured read roots".to_owned())
+}
+
+fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, String> {
+    let handshake: Value = serde_json::from_str(handshake)
         .map_err(|error| format!("invalid handshake file: {error}"))?;
     let session = handshake
         .get("session_id")
@@ -2372,7 +2409,11 @@ fn request_live(
 }
 
 fn run_live(params: &LiveParams) -> ExitCode {
-    let value = match request_live(&params.handshake, &params.method, &params.params) {
+    let handshake = match fs::read_to_string(&params.handshake) {
+        Ok(handshake) => handshake,
+        Err(error) => return fail("live", &format!("cannot read handshake file: {error}")),
+    };
+    let value = match request_live(&handshake, &params.method, &params.params) {
         Ok(value) => value,
         Err(message) => return fail("live", &message),
     };

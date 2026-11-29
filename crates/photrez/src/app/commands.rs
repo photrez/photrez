@@ -862,12 +862,38 @@ impl App {
         Ok(())
     }
 
+    /// Put the startup Recovery dialog back over a consent prompt the bridge
+    /// installed. The prompt waits for the dialog-close path.
+    pub(crate) fn defer_bridge_consent(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).active_dialog != Some(DialogId::AgentConsent) {
+            return;
+        }
+        self.state.update(cx, |state, cx| {
+            state.active_dialog = Some(DialogId::Recovery);
+            cx.notify();
+        });
+        self.pending_bridge_consent = true;
+    }
+
+    /// Show a deferred bridge consent prompt once no dialog covers the shell.
+    pub(crate) fn maybe_show_pending_bridge_consent(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_bridge_consent || self.state.read(cx).active_dialog.is_some() {
+            return;
+        }
+        self.pending_bridge_consent = false;
+        self.state.update(cx, |state, cx| {
+            state.active_dialog = Some(DialogId::AgentConsent);
+            cx.notify();
+        });
+    }
+
     /// Clear the active dialog ID; each caller owns any session cleanup.
     pub(crate) fn close_active_dialog(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
         });
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
     }
 

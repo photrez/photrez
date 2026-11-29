@@ -226,6 +226,7 @@ impl App {
             }
         }
         self.project_tabs(cx);
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
     }
 
@@ -262,6 +263,7 @@ impl App {
             state.active_dialog = None;
             state.recovery_entries.clear();
         });
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
     }
 
@@ -293,6 +295,7 @@ impl App {
             state.active_dialog = None;
             state.recovery_entries.clear();
         });
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
     }
 

@@ -410,6 +410,7 @@ impl App {
             a11y_active: false,
             bridge: None,
             bridge_task: None,
+            pending_bridge_consent: false,
             file_io,
             retired_textures: Vec::new(),
             canvas_refresh_active: false,

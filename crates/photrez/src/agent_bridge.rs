@@ -5,8 +5,9 @@
 //! the same authority the application uses. No listener exists unless a live
 //! session is explicitly started.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -30,6 +31,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 // generous ceiling for replies.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+// Bound a request line so a client that never sends a newline cannot grow the
+// buffer without limit. The deadline below starts with the connection and does
+// not move as bytes arrive.
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+// Short reads let the loop observe the deadline and cancellation promptly.
+const READ_SLICE: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BridgeConsent {
@@ -150,17 +157,50 @@ fn layer_by_id<'a>(layers: &'a [Value], id: &str) -> Option<&'a Value> {
     layers.iter().find(|layer| layer["layer_id"] == id)
 }
 
-fn handle_connection(mut stream: TcpStream, requests: Sender<BridgeRequest>) {
-    let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(RESPONSE_TIMEOUT));
-    let Ok(clone) = stream.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::new(clone);
-    let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
-        return;
+/// Read one request line under an absolute deadline and a byte ceiling.
+/// Returns `None` on timeout, oversize input, cancellation, or invalid UTF-8.
+fn read_request_line(mut stream: &TcpStream, cancel: &AtomicBool) -> Option<String> {
+    let _ = stream.set_read_timeout(Some(READ_SLICE));
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let mut line: Vec<u8> = Vec::with_capacity(256);
+    let mut buf = [0_u8; 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            return None;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Some(end) = buf[..n].iter().position(|&byte| byte == b'\n') {
+                    if line.len() + end > MAX_REQUEST_BYTES {
+                        return None;
+                    }
+                    line.extend_from_slice(&buf[..end]);
+                    return String::from_utf8(line).ok();
+                }
+                if line.len() + n > MAX_REQUEST_BYTES {
+                    return None;
+                }
+                line.extend_from_slice(&buf[..n]);
+            }
+            Err(ref kind)
+                if kind.kind() == std::io::ErrorKind::WouldBlock
+                    || kind.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(_) => return None,
+        }
     }
+    String::from_utf8(line).ok()
+}
+
+fn handle_connection(mut stream: TcpStream, requests: Sender<BridgeRequest>, cancel: &AtomicBool) {
+    let _ = stream.set_write_timeout(Some(RESPONSE_TIMEOUT));
+    let line = match read_request_line(&stream, cancel) {
+        Some(line) => line,
+        None => return,
+    };
     let parsed: Value = match serde_json::from_str(line.trim()) {
         Ok(value) => value,
         Err(_) => {
@@ -204,7 +244,7 @@ fn serve(listener: TcpListener, cancel: Arc<AtomicBool>, requests: Sender<Bridge
     let _ = listener.set_nonblocking(true);
     while !cancel.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _)) => handle_connection(stream, requests.clone()),
+            Ok((stream, _)) => handle_connection(stream, requests.clone(), &cancel),
             Err(ref kind) if kind.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(POLL_INTERVAL);
             }
@@ -229,6 +269,34 @@ fn bridge_token() -> Option<String> {
     Some(token)
 }
 
+#[cfg(unix)]
+fn create_handshake_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Owner-only mode is set at creation, before any token bytes reach disk.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn create_handshake_file(path: &Path) -> std::io::Result<std::fs::File> {
+    // create_new rejects an existing file instead of truncating it. On
+    // Windows the directory ACL decides who can read the token, so the caller
+    // must place the handshake file in a user-private directory.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+fn write_handshake(path: &Path, handshake: &Value) -> std::io::Result<()> {
+    let json = serde_json::to_string(handshake).unwrap_or_default();
+    let mut file = create_handshake_file(path)?;
+    file.write_all(json.as_bytes())
+}
+
 /// Start the bridge only when the process was launched with an explicit live
 /// session request. The environment variables carry the handshake file, never
 /// a fixed port, so a second process cannot guess the endpoint.
@@ -249,7 +317,7 @@ pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
         return;
     };
     let handshake = json!({"session_id": session_id, "token": token, "port": port});
-    if std::fs::write(&file, serde_json::to_string(&handshake).unwrap_or_default()).is_err() {
+    if write_handshake(Path::new(&file), &handshake).is_err() {
         return;
     }
 
@@ -1364,7 +1432,48 @@ impl Drop for PhotrezApp {
 
 #[cfg(test)]
 mod tests {
-    use super::bridge_token;
+    use super::{MAX_REQUEST_BYTES, bridge_token, read_request_line, write_handshake};
+    use serde_json::json;
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn request_line_rejects_oversize_payload() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let writer = thread::spawn(move || {
+            let Ok(mut client) = TcpStream::connect(address) else {
+                return;
+            };
+            let payload = vec![b'a'; MAX_REQUEST_BYTES + 1];
+            let _ = client.write_all(&payload);
+        });
+        let (stream, _) = listener.accept().expect("accept");
+        let cancel = AtomicBool::new(false);
+        assert!(read_request_line(&stream, &cancel).is_none());
+        drop(stream);
+        let _ = writer.join();
+    }
+
+    #[test]
+    fn handshake_file_rejects_existing_file() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "photrez-handshake-{}-{nonce}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"existing").expect("seed");
+        let payload = json!({"session_id": "s", "token": "t", "port": 1});
+        assert!(write_handshake(&path, &payload).is_err());
+        assert_eq!(std::fs::read(&path).expect("read"), b"existing");
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn bridge_token_is_unpredictable_and_carries_no_process_identity() {
