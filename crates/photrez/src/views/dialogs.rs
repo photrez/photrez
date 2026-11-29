@@ -407,6 +407,57 @@ fn settings_body_live(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::ap
 
 /// Render a production dialog over the live shell.
 ///
+/// The agent-consent overlay has two states: a modal prompt before access is
+/// granted and a non-modal Revoke control after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConsentControls {
+    Prompt,
+    Revoke,
+}
+
+fn consent_controls(granted: bool) -> ConsentControls {
+    if granted {
+        ConsentControls::Revoke
+    } else {
+        ConsentControls::Prompt
+    }
+}
+
+/// Non-modal control shown while access is granted. It stays mounted after
+/// the consent dialog closes so the user can revoke without reopening it.
+pub fn bridge_granted_bar(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
+    div()
+        .id("bridge-granted-bar")
+        .test_support()
+        .absolute()
+        .bottom(px(16.0))
+        .left(px(16.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .rounded(px(SHELL_R))
+        .border_1()
+        .border_color(color::FIELD_BORDER)
+        .bg(color::PANEL)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(div().child("Agent live access is granted."))
+                .child(
+                    dialog_action_button(
+                        "Revoke",
+                        false,
+                        "bridge-revoke",
+                        cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            app.revoke_bridge(cx);
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+        )
+}
+
 /// The overlay is transparent (the dialog has no scrim) and ignores a
 /// click outside; the framed shell is centred in the window at its measured
 /// size.
@@ -554,60 +605,59 @@ pub fn render_dialog(
                 .into_any_element()
         }
         DialogId::AgentConsent => {
-            let granted = bridge_granted;
-            let read = dialog_action_button(
-                "Allow read",
-                false,
-                "bridge-allow-read",
-                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.allow_bridge_read(cx);
-                }),
-            )
-            .into_any_element();
-            let write = dialog_action_button(
-                "Allow write",
-                true,
-                "bridge-allow-write",
-                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.allow_bridge_write(cx);
-                }),
-            )
-            .into_any_element();
-            let deny = dialog_action_button(
-                "Deny",
-                false,
-                "bridge-deny",
-                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.deny_bridge(cx);
-                }),
-            )
-            .into_any_element();
-            div()
-                .id("dialog-agent-consent")
-                .test_support()
-                .child(chrome::dialog_shell_auto_actions(
-                    "Agent live access",
-                    420.0,
-                    if granted {
-                        div().child("Live access is granted. Revoke it at any time to stop the agent bridge.")
-                    } else {
+            if consent_controls(bridge_granted) == ConsentControls::Revoke {
+                bridge_granted_bar(cx).into_any_element()
+            } else {
+                let read = dialog_action_button(
+                    "Allow read",
+                    false,
+                    "bridge-allow-read",
+                    cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        app.allow_bridge_read(cx);
+                    }),
+                )
+                .into_any_element();
+                let write = dialog_action_button(
+                    "Allow write",
+                    true,
+                    "bridge-allow-write",
+                    cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        app.allow_bridge_write(cx);
+                    }),
+                )
+                .into_any_element();
+                let deny = dialog_action_button(
+                    "Deny",
+                    false,
+                    "bridge-deny",
+                    cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        app.deny_bridge(cx);
+                    }),
+                )
+                .into_any_element();
+                div()
+                    .id("dialog-agent-consent")
+                    .test_support()
+                    .child(chrome::dialog_shell_auto_actions(
+                        "Agent live access",
+                        420.0,
                         div()
                             .child("An agent requested access to the open document.")
-                            .child(div().child("Read allows state inspection. Write allows broad edits to the open document, including changes that discard pixels. The bridge does not write files."))
-                    },
-                    if granted { vec![deny] } else { vec![deny, read, write] },
-                    chrome::dialog_close_button(cx.listener(
-                        |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            app.deny_bridge(cx);
-                        },
-                    )),
-                    Some((cx, dialog)),
-                ))
-                .into_any_element()
+                            .child(div().child("Read allows state inspection. Write allows broad edits to the open document, including changes that discard pixels. The bridge does not write files.")),
+                        vec![deny, read, write],
+                        chrome::dialog_close_button(cx.listener(
+                            |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                app.deny_bridge(cx);
+                            },
+                        )),
+                        Some((cx, dialog)),
+                    ))
+                    .into_any_element()
+            }
         }
         DialogId::Settings => {
             let Some((_, title, _, _, w, _h)) =
@@ -861,6 +911,21 @@ fn dirty_close_shell(
 /// from a size.
 fn positioned(x: f32, y: f32, dialog: Div) -> Div {
     dialog.absolute().left(px(x)).top(px(y))
+}
+
+#[cfg(test)]
+mod consent_tests {
+    use super::*;
+
+    /// RED: the granted state reused the modal prompt and its Deny button, so
+    /// Allow left the user behind a modal with no distinct Revoke control.
+    /// GREEN: granting shows only the non-modal Revoke state; the ungranted
+    /// state keeps the modal prompt whose Deny button fails closed.
+    #[test]
+    fn granting_replaces_the_modal_prompt_with_the_revoke_control() {
+        assert_eq!(consent_controls(true), ConsentControls::Revoke);
+        assert_eq!(consent_controls(false), ConsentControls::Prompt);
+    }
 }
 
 mod about;

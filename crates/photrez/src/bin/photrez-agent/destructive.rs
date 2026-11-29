@@ -28,12 +28,19 @@ const QUARANTINE_DIR: &str = ".photrez-quarantine";
 // Tokens live beside quarantine, not inside it: a staging failure may leave a
 // file named `.photrez-quarantine`, which must not block confirmation issuance.
 const TOKEN_DIR: &str = ".photrez-tokens";
+// Bounds the fresh-id retry so a pathological collision cannot spin forever.
+const MAX_RECORD_ATTEMPTS: usize = 8;
 
 /// Test-only injection for a recovery-record write failure. The original has
 /// not moved yet at that point. Mirrors the `fail_finalize_sync` pattern in
 /// the save stream.
 #[cfg(test)]
 static FAIL_STAGE_METADATA: AtomicBool = AtomicBool::new(false);
+
+/// Test-only injection for a write failure after the recovery sidecar has been
+/// created. Cleanup must remove only that sidecar, never a colliding record.
+#[cfg(test)]
+static FAIL_RECORD_WRITE: AtomicBool = AtomicBool::new(false);
 
 /// Test-only injection for a token-record removal that fails after the claim
 /// is held. Mirrors the `FAIL_STAGE_METADATA` pattern.
@@ -262,6 +269,75 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
     dir.remove_file(from)
 }
 
+/// Move a regular file into quarantine through the root handle. A hard link
+/// refuses a directory at the moment of the move, and the check on the staged
+/// entry also refuses a symlink substituted after the pre-check.
+fn stage_move(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+    dir.hard_link(from, dir, to)?;
+    if !dir.symlink_metadata(to)?.file_type().is_file() {
+        let _ = dir.remove_file(to);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "destructive operations require a regular file",
+        ));
+    }
+    dir.remove_file(from)
+}
+
+/// Write a recovery record under a fresh id. An exclusive-create collision
+/// means another record owns that id; retry instead of deleting its sidecar.
+/// A write failure removes only the sidecar created by this call.
+fn create_recovery_record(
+    dir: &Dir,
+    quarantine: &Path,
+    original: &str,
+    operation: &str,
+    mut next_id: impl FnMut() -> String,
+) -> Result<(String, PathBuf, PathBuf), Value> {
+    for _ in 0..MAX_RECORD_ATTEMPTS {
+        let id = next_id();
+        let staged = quarantine.join(format!("{id}.bin"));
+        let metadata = quarantine.join(format!("{id}.json"));
+        let metadata_bytes = serde_json::to_vec(&json!({
+            "entry_id": id,
+            "original": original,
+            "operation": operation,
+        }))
+        .unwrap_or_default();
+        let mut file = match create_new_file(dir, &metadata) {
+            Ok(file) => file,
+            Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(cause) => {
+                return Err(error(
+                    "recovery_failed",
+                    format!("cannot write recovery metadata: {cause}"),
+                ));
+            }
+        };
+        #[cfg(test)]
+        if FAIL_RECORD_WRITE.swap(false, Ordering::SeqCst) {
+            drop(file);
+            let _ = dir.remove_file(&metadata);
+            return Err(error(
+                "recovery_failed",
+                "injected record write failure: original left in place".to_owned(),
+            ));
+        }
+        if let Err(cause) = file.write_all(&metadata_bytes) {
+            let _ = dir.remove_file(&metadata);
+            return Err(error(
+                "recovery_failed",
+                format!("cannot write recovery metadata: {cause}"),
+            ));
+        }
+        return Ok((id, staged, metadata));
+    }
+    Err(error(
+        "recovery_failed",
+        "cannot allocate a fresh recovery id".to_owned(),
+    ))
+}
+
 fn new_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -348,9 +424,6 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
     let (dir, root, relative) = root_dir_for(path, roots)?;
     let quarantine = Path::new(QUARANTINE_DIR);
     let quarantine_root = root.join(quarantine);
-    let id = new_id();
-    let staged = quarantine.join(format!("{id}.bin"));
-    let metadata = quarantine.join(format!("{id}.json"));
     let Some(original) = lossless_path_text(path) else {
         return Err(error(
             "invalid_input",
@@ -381,23 +454,10 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
         original: path.to_owned(),
         quarantine: quarantine_root,
     };
-    let metadata_bytes = serde_json::to_vec(&json!({
-        "entry_id": id,
-        "original": original,
-        "operation": operation,
-    }))
-    .unwrap_or_default();
     // Persist the record before moving the original. A failure here leaves the
     // original at its path, so no rollback is needed and no copy is orphaned.
-    if let Err(cause) =
-        create_new_file(&dir, &metadata).and_then(|mut file| file.write_all(&metadata_bytes))
-    {
-        let _ = dir.remove_file(&metadata);
-        return Err(error(
-            "recovery_failed",
-            format!("cannot write recovery metadata: {cause}"),
-        ));
-    }
+    let (id, staged, metadata) =
+        create_recovery_record(&dir, quarantine, original, operation, new_id)?;
     #[cfg(test)]
     if FAIL_STAGE_METADATA.swap(false, Ordering::SeqCst) {
         let _ = dir.remove_file(&metadata);
@@ -406,7 +466,8 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
             "injected metadata failure: original left in place".to_owned(),
         ));
     }
-    dir.rename(&relative, &dir, &staged).map_err(|cause| {
+    stage_move(&dir, &relative, &staged).map_err(|cause| {
+        let _ = dir.remove_file(&staged);
         let _ = dir.remove_file(&metadata);
         error(
             "recovery_failed",
@@ -1045,6 +1106,146 @@ mod tests {
         assert!(
             !base.join(QUARANTINE_DIR).exists(),
             "nothing was staged into quarantine"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: `dir.rename(&relative, &dir, &staged)` moved a whole
+    /// directory, including its children, into quarantine. A directory
+    /// substituted after the pre-check was swept away. Green: hard-link
+    /// staging refuses a directory at the moment of the move.
+    #[test]
+    fn stage_move_refuses_a_substituted_directory() {
+        let (base, dir) = test_dir();
+        let quarantine = Path::new(QUARANTINE_DIR);
+        let source = Path::new("source");
+        let staged = quarantine.join("staged.bin");
+        dir.create_dir_all(quarantine).expect("quarantine dir");
+        fs::create_dir_all(base.join(source)).expect("source directory");
+        fs::write(base.join(source).join("child.ptz"), b"child bytes").expect("child");
+
+        assert!(
+            stage_move(&dir, source, &staged).is_err(),
+            "a directory is refused at move time"
+        );
+        assert!(base.join(source).is_dir(), "source directory is untouched");
+        assert_eq!(
+            fs::read(base.join(source).join("child.ptz")).expect("child kept"),
+            b"child bytes"
+        );
+        assert!(
+            !base.join(&staged).exists(),
+            "nothing was staged into quarantine"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// An ordinary regular file must still stage through the same operation.
+    /// This guards the compatibility side of the hard-link change.
+    #[test]
+    fn stage_move_preserves_an_ordinary_file() {
+        let (base, dir) = test_dir();
+        let quarantine = Path::new(QUARANTINE_DIR);
+        let source = Path::new("source.ptz");
+        let staged = quarantine.join("staged.bin");
+        dir.create_dir_all(quarantine).expect("quarantine dir");
+        fs::write(base.join(source), b"original bytes").expect("source file");
+
+        stage_move(&dir, source, &staged).expect("regular file stages");
+        assert_eq!(
+            fs::read(base.join(&staged)).expect("staged bytes"),
+            b"original bytes"
+        );
+        assert!(!base.join(source).exists(), "original was moved");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: `create_new_file(...).and_then(write_all)` treated an
+    /// exclusive-create collision as a write failure and deleted the colliding
+    /// sidecar, destroying another call's recovery record. Green: a collision
+    /// is retried with a fresh id and the prior record stays loadable.
+    #[test]
+    fn recovery_record_collision_retries_and_keeps_the_prior_entry_loadable() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-collide-{}-", new_id()));
+        fs::create_dir_all(&base).expect("test root");
+        let base = fs::canonicalize(&base).expect("canonical root");
+        let original = base.join("original.ptz");
+        let roots = std::slice::from_ref(&base);
+        let quarantine = Path::new(QUARANTINE_DIR);
+        let dir = Dir::open_ambient_dir(&base, ambient_authority()).expect("dir handle");
+        dir.create_dir_all(quarantine).expect("quarantine dir");
+
+        // A record from an earlier stage, with its staged bytes still present.
+        let prior = "prior-entry";
+        let prior_json = quarantine.join(format!("{prior}.json"));
+        fs::write(
+            base.join(quarantine.join(format!("{prior}.bin"))),
+            b"staged bytes",
+        )
+        .expect("prior staged bytes");
+        let prior_bytes = serde_json::to_vec(&json!({
+            "entry_id": prior,
+            "original": original.to_str().expect("utf8 path"),
+            "operation": "delete_file",
+        }))
+        .expect("prior metadata");
+        fs::write(base.join(&prior_json), &prior_bytes).expect("prior metadata written");
+
+        // The first generated id collides with that record; the second is fresh.
+        let ids = [prior.to_owned(), "fresh-entry".to_owned()];
+        let mut generator = ids.into_iter();
+        let (id, _, _) =
+            create_recovery_record(&dir, quarantine, "other.ptz", "delete_file", || {
+                generator.next().expect("next id")
+            })
+            .expect("retry with a fresh id");
+        assert_eq!(id, "fresh-entry");
+        assert_eq!(
+            fs::read(base.join(&prior_json)).expect("prior record kept"),
+            prior_bytes
+        );
+
+        // A restart has no in-memory index; load_entry still finds the record.
+        let loaded = load_entry(prior, roots).expect("prior record still loadable");
+        assert_eq!(loaded.original, original);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: the old cleanup deleted the colliding sidecar on any error,
+    /// so a retry after a collision destroyed another call's record. Green: the
+    /// collision is retried, and a later write failure removes only the fresh
+    /// sidecar created by this call.
+    #[test]
+    fn recovery_record_write_failure_removes_only_its_own_sidecar() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (base, dir) = test_dir();
+        let quarantine = Path::new(QUARANTINE_DIR);
+        dir.create_dir_all(quarantine).expect("quarantine dir");
+        let kept = "kept-entry";
+        fs::write(
+            base.join(quarantine.join(format!("{kept}.json"))),
+            b"keep me",
+        )
+        .expect("unrelated record");
+
+        FAIL_RECORD_WRITE.store(true, Ordering::SeqCst);
+        // The first id collides with the unrelated record; the retry is the
+        // one whose write fails and whose sidecar must be cleaned up.
+        let ids = [kept.to_owned(), "failed-entry".to_owned()];
+        let mut generator = ids.into_iter();
+        let result =
+            create_recovery_record(&dir, quarantine, "original.ptz", "delete_file", || {
+                generator.next().expect("next id")
+            });
+        assert!(result.is_err(), "write failure is reported");
+        assert!(
+            !base.join(quarantine.join("failed-entry.json")).exists(),
+            "own sidecar was removed"
+        );
+        assert_eq!(
+            fs::read(base.join(quarantine.join(format!("{kept}.json")))).expect("kept"),
+            b"keep me"
         );
         let _ = fs::remove_dir_all(&base);
     }

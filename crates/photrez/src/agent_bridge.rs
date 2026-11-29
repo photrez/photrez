@@ -62,6 +62,9 @@ pub(crate) struct Bridge {
     // Document reported by the last state read. Writes must target it so a
     // tab switch cannot redirect an edit to a different document.
     pub state_doc_id: Option<String>,
+    // Generation of that state read. A write prepared from an older read is
+    // rejected even when the document id and version still match.
+    pub state_generation: u64,
 }
 
 fn error(code: &str, message: &str) -> Value {
@@ -113,10 +116,21 @@ type ActiveCore = (
     Vec<Value>,
 );
 
+// The client caps a state frame at 64 MiB. A JSON value per channel costs more
+// than the byte itself, so bound previews before allocating the value array.
+const MAX_PREVIEW_PIXELS: f64 = 1_000_000.0;
+
+fn preview_within_budget(width: f64, height: f64) -> bool {
+    width > 0.0 && height > 0.0 && width * height <= MAX_PREVIEW_PIXELS
+}
+
 fn render_bytes(loaded: &crate::services::document::LoadedDocument) -> Vec<Value> {
     let Some(content) = loaded.content_snapshot() else {
         return Vec::new();
     };
+    if !preview_within_budget(content.width, content.height) {
+        return Vec::new();
+    }
     let Ok(rendered) = photrez_core::render::compositor::composite_layers_with_font_data(
         content,
         &loaded.registry,
@@ -165,10 +179,15 @@ fn document_binding_mismatch(bound: Option<&str>, doc_id: &str) -> bool {
     bound.is_some_and(|bound| bound != doc_id)
 }
 
-/// A write must name the document whose state it was prepared from.
+/// A write must name the document and state read it was prepared from.
 /// `expected_version` alone cannot tell two documents apart when their
-/// versions happen to match, so the prepared id travels with the request.
-fn write_binding_error(bound: Option<&str>, params: &Value, doc_id: &str) -> Option<Value> {
+/// versions happen to match, so the prepared id and generation travel too.
+fn write_binding_error(
+    bound: Option<&str>,
+    params: &Value,
+    doc_id: &str,
+    current_generation: u64,
+) -> Option<Value> {
     if document_binding_mismatch(bound, doc_id) {
         return Some(error(
             "document_conflict",
@@ -182,6 +201,18 @@ fn write_binding_error(bound: Option<&str>, params: &Value, doc_id: &str) -> Opt
         return Some(error(
             "document_conflict",
             "The write was prepared for a different document",
+        ));
+    }
+    let Some(generation) = params.get("session_generation").and_then(Value::as_u64) else {
+        return Some(error(
+            "invalid_input",
+            "session_generation is required for writes",
+        ));
+    };
+    if generation != current_generation {
+        return Some(error(
+            "document_conflict",
+            "The write was prepared for an earlier session",
         ));
     }
     None
@@ -425,6 +456,7 @@ pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
         },
         cancel,
         state_doc_id: None,
+        state_generation: 0,
     };
     entity.update(cx, |app, cx| {
         app.install_bridge(task, bridge, cx);
@@ -457,6 +489,9 @@ impl PhotrezApp {
             bridge.consent = BridgeConsent::Read;
             bridge.consent_expires = Some(Instant::now() + CONSENT_LIFETIME);
         }
+        // Granting returns the user to the canvas; the non-modal Revoke bar
+        // stays available from the workspace shell.
+        self.close_active_dialog(cx);
         cx.notify();
     }
 
@@ -465,6 +500,7 @@ impl PhotrezApp {
             bridge.consent = BridgeConsent::ReadWrite;
             bridge.consent_expires = Some(Instant::now() + CONSENT_LIFETIME);
         }
+        self.close_active_dialog(cx);
         cx.notify();
     }
 
@@ -882,20 +918,25 @@ impl PhotrezApp {
                 Err(value) => return value,
             };
         if write {
-            let bound = self
+            let (bound, generation) = self
                 .bridge
                 .as_ref()
-                .and_then(|bridge| bridge.state_doc_id.as_deref());
-            if let Some(value) = write_binding_error(bound, params, &doc_id) {
+                .map(|bridge| (bridge.state_doc_id.as_deref(), bridge.state_generation))
+                .unwrap_or((None, 0));
+            if let Some(value) = write_binding_error(bound, params, &doc_id, generation) {
                 return value;
             }
         }
         let expected = params.get("expected_version").and_then(Value::as_u64);
         match method {
             "state" => {
-                if let Some(bridge) = self.bridge.as_mut() {
+                let generation = if let Some(bridge) = self.bridge.as_mut() {
+                    bridge.state_generation = bridge.state_generation.wrapping_add(1);
                     bridge.state_doc_id = Some(doc_id.clone());
-                }
+                    bridge.state_generation
+                } else {
+                    0
+                };
                 json!({
                     "ok": true,
                     "result": {
@@ -906,6 +947,7 @@ impl PhotrezApp {
                         "selection": selection,
                         "dimensions": {"width": doc_w, "height": doc_h},
                         "render_bytes": render_bytes,
+                        "session_generation": generation,
                         "viewport": viewport_value(self),
                     },
                 })
@@ -1418,7 +1460,7 @@ impl PhotrezApp {
                     && (before.y - target.y).abs() < f64::EPSILON as f32
                     && (before.zoom - target.zoom).abs() < f64::EPSILON as f32;
                 if !unchanged {
-                    self.fit_to_screen(cx);
+                    self.set_camera(target, cx);
                 }
                 json!({"ok": true, "result": {"changed": !unchanged, "document_version": version}})
             }
@@ -1528,8 +1570,8 @@ impl Drop for PhotrezApp {
 mod tests {
     use super::{
         MAX_REQUEST_BYTES, bridge_token, crop_size_error, crop_size_within_limit,
-        delete_cropped_pixels_param, document_binding_mismatch, read_request_line,
-        wants_render_bytes, write_binding_error, write_handshake,
+        delete_cropped_pixels_param, document_binding_mismatch, preview_within_budget,
+        read_request_line, wants_render_bytes, write_binding_error, write_handshake,
     };
     use serde_json::json;
     use std::io::Write;
@@ -1633,24 +1675,38 @@ mod tests {
         // Red: a write prepared from B's state passed while A was active
         // whenever B's version matched A's. The request carried no proof of
         // which document it was prepared from.
-        let other = write_binding_error(Some("doc-a"), &json!({"document_id": "doc-b"}), "doc-a")
-            .expect("a write prepared for another document must fail");
+        let other = write_binding_error(
+            Some("doc-a"),
+            &json!({"document_id": "doc-b", "session_generation": 1}),
+            "doc-a",
+            1,
+        )
+        .expect("a write prepared for another document must fail");
         assert_eq!(other["error"]["code"], "document_conflict");
 
-        let missing = write_binding_error(Some("doc-a"), &json!({}), "doc-a")
+        let missing = write_binding_error(Some("doc-a"), &json!({}), "doc-a", 1)
             .expect("a write without a prepared id must fail");
         assert_eq!(missing["error"]["code"], "invalid_input");
 
         // Green: after reading B's state, a write prepared from B succeeds on B.
         assert_eq!(
-            write_binding_error(Some("doc-b"), &json!({"document_id": "doc-b"}), "doc-b"),
+            write_binding_error(
+                Some("doc-b"),
+                &json!({"document_id": "doc-b", "session_generation": 1}),
+                "doc-b",
+                1,
+            ),
             None
         );
 
         // A tab switch after reading A is still refused, even with B's id.
-        let switched =
-            write_binding_error(Some("doc-a"), &json!({"document_id": "doc-b"}), "doc-b")
-                .expect("a tab switch must fail");
+        let switched = write_binding_error(
+            Some("doc-a"),
+            &json!({"document_id": "doc-b", "session_generation": 1}),
+            "doc-b",
+            1,
+        )
+        .expect("a tab switch must fail");
         assert_eq!(switched["error"]["code"], "document_conflict");
     }
 
@@ -1668,5 +1724,57 @@ mod tests {
         let tall = crop_size_error(1.0, limit + 1.0)
             .expect("a height above the limit must fail before dispatch");
         assert_eq!(tall["error"]["code"], "invalid_input");
+    }
+
+    #[test]
+    fn state_preview_skips_canvases_above_the_json_budget() {
+        // Red: state mapped every composite byte to a JSON value, so a large
+        // canvas built an oversized array on the UI thread before the client
+        // could truncate the frame.
+        // Green: canvases above the pixel budget omit the preview; small ones
+        // keep the existing bytes.
+        assert!(preview_within_budget(1.0, 1.0));
+        assert!(preview_within_budget(1000.0, 1000.0));
+        assert!(!preview_within_budget(1024.0, 1024.0));
+        assert!(!preview_within_budget(4096.0, 4096.0));
+        assert!(!preview_within_budget(2_000_000.0, 1.0));
+    }
+
+    #[test]
+    fn write_binding_rejects_a_stale_session_generation() {
+        // Red: a write prepared from the state read before a session reload
+        // passed the document id and version checks and hit the new session.
+        // Green: the request must carry the generation of the latest read.
+        let params = json!({"document_id": "doc-a", "session_generation": 2});
+        let stale = write_binding_error(Some("doc-a"), &params, "doc-a", 3)
+            .expect("a write from an earlier session must fail");
+        assert_eq!(stale["error"]["code"], "document_conflict");
+
+        let missing =
+            write_binding_error(Some("doc-a"), &json!({"document_id": "doc-a"}), "doc-a", 3)
+                .expect("a write without a generation must fail");
+        assert_eq!(missing["error"]["code"], "invalid_input");
+
+        assert_eq!(
+            write_binding_error(Some("doc-a"), &params, "doc-a", 2),
+            None
+        );
+    }
+
+    #[test]
+    fn fit_to_screen_persists_the_core_derived_camera() {
+        // Red: the arm recomputed the camera from the app's stale display size
+        // after a resize, so the core dimensions never reached the viewport.
+        // Green: the already-computed target is persisted directly.
+        let source = include_str!("agent_bridge.rs");
+        let arm = source
+            .split("\"fit_to_screen\" | \"fit-to-screen\" => {")
+            .nth(1)
+            .expect("fit arm")
+            .split("json!({\"ok\": true")
+            .next()
+            .expect("arm body");
+        assert!(arm.contains("self.set_camera(target, cx);"));
+        assert!(!arm.contains("self.fit_to_screen(cx);"));
     }
 }

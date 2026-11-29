@@ -64,6 +64,50 @@ pub(super) fn require_valid_new_id(
         .map_err(|error| map_error(&error, operation, "invalid_input"))
 }
 
+/// The text renderer casts a box size to f32 before checking it. Refuse a value
+/// that underflows to zero or overflows to infinity on that conversion.
+fn valid_renderer_f32_size(value: f64) -> bool {
+    let converted = value as f32;
+    converted.is_finite() && converted > 0.0
+}
+
+/// A merge bakes a subset composite into a Normal layer. The bake only matches
+/// the original rendering when the subset is contiguous and its lowest layer
+/// does not blend with the excluded backdrop.
+fn require_mergeable_subset(
+    selected: &[PtzLayer],
+    all: &[PtzLayer],
+    operation: &str,
+) -> Result<(), OperationError> {
+    let positions: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, layer)| selected.iter().any(|item| item.id == layer.id))
+        .map(|(index, _)| index)
+        .collect();
+    if positions.len() != selected.len() || positions.windows(2).any(|pair| pair[1] != pair[0] + 1)
+    {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!("{operation}: selected layers must be contiguous in the stack"),
+            next_action: next_action("invalid_input"),
+        });
+    }
+    if let Some(bottom) = selected.last()
+        && bottom.blend_mode != BlendMode::Normal
+    {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!(
+                "{operation}: cannot merge a {} blend layer whose appearance depends on the layers below",
+                blend_name(&bottom.blend_mode)
+            ),
+            next_action: next_action("invalid_input"),
+        });
+    }
+    Ok(())
+}
+
 impl Agent {
     pub fn create_document(
         &self,
@@ -595,8 +639,8 @@ impl Agent {
         if let Some(value) = box_mode {
             parse_enum("box_mode", value, &["point", "area"])?;
             if value == "area"
-                && (!box_width.is_some_and(|size| size.is_finite() && size > 0.0)
-                    || !box_height.is_some_and(|size| size.is_finite() && size > 0.0))
+                && (!box_width.is_some_and(valid_renderer_f32_size)
+                    || !box_height.is_some_and(valid_renderer_f32_size))
             {
                 return Err(OperationError {
                     code: "invalid_input",
@@ -1080,6 +1124,7 @@ impl Agent {
                 next_action: next_action("unknown_layer"),
             });
         }
+        require_mergeable_subset(&selected, &content.layers, OP)?;
         let sources: Vec<String> = selected.iter().map(|layer| layer.id.clone()).collect();
         let (width, height, pixels) = composite_subset(&document, selected, OP)?;
         seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
@@ -1380,6 +1425,66 @@ mod tests {
         assert_eq!(
             validate_layer_count(&document, "test").unwrap_err().code,
             "resource_limit"
+        );
+    }
+
+    #[test]
+    fn area_text_box_uses_renderer_f32_limits() {
+        // RED before fix: 1e300 passed the f64 check but became infinity as
+        // f32, and 1e-300 became zero; the renderer then refused the box.
+        // GREEN: both are refused before the layer is saved.
+        assert!(valid_renderer_f32_size(120.0));
+        assert!(!valid_renderer_f32_size(1e300));
+        assert!(!valid_renderer_f32_size(1e-300));
+        assert!(!valid_renderer_f32_size(f64::NAN));
+    }
+
+    #[test]
+    fn merge_subset_guard_covers_backdrop_blends() {
+        // RED before fix: a contiguous subset whose lowest layer used Multiply
+        // baked the subset composite as Normal and changed the rendering.
+        // GREEN: that merge is refused; an all-Normal contiguous subset passes.
+        let mut document = one_layer_document();
+        let document_id = document.document_id().to_owned();
+        for id in ["top", "bottom"] {
+            document
+                .registry
+                .apply_command(
+                    &document_id,
+                    envelope(Command::AddLayer {
+                        id: id.to_owned(),
+                        name: id.to_owned(),
+                        width: 1.0,
+                        height: 1.0,
+                        index: 0,
+                        x: None,
+                        y: None,
+                        layer_type: None,
+                        shape_params: None,
+                        text_data: None,
+                    }),
+                )
+                .unwrap();
+        }
+        let layers = document.content_snapshot().unwrap().layers.clone();
+        let normal = vec![layers[0].clone(), layers[1].clone()];
+        assert!(require_mergeable_subset(&normal, &layers, "test").is_ok());
+
+        let mut blended = normal.clone();
+        blended.last_mut().unwrap().blend_mode = BlendMode::Multiply;
+        assert_eq!(
+            require_mergeable_subset(&blended, &layers, "test")
+                .unwrap_err()
+                .code,
+            "invalid_input"
+        );
+
+        let sparse = vec![layers[0].clone(), layers[2].clone()];
+        assert!(
+            require_mergeable_subset(&sparse, &layers, "test")
+                .unwrap_err()
+                .message
+                .contains("contiguous")
         );
     }
 }

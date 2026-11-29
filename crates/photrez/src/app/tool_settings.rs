@@ -113,15 +113,29 @@ pub(crate) fn shape_gradient_from_paint(
     if state.gradient_reverse {
         std::mem::swap(&mut first, &mut second);
     }
+    let start = stored.map_or([0.0, 0.0], |gradient| gradient.start);
+    let end = stored.map_or([width, height], |gradient| gradient.end);
+    let radius = stored.map_or_else(
+        || {
+            if state.gradient_radial {
+                // A radial gradient reaches its last stop at `end`, so the
+                // default radius is the distance from the centre to that point.
+                (end[0] - start[0]).hypot(end[1] - start[1])
+            } else {
+                width.min(height) / 2.0
+            }
+        },
+        |gradient| gradient.radius,
+    );
     ShapeGradient {
         kind: if state.gradient_radial {
             ShapeGradientKind::Radial
         } else {
             ShapeGradientKind::Linear
         },
-        start: stored.map_or([0.0, 0.0], |gradient| gradient.start),
-        end: stored.map_or([width, height], |gradient| gradient.end),
-        radius: stored.map_or(width.min(height) / 2.0, |gradient| gradient.radius),
+        start,
+        end,
+        radius,
         stops: vec![
             ShapeGradientStop {
                 position: 0.0,
@@ -146,6 +160,32 @@ enum GradientEdit {
     Reverse,
     /// Re-select Gradient on an existing shape: keep stops and kind.
     SelectMode,
+}
+
+/// Pick the gradient a control edit writes to the selected shape. A preset
+/// rebuilds stops from paint; all other edits with a stored gradient keep its
+/// kind. Only a new gradient takes the kind from the paint flags.
+fn shape_gradient_for_edit(
+    state: &crate::state::AppState,
+    width: f64,
+    height: f64,
+    stored: Option<&ShapeGradient>,
+    edit: GradientEdit,
+) -> ShapeGradient {
+    match (edit, stored) {
+        (
+            GradientEdit::KeepStops | GradientEdit::Reverse | GradientEdit::SelectMode,
+            Some(existing),
+        ) => shape_gradient_from_stored(state, existing, edit),
+        // A preset rebuilds stops from paint but keeps the stored kind.
+        (GradientEdit::Paint, Some(existing)) => {
+            let mut gradient = shape_gradient_from_paint(state, width, height, stored);
+            gradient.kind = existing.kind.clone();
+            gradient
+        }
+        // No stored gradient yet: construct one from the paint flags.
+        _ => shape_gradient_from_paint(state, width, height, stored),
+    }
 }
 
 /// Refresh an existing gradient's controls without discarding its stops.
@@ -224,14 +264,7 @@ impl App {
         };
         let gradient = {
             let state = self.state.read(cx);
-            match (edit, stored.as_ref()) {
-                (
-                    GradientEdit::KeepStops | GradientEdit::Reverse | GradientEdit::SelectMode,
-                    Some(existing),
-                ) => shape_gradient_from_stored(state, existing, edit),
-                // No stored gradient yet: construct one from the paint flags.
-                _ => shape_gradient_from_paint(state, width, height, stored.as_ref()),
-            }
+            shape_gradient_for_edit(state, width, height, stored.as_ref(), edit)
         };
         self.apply_shape_edit(cx, |params| {
             params.fill.kind = ShapeFillKind::Gradient;
@@ -1184,5 +1217,43 @@ mod tests {
         assert_eq!(gradient.stops[1].color, "#0000FF");
         assert_eq!(gradient.end, [40.0, 40.0]);
         assert_eq!(gradient.radius, 20.0);
+    }
+
+    /// RED: a preset took the kind from the radial flag, so a stored radial
+    /// gradient with the flag off became linear. GREEN: Paint rebuilds stops
+    /// from paint and keeps the stored kind.
+    #[test]
+    fn preset_keeps_the_stored_gradient_kind() {
+        let mut existing = stored_gradient();
+        existing.kind = ShapeGradientKind::Radial;
+        let state = crate::state::AppState::default();
+        let result =
+            shape_gradient_for_edit(&state, 40.0, 40.0, Some(&existing), GradientEdit::Paint);
+        assert_eq!(result.kind, ShapeGradientKind::Radial);
+        assert_eq!(result.stops.len(), 2);
+        assert_eq!(result.start, existing.start);
+    }
+
+    /// With no stored gradient, Paint still takes the kind from the paint flags.
+    #[test]
+    fn preset_without_stored_gradient_uses_paint_flags() {
+        let state = crate::state::AppState {
+            gradient_radial: true,
+            ..Default::default()
+        };
+        let result = shape_gradient_for_edit(&state, 40.0, 40.0, None, GradientEdit::Paint);
+        assert_eq!(result.kind, ShapeGradientKind::Radial);
+        assert_eq!(result.radius, 40.0 * 2.0_f64.sqrt());
+    }
+
+    /// A radial gradient reaches its last stop at the `end` endpoint.
+    #[test]
+    fn radial_paint_radius_reaches_the_end_endpoint() {
+        let state = crate::state::AppState {
+            gradient_radial: true,
+            ..Default::default()
+        };
+        let gradient = shape_gradient_from_paint(&state, 30.0, 40.0, None);
+        assert_eq!(gradient.radius, 50.0);
     }
 }

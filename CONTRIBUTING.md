@@ -226,8 +226,11 @@ command plus arguments:
 
 The server exposes every tool in the table above, in the listed order. It uses
 MCP `2026-07-28`. stdout carries protocol messages only, so diagnostics go to
-stderr. Operation failures return `isError: true` with the same JSON result as
-text.
+stderr. Two failure shapes exist. Missing or invalid arguments are rejected
+before dispatch: `operation_from_fields` fails and the server returns a JSON-RPC
+`invalid_params` error, not a tool result. A dispatched operation that fails
+returns a tool result with `isError: true` and the same JSON body as text.
+Clients must handle both shapes.
 
 Each tool carries discovery annotations. `inspect_document` is read-only;
 operations that discard or overwrite pixels are marked destructive; `set_*`
@@ -260,6 +263,12 @@ opt-in. A live session starts only when the editor is launched for that purpose;
 the editor then writes a short-lived handshake file containing a session id, a
 random token, and a loopback port. No bridge listens without that launch.
 
+Set `PHOTREZ_AGENT_BRIDGE_FILE` to a path no editor is using. The editor creates
+that file exclusively and does not start the bridge when the path already
+exists. Use a fresh path for each launch. Remove a stale handshake only after
+the previous editor has exited; never replace a file that an active session
+uses.
+
 The editor presents a consent dialog. Read access allows state inspection only.
 Write access is a separate grant and allows layer visibility, opacity, name,
 lock, blend mode, stack order, transform and adjustment changes, selection changes, pixel baking, canvas resize and crop, viewport zoom and fit, and history steps. Viewport
@@ -270,41 +279,50 @@ Live edits never write a `.ptz` file and never overwrite an existing file.
 
 ```bash
 photrez-agent live --handshake <file> --method state
+# Read document_id and document_version from the state result. Use them as
+# <id> and <n> in every write or history command below.
 photrez-agent live --handshake <file> --method set-layer-visibility \
-  --layer <layer-id> --visible false --expected-version <n>
-photrez-agent live --handshake <file> --method undo --expected-version <n>
-photrez-agent live --handshake <file> --method redo --expected-version <n>
+  --layer <layer-id> --visible false --document-id <id> --expected-version <n>
+photrez-agent live --handshake <file> --method undo \
+  --document-id <id> --expected-version <n>
+photrez-agent live --handshake <file> --method redo \
+  --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method set-layer-opacity \
-  --layer <layer-id> --opacity <0-1> --expected-version <n>
+  --layer <layer-id> --opacity <0-1> --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method rename-layer \
-  --layer <layer-id> --name <text> --expected-version <n>
+  --layer <layer-id> --name <text> --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method set-layer-locked \
-  --layer <layer-id> --locked true --expected-version <n>
+  --layer <layer-id> --locked true --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method set-layer-blend-mode \
-  --layer <layer-id> --mode <mode> --expected-version <n>
+  --layer <layer-id> --mode <mode> --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method reorder-layer \
-  --layer <layer-id> --to <index> --expected-version <n>
+  --layer <layer-id> --to <index> --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method transform-layer \
   --layer <layer-id> --x <n> --y <n> --scale-x <n> --scale-y <n> \
-  --rotation <radians> --flip-h true --flip-v false --expected-version <n>
+  --rotation <radians> --flip-h true --flip-v false \
+  --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method set-layer-adjustment \
   --layer <layer-id> --brightness <n> --contrast <n> --saturation <n> \
-  --expected-version <n>
+  --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method clear-layer-adjustment \
-  --layer <layer-id> --expected-version <n>
+  --layer <layer-id> --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method rasterize-layer \
-  --layer <layer-id> --expected-version <n>
+  --layer <layer-id> --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method resize-canvas \
-  --width <n> --height <n> --expected-version <n>
+  --width <n> --height <n> --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method crop-canvas \
-  --x <n> --y <n> --width <n> --height <n> --expected-version <n>
+  --x <n> --y <n> --width <n> --height <n> --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method apply-crop \
-  --x <n> --y <n> --width <n> --height <n> --expected-version <n>
-photrez-agent live --handshake <file> --method select-all --expected-version <n>
-photrez-agent live --handshake <file> --method clear-selection --expected-version <n>
+  --x <n> --y <n> --width <n> --height <n> --document-id <id> --expected-version <n>
+photrez-agent live --handshake <file> --method select-all \
+  --document-id <id> --expected-version <n>
+photrez-agent live --handshake <file> --method clear-selection \
+  --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method set-selection \
-  --x <n> --y <n> --width <n> --height <n> --angle <radians> --expected-version <n>
-photrez-agent live --handshake <file> --method invert-selection --expected-version <n>
+  --x <n> --y <n> --width <n> --height <n> --angle <radians> \
+  --document-id <id> --expected-version <n>
+photrez-agent live --handshake <file> --method invert-selection \
+  --document-id <id> --expected-version <n>
 photrez-agent live --handshake <file> --method viewport-state
 photrez-agent live --handshake <file> --method set-zoom --zoom <n>
 photrez-agent live --handshake <file> --method fit-to-screen
@@ -325,24 +343,40 @@ client attached to the editor; otherwise it returns `ui_unavailable`. Debug
 accessibility trees do not carry rectangle bounds, so the `bounds` field is
 `null` and `bounds_available` is `false`.
 
-Every write or history step requires the version last read from `state`. A
-stale request is refused with `version_conflict`. Other refusals are
+Every write or history step requires the document id and version last read from
+`state`. A stale version is refused with `version_conflict`, and a request bound
+to another document is refused with `document_conflict`. Other refusals are
 `session_unknown`, `token_rejected`, `consent_required`, and `consent_expired`.
 Closing the editor or revoking consent stops the bridge and cancels any request
 in flight.
 
 ### Checks
 
-Before opening a pull request, run the workspace gates:
+Before opening a pull request, run the local workspace gates:
 
 ```bash
-cargo xtask ci        # the same gates CI runs, in one command
+cargo xtask ci        # format, clippy, core and workspace tests
 cargo build -p photrez
 ```
 
 The last command builds the shipped executable: the workspace tests only build
-test harnesses, so the app binary is linked here. CI runs the same gates and
-also installs `cargo-nextest` 0.9.152 for the workspace test job. Setting
+test harnesses, so the app binary is linked here.
+
+CI adds gates that `cargo xtask ci` does not run. Two need no runner setup.
+Install the tool once and run both checks locally before a pull request:
+
+```bash
+cargo install cargo-machete --locked --version 0.9.1  # once
+cargo machete                                         # declared but unused dependencies
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
+```
+
+Run the documentation command from `bash`, including on Windows: PowerShell
+reads `VAR=value command` as a command name. CI also runs `cargo-deny`, the
+`typos` check, and the separate `packaging-lint` workflow. Those need their own
+tools or runner setup.
+
+CI installs `cargo-nextest` 0.9.152 for the workspace test job. Setting
 `.config/nextest.toml` pins that version locally; install it with:
 
 ```bash

@@ -3,7 +3,7 @@ use super::error::next_action;
 use super::result::display_path;
 use std::path::Path;
 
-use photrez_core::document::content::{BasicAdjustment, Transform2D};
+use photrez_core::document::content::{BasicAdjustment, PtzLayer, Transform2D};
 use photrez_core::protocol::{
     CONTRACT_VERSION, Command, CommandEnvelope, LockKind, TransformPatch,
 };
@@ -13,6 +13,29 @@ use super::Agent;
 use super::error::OperationError;
 use super::input::{blend_name, layer_by_id, load, parse_blend, parse_lock};
 use super::result::change;
+
+/// Mirror core's Reorder arm: remove and reinsert, then pin the Background at
+/// the bottom. Returns the moved layer's final index, or `None` when core
+/// refuses the move because the layer is the Background.
+fn reordered_index(layers: &[PtzLayer], from: usize, to: usize) -> Option<usize> {
+    let moved = layers.get(from)?;
+    if moved.is_background == Some(true) {
+        return None;
+    }
+    let mut ids: Vec<&str> = layers.iter().map(|layer| layer.id.as_str()).collect();
+    let moved_id = ids.remove(from);
+    ids.insert(to.min(ids.len()), moved_id);
+    if let Some(background) = layers
+        .iter()
+        .find(|layer| layer.is_background == Some(true))
+        && let Some(pos) = ids.iter().position(|id| *id == background.id.as_str())
+        && pos + 1 != ids.len()
+    {
+        let id = ids.remove(pos);
+        ids.push(id);
+    }
+    ids.iter().position(|id| *id == moved_id)
+}
 
 impl Agent {
     pub fn set_layer_visibility(
@@ -186,6 +209,18 @@ impl Agent {
         if from == to {
             return self.unchanged(OP, path, output, json!([]));
         }
+        let Some(final_index) = reordered_index(&content.layers, from, to) else {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!(
+                    "{OP}: the Background is pinned to the bottom and cannot be reordered"
+                ),
+                next_action: next_action("invalid_input"),
+            });
+        };
+        if final_index == from {
+            return self.unchanged(OP, path, output, json!([]));
+        }
         self.mutate_loaded(
             OP,
             document,
@@ -194,7 +229,7 @@ impl Agent {
                 id: layer_id.to_owned(),
                 to,
             },
-            json!([change("index", layer_id, json!(from), json!(to))]),
+            json!([change("index", layer_id, json!(from), json!(final_index))]),
         )
     }
 
@@ -470,5 +505,57 @@ impl Agent {
                 json!(null)
             )]),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::document::LoadedDocument;
+
+    fn three_layer_stack() -> Vec<PtzLayer> {
+        let mut document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let document_id = document.document_id().to_owned();
+        for name in ["A", "B"] {
+            document
+                .registry
+                .apply_command(
+                    &document_id,
+                    super::super::input::envelope(Command::AddLayer {
+                        id: name.to_owned(),
+                        name: name.to_owned(),
+                        width: 1.0,
+                        height: 1.0,
+                        index: 0,
+                        x: None,
+                        y: None,
+                        layer_type: None,
+                        shape_params: None,
+                        text_data: None,
+                    }),
+                )
+                .unwrap();
+        }
+        document.content_snapshot().unwrap().layers.clone()
+    }
+
+    #[test]
+    fn reorder_result_uses_the_saved_stack_index() {
+        // RED before fix: moving A to index 1 in [A, Background] reported 0 -> 1
+        // while core re-seated Background and saved A at index 0.
+        // GREEN: the result reports the index core actually saves, and a
+        // Background move is refused instead of reported as a change.
+        let layers = three_layer_stack();
+        assert_eq!(layers[2].is_background, Some(true));
+        assert_eq!(reordered_index(&layers, 0, 2), Some(1));
+        assert_eq!(reordered_index(&layers, 0, 1), Some(1));
+        assert_eq!(reordered_index(&layers, 2, 0), None);
     }
 }

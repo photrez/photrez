@@ -31,6 +31,20 @@ fn require_unique_ids(operation: &str, ids: &[String]) -> Result<(), OperationEr
     Ok(())
 }
 
+/// Core skips a batch member only on exact equality. Build the same record set
+/// so a tiny nonzero opacity is reported when core writes zero.
+fn opacity_changes(ids: &[String], states: &[Option<f64>], opacity: f64) -> Vec<Value> {
+    ids.iter()
+        .zip(states)
+        .filter_map(|(id, state)| match state {
+            Some(value) if value != &opacity => {
+                Some(change("opacity", id, json!(value), json!(opacity)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 impl Agent {
     pub fn set_layers_visibility(
         &self,
@@ -106,22 +120,10 @@ impl Agent {
                 next_action: next_action("unknown_layer"),
             });
         }
-        if states
-            .iter()
-            .all(|state| state.is_some_and(|value| (value - opacity).abs() < f64::EPSILON))
-        {
+        let changes = opacity_changes(layer_ids, &states, opacity);
+        if changes.is_empty() {
             return self.unchanged(OP, path, output, json!([]));
         }
-        let changes: Vec<Value> = layer_ids
-            .iter()
-            .zip(states.iter())
-            .filter_map(|(id, state)| match state {
-                Some(value) if (value - opacity).abs() >= f64::EPSILON => {
-                    Some(change("opacity", id, json!(value), json!(opacity)))
-                }
-                _ => None,
-            })
-            .collect();
         self.mutate(
             OP,
             path,
@@ -407,5 +409,20 @@ mod tests {
             )
             .unwrap();
         assert!(!is_raster_source(&document, "shape"));
+    }
+
+    #[test]
+    fn batch_opacity_uses_exact_equality() {
+        // RED before fix: 1e-16 differed from zero by less than f64::EPSILON,
+        // so the no-op check hid that layer while core still wrote zero.
+        // GREEN: exact equality keeps the record and still skips an equal value.
+        let ids = vec!["tiny".to_owned(), "half".to_owned(), "zero".to_owned()];
+        let states = vec![Some(1e-16), Some(0.5), Some(0.0)];
+        let changes = opacity_changes(&ids, &states, 0.0);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0]["layer_id"], "tiny");
+        assert_eq!(changes[1]["layer_id"], "half");
+        assert!(changes.iter().all(|item| item["field"] == "opacity"));
+        assert!(opacity_changes(&ids, &[Some(0.0); 3], 0.0).is_empty());
     }
 }
