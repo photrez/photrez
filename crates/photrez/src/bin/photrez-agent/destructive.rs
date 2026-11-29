@@ -10,6 +10,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,6 +19,12 @@ use serde_json::{Value, json};
 
 const TOKEN_TTL: Duration = Duration::from_secs(120);
 const QUARANTINE_DIR: &str = ".photrez-quarantine";
+
+/// Test-only injection for a metadata write that fails after the original has
+/// been moved into quarantine. Mirrors the `fail_finalize_sync` pattern in the
+/// save stream.
+#[cfg(test)]
+static FAIL_STAGE_METADATA: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 struct Token {
@@ -202,25 +210,46 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
     let id = new_id();
     let staged = quarantine.join(format!("{id}.bin"));
     let metadata = quarantine.join(format!("{id}.json"));
-    if let Err(staging_error) = fs::create_dir_all(&quarantine)
-        .and_then(|()| fs::rename(path, &staged))
-        .and_then(|()| {
-            fs::write(
-                &metadata,
-                serde_json::to_vec(&json!({
-                    "entry_id": id,
-                    "original": path.to_string_lossy(),
-                    "operation": operation,
-                }))
-                .unwrap_or_default(),
-            )
-        })
-    {
-        let _ = fs::remove_file(&staged);
-        let _ = fs::remove_file(&metadata);
-        return Err(error(
+    fs::create_dir_all(&quarantine).map_err(|cause| {
+        error(
             "recovery_failed",
-            format!("cannot stage file for recovery: {staging_error}"),
+            format!("cannot stage file for recovery: {cause}"),
+        )
+    })?;
+    fs::rename(path, &staged).map_err(|cause| {
+        let _ = fs::remove_file(&metadata);
+        error(
+            "recovery_failed",
+            format!("cannot stage file for recovery: {cause}"),
+        )
+    })?;
+    let entry = Entry {
+        original: path.to_owned(),
+        quarantine: quarantine.clone(),
+    };
+    #[cfg(test)]
+    if FAIL_STAGE_METADATA.swap(false, Ordering::SeqCst) {
+        return Err(stage_metadata_failed(
+            path,
+            &staged,
+            &entry,
+            &id,
+            "injected metadata failure",
+        ));
+    }
+    let metadata_bytes = serde_json::to_vec(&json!({
+        "entry_id": id,
+        "original": path.to_string_lossy(),
+        "operation": operation,
+    }))
+    .unwrap_or_default();
+    if let Err(metadata_error) = fs::write(&metadata, metadata_bytes) {
+        return Err(stage_metadata_failed(
+            path,
+            &staged,
+            &entry,
+            &id,
+            &metadata_error.to_string(),
         ));
     }
     entries()
@@ -234,6 +263,35 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
             },
         );
     Ok(id)
+}
+
+/// A metadata write failed after the original moved into quarantine. Move the
+/// original back; if that fails too, keep the staged file and index an entry
+/// so `restore_quarantine` can retry with the returned id.
+fn stage_metadata_failed(
+    path: &Path,
+    staged: &Path,
+    entry: &Entry,
+    id: &str,
+    cause: &str,
+) -> Value {
+    match fs::rename(staged, path) {
+        Ok(()) => error(
+            "recovery_failed",
+            format!("cannot write recovery metadata: {cause}; original restored"),
+        ),
+        Err(restore_error) => {
+            if let Ok(mut index) = entries().lock() {
+                index.insert(id.to_owned(), entry.clone());
+            }
+            error(
+                "recovery_failed",
+                format!(
+                    "cannot write recovery metadata: {cause}; rollback failed: {restore_error}; original kept in quarantine as entry {id}"
+                ),
+            )
+        }
+    }
 }
 
 fn consume(token: &str, operation: &str, path: &Path) -> Result<(), Value> {
@@ -457,6 +515,32 @@ mod tests {
         let roots = vec![first, second.clone()];
         let quarantine = quarantine_root_for(&target, &roots).expect("select quarantine");
         assert_eq!(quarantine, second.join(QUARANTINE_DIR));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: the old path deleted the staged file after a metadata write
+    /// failure, destroying the only copy of the original.
+    #[test]
+    fn metadata_failure_restores_the_original_instead_of_deleting_it() {
+        let base = std::env::temp_dir().join(format!("photrez-stage-meta-{}", new_id()));
+        fs::create_dir_all(&base).expect("test root is created");
+        let base = fs::canonicalize(&base).expect("root canonicalizes");
+        let target = base.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("original is written");
+        FAIL_STAGE_METADATA.store(true, Ordering::SeqCst);
+        let roots = std::slice::from_ref(&base);
+        let result = stage(&target, "overwrite_file", roots);
+        assert!(result.is_err(), "metadata failure is reported");
+        assert_eq!(
+            fs::read(&target).expect("original still exists"),
+            b"original bytes"
+        );
+        let quarantine = base.join(QUARANTINE_DIR);
+        let leftovers: Vec<_> = fs::read_dir(&quarantine)
+            .expect("quarantine exists")
+            .filter_map(|entry| entry.ok())
+            .collect();
+        assert!(leftovers.is_empty(), "staged copy was moved back");
         let _ = fs::remove_dir_all(&base);
     }
 

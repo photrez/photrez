@@ -564,3 +564,54 @@ fn a_parent_swapped_for_a_symlink_cannot_redirect_the_write() {
         "no temporary file lands outside the root"
     );
 }
+
+/// RED proof: with an ambient open of the whole parent path, replacing an
+/// ANCESTOR after authorization redirected the write outside the root. The
+/// capability stored on the SaveTarget resolves every component beneath the
+/// authorized root handle and refuses the swapped link.
+#[test]
+fn an_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
+    use crate::services::file_io::RootFileIo;
+
+    let root = TestDir::new("ancestor-swap-root");
+    let outside = TestDir::new("ancestor-swap-outside");
+    // Mirror the missing subtree so an ambient open of the swapped ancestor
+    // would find a writable destination instead of failing on a missing "b".
+    fs::create_dir(outside.path().join("b")).expect("mirror directory is created");
+    let ancestor = root.path().join("a");
+    fs::create_dir_all(ancestor.join("b")).expect("nested directory is created");
+    let authorized = RootFileIo::new(&[], std::slice::from_ref(&root.path().to_path_buf()))
+        .expect("root authorizer opens")
+        .authorize_save_target(&ancestor.join("b/out.ptz"))
+        .expect("target is authorized before the swap");
+
+    fs::remove_dir_all(&ancestor).expect("real ancestor is removed");
+    let linked = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &ancestor)
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(outside.path(), &ancestor)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(())
+        }
+    };
+    if linked.is_err() {
+        eprintln!("SKIP ancestor symlink: host cannot create a directory symlink");
+        return;
+    }
+
+    let result = SaveStream.begin(authorized, br#"{"format":1}"#);
+    assert!(
+        result.is_err(),
+        "the swapped ancestor must refuse the write"
+    );
+    let entries: Vec<_> = fs::read_dir(outside.path().join("b"))
+        .expect("mirrored directory reads")
+        .collect();
+    assert!(entries.is_empty(), "no file lands outside the root");
+}

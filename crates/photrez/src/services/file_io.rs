@@ -1,4 +1,5 @@
 use super::error::ServiceError;
+use cap_std::fs::Dir;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -33,12 +34,24 @@ const TEMP_FILE_ATTEMPTS: usize = 16;
 #[derive(Debug)]
 pub struct SaveTarget {
     path: PathBuf,
+    root_dir: Option<Dir>,
+    relative: Option<PathBuf>,
 }
 
 impl SaveTarget {
     /// Read-only view for the service that consumes the authorized target.
     pub fn as_path(&self) -> &Path {
         &self.path
+    }
+
+    /// A trusted directory handle and the target path beneath it, when the
+    /// authorizer owns roots. Writers resolve every component beneath this
+    /// handle so a swapped ancestor cannot redirect a write.
+    pub(crate) fn capability(&self) -> Option<(&Dir, &Path)> {
+        match (self.root_dir.as_ref(), self.relative.as_ref()) {
+            (Some(dir), Some(relative)) => Some((dir, relative)),
+            _ => None,
+        }
     }
 }
 
@@ -218,7 +231,11 @@ impl FileIo for LocalFileIo {
                 "Save path has not been explicitly approved".to_owned(),
             ));
         }
-        Ok(SaveTarget { path })
+        Ok(SaveTarget {
+            path,
+            root_dir: None,
+            relative: None,
+        })
     }
 }
 
@@ -231,6 +248,7 @@ impl FileIo for LocalFileIo {
 pub struct RootFileIo {
     read_roots: Vec<PathBuf>,
     write_roots: Vec<PathBuf>,
+    write_dirs: Vec<Dir>,
 }
 
 impl RootFileIo {
@@ -243,9 +261,19 @@ impl RootFileIo {
             .iter()
             .map(|root| canonical_safe_path(root))
             .collect::<Result<Vec<_>, _>>()?;
+        // Hold a handle per authorized root from construction time. A writer
+        // resolves the remaining components beneath this handle, so replacing
+        // an ancestor pathname later cannot redirect the write.
+        let write_dirs = write_roots
+            .iter()
+            .map(|root| {
+                Dir::open_ambient_dir(root, cap_std::ambient_authority()).map_err(ServiceError::Io)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             read_roots,
             write_roots,
+            write_dirs,
         })
     }
 
@@ -266,17 +294,37 @@ impl RootFileIo {
 
     /// Resolve a non-PTZ output path only when it sits inside a write root.
     pub fn authorize_output(&self, raw: &Path) -> Result<PathBuf, ServiceError> {
+        Ok(self.authorize_output_target(raw)?.path)
+    }
+
+    /// Resolve a non-PTZ output path with its trusted root handle attached.
+    pub fn authorize_output_target(&self, raw: &Path) -> Result<SaveTarget, ServiceError> {
         let path = canonical_safe_path(raw)?;
-        if !self
+        let capability = self
             .write_roots
             .iter()
-            .any(|root| is_at_or_below(&path, root))
-        {
-            return Err(ServiceError::Validation(
-                "Output path is outside the configured write roots".to_owned(),
-            ));
-        }
-        Ok(path)
+            .zip(self.write_dirs.iter())
+            .find(|(root, _)| is_at_or_below(&path, root))
+            .map(|(root, dir)| {
+                (
+                    dir.try_clone(),
+                    path.strip_prefix(root).ok().map(Path::to_path_buf),
+                )
+            });
+        let (root_dir, relative) = match capability {
+            Some((Ok(dir), Some(relative))) => (Some(dir), Some(relative)),
+            Some((Err(error), _)) => return Err(ServiceError::Io(error)),
+            _ => {
+                return Err(ServiceError::Validation(
+                    "Output path is outside the configured write roots".to_owned(),
+                ));
+            }
+        };
+        Ok(SaveTarget {
+            path,
+            root_dir,
+            relative,
+        })
     }
 }
 
@@ -308,16 +356,31 @@ impl FileIo for RootFileIo {
     fn authorize_save_target(&self, raw_path: &Path) -> Result<SaveTarget, ServiceError> {
         validate_ptz_extension(raw_path)?;
         let path = canonical_safe_path(raw_path)?;
-        if !self
+        let capability = self
             .write_roots
             .iter()
-            .any(|root| is_at_or_below(&path, root))
-        {
-            return Err(ServiceError::Validation(
-                "Save path is outside the configured write roots".to_owned(),
-            ));
-        }
-        Ok(SaveTarget { path })
+            .zip(self.write_dirs.iter())
+            .find(|(root, _)| is_at_or_below(&path, root))
+            .map(|(root, dir)| {
+                (
+                    dir.try_clone(),
+                    path.strip_prefix(root).ok().map(Path::to_path_buf),
+                )
+            });
+        let (root_dir, relative) = match capability {
+            Some((Ok(dir), Some(relative))) => (Some(dir), Some(relative)),
+            Some((Err(error), _)) => return Err(ServiceError::Io(error)),
+            _ => {
+                return Err(ServiceError::Validation(
+                    "Save path is outside the configured write roots".to_owned(),
+                ));
+            }
+        };
+        Ok(SaveTarget {
+            path,
+            root_dir,
+            relative,
+        })
     }
 }
 

@@ -105,7 +105,7 @@ impl SaveStream {
         }
 
         let setup = (|| {
-            let (dir, final_name) = open_authorized_dir(&final_path)?;
+            let (dir, final_name) = open_authorized_dir(&final_path, target.capability())?;
             let (temp_name, file) = create_temp_file(&dir, &final_name)?;
             let mut writer = ZipWriter::new(file);
             let write_result = writer
@@ -321,15 +321,28 @@ fn file_options() -> SimpleFileOptions {
 
 /// Open the authorized parent once and keep a handle to it. Every later write
 /// stays relative to this handle, so a swapped pathname cannot redirect it.
-fn open_authorized_dir(path: &Path) -> Result<(Dir, PathBuf), ServiceError> {
+fn open_authorized_dir(
+    path: &Path,
+    capability: Option<(&Dir, &Path)>,
+) -> Result<(Dir, PathBuf), ServiceError> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| ServiceError::Validation("Destination path has no file name".into()))?;
+    if let Some((root_dir, relative)) = capability {
+        // The root handle was opened while the root was being authorized.
+        // Every remaining component is resolved beneath it, so replacing an
+        // ancestor pathname with a symlink cannot redirect the write.
+        let parent = relative
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let dir = root_dir.open_dir(parent).map_err(ServiceError::Io)?;
+        return Ok((dir, PathBuf::from(name)));
+    }
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    // cap-std's `open_dir` keeps resolution beneath the handle it starts from.
-    // Opening the parent's parent first means a parent swapped for a symlink
-    // pointing outside is refused, instead of being followed by a plain
-    // `open_ambient_dir(parent)` call.
     let (anchor, parent_name) = match parent.parent() {
         Some(anchor) if !anchor.as_os_str().is_empty() => (anchor, parent.file_name()),
         _ => (parent, None),
@@ -340,9 +353,6 @@ fn open_authorized_dir(path: &Path) -> Result<(Dir, PathBuf), ServiceError> {
         Some(name) => anchor_dir.open_dir(name).map_err(ServiceError::Io)?,
         None => anchor_dir,
     };
-    let name = path
-        .file_name()
-        .ok_or_else(|| ServiceError::Validation("Destination path has no file name".into()))?;
     Ok((dir, PathBuf::from(name)))
 }
 
@@ -486,11 +496,29 @@ pub(crate) fn publish_no_replace(
 
 /// Write one authorized file through a directory-handle-scoped temp file.
 pub(crate) fn write_file_atomic(
+    target: &SaveTarget,
+    bytes: &[u8],
+    no_replace: bool,
+) -> Result<(), ServiceError> {
+    write_file_atomic_inner(target.as_path(), target.capability(), bytes, no_replace)
+}
+
+/// Same write for callers that only hold a path, such as the GUI export dialog.
+pub(crate) fn write_file_atomic_path(
     path: &Path,
     bytes: &[u8],
     no_replace: bool,
 ) -> Result<(), ServiceError> {
-    let (dir, final_name) = open_authorized_dir(path)?;
+    write_file_atomic_inner(path, None, bytes, no_replace)
+}
+
+fn write_file_atomic_inner(
+    path: &Path,
+    capability: Option<(&Dir, &Path)>,
+    bytes: &[u8],
+    no_replace: bool,
+) -> Result<(), ServiceError> {
+    let (dir, final_name) = open_authorized_dir(path, capability)?;
     let (temp_name, mut file) = create_temp_file(&dir, &final_name)?;
     let write_result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
