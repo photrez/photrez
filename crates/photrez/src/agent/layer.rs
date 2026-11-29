@@ -109,9 +109,9 @@ impl Agent {
         if (current - opacity).abs() < f64::EPSILON {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetOpacity {
                 id: layer_id.to_owned(),
@@ -141,9 +141,9 @@ impl Agent {
         if current == name {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::Rename {
                 id: layer_id.to_owned(),
@@ -186,9 +186,9 @@ impl Agent {
         if from == to {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::Reorder {
                 id: layer_id.to_owned(),
@@ -236,9 +236,9 @@ impl Agent {
             LockKind::Position => "lock_position",
             LockKind::Rotation => "lock_rotation",
         };
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetLocked {
                 id: layer_id.to_owned(),
@@ -273,20 +273,16 @@ impl Agent {
         if layer.blend_mode == target {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        let from = blend_name(&layer.blend_mode);
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetBlendMode {
                 id: layer_id.to_owned(),
                 mode: target,
             },
-            json!([change(
-                "blend_mode",
-                layer_id,
-                json!(blend_name(&layer.blend_mode)),
-                json!(mode)
-            )]),
+            json!([change("blend_mode", layer_id, json!(from), json!(mode))]),
         )
     }
 
@@ -306,9 +302,9 @@ impl Agent {
         if layer.is_background.unwrap_or(false) {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetBackgroundFlag {
                 id: layer_id.to_owned(),
@@ -368,9 +364,9 @@ impl Agent {
         if current == target {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::TransformLayer {
                 id: layer_id.to_owned(),
@@ -423,9 +419,9 @@ impl Agent {
         if current.as_ref() == Some(&adjustment) {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetAdjustment {
                 id: layer_id.to_owned(),
@@ -459,9 +455,9 @@ impl Agent {
         if current.is_none() {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetAdjustment {
                 id: layer_id.to_owned(),

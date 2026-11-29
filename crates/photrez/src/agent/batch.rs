@@ -4,14 +4,21 @@ use std::path::Path;
 use super::error::next_action;
 use super::input::{blend_name, parse_blend};
 
-use photrez_core::document::content::BlendMode;
+use photrez_core::document::content::{BlendMode, LayerType};
 use photrez_core::protocol::{Command, LockKind};
 use serde_json::{Value, json};
 
+use crate::services::document::LoadedDocument;
+
 use super::Agent;
 use super::error::{OperationError, map_error};
-use super::input::{envelope, layer_by_id, load, require_new_id, seed_pixels};
+use super::input::{envelope, layer_by_id, load, seed_pixels};
 use super::result::{change, success};
+use super::structural::{require_valid_new_id, validate_layer_count};
+
+fn is_raster_source(document: &LoadedDocument, id: &str) -> bool {
+    layer_by_id(document, id).is_some_and(|layer| layer.layer_type == LayerType::Raster)
+}
 
 fn require_unique_ids(operation: &str, ids: &[String]) -> Result<(), OperationError> {
     if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
@@ -265,21 +272,23 @@ impl Agent {
             }
         }
         for id in new_layer_ids {
-            require_new_id(&document, id, OP)?;
+            require_valid_new_id(&document, id, OP)?;
         }
         for (id, new_id) in layer_ids.iter().zip(new_layer_ids.iter()) {
-            let (width, height, pixels) = {
-                let canonical = document
-                    .registry
-                    .get_layer(document.document_id(), id)
-                    .ok_or_else(|| OperationError {
-                        code: "invalid_input",
-                        message: format!("{OP}: source layer {id} has no raster buffer"),
-                        next_action: next_action("invalid_input"),
-                    })?;
-                (canonical.width, canonical.height, canonical.pixels.clone())
-            };
-            seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
+            if is_raster_source(&document, id) {
+                let (width, height, pixels) = {
+                    let canonical = document
+                        .registry
+                        .get_layer(document.document_id(), id)
+                        .ok_or_else(|| OperationError {
+                            code: "invalid_input",
+                            message: format!("{OP}: source layer {id} has no raster buffer"),
+                            next_action: next_action("invalid_input"),
+                        })?;
+                    (canonical.width, canonical.height, canonical.pixels.clone())
+                };
+                seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
+            }
         }
         let document_id = document.document_id().to_owned();
         document
@@ -297,6 +306,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
+        validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
@@ -356,5 +366,46 @@ impl Agent {
             },
             json!(changes),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photrez_core::document::layer_params::ShapeParams;
+
+    #[test]
+    fn raster_only_sources_require_a_pixel_buffer() {
+        // RED before fix: duplicate_layers required a canonical raster buffer
+        // for every source, so duplicating a shape layer failed.
+        let mut document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let document_id = document.document_id().to_owned();
+        assert!(is_raster_source(&document, "background"));
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::AddLayer {
+                    id: "shape".to_owned(),
+                    name: "Shape".to_owned(),
+                    width: 1.0,
+                    height: 1.0,
+                    index: 0,
+                    x: None,
+                    y: None,
+                    layer_type: Some(LayerType::Shape),
+                    shape_params: Some(ShapeParams::default()),
+                    text_data: None,
+                }),
+            )
+            .unwrap();
+        assert!(!is_raster_source(&document, "shape"));
     }
 }

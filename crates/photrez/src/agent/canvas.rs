@@ -79,12 +79,13 @@ impl Agent {
         {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        let changes = json!([{"layer_id": null, "field": "canvas", "from": {"width": content.width, "height": content.height}, "to": {"width": width, "height": height}}]);
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::ResizeCanvas { width, height },
-            json!([{"layer_id": null, "field": "canvas", "from": {"width": content.width, "height": content.height}, "to": {"width": width, "height": height}}]),
+            changes,
         )
     }
 
@@ -127,9 +128,10 @@ impl Agent {
         {
             return self.unchanged(OP, path, output, json!([]));
         }
-        self.mutate(
+        let changes = json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height}}]);
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::CropCanvas {
                 x,
@@ -137,7 +139,7 @@ impl Agent {
                 width,
                 height,
             },
-            json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height}}]),
+            changes,
         )
     }
 
@@ -184,28 +186,19 @@ impl Agent {
                 })
             })
             .transpose()?;
-        let extra = rotation.is_some()
-            || target_width.is_some()
-            || target_height.is_some()
-            || delete_cropped_pixels.is_some()
-            || fill.is_some();
+        // A full-canvas crop still discards pixels of layers that extend past
+        // the canvas. Route every request through core, as the live bridge
+        // does; only core can decide whether the document actually changes.
         let (_, document) = load(&self.files, path, OP)?;
         let content = document.content_snapshot().ok_or_else(|| OperationError {
             code: "internal",
             message: format!("{OP}: canonical content is missing"),
             next_action: next_action("internal"),
         })?;
-        if !extra
-            && x == 0.0
-            && y == 0.0
-            && (content.width - width).abs() < f64::EPSILON
-            && (content.height - height).abs() < f64::EPSILON
-        {
-            return self.unchanged(OP, path, output, json!([]));
-        }
-        self.mutate(
+        let changes = json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height, "canvas_width": target_width.unwrap_or(width), "canvas_height": target_height.unwrap_or(height)}}]);
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::ApplyCrop {
                 x,
@@ -218,7 +211,7 @@ impl Agent {
                 delete_cropped_pixels: delete_cropped_pixels.unwrap_or(true),
                 fill_background: fill,
             },
-            json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height, "canvas_width": target_width.unwrap_or(width), "canvas_height": target_height.unwrap_or(height)}}]),
+            changes,
         )
     }
 }
@@ -226,7 +219,65 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::Agent;
-    use std::path::Path;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/bounded-raster.ptz");
+    static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_root() -> PathBuf {
+        let base = std::env::temp_dir();
+        let base = fs::canonicalize(&base).unwrap_or(base);
+        let root = base.join(format!(
+            "photrez-crop-noop-{}-{}",
+            std::process::id(),
+            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).expect("create temp root");
+        root
+    }
+
+    // Red/green proof: the old `!extra && bounds match` branch returned
+    // changed:false and saved the outside layer untouched. Green: the request
+    // reaches core, which reports the destructive crop as a change.
+    #[test]
+    fn full_canvas_apply_crop_reaches_core_when_layer_is_outside() {
+        let root = temp_root();
+        let input = root.join("input.ptz");
+        let moved = root.join("moved.ptz");
+        let output = root.join("output.ptz");
+        fs::write(&input, FIXTURE).expect("write fixture");
+
+        let roots = std::slice::from_ref(&root);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let inspected = agent.inspect(&input).expect("inspect fixture");
+        let width = inspected["dimensions"]["width"].as_f64().unwrap();
+        let height = inspected["dimensions"]["height"].as_f64().unwrap();
+        let layer_id = inspected["layers"][0]["layer_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let moved_result = agent
+            .transform_layer(
+                &input, &layer_id, 1.0, 0.0, 1.0, 1.0, 0.0, false, false, &moved,
+            )
+            .expect("move layer outside the canvas");
+        assert_eq!(moved_result["changed"], true);
+
+        let result = agent
+            .apply_crop(
+                &moved, 0.0, 0.0, width, height, None, None, None, None, None, &output,
+            )
+            .expect("apply full-canvas crop");
+        assert_eq!(
+            result["changed"], true,
+            "a full-canvas destructive crop must not be skipped"
+        );
+
+        fs::remove_dir_all(&root).ok();
+    }
 
     // Red/green proof: before the layer-limit guard an oversized crop passed
     // validation and reached document load (a filesystem error). With the guard

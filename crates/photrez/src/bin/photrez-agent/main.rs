@@ -1,11 +1,12 @@
 use std::fs;
 mod destructive;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use cap_std::fs::{Dir, OpenOptions};
 use clap::error::ErrorKind;
@@ -1355,26 +1356,40 @@ fn f_num(fields: &Map<String, Value>, key: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("missing or invalid number {key}"))
 }
 
-fn f_opt_num(fields: &Map<String, Value>, key: &str) -> Option<f64> {
-    fields
-        .get(key)
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
+// Red: CLI numbers arrived as strings and were dropped, so apply-crop used the
+// crop rectangle size. Green: numeric strings parse, and a supplied invalid
+// value is an input error instead of an omitted field.
+fn f_opt_num(fields: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
+    match fields.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => {
+            let number = value
+                .as_f64()
+                .or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))
+                .filter(|number| number.is_finite())
+                .ok_or_else(|| format!("invalid number for field {key}"))?;
+            Ok(Some(number))
+        }
+    }
 }
 
 fn f_opt_str(fields: &Map<String, Value>, key: &str) -> Option<String> {
     fields.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn f_opt_bool(fields: &Map<String, Value>, key: &str) -> Option<bool> {
+// Red: `--delete_cropped_pixels flase` parsed as absent, so the agent applied
+// the destructive default. Green: a malformed supplied boolean is rejected and
+// explicit `false` stays non-destructive.
+fn f_opt_bool(fields: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
     match fields.get(key) {
-        Some(Value::Bool(value)) => Some(*value),
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
         Some(Value::String(text)) => match text.as_str() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
+            "true" => Ok(Some(true)),
+            "false" => Ok(Some(false)),
+            _ => Err(format!("invalid boolean for field {key}")),
         },
-        _ => None,
+        Some(_) => Err(format!("invalid boolean for field {key}")),
     }
 }
 
@@ -1620,10 +1635,10 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             y: f_num(fields, "y")?,
             width: f_num(fields, "width")?,
             height: f_num(fields, "height")?,
-            rotation: f_opt_num(fields, "rotation"),
-            target_width: f_opt_num(fields, "target_width"),
-            target_height: f_opt_num(fields, "target_height"),
-            delete_cropped_pixels: f_opt_bool(fields, "delete_cropped_pixels"),
+            rotation: f_opt_num(fields, "rotation")?,
+            target_width: f_opt_num(fields, "target_width")?,
+            target_height: f_opt_num(fields, "target_height")?,
+            delete_cropped_pixels: f_opt_bool(fields, "delete_cropped_pixels")?,
             fill_background: f_opt_str(fields, "fill_background"),
             output,
         },
@@ -1652,20 +1667,20 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             font_family: f_str(fields, "font_family")?,
             font_size: f_num(fields, "font_size")?,
             color: f_str(fields, "color")?,
-            font_weight: f_opt_num(fields, "font_weight"),
+            font_weight: f_opt_num(fields, "font_weight")?,
             font_style: f_opt_str(fields, "font_style"),
             align: f_opt_str(fields, "align"),
-            line_height: f_opt_num(fields, "line_height"),
-            letter_spacing: f_opt_num(fields, "letter_spacing"),
+            line_height: f_opt_num(fields, "line_height")?,
+            letter_spacing: f_opt_num(fields, "letter_spacing")?,
             box_mode: f_opt_str(fields, "box_mode"),
-            box_width: f_opt_num(fields, "box_width"),
-            box_height: f_opt_num(fields, "box_height"),
-            stroke_width: f_opt_num(fields, "stroke_width"),
+            box_width: f_opt_num(fields, "box_width")?,
+            box_height: f_opt_num(fields, "box_height")?,
+            stroke_width: f_opt_num(fields, "stroke_width")?,
             stroke_color: f_opt_str(fields, "stroke_color"),
             stroke_align: f_opt_str(fields, "stroke_align"),
-            underline: f_opt_bool(fields, "underline"),
-            strikethrough: f_opt_bool(fields, "strikethrough"),
-            uppercase: f_opt_bool(fields, "uppercase"),
+            underline: f_opt_bool(fields, "underline")?,
+            strikethrough: f_opt_bool(fields, "strikethrough")?,
+            uppercase: f_opt_bool(fields, "uppercase")?,
             output,
         },
         "add_shape_layer" => Operation::AddShapeLayer {
@@ -1677,13 +1692,13 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             x: f_num(fields, "x")?,
             y: f_num(fields, "y")?,
             kind: f_str(fields, "kind")?,
-            radius: f_opt_num(fields, "radius"),
+            radius: f_opt_num(fields, "radius")?,
             fill_color: f_opt_str(fields, "fill_color"),
             fill_gradient: f_opt_json(fields, "fill_gradient")?,
             stroke_color: f_opt_str(fields, "stroke_color"),
-            stroke_width: f_opt_num(fields, "stroke_width"),
-            stroke_enabled: f_opt_bool(fields, "stroke_enabled"),
-            arrow_head: f_opt_bool(fields, "arrow_head"),
+            stroke_width: f_opt_num(fields, "stroke_width")?,
+            stroke_enabled: f_opt_bool(fields, "stroke_enabled")?,
+            arrow_head: f_opt_bool(fields, "arrow_head")?,
             output,
         },
         "add_image_layer" => Operation::AddImageLayer {
@@ -2282,8 +2297,19 @@ impl ServerHandler for AgentServer {
             // beneath a trusted read-root handle.
             let contents = read_handshake_under_root(&handshake_path, self.read_roots.as_slice())
                 .map_err(|message| McpError::invalid_params(message, None))?;
-            let value = request_live(&contents, method, &params)
-                .map_err(|message| McpError::invalid_params(message, None))?;
+            // The bridge read is blocking. Run it on the blocking pool so a
+            // stalled editor cannot stop unrelated MCP requests on this runtime.
+            let value = tokio::task::spawn_blocking({
+                let contents = contents.clone();
+                let method = method.to_owned();
+                let params = params.clone();
+                move || request_live(&contents, &method, &params)
+            })
+            .await
+            .map_err(|error| {
+                McpError::invalid_params(format!("bridge request task failed: {error}"), None)
+            })?
+            .map_err(|message| McpError::invalid_params(message, None))?;
             let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
             let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
             return Ok(if ok {
@@ -2339,6 +2365,8 @@ fn run_mcp(
 }
 
 const MAX_HANDSHAKE_BYTES: u64 = 64 * 1024;
+const LIVE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_LIVE_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 // Read a handshake through a capability handle opened from a configured read
 // root. The relative path is resolved beneath the handle, so a swapped
@@ -2389,6 +2417,9 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
     }
     let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
         .map_err(|error| format!("cannot reach the editor bridge: {error}"))?;
+    stream
+        .set_write_timeout(Some(LIVE_RESPONSE_TIMEOUT))
+        .map_err(|error| format!("cannot set bridge write timeout: {error}"))?;
     let request = json!({
         "session_id": session,
         "token": token,
@@ -2400,10 +2431,50 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
     stream
         .write_all(line.as_bytes())
         .map_err(|_| "the editor bridge closed before the request was sent".to_owned())?;
-    let mut response = String::new();
-    BufReader::new(stream)
-        .read_line(&mut response)
-        .map_err(|_| "the editor bridge closed before a response arrived".to_owned())?;
+    // Red: a stalled bridge blocked read_line forever and stalled the MCP
+    // runtime. Green: reads use a deadline and a size limit; callers run this
+    // blocking transport off the runtime thread.
+    let deadline = Instant::now() + LIVE_RESPONSE_TIMEOUT;
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("timed out waiting for the editor bridge response".to_owned());
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|error| format!("cannot set bridge read timeout: {error}"))?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => response.extend_from_slice(&chunk[..count]),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err("timed out waiting for the editor bridge response".to_owned());
+            }
+            Err(error) => {
+                return Err(format!("cannot read the editor bridge response: {error}"));
+            }
+        }
+        if response.len() > MAX_LIVE_RESPONSE_BYTES || response.contains(&b'\n') {
+            break;
+        }
+    }
+    // The editor may close the stream after writing JSON without a newline.
+    // Accept EOF as the end of the response, as read_line did before.
+    let end = response
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(response.len());
+    if end > MAX_LIVE_RESPONSE_BYTES {
+        return Err("editor bridge response is too large".to_owned());
+    }
+    let response = std::str::from_utf8(&response[..end])
+        .map_err(|error| format!("invalid bridge response: {error}"))?;
     serde_json::from_str(response.trim())
         .map_err(|error| format!("invalid bridge response: {error}"))
 }

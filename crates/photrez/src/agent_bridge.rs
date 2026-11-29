@@ -59,6 +59,9 @@ pub(crate) struct Bridge {
     pub consent: BridgeConsent,
     pub consent_expires: Option<Instant>,
     pub cancel: Arc<AtomicBool>,
+    // Document reported by the last state read. Writes must target it so a
+    // tab switch cannot redirect an edit to a different document.
+    pub state_doc_id: Option<String>,
 }
 
 fn error(code: &str, message: &str) -> Value {
@@ -67,6 +70,7 @@ fn error(code: &str, message: &str) -> Value {
         "consent_required" => "Grant read or write access in the editor consent dialog.",
         "consent_expired" => "Grant access again in the editor consent dialog.",
         "version_conflict" => "Read state again and retry with the new document_version.",
+        "document_conflict" => "Read state again for the active document and retry.",
         "session_unknown" => "Start a new live session from the editor.",
         "token_rejected" => "Use the token from the current handshake file.",
         _ => "Check the request and retry.",
@@ -139,6 +143,30 @@ fn crop_params(params: &Value) -> Option<(f64, f64, f64, f64)> {
         return None;
     }
     Some((x?, y?, width?, height?))
+}
+
+fn crop_size_within_limit(width: f64, height: f64) -> bool {
+    let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+    width <= limit && height <= limit
+}
+
+fn delete_cropped_pixels_param(params: &Value) -> Result<bool, Value> {
+    match params.get("delete_cropped_pixels") {
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(error(
+            "invalid_input",
+            "delete_cropped_pixels must be a boolean",
+        )),
+        None => Ok(true),
+    }
+}
+
+fn document_binding_mismatch(bound: Option<&str>, doc_id: &str) -> bool {
+    bound.is_some_and(|bound| bound != doc_id)
+}
+
+fn wants_render_bytes(method: &str) -> bool {
+    matches!(method, "state")
 }
 
 fn viewport_value(app: &PhotrezApp) -> Value {
@@ -360,6 +388,7 @@ pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
             Some(Instant::now() + CONSENT_LIFETIME)
         },
         cancel,
+        state_doc_id: None,
     };
     entity.update(cx, |app, cx| {
         app.install_bridge(task, bridge, cx);
@@ -631,7 +660,7 @@ impl PhotrezApp {
         }))
     }
 
-    fn active_core(&self) -> Result<ActiveCore, Value> {
+    fn active_core(&self, include_pixels: bool) -> Result<ActiveCore, Value> {
         let doc_id = self
             .active_document
             .as_ref()
@@ -674,7 +703,11 @@ impl PhotrezApp {
             layers,
             content.selection.clone(),
             (content.width, content.height),
-            render_bytes(loaded),
+            if include_pixels {
+                render_bytes(loaded)
+            } else {
+                Vec::new()
+            },
         ))
     }
 
@@ -787,7 +820,7 @@ impl PhotrezApp {
                 | "fit-to-screen"
         );
         let outcome = match self.authorize(&request, write) {
-            Ok(()) => self.execute_bridge_request(&method, &params, cx),
+            Ok(()) => self.execute_bridge_request(&method, &params, write, cx),
             Err(value) => value,
         };
         respond(request.reply, outcome.clone());
@@ -798,6 +831,7 @@ impl PhotrezApp {
         &mut self,
         method: &str,
         params: &Value,
+        write: bool,
         cx: &mut Context<Self>,
     ) -> Value {
         if matches!(method, "ui_snapshot" | "ui-snapshot") {
@@ -807,25 +841,42 @@ impl PhotrezApp {
             };
         }
         let (doc_id, version, dirty, layers, selection, (doc_w, doc_h), render_bytes) =
-            match self.active_core() {
+            match self.active_core(wants_render_bytes(method)) {
                 Ok(value) => value,
                 Err(value) => return value,
             };
+        if write {
+            let bound = self
+                .bridge
+                .as_ref()
+                .and_then(|bridge| bridge.state_doc_id.as_deref());
+            if document_binding_mismatch(bound, &doc_id) {
+                return error(
+                    "document_conflict",
+                    "The active document changed since the last state read",
+                );
+            }
+        }
         let expected = params.get("expected_version").and_then(Value::as_u64);
         match method {
-            "state" => json!({
-                "ok": true,
-                "result": {
-                    "document_id": doc_id,
-                    "document_version": version,
-                    "dirty": dirty,
-                    "layers": layers,
-                    "selection": selection,
-                    "dimensions": {"width": doc_w, "height": doc_h},
-                    "render_bytes": render_bytes,
-                    "viewport": viewport_value(self),
-                },
-            }),
+            "state" => {
+                if let Some(bridge) = self.bridge.as_mut() {
+                    bridge.state_doc_id = Some(doc_id.clone());
+                }
+                json!({
+                    "ok": true,
+                    "result": {
+                        "document_id": doc_id,
+                        "document_version": version,
+                        "dirty": dirty,
+                        "layers": layers,
+                        "selection": selection,
+                        "dimensions": {"width": doc_w, "height": doc_h},
+                        "render_bytes": render_bytes,
+                        "viewport": viewport_value(self),
+                    },
+                })
+            }
             "set_layer_visibility" | "set-layer-visibility" => {
                 if let Err(value) = self.check_version(expected, version) {
                     return value;
@@ -1157,6 +1208,9 @@ impl PhotrezApp {
                         "crop needs finite values and a positive size",
                     );
                 };
+                if !crop_size_within_limit(width, height) {
+                    return error("invalid_input", "crop size must be within the layer limit");
+                }
                 let unchanged = x == 0.0
                     && y == 0.0
                     && (doc_w - width).abs() < f64::EPSILON
@@ -1184,6 +1238,10 @@ impl PhotrezApp {
                         "crop needs finite values and a positive size",
                     );
                 };
+                let delete_cropped_pixels = match delete_cropped_pixels_param(params) {
+                    Ok(value) => value,
+                    Err(value) => return value,
+                };
                 // A full-frame destructive crop can still discard pixels
                 // outside the canvas. Let core decide whether it changes data.
                 self.apply_layer_command(
@@ -1198,7 +1256,7 @@ impl PhotrezApp {
                         rotation: None,
                         target_width: None,
                         target_height: None,
-                        delete_cropped_pixels: true,
+                        delete_cropped_pixels,
                         fill_background: None,
                     },
                     cx,
@@ -1432,7 +1490,10 @@ impl Drop for PhotrezApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_REQUEST_BYTES, bridge_token, read_request_line, write_handshake};
+    use super::{
+        MAX_REQUEST_BYTES, bridge_token, crop_size_within_limit, delete_cropped_pixels_param,
+        document_binding_mismatch, read_request_line, wants_render_bytes, write_handshake,
+    };
     use serde_json::json;
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
@@ -1490,5 +1551,43 @@ mod tests {
         let predictable = format!("token-{}-{}", std::process::id(), 65535);
         assert!(!first.contains(&predictable));
         assert!(!second.contains(&predictable));
+    }
+
+    #[test]
+    fn only_state_generates_render_bytes() {
+        // Red: every request composited the canvas before dispatch.
+        assert!(wants_render_bytes("state"));
+        assert!(!wants_render_bytes("rename_layer"));
+        assert!(!wants_render_bytes("set_zoom"));
+    }
+
+    #[test]
+    fn crop_size_limit_matches_the_headless_path() {
+        // Red: live crop_canvas accepted sizes the loader rejects on open.
+        let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+        assert!(crop_size_within_limit(limit, limit));
+        assert!(!crop_size_within_limit(limit + 1.0, 1.0));
+        assert!(!crop_size_within_limit(1.0, limit + 1.0));
+    }
+
+    #[test]
+    fn crop_pixel_deletion_honors_the_caller_and_defaults_to_true() {
+        // Red: live apply_crop always sent true and discarded pixels silently.
+        assert_eq!(delete_cropped_pixels_param(&json!({})), Ok(true));
+        assert_eq!(
+            delete_cropped_pixels_param(&json!({"delete_cropped_pixels": false})),
+            Ok(false)
+        );
+        let rejected = delete_cropped_pixels_param(&json!({"delete_cropped_pixels": "false"}))
+            .expect_err("a non-boolean flag must fail");
+        assert_eq!(rejected["error"]["code"], "invalid_input");
+    }
+
+    #[test]
+    fn write_binding_rejects_a_different_state_document() {
+        // Red: a tab switch with a matching version redirected the write.
+        assert!(!document_binding_mismatch(None, "doc-a"));
+        assert!(!document_binding_mismatch(Some("doc-a"), "doc-a"));
+        assert!(document_binding_mismatch(Some("doc-a"), "doc-b"));
     }
 }

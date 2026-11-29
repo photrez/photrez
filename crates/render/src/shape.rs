@@ -81,8 +81,10 @@ pub(crate) fn shape_bitmap_dimensions(params: &ShapeParams) -> Result<(u32, u32)
     Ok((width, height))
 }
 
-/// Build a shape-local gradient shader. The caller scales the endpoints into
-/// the supersampled bitmap, matching the transform used for the shape path.
+/// Build a shape-local gradient shader. Callers that fill through `fill_path`
+/// pass unit scale and zero margin: tiny-skia applies the fill transform to
+/// both the path and the shader, so pre-scaling here would transform twice.
+/// Direct bitmap fills call with an identity transform.
 fn gradient_shader(
     gradient: &ShapeGradient,
     scale: f32,
@@ -234,7 +236,9 @@ pub(crate) fn rasterize_shape(params: &ShapeParams) -> Result<RasterizedShape, S
             .as_ref()
             .ok_or(ShapeError::InvalidGradient)?;
         Some(Paint {
-            shader: gradient_shader(gradient, scale, margin as f32)?,
+            // `fill_path` applies `transform` to the shader too; keep endpoints
+            // in shape space so the supersample scale lands exactly once.
+            shader: gradient_shader(gradient, 1.0, 0.0)?,
             force_hq_pipeline: true,
             ..Default::default()
         })
@@ -618,6 +622,24 @@ mod tests {
             assert_ne!(result.pixels, solid.pixels, "{name} matches a solid fill");
         }
         assert_ne!(linear.pixels, radial.pixels, "both gradients match");
+    }
+
+    /// RED: pre-scaled shader endpoints make an 8x8 red -> blue linear gradient
+    /// reach only about a quarter of its range, so the far corner stays red-
+    /// dominant. GREEN: endpoints stay in shape space, `fill_path` applies the
+    /// supersample transform once, and the far corner turns blue-dominant.
+    #[test]
+    fn gradient_linear_reaches_its_last_stop_at_the_far_corner() {
+        let result = rasterize_shape(&gradient_params(ShapeGradientKind::Linear))
+            .expect("linear gradient rasterizes");
+        let width = result.width as usize;
+        let height = result.height as usize;
+        let offset = ((height - 1) * width + (width - 1)) * 4;
+        let corner = &result.pixels[offset..offset + 4];
+        assert!(
+            corner[2] > corner[0],
+            "far corner {corner:?} is not blue-dominant"
+        );
     }
 
     /// Invalid gradient definitions are refused instead of silently painting

@@ -2729,7 +2729,9 @@ fn apply_crop_discards_outside_pixels() -> Result<(), Box<dyn Error>> {
         height: 1.0,
         output: out("cropped-again.ptz"),
     })?;
-    assert_eq!(idempotent["changed"], false);
+    // A full-canvas crop is destructive by default: it reaches core even when
+    // the rectangle is unchanged, so repeated calls still report a change.
+    assert_eq!(idempotent["changed"], true);
     Ok(())
 }
 
@@ -2793,6 +2795,132 @@ fn cli_help_and_version_are_available() -> Result<(), Box<dyn Error>> {
     ] {
         assert!(crop_help.contains(flag), "apply-crop help must list {flag}");
     }
+    Ok(())
+}
+
+#[test]
+fn cli_crop_rejects_malformed_flags_and_parses_numbers() -> Result<(), Box<dyn Error>> {
+    // Red: "flase" was treated as absent and applied the destructive default;
+    // CLI numbers arrived as strings, were dropped, and the crop size was used.
+    // Green: malformed values fail before cropping and numeric strings apply.
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let root = workspace.root_arg();
+    let binary = env!("CARGO_BIN_EXE_photrez-agent");
+    let source = input.to_string_lossy().into_owned();
+
+    let bad_output = workspace.path("bad-flag.ptz");
+    let bad_arg = bad_output.to_string_lossy().into_owned();
+    let bad = Command::new(binary)
+        .args([
+            "apply-crop",
+            "--read-root",
+            &root,
+            "--write-root",
+            &root,
+            "--x",
+            "0",
+            "--y",
+            "0",
+            "--width",
+            "2",
+            "--height",
+            "1",
+            "--delete_cropped_pixels",
+            "flase",
+            "--json",
+            &source,
+            &bad_arg,
+        ])
+        .output()?;
+    assert!(!bad.status.success(), "malformed boolean must fail");
+    assert!(
+        !bad_output.exists(),
+        "malformed boolean must not write output"
+    );
+
+    let sized = workspace.path("sized.ptz");
+    let sized_arg = sized.to_string_lossy().into_owned();
+    let ok = Command::new(binary)
+        .args([
+            "apply-crop",
+            "--read-root",
+            &root,
+            "--write-root",
+            &root,
+            "--x",
+            "0",
+            "--y",
+            "0",
+            "--width",
+            "2",
+            "--height",
+            "1",
+            "--target_width",
+            "4",
+            "--target_height",
+            "3",
+            "--json",
+            &source,
+            &sized_arg,
+        ])
+        .output()?;
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let result: Value = serde_json::from_slice(&ok.stdout)?;
+    assert_eq!(result["ok"], true);
+    let document = agent(&workspace)?.inspect(&sized)?;
+    assert_eq!(document["dimensions"]["width"], 4.0);
+    assert_eq!(document["dimensions"]["height"], 3.0);
+    Ok(())
+}
+
+#[test]
+fn live_cli_stops_waiting_on_a_stalled_bridge() -> Result<(), Box<dyn Error>> {
+    // Red: read_line waited forever on a bridge that never answered. Green:
+    // the live CLI reports a timeout instead of blocking its caller.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            std::thread::sleep(Duration::from_secs(10));
+            drop(stream);
+        }
+    });
+
+    let root = temp_root().join(format!("photrez-live-stalled-{}", std::process::id()));
+    fs::create_dir_all(&root)?;
+    let handshake_path = root.join("stalled-handshake.json");
+    fs::write(
+        &handshake_path,
+        json!({"session_id": "s", "token": "t", "port": port}).to_string(),
+    )?;
+
+    let binary = env!("CARGO_BIN_EXE_photrez-agent");
+    let handshake = handshake_path.to_string_lossy().into_owned();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(
+            Command::new(binary)
+                .args([
+                    "live",
+                    "--handshake",
+                    handshake.as_str(),
+                    "--method",
+                    "state",
+                ])
+                .output(),
+        );
+    });
+    let output = rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("a stalled bridge must not block the live CLI")?;
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("timed out"), "{stdout}");
     Ok(())
 }
 
@@ -3329,11 +3457,16 @@ fn launch_live_with_shot(
     } else {
         command.env_remove("GPUI_A11Y_ACTIVE");
     }
-    let child = command.spawn()?;
+    // Own the child from the moment it spawns. LiveApp's Drop kills and reaps
+    // it, so a failed handshake cannot leave a running editor behind.
+    let mut app = LiveApp {
+        child: command.spawn()?,
+        handshake: Value::Null,
+    };
 
     // The editor writes the handshake in place. A reader can observe a partial
     // JSON document, so wait until the file parses rather than until it exists.
-    let mut handshake: Option<Value> = None;
+    let mut handshake = None;
     for _ in 0..120 {
         if let Ok(text) = fs::read_to_string(&handshake_path)
             && let Ok(value) = serde_json::from_str(&text)
@@ -3343,17 +3476,19 @@ fn launch_live_with_shot(
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let handshake: Value = handshake.ok_or_else(|| -> Box<dyn Error> {
+    app.handshake = handshake.ok_or_else(|| -> Box<dyn Error> {
         format!("{name}: bridge handshake file was not written").into()
     })?;
-    let port = handshake["port"].as_u64().ok_or("handshake port missing")? as u16;
+    let port = app.handshake["port"]
+        .as_u64()
+        .ok_or("handshake port missing")? as u16;
     for _ in 0..40 {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Ok(LiveApp { child, handshake })
+    Ok(app)
 }
 
 fn launch_live(
@@ -4331,7 +4466,7 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
         .ok_or("handshake has no parent directory")?;
 
     let state = mcp_call(binary, read_root, &handshake, "state", json!({}))?;
-    assert_eq!(state["result"]["isError"], false);
+    assert_eq!(state["result"]["isError"], false, "{state}");
     let state_text = state["result"]["content"][0]["text"]
         .as_str()
         .ok_or("state text missing")?;
@@ -4400,74 +4535,79 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
         eprintln!("SKIP live bridge: no stable GUI session on macOS runner");
         return Ok(());
     }
-    let root = temp_root().join(format!("photrez-live-{}-write", std::process::id()));
-    let app = launch_live("write", Some("write"), false)?;
-    let handshake_path = root.join("handshake.json");
+    // The test-consent override is compiled only into debug editors. A release
+    // editor always requires real consent, so injected-consent cases are gated.
+    if cfg!(debug_assertions) {
+        let root = temp_root().join(format!("photrez-live-{}-write", std::process::id()));
+        let app = launch_live("write", Some("write"), false)?;
+        let handshake_path = root.join("handshake.json");
 
-    let state = run_live_cli(&handshake_path, &["--method", "state"])?;
-    assert_eq!(state["ok"], true);
-    let version = state["result"]["document_version"]
-        .as_u64()
-        .ok_or("document version missing")?;
-    let layer = state["result"]["layers"]
-        .as_array()
-        .and_then(|layers| layers.first())
-        .ok_or("layers missing")?;
-    let layer_id = layer["layer_id"]
-        .as_str()
-        .ok_or("layer id missing")?
-        .to_owned();
+        let state = run_live_cli(&handshake_path, &["--method", "state"])?;
+        assert_eq!(state["ok"], true, "{state}");
+        let version = state["result"]["document_version"]
+            .as_u64()
+            .ok_or("document version missing")?;
+        let layer = state["result"]["layers"]
+            .as_array()
+            .and_then(|layers| layers.first())
+            .ok_or("layers missing")?;
+        let layer_id = layer["layer_id"]
+            .as_str()
+            .ok_or("layer id missing")?
+            .to_owned();
 
-    let changed = run_live_cli(
-        &handshake_path,
-        &[
-            "--method",
-            "set-layer-visibility",
-            "--layer",
-            &layer_id,
-            "--visible",
-            "false",
-            "--expected-version",
-            &version.to_string(),
-        ],
-    )?;
-    assert_eq!(changed["ok"], true);
+        let changed = run_live_cli(
+            &handshake_path,
+            &[
+                "--method",
+                "set-layer-visibility",
+                "--layer",
+                &layer_id,
+                "--visible",
+                "false",
+                "--expected-version",
+                &version.to_string(),
+            ],
+        )?;
+        assert_eq!(changed["ok"], true);
 
-    let after = live_request(&app.handshake, raw_body(&app.handshake, "state", json!({})))?;
-    assert_eq!(after["result"]["document_version"], version + 1);
-    assert_eq!(after["result"]["layers"][0]["visible"], false);
+        let after = live_request(&app.handshake, raw_body(&app.handshake, "state", json!({})))?;
+        assert_eq!(after["result"]["document_version"], version + 1);
+        assert_eq!(after["result"]["layers"][0]["visible"], false);
 
-    let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
-    wrong_session["session_id"] = json!("other-session");
-    let result = live_request(&app.handshake, wrong_session)?;
-    assert_eq!(result["error"]["code"], "session_unknown");
+        let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
+        wrong_session["session_id"] = json!("other-session");
+        let result = live_request(&app.handshake, wrong_session)?;
+        assert_eq!(result["error"]["code"], "session_unknown");
 
-    let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
-    wrong_token["token"] = json!("wrong-token");
-    let result = live_request(&app.handshake, wrong_token)?;
-    assert_eq!(result["error"]["code"], "token_rejected");
+        let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
+        wrong_token["token"] = json!("wrong-token");
+        let result = live_request(&app.handshake, wrong_token)?;
+        assert_eq!(result["error"]["code"], "token_rejected");
 
-    let conflict = live_request(
-        &app.handshake,
-        raw_body(
+        let conflict = live_request(
             &app.handshake,
-            "set-layer-visibility",
-            json!({"layer_id": layer_id.clone(), "visible": true, "expected_version": 0}),
-        ),
-    )?;
-    assert_eq!(conflict["error"]["code"], "version_conflict");
+            raw_body(
+                &app.handshake,
+                "set-layer-visibility",
+                json!({"layer_id": layer_id.clone(), "visible": true, "expected_version": 0}),
+            ),
+        )?;
+        assert_eq!(conflict["error"]["code"], "version_conflict");
 
-    let current = after["result"]["document_version"]
-        .as_u64()
-        .ok_or("version missing")?;
-    let undone = live_request(
-        &app.handshake,
-        raw_body(&app.handshake, "undo", json!({"expected_version": current})),
-    )?;
-    assert_eq!(undone["ok"], true);
+        let current = after["result"]["document_version"]
+            .as_u64()
+            .ok_or("version missing")?;
+        let undone = live_request(
+            &app.handshake,
+            raw_body(&app.handshake, "undo", json!({"expected_version": current})),
+        )?;
+        assert_eq!(undone["ok"], true);
 
-    drop(app);
+        drop(app);
+    }
 
+    // This refusal needs no injected consent, so it also runs in release.
     let no_consent = launch_live("noconsent", None, false)?;
     let result = live_request(
         &no_consent.handshake,
@@ -4476,11 +4616,13 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
     assert_eq!(result["error"]["code"], "consent_required");
     drop(no_consent);
 
-    let expired = launch_live("expired", Some("read"), true)?;
-    let result = live_request(
-        &expired.handshake,
-        raw_body(&expired.handshake, "state", json!({})),
-    )?;
-    assert_eq!(result["error"]["code"], "consent_expired");
+    if cfg!(debug_assertions) {
+        let expired = launch_live("expired", Some("read"), true)?;
+        let result = live_request(
+            &expired.handshake,
+            raw_body(&expired.handshake, "state", json!({})),
+        )?;
+        assert_eq!(result["error"]["code"], "consent_expired");
+    }
     Ok(())
 }

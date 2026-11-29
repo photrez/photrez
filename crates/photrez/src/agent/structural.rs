@@ -1,7 +1,7 @@
 use super::error::map_error;
 use super::error::next_action;
 use super::input::composite_subset;
-use super::input::{envelope, parse_rgba_hex, require_new_id, seed_pixels};
+use super::input::{blend_name, envelope, require_new_id, seed_pixels};
 use photrez_core::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
 use photrez_core::document::layer_params::{
     ShapeFill, ShapeFillKind, ShapeGradient, ShapeGradientKind, ShapeKind, ShapeParams,
@@ -16,9 +16,53 @@ use super::Agent;
 use super::error::OperationError;
 use super::input::{layer_by_id, load};
 use super::result::{change, structural_success, success};
+use crate::services::document::LoadedDocument;
 use crate::services::file_io::FileIo;
 use crate::services::image_files::decode_import_authorized;
 use photrez_core::ptz::file::PtzDocument;
+
+/// Mirror the shape rasterizer color rule: a leading `#`, then 3, 4, 6, or 8
+/// ASCII hex digits. Short and long alpha forms stay valid; bare hex does not.
+fn valid_renderer_color(value: &str) -> bool {
+    let Some(digits) = value.strip_prefix('#') else {
+        return false;
+    };
+    matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The loader checks every layer, including shape and text layers that add no
+/// PNG entry to the archive budget. Refuse a count the loader would reject.
+pub(super) fn validate_layer_count(
+    document: &LoadedDocument,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let count = document
+        .content_snapshot()
+        .map_or(0, |content| content.layers.len());
+    if count > crate::services::ptz_limits::MAX_LAYER_COUNT {
+        return Err(OperationError {
+            code: "resource_limit",
+            message: format!(
+                "{operation}: document has {count} layers; the PTZ limit is {}",
+                crate::services::ptz_limits::MAX_LAYER_COUNT
+            ),
+            next_action: next_action("resource_limit"),
+        });
+    }
+    Ok(())
+}
+
+/// `require_new_id` checks emptiness and uniqueness only. The loader also
+/// checks PTZ id syntax on every layer, including metadata-only layers.
+pub(super) fn require_valid_new_id(
+    document: &LoadedDocument,
+    id: &str,
+    operation: &str,
+) -> Result<(), OperationError> {
+    require_new_id(document, id, operation)?;
+    crate::services::ptz_limits::validate_layer_id(id)
+        .map_err(|error| map_error(&error, operation, "invalid_input"))
+}
 
 impl Agent {
     pub fn create_document(
@@ -167,6 +211,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
+        validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
@@ -284,6 +329,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
+        validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
@@ -333,24 +379,7 @@ impl Agent {
         output: &Path,
     ) -> Result<Value, OperationError> {
         const OP: &str = "add_layer";
-        let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
-        if !width.is_finite()
-            || !height.is_finite()
-            || width < 1.0
-            || height < 1.0
-            || width > limit
-            || height > limit
-            || width.fract() != 0.0
-            || height.fract() != 0.0
-        {
-            return Err(OperationError {
-                code: "invalid_input",
-                message: format!(
-                    "{OP}: width and height must be whole pixels within the layer limit"
-                ),
-                next_action: next_action("invalid_input"),
-            });
-        }
+        self.validated_layer_size(OP, width, height)?;
         let (_, mut document) = load(&self.files, path, OP)?;
         if layer_by_id(&document, layer_id).is_some() {
             return Err(OperationError {
@@ -400,6 +429,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
+        validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
@@ -479,6 +509,13 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
+        if !valid_renderer_color(color) {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: invalid color: {color}"),
+                next_action: next_action("invalid_input"),
+            });
+        }
         if font_family.is_empty() || !font_size.is_finite() || font_size <= 0.0 {
             return Err(OperationError {
                 code: "invalid_input",
@@ -512,6 +549,13 @@ impl Agent {
                 });
             }
         }
+        if line_height.is_some_and(|value| value <= 0.0) {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: line_height must be positive"),
+                next_action: next_action("invalid_input"),
+            });
+        }
         let parse_enum =
             |field: &str, value: &str, allowed: &[&str]| -> Result<(), OperationError> {
                 if !allowed.contains(&value) {
@@ -540,7 +584,7 @@ impl Agent {
             });
         }
         if let Some(value) = stroke_color
-            && crate::palette::parse_hex(value).is_none()
+            && !valid_renderer_color(value)
         {
             return Err(OperationError {
                 code: "invalid_input",
@@ -564,7 +608,7 @@ impl Agent {
             }
         }
         let (_, mut document) = load(&self.files, path, OP)?;
-        require_new_id(&document, layer_id, OP)?;
+        require_valid_new_id(&document, layer_id, OP)?;
         let text_data = TextData {
             content: content.to_owned(),
             font_family: font_family.to_owned(),
@@ -640,6 +684,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
+        validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
@@ -718,6 +763,24 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
+        if let Some(value) = fill_color
+            && !valid_renderer_color(value)
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: invalid fill_color: {value}"),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        if let Some(value) = stroke_color
+            && !valid_renderer_color(value)
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: invalid stroke_color: {value}"),
+                next_action: next_action("invalid_input"),
+            });
+        }
         let gradient = fill_gradient
             .map(|value| {
                 let parsed =
@@ -736,13 +799,13 @@ impl Agent {
                     || !parsed.stops.iter().all(|stop| {
                         stop.position.is_finite()
                             && (0.0..=1.0).contains(&stop.position)
-                            && parse_rgba_hex(&stop.color).is_some()
+                            && valid_renderer_color(&stop.color)
                     })
                 {
                     return Err(OperationError {
                         code: "invalid_input",
                         message: format!(
-                            "{OP}: fill_gradient has non-finite or out-of-range values"
+                            "{OP}: fill_gradient has non-finite, out-of-range, or unrenderable color values"
                         ),
                         next_action: next_action("invalid_input"),
                     });
@@ -757,7 +820,7 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             })?;
         let (_, mut document) = load(&self.files, path, OP)?;
-        require_new_id(&document, layer_id, OP)?;
+        require_valid_new_id(&document, layer_id, OP)?;
         let shape_params = ShapeParams {
             kind: parsed_kind,
             width,
@@ -825,6 +888,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
+        validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
@@ -849,7 +913,7 @@ impl Agent {
     ) -> Result<Value, OperationError> {
         const OP: &str = "duplicate_layer";
         let (_, mut document) = load(&self.files, path, OP)?;
-        require_new_id(&document, new_id, OP)?;
+        require_valid_new_id(&document, new_id, OP)?;
         let source = layer_by_id(&document, layer_id)
             .cloned()
             .ok_or_else(|| OperationError {
@@ -857,16 +921,19 @@ impl Agent {
                 message: format!("{OP}: no layer with id {layer_id}"),
                 next_action: next_action("unknown_layer"),
             })?;
-        let canonical = document
-            .registry
-            .get_layer(document.document_id(), layer_id)
-            .ok_or_else(|| OperationError {
-                code: "invalid_input",
-                message: format!("{OP}: source layer has no raster buffer"),
-                next_action: next_action("invalid_input"),
-            })?;
-        let (width, height, pixels) = (canonical.width, canonical.height, canonical.pixels.clone());
-        seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
+        if source.layer_type == LayerType::Raster {
+            let canonical = document
+                .registry
+                .get_layer(document.document_id(), layer_id)
+                .ok_or_else(|| OperationError {
+                    code: "invalid_input",
+                    message: format!("{OP}: source layer has no raster buffer"),
+                    next_action: next_action("invalid_input"),
+                })?;
+            let (width, height, pixels) =
+                (canonical.width, canonical.height, canonical.pixels.clone());
+            seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
+        }
         let document_id = document.document_id().to_owned();
         document
             .registry
@@ -883,6 +950,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
+        validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
@@ -929,6 +997,19 @@ impl Agent {
                     message: format!("{OP}: the topmost layer has nothing below it"),
                     next_action: next_action("invalid_input"),
                 })?;
+            // Core gives the merged layer the lower layer's blend mode. Baked
+            // pixels composite that lower layer once; keeping its blend would
+            // composite it again against the layers still below the pair.
+            if bottom.blend_mode != BlendMode::Normal {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!(
+                        "{OP}: cannot merge down onto a {} blend layer",
+                        blend_name(&bottom.blend_mode)
+                    ),
+                    next_action: next_action("invalid_input"),
+                });
+            }
             let pair = vec![content.layers[index].clone(), bottom.clone()];
             let (width, height, pixels) = composite_subset(&document, pair, OP)?;
             (bottom.id.clone(), width, height, pixels)
@@ -950,6 +1031,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
+        validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
@@ -1017,6 +1099,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
+        validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
@@ -1073,6 +1156,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
+        validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
@@ -1202,5 +1286,100 @@ impl Agent {
                 json!(false)
             )]),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one_layer_document() -> LoadedDocument {
+        LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn renderer_color_rule_matches_the_shape_rasterizer() {
+        // RED before fix: parse_rgba_hex accepted "ff0000", so add_shape_layer
+        // saved a color the rasterizer rejects on the next load.
+        for accepted in ["#f00", "#f008", "#ff0000", "#11223344"] {
+            assert!(valid_renderer_color(accepted), "{accepted} was refused");
+        }
+        for refused in ["ff0000", "11223344", "red", "#12", "#gggggg", ""] {
+            assert!(!valid_renderer_color(refused), "{refused} was accepted");
+        }
+    }
+
+    #[test]
+    fn new_layer_id_check_enforces_ptz_syntax() {
+        // RED before fix: "shape one" passed require_new_id and the saver
+        // stored it; the loader rejects that id when the file is reopened.
+        let document = one_layer_document();
+        assert!(require_valid_new_id(&document, "shape_one", "test").is_ok());
+        assert_eq!(
+            require_valid_new_id(&document, "shape one", "test")
+                .unwrap_err()
+                .code,
+            "invalid_input"
+        );
+        assert!(require_valid_new_id(&document, "background", "test").is_err());
+    }
+
+    #[test]
+    fn layer_count_guard_covers_metadata_only_layers() {
+        // RED before fix: a 201st shape layer added no PNG entry, so the
+        // archive budget passed and the loader refused the saved file.
+        let mut document = one_layer_document();
+        let document_id = document.document_id().to_owned();
+        for n in 0..199 {
+            document
+                .registry
+                .apply_command(
+                    &document_id,
+                    envelope(Command::AddLayer {
+                        id: format!("shape-{n}"),
+                        name: "Shape".to_owned(),
+                        width: 1.0,
+                        height: 1.0,
+                        index: 0,
+                        x: None,
+                        y: None,
+                        layer_type: Some(LayerType::Shape),
+                        shape_params: Some(ShapeParams::default()),
+                        text_data: None,
+                    }),
+                )
+                .unwrap();
+        }
+        assert_eq!(document.content_snapshot().unwrap().layers.len(), 200);
+        assert!(validate_layer_count(&document, "test").is_ok());
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::AddLayer {
+                    id: "shape-199".to_owned(),
+                    name: "Shape".to_owned(),
+                    width: 1.0,
+                    height: 1.0,
+                    index: 0,
+                    x: None,
+                    y: None,
+                    layer_type: Some(LayerType::Shape),
+                    shape_params: Some(ShapeParams::default()),
+                    text_data: None,
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            validate_layer_count(&document, "test").unwrap_err().code,
+            "resource_limit"
+        );
     }
 }
