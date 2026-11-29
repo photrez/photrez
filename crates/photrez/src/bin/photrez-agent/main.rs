@@ -1377,8 +1377,8 @@ fn f_opt_str(fields: &Map<String, Value>, key: &str) -> Option<String> {
     fields.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-// Red: `--delete_cropped_pixels flase` parsed as absent, so the agent applied
-// the destructive default. Green: a malformed supplied boolean is rejected and
+// Red: a misspelled boolean value parsed as absent, so the agent applied the
+// destructive default. Green: a malformed supplied boolean is rejected and
 // explicit `false` stays non-destructive.
 fn f_opt_bool(fields: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
     match fields.get(key) {
