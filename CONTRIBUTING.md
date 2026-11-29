@@ -279,50 +279,64 @@ Live edits never write a `.ptz` file and never overwrite an existing file.
 
 ```bash
 photrez-agent live --handshake <file> --method state
-# Read document_id and document_version from the state result. Use them as
-# <id> and <n> in every write or history command below.
+# Read document_id, document_version and session_generation from the state
+# result. Use them as <id>, <n> and <g> in every write or history command below.
+# After each successful edit or a conflict, read state again and refresh all
+# three values before the next write.
 photrez-agent live --handshake <file> --method set-layer-visibility \
-  --layer <layer-id> --visible false --document-id <id> --expected-version <n>
+  --layer <layer-id> --visible false --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method undo \
-  --document-id <id> --expected-version <n>
+  --document-id <id> --expected-version <n> --session-generation <g>
 photrez-agent live --handshake <file> --method redo \
-  --document-id <id> --expected-version <n>
+  --document-id <id> --expected-version <n> --session-generation <g>
 photrez-agent live --handshake <file> --method set-layer-opacity \
-  --layer <layer-id> --opacity <0-1> --document-id <id> --expected-version <n>
+  --layer <layer-id> --opacity <0-1> --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method rename-layer \
-  --layer <layer-id> --name <text> --document-id <id> --expected-version <n>
+  --layer <layer-id> --name <text> --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method set-layer-locked \
-  --layer <layer-id> --locked true --document-id <id> --expected-version <n>
+  --layer <layer-id> --locked true --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method set-layer-blend-mode \
-  --layer <layer-id> --mode <mode> --document-id <id> --expected-version <n>
+  --layer <layer-id> --mode <mode> --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method reorder-layer \
-  --layer <layer-id> --to <index> --document-id <id> --expected-version <n>
+  --layer <layer-id> --to <index> --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method transform-layer \
   --layer <layer-id> --x <n> --y <n> --scale-x <n> --scale-y <n> \
   --rotation <radians> --flip-h true --flip-v false \
-  --document-id <id> --expected-version <n>
+  --document-id <id> --expected-version <n> --session-generation <g>
 photrez-agent live --handshake <file> --method set-layer-adjustment \
   --layer <layer-id> --brightness <n> --contrast <n> --saturation <n> \
-  --document-id <id> --expected-version <n>
+  --document-id <id> --expected-version <n> --session-generation <g>
 photrez-agent live --handshake <file> --method clear-layer-adjustment \
-  --layer <layer-id> --document-id <id> --expected-version <n>
+  --layer <layer-id> --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method rasterize-layer \
-  --layer <layer-id> --document-id <id> --expected-version <n>
+  --layer <layer-id> --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method resize-canvas \
-  --width <n> --height <n> --document-id <id> --expected-version <n>
+  --width <n> --height <n> --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method crop-canvas \
-  --x <n> --y <n> --width <n> --height <n> --document-id <id> --expected-version <n>
+  --x <n> --y <n> --width <n> --height <n> --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method apply-crop \
-  --x <n> --y <n> --width <n> --height <n> --document-id <id> --expected-version <n>
+  --x <n> --y <n> --width <n> --height <n> --document-id <id> --expected-version <n> \
+  --session-generation <g>
 photrez-agent live --handshake <file> --method select-all \
-  --document-id <id> --expected-version <n>
+  --document-id <id> --expected-version <n> --session-generation <g>
 photrez-agent live --handshake <file> --method clear-selection \
-  --document-id <id> --expected-version <n>
+  --document-id <id> --expected-version <n> --session-generation <g>
 photrez-agent live --handshake <file> --method set-selection \
   --x <n> --y <n> --width <n> --height <n> --angle <radians> \
-  --document-id <id> --expected-version <n>
+  --document-id <id> --expected-version <n> --session-generation <g>
 photrez-agent live --handshake <file> --method invert-selection \
-  --document-id <id> --expected-version <n>
+  --document-id <id> --expected-version <n> --session-generation <g>
+# Read-only and view-state calls take none of these binding arguments.
 photrez-agent live --handshake <file> --method viewport-state
 photrez-agent live --handshake <file> --method set-zoom --zoom <n>
 photrez-agent live --handshake <file> --method fit-to-screen
@@ -343,10 +357,13 @@ client attached to the editor; otherwise it returns `ui_unavailable`. Debug
 accessibility trees do not carry rectangle bounds, so the `bounds` field is
 `null` and `bounds_available` is `false`.
 
-Every write or history step requires the document id and version last read from
-`state`. A stale version is refused with `version_conflict`, and a request bound
-to another document is refused with `document_conflict`. Other refusals are
-`session_unknown`, `token_rejected`, `consent_required`, and `consent_expired`.
+Every write or history step requires the document id, version, and session
+generation last read from `state`. Read `state` again after a successful edit or
+a conflict to refresh all three values. Read-only and view-state calls take none
+of these arguments. A stale version is refused with `version_conflict`; a
+request bound to another document or an earlier session is refused with
+`document_conflict`. Other refusals are `session_unknown`, `token_rejected`,
+`consent_required`, and `consent_expired`.
 Closing the editor or revoking consent stops the bridge and cancels any request
 in flight.
 

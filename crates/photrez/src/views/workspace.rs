@@ -46,6 +46,49 @@ const HINT_W: f32 = 216.0;
 /// overlay origin and the hint strip's offsets give it back.
 const RING: f32 = 3.0;
 
+/// Renewal control for a grant that passed its deadline. Reopening the dialog
+/// hands the choice to the existing allow-read and allow-write buttons; only
+/// that explicit choice resets the deadline.
+fn bridge_expired_bar(cx: &mut Context<crate::app::App>) -> impl IntoElement {
+    div()
+        .id("bridge-expired-bar")
+        .test_support()
+        .absolute()
+        .bottom(px(16.0))
+        .left(px(16.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(color::FIELD_BORDER)
+        .bg(color::PANEL)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(div().child("Agent live access expired. Grant access again."))
+                .child(
+                    div()
+                        .id("bridge-renew")
+                        .test_support()
+                        .h(px(26.0))
+                        .px(px(10.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(color::ACCENT)
+                        .bg(color::ACCENT)
+                        .child(div().child("Renew access"))
+                        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            app.state.update(cx, |state, cx| {
+                                state.active_dialog = Some(crate::state::DialogId::AgentConsent);
+                                cx.notify();
+                            });
+                        })),
+                ),
+        )
+}
+
 /// Render the full shell for one frame.
 ///
 /// Geometry of the shell regions:
@@ -98,6 +141,7 @@ pub(crate) fn render(
     frame: status_bar::FrameMetrics,
     status_tip: String,
     bridge_granted: bool,
+    bridge_expired: bool,
     cx: &mut Context<crate::app::App>,
 ) -> impl IntoElement {
     // One read of the live state; every field the shell branches on is `Copy`.
@@ -460,6 +504,9 @@ pub(crate) fn render(
         })
         .when(bridge_granted && active_dialog.is_none(), |el| {
             el.child(dialogs::bridge_granted_bar(cx))
+        })
+        .when(bridge_expired && active_dialog.is_none(), |el| {
+            el.child(bridge_expired_bar(cx))
         })
         .when(
             color_picker_open && active_dialog.is_none() && loading.is_none(),

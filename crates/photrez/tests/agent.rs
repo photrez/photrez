@@ -89,6 +89,12 @@ fn spawn_response_reader(stdout: std::process::ChildStdout) -> ResponseLines {
     rx
 }
 
+fn mcp_response_timeout(pending_id: u64, child: &mut std::process::Child) -> Box<dyn Error> {
+    let _ = child.kill();
+    let _ = child.wait();
+    format!("timed out waiting for MCP response to request {pending_id}").into()
+}
+
 fn next_response(
     lines: &ResponseLines,
     child: &mut std::process::Child,
@@ -101,11 +107,7 @@ fn next_response(
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             Err(format!("MCP stdout closed before request {pending_id} was answered").into())
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            Err(format!("timed out waiting for MCP response to request {pending_id}").into())
-        }
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(mcp_response_timeout(pending_id, child)),
     }
 }
 
@@ -1382,9 +1384,14 @@ fn advanced_crop_options_round_trip() -> Result<(), Box<dyn Error>> {
         "advanced crop rendered identically to plain crop"
     );
 
-    for (label, width, fill) in [
-        ("target", Some(0.0), None),
-        ("fill", None, Some("nope".into())),
+    // Red: the zero-width case supplied only target_width, so the half-pair
+    // guard fired before the positive-size check it was meant to cover. Green:
+    // it supplies a valid target_height and reaches positive-size validation,
+    // while the half-pair guard keeps its own case.
+    for (label, target_width, target_height, fill) in [
+        ("target", Some(0.0), Some(1.0), None),
+        ("incomplete-pair", Some(1.0), None, None),
+        ("fill", None, None, Some("nope".into())),
     ] {
         let error = agent
             .run(Operation::ApplyCrop {
@@ -1394,8 +1401,8 @@ fn advanced_crop_options_round_trip() -> Result<(), Box<dyn Error>> {
                 width: 2.0,
                 height: 1.0,
                 rotation: None,
-                target_width: width,
-                target_height: None,
+                target_width,
+                target_height,
                 delete_cropped_pixels: None,
                 fill_background: fill,
                 output: out("invalid-crop.ptz"),
@@ -2940,9 +2947,11 @@ fn live_cli_stops_waiting_on_a_stalled_bridge() -> Result<(), Box<dyn Error>> {
         }
     });
 
-    let root = temp_root().join(format!("photrez-live-stalled-{}", std::process::id()));
-    fs::create_dir_all(&root)?;
-    let handshake_path = root.join("stalled-handshake.json");
+    // Red: a PID-named directory was shared with another run and never removed.
+    // Green: the fixture claims its own directory and keeps it alive until the
+    // stalled child has been observed and its output reaped.
+    let workspace = Workspace::new()?;
+    let handshake_path = workspace.path("stalled-handshake.json");
     fs::write(
         &handshake_path,
         json!({"session_id": "s", "token": "t", "port": port}).to_string(),
@@ -3043,8 +3052,9 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     assert!(result["result"]["active_layer_id"].as_str().is_some());
     assert!(controls.iter().all(|control| control["bounds"].is_null()));
 
-    let root = temp_root().join(format!("photrez-live-{}-snapshot", std::process::id()));
-    let handshake_path = root.join("handshake.json");
+    // Use the path exposed by the launcher instead of rebuilding it from the
+    // process id; the launcher owns a fresh workspace for this child.
+    let handshake_path = app.handshake_path.clone();
     let via_cli = run_live_cli(&handshake_path, &["--method", "ui-snapshot"])?;
     assert_eq!(via_cli["ok"], true);
 
@@ -3230,7 +3240,14 @@ impl DestructiveMcp {
         )?;
         self.child.stdin = Some(stdin);
         loop {
+            // Red: a frame already queued was returned even after the deadline
+            // passed, so unmatched frames could extend a call past its bound.
+            // Green: expiry takes the timeout cleanup path before any receive;
+            // a matching reply still returns before the deadline.
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(mcp_response_timeout(id, &mut self.child));
+            }
             let value = next_response(&self.lines, &mut self.child, id, remaining)?;
             if value["id"] == id {
                 return Ok(value);
@@ -3461,7 +3478,10 @@ fn render_refuses_an_existing_png() -> Result<(), Box<dyn Error>> {
 
 struct LiveApp {
     child: std::process::Child,
+    // Held only to keep the private directory alive until the child is reaped.
+    _workspace: Workspace,
     handshake: Value,
+    handshake_path: PathBuf,
 }
 
 impl Drop for LiveApp {
@@ -3488,11 +3508,13 @@ fn launch_live_with_shot(
     shot: Option<&str>,
     open: Option<&Path>,
 ) -> Result<LiveApp, Box<dyn Error>> {
-    let root = temp_root().join(format!("photrez-live-{}-{}", std::process::id(), name));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root)?;
-    let handshake_path = root.join("handshake.json");
-    let cache = root.join("cache");
+    // Red: the launcher removed and recreated a PID-named directory it did not
+    // own, so a parallel run could delete another run's handshake. Green: the
+    // workspace claims a private directory and LiveApp keeps it until the
+    // child has stopped.
+    let workspace = Workspace::new()?;
+    let handshake_path = workspace.path("handshake.json");
+    let cache = workspace.path("cache");
     fs::create_dir_all(&cache)?;
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_photrez"));
@@ -3526,14 +3548,16 @@ fn launch_live_with_shot(
     // it, so a failed handshake cannot leave a running editor behind.
     let mut app = LiveApp {
         child: command.spawn()?,
+        _workspace: workspace,
         handshake: Value::Null,
+        handshake_path: handshake_path.clone(),
     };
 
     // The editor writes the handshake in place. A reader can observe a partial
     // JSON document, so wait until the file parses rather than until it exists.
     let mut handshake = None;
     for _ in 0..120 {
-        if let Ok(text) = fs::read_to_string(&handshake_path)
+        if let Ok(text) = fs::read_to_string(&app.handshake_path)
             && let Ok(value) = serde_json::from_str(&text)
         {
             handshake = Some(value);
@@ -4559,13 +4583,9 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let binary = env!("CARGO_BIN_EXE_photrez-agent");
-    let handshake = temp_root().join(format!(
-        "photrez-live-{}-mcp-live/handshake.json",
-        std::process::id()
-    ));
-    // macOS keeps the temp directory behind a symbolic link; the MCP adapter
-    // rejects symlinked roots, so give it the resolved path.
-    let handshake = fs::canonicalize(&handshake).unwrap_or(handshake);
+    // The launcher's workspace root is already resolved. Use the handshake path
+    // it exposes instead of rebuilding a path from the process id.
+    let handshake = app.handshake_path.clone();
     let read_root = handshake
         .parent()
         .ok_or("handshake has no parent directory")?;
@@ -4634,8 +4654,9 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>> {
-    let root = temp_root().join(format!("photrez-mcp-timeout-{}", std::process::id()));
-    fs::create_dir_all(&root)?;
+    // Red: a PID-named directory could be reused by another run. Green: the
+    // fixture claims a private directory that outlives this fake bridge.
+    let workspace = Workspace::new()?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     // Accept the request, then stall: the editor may still apply the write.
@@ -4646,7 +4667,7 @@ fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>
             std::thread::sleep(Duration::from_secs(7));
         }
     });
-    let handshake_path = root.join("handshake.json");
+    let handshake_path = workspace.path("handshake.json");
     fs::write(
         &handshake_path,
         json!({"session_id": "timeout-session", "token": "timeout-token", "port": port})
@@ -4656,7 +4677,7 @@ fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>
     let binary = env!("CARGO_BIN_EXE_photrez-agent");
     let response = mcp_call(
         binary,
-        &root,
+        &workspace.root,
         &handshake_path,
         "select_all",
         json!({"document_id": "doc-1", "expected_version": 0}),
@@ -4687,9 +4708,8 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
     // The test-consent override is compiled only into debug editors. A release
     // editor always requires real consent, so injected-consent cases are gated.
     if cfg!(debug_assertions) {
-        let root = temp_root().join(format!("photrez-live-{}-write", std::process::id()));
         let app = launch_live("write", Some("write"), false)?;
-        let handshake_path = root.join("handshake.json");
+        let handshake_path = app.handshake_path.clone();
 
         let state = run_live_cli(&handshake_path, &["--method", "state"])?;
         assert_eq!(state["ok"], true, "{state}");

@@ -77,7 +77,9 @@ pub fn is_destructive(tool: &str) -> bool {
 }
 
 pub fn is_optional_field(field: &str) -> bool {
-    matches!(field, "confirmation_token" | "entry_id" | "source")
+    // An omitted token must reach the dedicated confirmation_required response.
+    // entry_id and source are required by their operations and stay advertised.
+    matches!(field, "confirmation_token")
 }
 
 fn error(code: &'static str, message: String) -> Value {
@@ -269,19 +271,26 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
     dir.remove_file(from)
 }
 
-/// Move a regular file into quarantine through the root handle. A hard link
-/// refuses a directory at the moment of the move, and the check on the staged
-/// entry also refuses a symlink substituted after the pre-check.
+/// Move a regular file into quarantine with one rename through the root handle.
+/// Rename works on volumes that do not support hard links. The destination is
+/// reserved exclusively first, so the move cannot replace another writer's
+/// entry. A directory substituted at the source is refused at move time.
 fn stage_move(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
-    dir.hard_link(from, dir, to)?;
-    if !dir.symlink_metadata(to)?.file_type().is_file() {
-        let _ = dir.remove_file(to);
+    if !dir.symlink_metadata(from)?.file_type().is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "destructive operations require a regular file",
         ));
     }
-    dir.remove_file(from)
+    // ponytail: reserve, then replace only our own empty reservation. A rename
+    // onto a fresh path is enough if the id is guaranteed unique; reserving also
+    // removes the race with a concurrent publisher at that staging path.
+    drop(create_new_file(dir, to)?);
+    if let Err(cause) = dir.rename(from, dir, to) {
+        let _ = dir.remove_file(to);
+        return Err(cause);
+    }
+    Ok(())
 }
 
 /// Write a recovery record under a fresh id. An exclusive-create collision
@@ -566,6 +575,23 @@ fn cleanup_expired_tokens(dir: &Dir) {
     }
 }
 
+/// Test-only injection for a token write that fails after exclusive creation.
+#[cfg(test)]
+static FAIL_TOKEN_WRITE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+fn write_token_record(handle: &mut cap_std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    if FAIL_TOKEN_WRITE.swap(false, Ordering::SeqCst) {
+        return Err(std::io::Error::other("injected token write failure"));
+    }
+    handle.write_all(bytes)
+}
+
+#[cfg(not(test))]
+fn write_token_record(handle: &mut cap_std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    handle.write_all(bytes)
+}
+
 fn store_token(root: &Path, token: &str, operation: &str, path: &Path) -> Result<(), Value> {
     let Some(name) = token_name(token) else {
         return Err(error("internal", "invalid confirmation token".to_owned()));
@@ -585,14 +611,22 @@ fn store_token(root: &Path, token: &str, operation: &str, path: &Path) -> Result
         "expires_ms": now_ms() + ttl().as_millis(),
     }))
     .unwrap_or_default();
-    create_new_file(&dir, Path::new(&name))
-        .and_then(|mut handle| handle.write_all(&bytes))
-        .map_err(|cause| {
-            error(
-                "internal",
-                format!("cannot store confirmation token: {cause}"),
-            )
-        })
+    let record = Path::new(&name);
+    let mut handle = create_new_file(&dir, record).map_err(|cause| {
+        error(
+            "internal",
+            format!("cannot store confirmation token: {cause}"),
+        )
+    })?;
+    if let Err(cause) = write_token_record(&mut handle, &bytes) {
+        drop(handle);
+        let _ = dir.remove_file(record);
+        return Err(error(
+            "internal",
+            format!("cannot store confirmation token: {cause}"),
+        ));
+    }
+    Ok(())
 }
 
 /// The claim file is the cross-process single-use gate: `create_new` lets only
@@ -1112,8 +1146,8 @@ mod tests {
 
     /// RED proof: `dir.rename(&relative, &dir, &staged)` moved a whole
     /// directory, including its children, into quarantine. A directory
-    /// substituted after the pre-check was swept away. Green: hard-link
-    /// staging refuses a directory at the moment of the move.
+    /// substituted after the pre-check was swept away. Green: the regular-file
+    /// check and the move itself refuse a directory.
     #[test]
     fn stage_move_refuses_a_substituted_directory() {
         let (base, dir) = test_dir();
@@ -1140,8 +1174,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// An ordinary regular file must still stage through the same operation.
-    /// This guards the compatibility side of the hard-link change.
+    /// An ordinary regular file must still stage through the single rename.
     #[test]
     fn stage_move_preserves_an_ordinary_file() {
         let (base, dir) = test_dir();
@@ -1157,6 +1190,75 @@ mod tests {
             b"original bytes"
         );
         assert!(!base.join(source).exists(), "original was moved");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: a plain `dir.rename` replaced an occupied staging path and
+    /// destroyed the bytes published there. Green: the destination is reserved
+    /// exclusively, the collision is reported, and both entries survive.
+    #[test]
+    fn stage_move_refuses_an_occupied_staging_destination() {
+        let (base, dir) = test_dir();
+        let quarantine = Path::new(QUARANTINE_DIR);
+        let source = Path::new("source.ptz");
+        let staged = quarantine.join("staged.bin");
+        dir.create_dir_all(quarantine).expect("quarantine dir");
+        fs::write(base.join(source), b"original bytes").expect("source file");
+        fs::write(base.join(&staged), b"other writer").expect("occupied destination");
+
+        assert!(
+            stage_move(&dir, source, &staged).is_err(),
+            "occupied staging destination is refused"
+        );
+        assert_eq!(
+            fs::read(base.join(source)).expect("original kept"),
+            b"original bytes"
+        );
+        assert_eq!(
+            fs::read(base.join(&staged)).expect("published bytes kept"),
+            b"other writer"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: `create_new_file(...).and_then(write_all)` chained creation
+    /// and writing, so a write failure left the empty record behind and a retry
+    /// under the same token was refused as a collision. Green: creation errors
+    /// leave an occupied path untouched, and a write failure removes only the
+    /// record this call created.
+    #[test]
+    fn store_token_separates_creation_from_writing() {
+        let (base, dir) = test_dir();
+        let token = "test-token";
+        let name = PathBuf::from(token_name(token).expect("token name"));
+        let path = base.join("target.ptz");
+        fs::write(&path, b"old bytes").expect("path exists");
+        dir.create_dir_all(TOKEN_DIR).expect("token dir");
+        let record = base.join(TOKEN_DIR).join(&name);
+
+        fs::write(&record, b"existing").expect("another call owns the name");
+        assert!(
+            store_token(&base, token, "delete_file", &path).is_err(),
+            "exclusive-create collision is reported"
+        );
+        assert_eq!(
+            fs::read(&record).expect("existing record kept"),
+            b"existing"
+        );
+
+        fs::remove_file(&record).expect("free the name");
+        FAIL_TOKEN_WRITE.store(true, Ordering::SeqCst);
+        assert!(
+            store_token(&base, token, "delete_file", &path).is_err(),
+            "write failure is reported"
+        );
+        assert!(
+            !record.exists(),
+            "only the record from this call is removed"
+        );
+
+        store_token(&base, token, "delete_file", &path).expect("retry succeeds");
+        assert!(record.is_file(), "token record is published on retry");
         let _ = fs::remove_dir_all(&base);
     }
 

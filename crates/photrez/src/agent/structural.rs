@@ -30,6 +30,28 @@ fn valid_renderer_color(value: &str) -> bool {
     matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// The text rasterizer paints no glyph for whitespace-only content.
+fn has_visible_ink(content: &str) -> bool {
+    !content.trim().is_empty()
+}
+
+/// A line has no closed fill area, so the shape rasterizer cannot paint a
+/// gradient into it. Closed shapes keep their gradient fills.
+fn reject_unsupported_line_gradient(
+    kind: &str,
+    fill_gradient: Option<&Value>,
+    operation: &str,
+) -> Result<(), OperationError> {
+    if kind == "line" && fill_gradient.is_some() {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!("{operation}: fill_gradient is not supported for line shapes"),
+            next_action: next_action("invalid_input"),
+        });
+    }
+    Ok(())
+}
+
 /// The loader checks every layer, including shape and text layers that add no
 /// PNG entry to the archive budget. Refuse a count the loader would reject.
 pub(super) fn validate_layer_count(
@@ -546,7 +568,7 @@ impl Agent {
     ) -> Result<Value, OperationError> {
         const OP: &str = "add_text_layer";
         self.validated_layer_size(OP, width, height)?;
-        if layer_id.is_empty() || name.is_empty() || content.is_empty() || color.is_empty() {
+        if layer_id.is_empty() || name.is_empty() || !has_visible_ink(content) || color.is_empty() {
             return Err(OperationError {
                 code: "invalid_input",
                 message: format!("{OP}: layer_id, name, content, and color are required"),
@@ -800,6 +822,7 @@ impl Agent {
                 });
             }
         }
+        reject_unsupported_line_gradient(kind, fill_gradient, OP)?;
         if fill_color.is_some() && fill_gradient.is_some() {
             return Err(OperationError {
                 code: "invalid_input",
@@ -1486,5 +1509,39 @@ mod tests {
                 .message
                 .contains("contiguous")
         );
+    }
+
+    #[test]
+    fn whitespace_only_text_has_no_ink() {
+        // RED before fix: whitespace-only content passed the empty check and
+        // saved a text layer the rasterizer painted as nothing.
+        // GREEN: whitespace is refused; a single glyph remains valid.
+        for blank in ["", " ", "\t\n  ", "\u{00a0}"] {
+            assert!(
+                !has_visible_ink(blank),
+                "whitespace was accepted: {blank:?}"
+            );
+        }
+        assert!(has_visible_ink("A"));
+        assert!(has_visible_ink(" A "));
+    }
+
+    #[test]
+    fn line_shape_rejects_gradient_fill() {
+        // RED before fix: a line accepted fill_gradient, which the shape
+        // rasterizer cannot paint; closed shapes use the same data safely.
+        // GREEN: only line gradients are refused, and the mutual-exclusion rule
+        // still applies to closed shapes.
+        let gradient =
+            json!({"kind": "linear", "start": [0, 0], "end": [1, 1], "radius": 0, "stops": []});
+        assert_eq!(
+            reject_unsupported_line_gradient("line", Some(&gradient), "test")
+                .unwrap_err()
+                .code,
+            "invalid_input"
+        );
+        assert!(reject_unsupported_line_gradient("line", None, "test").is_ok());
+        assert!(reject_unsupported_line_gradient("rect", Some(&gradient), "test").is_ok());
+        assert!(reject_unsupported_line_gradient("ellipse", Some(&gradient), "test").is_ok());
     }
 }

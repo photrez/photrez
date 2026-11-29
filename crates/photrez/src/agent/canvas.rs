@@ -4,6 +4,7 @@ use std::path::Path;
 use photrez_core::document::content::{LayerType, PtzLayer};
 use photrez_core::pixel::export::encode_image;
 use photrez_core::protocol::Command;
+use photrez_core::render::{rasterize_text_preview, shape_raster_dimensions};
 use serde_json::{Value, json};
 
 use crate::services::image_files::write_export_new_target;
@@ -34,8 +35,32 @@ fn validate_crop_layer_count(
     Ok(())
 }
 
+/// The compositor rasterizes shapes and text before placing them. Its bounds
+/// come from that bitmap, not from the metadata box.
+fn rendered_layer_size(layer: &PtzLayer) -> (f64, f64) {
+    match layer.layer_type {
+        LayerType::Shape => layer
+            .shape_params
+            .as_ref()
+            .and_then(shape_raster_dimensions)
+            .map(|(width, height)| (f64::from(width), f64::from(height)))
+            .unwrap_or((layer.width, layer.height)),
+        LayerType::Text => match layer.text_data.as_ref() {
+            Some(data) if data.content.is_empty() => (1.0, 1.0),
+            Some(data) => rasterize_text_preview(data, None)
+                .map(|(width, height, _)| (f64::from(width), f64::from(height)))
+                .unwrap_or((layer.width, layer.height)),
+            None => (layer.width, layer.height),
+        },
+        _ => (layer.width, layer.height),
+    }
+}
+
 /// Pixel baking cannot clip a shape or text layer: its parameters survive and
 /// the artwork returns when the canvas grows. Refuse that destructive crop.
+/// Corners and crop rotation follow the compositor and the core crop mapping:
+/// `x`/`y` is the bitmap origin, and rotation happens about the crop center.
+#[allow(clippy::too_many_arguments)]
 fn reject_destructive_parametric_crossings(
     layers: &[PtzLayer],
     destructive: bool,
@@ -43,26 +68,52 @@ fn reject_destructive_parametric_crossings(
     y: f64,
     width: f64,
     height: f64,
+    rotation: f64,
     operation: &str,
 ) -> Result<(), OperationError> {
     if !destructive {
         return Ok(());
     }
+    let crop_center_x = x + width / 2.0;
+    let crop_center_y = y + height / 2.0;
+    let crop_rad = -rotation.to_radians();
+    let crop_cos = crop_rad.cos();
+    let crop_sin = crop_rad.sin();
     let crossing = layers.iter().any(|layer| {
         if !matches!(layer.layer_type, LayerType::Shape | LayerType::Text) {
             return false;
         }
+        let (bitmap_width, bitmap_height) = rendered_layer_size(layer);
         let transform = &layer.transform;
-        let half_width = (layer.width * transform.scale_x.abs()) / 2.0;
-        let half_height = (layer.height * transform.scale_y.abs()) / 2.0;
-        let angle = transform.rotation.to_radians().abs();
-        let extent_x = half_width * angle.cos() + half_height * angle.sin();
-        let extent_y = half_width * angle.sin() + half_height * angle.cos();
+        let center_x = transform.x + (bitmap_width * transform.scale_x.abs()) / 2.0;
+        let center_y = transform.y + (bitmap_height * transform.scale_y.abs()) / 2.0;
+        let layer_rad = transform.rotation.to_radians();
+        let layer_cos = layer_rad.cos();
+        let layer_sin = layer_rad.sin();
+        let scale_x = transform.scale_x * if transform.flip_h { -1.0 } else { 1.0 };
+        let scale_y = transform.scale_y * if transform.flip_v { -1.0 } else { 1.0 };
         let slack = f64::EPSILON;
-        transform.x - extent_x < x - slack
-            || transform.y - extent_y < y - slack
-            || transform.x + extent_x > x + width + slack
-            || transform.y + extent_y > y + height + slack
+        [
+            (0.0, 0.0),
+            (bitmap_width, 0.0),
+            (0.0, bitmap_height),
+            (bitmap_width, bitmap_height),
+        ]
+        .into_iter()
+        .any(|(corner_x, corner_y)| {
+            let local_x = (corner_x - bitmap_width / 2.0) * scale_x;
+            let local_y = (corner_y - bitmap_height / 2.0) * scale_y;
+            let document_x = center_x + local_x * layer_cos - local_y * layer_sin;
+            let document_y = center_y + local_x * layer_sin + local_y * layer_cos;
+            let offset_x = document_x - crop_center_x;
+            let offset_y = document_y - crop_center_y;
+            let mapped_x = width / 2.0 + offset_x * crop_cos - offset_y * crop_sin;
+            let mapped_y = height / 2.0 + offset_x * crop_sin + offset_y * crop_cos;
+            mapped_x < -slack
+                || mapped_y < -slack
+                || mapped_x > width + slack
+                || mapped_y > height + slack
+        })
     });
     if crossing {
         return Err(OperationError {
@@ -189,6 +240,7 @@ impl Agent {
             && y == 0.0
             && (content.width - width).abs() < f64::EPSILON
             && (content.height - height).abs() < f64::EPSILON
+            && content.selection.is_none()
         {
             return self.unchanged(OP, path, output, json!([]));
         }
@@ -280,6 +332,7 @@ impl Agent {
             y,
             width,
             height,
+            rotation.unwrap_or(0.0),
             OP,
         )?;
         let changes = json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height, "canvas_width": target_width.unwrap_or(width), "canvas_height": target_height.unwrap_or(height)}}]);
@@ -307,6 +360,7 @@ impl Agent {
 mod tests {
     use super::*;
     use crate::services::document::LoadedDocument;
+    use photrez_core::document::layer_params::ShapeParams;
     use std::fs;
     use std::io::{self, ErrorKind};
     use std::path::{Path, PathBuf};
@@ -325,7 +379,8 @@ mod tests {
             let base = fs::canonicalize(&base).unwrap_or(base);
             loop {
                 let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
-                match Self::from_id(&base, id) {
+                let path = base.join(format!("photrez-crop-noop-{}-{id}", std::process::id()));
+                match Self::from_path(path) {
                     Ok(root) => return root,
                     // A stale directory from an earlier run is not our root.
                     Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
@@ -334,10 +389,9 @@ mod tests {
             }
         }
 
-        fn from_id(base: &Path, id: u64) -> io::Result<Self> {
-            let root = base.join(format!("photrez-crop-noop-{}-{}", std::process::id(), id));
-            fs::create_dir(&root)?;
-            Ok(Self(root))
+        fn from_path(path: PathBuf) -> io::Result<Self> {
+            fs::create_dir(&path)?;
+            Ok(Self(path))
         }
     }
 
@@ -393,18 +447,14 @@ mod tests {
 
     /// RED: `create_dir_all` joined a stale directory from an earlier run, and
     /// an assertion panic skipped the manual cleanup.
-    /// GREEN: a taken id is refused and Drop removes the directory even
-    /// during unwinding. `TempRoot::new` uses the same refusal to skip stale
-    /// ids.
+    /// GREEN: `TempRoot::new` skips stale ids; the acquired path is refused on a
+    /// deliberate collision and Drop removes it even during unwinding.
     #[test]
-    fn temp_root_refuses_taken_id_and_removes_directory_on_drop() {
-        let base = std::env::temp_dir();
-        let base = fs::canonicalize(&base).unwrap_or(base);
-        let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
-        let root = TempRoot::from_id(&base, id).expect("create temp root");
+    fn temp_root_refuses_taken_path_and_removes_directory_on_drop() {
+        let root = temp_root();
         let path = root.0.clone();
 
-        let err = TempRoot::from_id(&base, id).expect_err("taken id must be refused");
+        let err = TempRoot::from_path(path.clone()).expect_err("taken path must be refused");
         assert_eq!(err.kind(), ErrorKind::AlreadyExists);
 
         drop(root);
@@ -507,17 +557,149 @@ mod tests {
         shape.transform.x = 0.5;
         layers.push(shape);
         assert!(
-            reject_destructive_parametric_crossings(&layers, true, 0.0, 0.0, 1.0, 1.0, "test")
+            reject_destructive_parametric_crossings(&layers, true, 0.0, 0.0, 1.0, 1.0, 0.0, "test")
                 .is_err()
         );
         assert!(
-            reject_destructive_parametric_crossings(&layers, false, 0.0, 0.0, 1.0, 1.0, "test")
-                .is_ok()
+            reject_destructive_parametric_crossings(
+                &layers, false, 0.0, 0.0, 1.0, 1.0, 0.0, "test"
+            )
+            .is_ok()
         );
         let raster = vec![layers[0].clone()];
         assert!(
-            reject_destructive_parametric_crossings(&raster, true, 0.0, 0.0, 1.0, 1.0, "test")
+            reject_destructive_parametric_crossings(&raster, true, 0.0, 0.0, 1.0, 1.0, 0.0, "test")
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn full_canvas_crop_clears_a_persisted_selection() {
+        // RED before fix: a full-canvas crop returned unchanged and left the
+        // selection in the saved document.
+        // GREEN: a selection keeps the request on the CropCanvas path, which
+        // clears it and reports the change.
+        let root = temp_root();
+        let input = root.0.join("input.ptz");
+        let selected = root.0.join("selected.ptz");
+        let output = root.0.join("output.ptz");
+        fs::write(&input, FIXTURE).expect("write fixture");
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let inspected = agent.inspect(&input).expect("inspect fixture");
+        let width = inspected["dimensions"]["width"].as_f64().unwrap();
+        let height = inspected["dimensions"]["height"].as_f64().unwrap();
+
+        let marked = agent
+            .set_selection(&input, 0.0, 0.0, 1.0, 1.0, 0.0, &selected)
+            .expect("set selection");
+        assert_eq!(marked["changed"], true);
+
+        let result = agent
+            .crop_canvas(&selected, 0.0, 0.0, width, height, &output)
+            .expect("crop full canvas");
+        assert_eq!(result["changed"], true);
+        let after = agent.inspect(&output).expect("inspect output");
+        assert!(after["selection"].is_null());
+    }
+
+    #[test]
+    fn crossing_check_uses_the_rendered_shape_bitmap() {
+        // RED before fix: the crossing check used the metadata box, so a
+        // stroked shape whose painted bitmap extended past the crop was kept.
+        // GREEN: the compositor's rasterized bitmap size is used instead.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        let params = ShapeParams {
+            width: 1.0,
+            height: 1.0,
+            stroke: photrez_core::document::layer_params::ShapeStroke {
+                enabled: true,
+                width: 2.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        shape.shape_params = Some(params);
+        shape.transform.x = 0.0;
+        shape.transform.y = 0.0;
+
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[shape],
+                true,
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                0.0,
+                "test"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn destructive_crop_checks_corners_after_crop_rotation() {
+        // RED before fix: the guard ignored crop rotation, so a wide shape that
+        // fits a short canvas was accepted even though core rotates it upright
+        // and paints it outside the canvas.
+        // GREEN: corners are mapped with the core crop rotation; at zero
+        // rotation the same shape stays inside and is allowed.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        let params = ShapeParams {
+            width: 8.0,
+            height: 1.0,
+            ..Default::default()
+        };
+        shape.shape_params = Some(params);
+        shape.transform.x = 0.0;
+        shape.transform.y = 0.5;
+
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[shape.clone()],
+                true,
+                0.0,
+                0.0,
+                10.0,
+                2.0,
+                0.0,
+                "test"
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            reject_destructive_parametric_crossings(
+                &[shape],
+                true,
+                0.0,
+                0.0,
+                10.0,
+                2.0,
+                90.0,
+                "test"
+            )
+            .unwrap_err()
+            .code,
+            "invalid_input"
         );
     }
 }

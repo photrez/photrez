@@ -179,6 +179,13 @@ fn document_binding_mismatch(bound: Option<&str>, doc_id: &str) -> bool {
     bound.is_some_and(|bound| bound != doc_id)
 }
 
+/// A grant that existed but passed its deadline is different from no grant:
+/// the shell offers renewal only in the first case.
+fn consent_expired(bridge: &Bridge) -> bool {
+    bridge.consent != BridgeConsent::None
+        && bridge.consent_expires.is_none_or(|at| Instant::now() >= at)
+}
+
 /// A write must name the document and state read it was prepared from.
 /// `expected_version` alone cannot tell two documents apart when their
 /// versions happen to match, so the prepared id and generation travel too.
@@ -188,6 +195,12 @@ fn write_binding_error(
     doc_id: &str,
     current_generation: u64,
 ) -> Option<Value> {
+    if bound.is_none() {
+        return Some(error(
+            "document_conflict",
+            "Read state before writing to bind the request to a document",
+        ));
+    }
     if document_binding_mismatch(bound, doc_id) {
         return Some(error(
             "document_conflict",
@@ -484,6 +497,10 @@ impl PhotrezApp {
             .unwrap_or(BridgeConsent::None)
     }
 
+    pub(crate) fn bridge_consent_expired(&self) -> bool {
+        self.bridge.as_ref().is_some_and(consent_expired)
+    }
+
     pub(crate) fn allow_bridge_read(&mut self, cx: &mut Context<Self>) {
         if let Some(bridge) = self.bridge.as_mut() {
             bridge.consent = BridgeConsent::Read;
@@ -533,7 +550,7 @@ impl PhotrezApp {
                 "The editor has not granted consent",
             ));
         }
-        if bridge.consent_expires.is_none_or(|at| Instant::now() >= at) {
+        if consent_expired(bridge) {
             return Err(error("consent_expired", "The consent grant has expired"));
         }
         if write && bridge.consent != BridgeConsent::ReadWrite {
@@ -1569,16 +1586,18 @@ impl Drop for PhotrezApp {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_REQUEST_BYTES, bridge_token, crop_size_error, crop_size_within_limit,
-        delete_cropped_pixels_param, document_binding_mismatch, preview_within_budget,
-        read_request_line, wants_render_bytes, write_binding_error, write_handshake,
+        Bridge, BridgeConsent, MAX_REQUEST_BYTES, bridge_token, consent_expired, crop_size_error,
+        crop_size_within_limit, delete_cropped_pixels_param, document_binding_mismatch,
+        preview_within_budget, read_request_line, wants_render_bytes, write_binding_error,
+        write_handshake,
     };
     use serde_json::json;
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::thread;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     #[test]
     fn request_line_rejects_oversize_payload() {
@@ -1738,6 +1757,46 @@ mod tests {
         assert!(!preview_within_budget(1024.0, 1024.0));
         assert!(!preview_within_budget(4096.0, 4096.0));
         assert!(!preview_within_budget(2_000_000.0, 1.0));
+    }
+
+    #[test]
+    fn write_binding_requires_a_successful_state_read() {
+        // Red: a write with a matching document id and generation passed while
+        // state_doc_id was still None, so it bound to no successful read.
+        // Green: the missing binding is refused before any request field is read.
+        let params = json!({"document_id": "doc-a", "session_generation": 1});
+        let unbound = write_binding_error(None, &params, "doc-a", 1)
+            .expect("a write without a state read must fail");
+        assert_eq!(unbound["error"]["code"], "document_conflict");
+        assert_eq!(
+            write_binding_error(Some("doc-a"), &params, "doc-a", 1),
+            None
+        );
+    }
+
+    #[test]
+    fn consent_expiry_is_distinct_from_no_grant() {
+        // Red: an expired grant was reported as no grant, so the shell could
+        // not offer renewal. Green: expiry is an observable separate state.
+        let bridge = |consent, expires| Bridge {
+            session_id: "session".to_owned(),
+            token: "token".to_owned(),
+            consent,
+            consent_expires: expires,
+            cancel: Arc::new(AtomicBool::new(false)),
+            state_doc_id: None,
+            state_generation: 0,
+        };
+        assert!(!consent_expired(&bridge(BridgeConsent::None, None)));
+        assert!(consent_expired(&bridge(BridgeConsent::Read, None)));
+        assert!(!consent_expired(&bridge(
+            BridgeConsent::Read,
+            Some(Instant::now() + Duration::from_secs(60))
+        )));
+        assert!(consent_expired(&bridge(
+            BridgeConsent::ReadWrite,
+            Some(Instant::now() - Duration::from_secs(1))
+        )));
     }
 
     #[test]

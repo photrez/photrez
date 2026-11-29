@@ -31,6 +31,27 @@ fn require_unique_ids(operation: &str, ids: &[String]) -> Result<(), OperationEr
     Ok(())
 }
 
+/// Check the projected size before copying pixels or applying the command.
+/// A batch that lands exactly on the limit is valid; only a larger stack is not.
+fn require_batch_capacity(
+    current: usize,
+    additions: usize,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let count = current + additions;
+    if count > crate::services::ptz_limits::MAX_LAYER_COUNT {
+        return Err(OperationError {
+            code: "resource_limit",
+            message: format!(
+                "{operation}: batch produces {count} layers; the PTZ limit is {}",
+                crate::services::ptz_limits::MAX_LAYER_COUNT
+            ),
+            next_action: next_action("resource_limit"),
+        });
+    }
+    Ok(())
+}
+
 /// Core skips a batch member only on exact equality. Build the same record set
 /// so a tiny nonzero opacity is reported when core writes zero.
 fn opacity_changes(ids: &[String], states: &[Option<f64>], opacity: f64) -> Vec<Value> {
@@ -276,6 +297,13 @@ impl Agent {
         for id in new_layer_ids {
             require_valid_new_id(&document, id, OP)?;
         }
+        require_batch_capacity(
+            document
+                .content_snapshot()
+                .map_or(0, |content| content.layers.len()),
+            layer_ids.len(),
+            OP,
+        )?;
         for (id, new_id) in layer_ids.iter().zip(new_layer_ids.iter()) {
             if is_raster_source(&document, id) {
                 let (width, height, pixels) = {
@@ -409,6 +437,27 @@ mod tests {
             )
             .unwrap();
         assert!(!is_raster_source(&document, "shape"));
+    }
+
+    #[test]
+    fn batch_capacity_rejects_only_above_the_limit() {
+        // RED before fix: no projected check existed, so a 201-layer batch
+        // cloned every raster and applied DuplicateLayers before the save-time
+        // count guard refused the file.
+        // GREEN: the check runs before the copy loop; a batch landing exactly on
+        // the limit is allowed.
+        let limit = crate::services::ptz_limits::MAX_LAYER_COUNT;
+        assert!(require_batch_capacity(limit - 1, 1, "test").is_ok());
+        assert_eq!(
+            require_batch_capacity(limit, 1, "test").unwrap_err().code,
+            "resource_limit"
+        );
+        assert_eq!(
+            require_batch_capacity(limit - 1, 2, "test")
+                .unwrap_err()
+                .code,
+            "resource_limit"
+        );
     }
 
     #[test]
