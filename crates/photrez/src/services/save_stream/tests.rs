@@ -393,7 +393,7 @@ fn finalize_failure_retains_handle_for_cancel() {
 }
 
 /// The lock exists to serialize one save per destination, not to keep a
-/// cancelled session alive after cleanup fails. A failed cleanup is reported,
+/// canceled session alive after cleanup fails. A failed cleanup is reported,
 /// but the reservation is released so the next save can proceed.
 #[test]
 fn cancel_releases_the_path_lock_when_temp_cleanup_fails() {

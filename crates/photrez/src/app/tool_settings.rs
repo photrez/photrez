@@ -1102,9 +1102,9 @@ mod tests {
         assert_eq!(result.radius, 20.0);
     }
 
-    /// RED: the old Reverse path swapped only the paint fg/bg colours and
+    /// RED: the old Reverse path swapped only the paint fg/bg colors and
     /// discarded stored stops. GREEN: Reverse mirrors positions and reverses
-    /// the stop list, including off-centre positions.
+    /// the stop list, including off-center positions.
     #[test]
     fn reverse_mirrors_stored_stops_and_positions() {
         let state = crate::state::AppState::default();
