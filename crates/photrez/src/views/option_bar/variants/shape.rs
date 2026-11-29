@@ -27,6 +27,30 @@ fn fill_mode_label(mode: ShapeFillMode) -> String {
     }
 }
 
+/// In edit mode the preview strip shows the selected shape's own stops. The
+/// tool swatches are defaults and only paint the next shape drawn.
+fn shape_preview_endpoints(
+    selected: Option<&photrez_core::document::layer_params::ShapeParams>,
+    fg: [u8; 4],
+    bg: [u8; 4],
+    fg_transparent: bool,
+    reverse: bool,
+) -> (Hsla, Hsla) {
+    selected
+        .filter(|params| {
+            params.fill.kind == photrez_core::document::layer_params::ShapeFillKind::Gradient
+        })
+        .and_then(|params| params.fill.gradient.as_ref())
+        .and_then(|gradient| {
+            let first = gradient.stops.first()?;
+            let last = gradient.stops.last()?;
+            let from = crate::palette::parse_hex(&first.color)?;
+            let to = crate::palette::parse_hex(&last.color)?;
+            Some((crate::palette::hsla(from), crate::palette::hsla(to)))
+        })
+        .unwrap_or_else(|| gradient_preview(fg, bg, fg_transparent, reverse))
+}
+
 pub(super) fn shape_label(kind: ShapeTool) -> &'static str {
     match kind {
         ShapeTool::Rect => "Rect",
@@ -128,8 +152,13 @@ pub(super) fn shape_items(
                 .map(|field| field.buffer.clone()),
         )
     };
-    let (gradient_from, gradient_to) =
-        gradient_preview(fg_color, bg_color, fg_transparent, reverse);
+    let (gradient_from, gradient_to) = shape_preview_endpoints(
+        state.read(cx).selected_shape.as_ref(),
+        fg_color,
+        bg_color,
+        fg_transparent,
+        reverse,
+    );
     let gradient_type_prefix = format!("{}: ", t!("tools.options.gradientType"));
     let gradient_preset_prefix = format!("{}: ", t!("tools.options.gradientPreset"));
     let row = row
@@ -293,4 +322,81 @@ pub(super) fn shape_items(
         ));
     }
     row
+}
+
+/// RED proof: the preview used to pass the tool's default swatches to
+/// `gradient_preview` even in edit mode, so a selected shape with its own
+/// gradient showed the wrong strip. Make the selected-stops branch unreachable
+/// and the first test below fails.
+#[cfg(test)]
+mod shape_preview_tests {
+    use super::*;
+    use photrez_core::document::layer_params::{
+        ShapeFill, ShapeFillKind, ShapeGradient, ShapeGradientStop, ShapeParams,
+    };
+
+    fn close(a: Hsla, b: Hsla) -> bool {
+        (a.h - b.h).abs() < 1e-4
+            && (a.s - b.s).abs() < 1e-4
+            && (a.l - b.l).abs() < 1e-4
+            && (a.a - b.a).abs() < 1e-4
+    }
+
+    fn selected(kind: ShapeFillKind, gradient: Option<ShapeGradient>) -> ShapeParams {
+        ShapeParams {
+            fill: ShapeFill {
+                kind,
+                color: "#123456".into(),
+                gradient,
+            },
+            ..ShapeParams::default()
+        }
+    }
+
+    #[test]
+    fn edit_mode_preview_uses_the_selected_gradient_stops() {
+        let gradient = ShapeGradient {
+            stops: vec![
+                ShapeGradientStop {
+                    position: 0.0,
+                    color: "#ff0000".into(),
+                },
+                ShapeGradientStop {
+                    position: 1.0,
+                    color: "#0000ff".into(),
+                },
+            ],
+            ..ShapeGradient::default()
+        };
+        let fg = [20, 200, 10, 255];
+        let bg = [10, 20, 200, 255];
+        let (from, to) = shape_preview_endpoints(
+            Some(&selected(ShapeFillKind::Gradient, Some(gradient))),
+            fg,
+            bg,
+            false,
+            false,
+        );
+        assert!(close(from, crate::palette::hsla([255, 0, 0, 255])));
+        assert!(close(to, crate::palette::hsla([0, 0, 255, 255])));
+        assert!(!close(from, crate::palette::hsla(fg)));
+    }
+
+    #[test]
+    fn draw_mode_and_solid_selection_keep_the_swatch_preview() {
+        let fg = [20, 200, 10, 255];
+        let bg = [10, 20, 200, 255];
+        for params in [
+            None,
+            Some(selected(ShapeFillKind::Gradient, None)),
+            Some(selected(
+                ShapeFillKind::Solid,
+                Some(ShapeGradient::default()),
+            )),
+        ] {
+            let (from, to) = shape_preview_endpoints(params.as_ref(), fg, bg, false, false);
+            assert!(close(from, crate::palette::hsla(fg)));
+            assert!(close(to, crate::palette::hsla(bg)));
+        }
+    }
 }
