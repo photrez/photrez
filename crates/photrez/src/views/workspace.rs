@@ -458,6 +458,9 @@ pub(crate) fn render(
                 cx,
             ))
         })
+        .when(bridge_granted && active_dialog.is_none(), |el| {
+            el.child(dialogs::bridge_granted_bar(cx))
+        })
         .when(
             color_picker_open && active_dialog.is_none() && loading.is_none(),
             |el| {

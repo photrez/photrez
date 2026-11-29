@@ -20,6 +20,7 @@ static NEXT_WORKSPACE: AtomicU64 = AtomicU64::new(1);
 // beside the session it came from so helpers never bind a write to another app.
 thread_local! {
     static LIVE_DOC_IDS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    static LIVE_GENERATIONS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
 }
 
 fn is_live_write(method: &str) -> bool {
@@ -35,10 +36,20 @@ fn remember_document_id(key: &str, value: &Value) {
             ids.borrow_mut().insert(key.to_owned(), id.to_owned());
         });
     }
+    // The same state read fixes the generation that later writes must carry.
+    if let Some(generation) = value["result"]["session_generation"].as_u64() {
+        LIVE_GENERATIONS.with(|entries| {
+            entries.borrow_mut().insert(key.to_owned(), generation);
+        });
+    }
 }
 
 fn remembered_document_id(key: &str) -> Option<String> {
     LIVE_DOC_IDS.with(|ids| ids.borrow().get(key).cloned())
+}
+
+fn remembered_generation(key: &str) -> Option<u64> {
+    LIVE_GENERATIONS.with(|entries| entries.borrow().get(key).copied())
 }
 
 // Red: read_until/read_line on the test thread hung when a server never
@@ -82,8 +93,9 @@ fn next_response(
     lines: &ResponseLines,
     child: &mut std::process::Child,
     pending_id: u64,
+    timeout: Duration,
 ) -> Result<Value, Box<dyn Error>> {
-    match lines.recv_timeout(MCP_RESPONSE_TIMEOUT) {
+    match lines.recv_timeout(timeout) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(message)) => Err(message.into()),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -110,13 +122,23 @@ struct Workspace {
 
 impl Workspace {
     fn new() -> Result<Self, Box<dyn Error>> {
-        let id = NEXT_WORKSPACE.fetch_add(1, Ordering::Relaxed);
-        let root = temp_root().join(format!("photrez-agent-{}-{id}", std::process::id()));
-        fs::create_dir_all(&root)?;
-        // macOS exposes the temp directory through a symbolic link. The file
-        // boundary rejects symlinked ancestors, so hand the agent a real path.
-        let root = fs::canonicalize(&root).unwrap_or(root);
-        Ok(Self { root })
+        // Red: create_dir_all adopted another run's leftover directory. Green:
+        // create_dir claims a fresh name and skips names already taken.
+        loop {
+            let id = NEXT_WORKSPACE.fetch_add(1, Ordering::Relaxed);
+            let root = temp_root().join(format!("photrez-agent-{}-{id}", std::process::id()));
+            match fs::create_dir(&root) {
+                Ok(()) => {
+                    // macOS exposes the temp directory through a symbolic link.
+                    // The file boundary rejects symlinked ancestors, so hand
+                    // the agent a real path.
+                    let root = fs::canonicalize(&root).unwrap_or(root);
+                    return Ok(Self { root });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -1872,7 +1894,7 @@ fn mcp_thumbnail_pipeline_starts_from_an_empty_document() -> Result<(), Box<dyn 
     let mut responses = Vec::new();
     while responses.len() < calls.len() {
         let pending_id = (responses.len() + 2) as u64;
-        let response = next_response(&lines, &mut child, pending_id)?;
+        let response = next_response(&lines, &mut child, pending_id, MCP_RESPONSE_TIMEOUT)?;
         if response["id"].as_u64().is_some_and(|id| id >= 2) {
             responses.push(response);
         }
@@ -3029,6 +3051,10 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let document_id = result["result"]["active_document_id"]
         .as_str()
         .ok_or("active document id missing")?;
+    let state = live_request(&app.handshake, raw_body(&app.handshake, "state", json!({})))?;
+    let generation = state["result"]["session_generation"]
+        .as_u64()
+        .ok_or("session generation missing")?;
     let changed = run_live_cli(
         &handshake_path,
         &[
@@ -3042,6 +3068,8 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
             "0",
             "--document-id",
             document_id,
+            "--session-generation",
+            &generation.to_string(),
         ],
     )?;
     assert_eq!(changed["ok"], true);
@@ -3186,6 +3214,10 @@ impl DestructiveMcp {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, Box<dyn Error>> {
         let id = self.next_id;
         self.next_id += 1;
+        // Red: every unmatched frame restarted the 30-second wait, so a peer
+        // could keep the caller waiting forever. Green: one deadline bounds the
+        // whole call; each receive gets only the remaining time.
+        let deadline = std::time::Instant::now() + MCP_RESPONSE_TIMEOUT;
         let mut stdin = self
             .child
             .stdin
@@ -3198,7 +3230,8 @@ impl DestructiveMcp {
         )?;
         self.child.stdin = Some(stdin);
         loop {
-            let value = next_response(&self.lines, &mut self.child, id)?;
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let value = next_response(&self.lines, &mut self.child, id, remaining)?;
             if value["id"] == id {
                 return Ok(value);
             }
@@ -3574,11 +3607,18 @@ fn live_request(handshake: &Value, body: Value) -> Result<Value, Box<dyn Error>>
 fn raw_body(handshake: &Value, method: &str, params: Value) -> Value {
     let mut params = params;
     if is_live_write(method)
-        && params.get("document_id").is_none()
         && let Some(key) = handshake["session_id"].as_str()
-        && let Some(id) = remembered_document_id(key)
     {
-        params["document_id"] = json!(id);
+        if params.get("document_id").is_none()
+            && let Some(id) = remembered_document_id(key)
+        {
+            params["document_id"] = json!(id);
+        }
+        if params.get("session_generation").is_none()
+            && let Some(generation) = remembered_generation(key)
+        {
+            params["session_generation"] = json!(generation);
+        }
     }
     json!({
         "session_id": handshake["session_id"],
@@ -4449,10 +4489,17 @@ fn mcp_call(
         .stderr(Stdio::null())
         .spawn()?;
     let mut params = params;
-    if is_live_write(method) && params.get("document_id").is_none() {
+    if is_live_write(method) {
         let key = handshake.to_string_lossy();
-        if let Some(id) = remembered_document_id(&key) {
+        if params.get("document_id").is_none()
+            && let Some(id) = remembered_document_id(&key)
+        {
             params["document_id"] = json!(id);
+        }
+        if params.get("session_generation").is_none()
+            && let Some(generation) = remembered_generation(&key)
+        {
+            params["session_generation"] = json!(generation);
         }
     }
     let arguments = json!({
@@ -4653,6 +4700,9 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
             .as_str()
             .ok_or("document id missing")?
             .to_owned();
+        let generation = state["result"]["session_generation"]
+            .as_u64()
+            .ok_or("session generation missing")?;
         let layer = state["result"]["layers"]
             .as_array()
             .and_then(|layers| layers.first())
@@ -4675,6 +4725,8 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
                 &version.to_string(),
                 "--document-id",
                 &document_id,
+                "--session-generation",
+                &generation.to_string(),
             ],
         )?;
         assert_eq!(changed["ok"], true);

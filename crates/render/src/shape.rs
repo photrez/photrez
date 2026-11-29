@@ -126,9 +126,13 @@ fn gradient_shader(
             if gradient.radius <= 0.0 {
                 return Err(ShapeError::InvalidGradient);
             }
+            // The Gradient tool's `start` is the centre and `radius` is the
+            // outer edge. A coincident end makes tiny-skia build a true radial:
+            // a two-point conical gradient masks pixels when the radius is
+            // shorter than the start-to-end distance, so Pad stops leave gaps.
             RadialGradient::new(
                 start,
-                end,
+                start,
                 gradient.radius as f32 * scale,
                 stops,
                 SpreadMode::Pad,
@@ -640,6 +644,22 @@ mod tests {
             corner[2] > corner[0],
             "far corner {corner:?} is not blue-dominant"
         );
+    }
+
+    /// RED: an off-centre two-point conical gradient masks part of the rect,
+    /// so opaque stops with Pad spread still leave transparent pixels.
+    /// GREEN: the radial geometry covers every pixel of the filled shape.
+    #[test]
+    fn radial_gradient_colors_every_covered_pixel() {
+        let result = rasterize_shape(&gradient_params(ShapeGradientKind::Radial))
+            .expect("radial gradient rasterizes");
+        assert_eq!((result.width, result.height), (8, 8));
+        for (index, alpha) in result.pixels.iter().skip(3).step_by(4).enumerate() {
+            assert_eq!(
+                *alpha, 255,
+                "pixel {index} is not fully covered by the radial fill"
+            );
+        }
     }
 
     /// Invalid gradient definitions are refused instead of silently painting

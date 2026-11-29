@@ -1,6 +1,7 @@
 use super::error::next_action;
 use std::path::Path;
 
+use photrez_core::document::content::{LayerType, PtzLayer};
 use photrez_core::pixel::export::encode_image;
 use photrez_core::protocol::Command;
 use serde_json::{Value, json};
@@ -11,6 +12,69 @@ use super::Agent;
 use super::error::{OperationError, map_error};
 use super::input::{load, parse_rgba_hex};
 use super::result::display_path;
+
+/// Core mints one Background when a fill is requested and none exists. Count it
+/// before publication, because the loader rejects a saved stack above the limit.
+fn validate_crop_layer_count(
+    layers: &[PtzLayer],
+    adds_background: bool,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let count = layers.len() + usize::from(adds_background);
+    if count > crate::services::ptz_limits::MAX_LAYER_COUNT {
+        return Err(OperationError {
+            code: "resource_limit",
+            message: format!(
+                "{operation}: crop produces {count} layers; the PTZ limit is {}",
+                crate::services::ptz_limits::MAX_LAYER_COUNT
+            ),
+            next_action: next_action("resource_limit"),
+        });
+    }
+    Ok(())
+}
+
+/// Pixel baking cannot clip a shape or text layer: its parameters survive and
+/// the artwork returns when the canvas grows. Refuse that destructive crop.
+fn reject_destructive_parametric_crossings(
+    layers: &[PtzLayer],
+    destructive: bool,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    operation: &str,
+) -> Result<(), OperationError> {
+    if !destructive {
+        return Ok(());
+    }
+    let crossing = layers.iter().any(|layer| {
+        if !matches!(layer.layer_type, LayerType::Shape | LayerType::Text) {
+            return false;
+        }
+        let transform = &layer.transform;
+        let half_width = (layer.width * transform.scale_x.abs()) / 2.0;
+        let half_height = (layer.height * transform.scale_y.abs()) / 2.0;
+        let angle = transform.rotation.to_radians().abs();
+        let extent_x = half_width * angle.cos() + half_height * angle.sin();
+        let extent_y = half_width * angle.sin() + half_height * angle.cos();
+        let slack = f64::EPSILON;
+        transform.x - extent_x < x - slack
+            || transform.y - extent_y < y - slack
+            || transform.x + extent_x > x + width + slack
+            || transform.y + extent_y > y + height + slack
+    });
+    if crossing {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!(
+                "{operation}: a destructive crop cannot clip a shape or text layer crossing the crop; rasterize it first or set delete_cropped_pixels to false"
+            ),
+            next_action: next_action("invalid_input"),
+        });
+    }
+    Ok(())
+}
 
 impl Agent {
     pub fn render(&self, path: &Path, output: &Path) -> Result<Value, OperationError> {
@@ -167,6 +231,13 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
+        if target_width.is_some() != target_height.is_some() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: target_width and target_height must be supplied together"),
+                next_action: next_action("invalid_input"),
+            });
+        }
         if rotation.is_some_and(|value| !value.is_finite())
             || target_width.is_some_and(|value| !value.is_finite() || value <= 0.0)
             || target_height.is_some_and(|value| !value.is_finite() || value <= 0.0)
@@ -195,6 +266,22 @@ impl Agent {
             message: format!("{OP}: canonical content is missing"),
             next_action: next_action("internal"),
         })?;
+        let destructive = delete_cropped_pixels.unwrap_or(true);
+        let adds_background = fill.is_some()
+            && !content
+                .layers
+                .iter()
+                .any(|layer| layer.is_background == Some(true));
+        validate_crop_layer_count(&content.layers, adds_background, OP)?;
+        reject_destructive_parametric_crossings(
+            &content.layers,
+            destructive,
+            x,
+            y,
+            width,
+            height,
+            OP,
+        )?;
         let changes = json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height, "canvas_width": target_width.unwrap_or(width), "canvas_height": target_height.unwrap_or(height)}}]);
         self.mutate_loaded(
             OP,
@@ -208,7 +295,7 @@ impl Agent {
                 rotation,
                 target_width,
                 target_height,
-                delete_cropped_pixels: delete_cropped_pixels.unwrap_or(true),
+                delete_cropped_pixels: destructive,
                 fill_background: fill,
             },
             changes,
@@ -218,7 +305,8 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use super::Agent;
+    use super::*;
+    use crate::services::document::LoadedDocument;
     use std::fs;
     use std::io::{self, ErrorKind};
     use std::path::{Path, PathBuf};
@@ -344,5 +432,92 @@ mod tests {
             .expect_err("oversized height must be refused");
         assert_eq!(tall.code, "invalid_input");
         assert!(tall.message.contains("layer limit"));
+    }
+
+    #[test]
+    fn apply_crop_rejects_a_half_target_pair_before_load() {
+        // RED before fix: a lone target_width reached core, which answered
+        // E_INVALID only after the document had been loaded.
+        // GREEN: the pair is refused as invalid_input before any document read.
+        let agent = Agent::new(&[], &[]).expect("empty roots are valid");
+        let error = agent
+            .apply_crop(
+                Path::new("missing.ptz"),
+                0.0,
+                0.0,
+                2.0,
+                1.0,
+                None,
+                Some(4.0),
+                None,
+                None,
+                None,
+                Path::new("out.ptz"),
+            )
+            .expect_err("a half pair must be refused");
+        assert_eq!(error.code, "invalid_input");
+        assert!(error.message.contains("together"));
+    }
+
+    #[test]
+    fn crop_layer_count_counts_the_fill_background() {
+        // RED before fix: a full 200-layer stack plus a fill saved 201 layers.
+        // GREEN: the minted Background is counted, and an at-limit stack stays
+        // valid when no layer is added.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let base = document.content_snapshot().unwrap().layers[0].clone();
+        let at_limit: Vec<PtzLayer> = (0..200).map(|_| base.clone()).collect();
+        assert!(validate_crop_layer_count(&at_limit, false, "test").is_ok());
+        assert_eq!(
+            validate_crop_layer_count(&at_limit, true, "test")
+                .unwrap_err()
+                .code,
+            "resource_limit"
+        );
+        let below: Vec<PtzLayer> = (0..199).map(|_| base.clone()).collect();
+        assert!(validate_crop_layer_count(&below, true, "test").is_ok());
+    }
+
+    #[test]
+    fn destructive_crop_refuses_crossing_parametric_layers() {
+        // RED before fix: a crossing shape kept its parameters, so its artwork
+        // returned when the canvas grew again.
+        // GREEN: destructive crossings are refused; raster layers and the
+        // non-destructive path remain available.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut layers = document.content_snapshot().unwrap().layers.clone();
+        let mut shape = layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        shape.width = 2.0;
+        shape.height = 1.0;
+        shape.transform.x = 0.5;
+        layers.push(shape);
+        assert!(
+            reject_destructive_parametric_crossings(&layers, true, 0.0, 0.0, 1.0, 1.0, "test")
+                .is_err()
+        );
+        assert!(
+            reject_destructive_parametric_crossings(&layers, false, 0.0, 0.0, 1.0, 1.0, "test")
+                .is_ok()
+        );
+        let raster = vec![layers[0].clone()];
+        assert!(
+            reject_destructive_parametric_crossings(&raster, true, 0.0, 0.0, 1.0, 1.0, "test")
+                .is_ok()
+        );
     }
 }

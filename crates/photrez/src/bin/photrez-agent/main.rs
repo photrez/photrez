@@ -1170,6 +1170,15 @@ fn cli() -> Command {
                     .help("Document id observed in the last state read; required for writes"),
             )
             .arg(
+                Arg::new("session-generation")
+                    .long("session-generation")
+                    .value_name("N")
+                    .num_args(1)
+                    .help(
+                        "Session generation observed in the last state read; required for writes",
+                    ),
+            )
+            .arg(
                 Arg::new("opacity")
                     .long("opacity")
                     .value_name("N")
@@ -1872,6 +1881,15 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
         if let Some(document_id) = subcommand.get_one::<String>("document-id") {
             params.insert("document_id".to_owned(), json!(document_id));
         }
+        if let Some(generation) = subcommand.get_one::<String>("session-generation") {
+            let generation: u64 = generation.parse().map_err(|_| {
+                clap::Error::raw(
+                    ErrorKind::InvalidValue,
+                    "session-generation must be a non-negative integer",
+                )
+            })?;
+            params.insert("session_generation".to_owned(), json!(generation));
+        }
         return Ok(Parsed {
             tool: None,
             json: false,
@@ -2494,7 +2512,7 @@ fn read_live_response(
             return Err(LiveFailure::Unknown(timeout_message()));
         }
         stream.set_read_timeout(Some(remaining)).map_err(|error| {
-            LiveFailure::Rejected(format!("cannot set bridge read timeout: {error}"))
+            LiveFailure::Unknown(format!("cannot set bridge read timeout: {error}"))
         })?;
         match stream.read(&mut chunk) {
             Ok(0) => break,
@@ -2517,7 +2535,7 @@ fn read_live_response(
                 return Err(LiveFailure::Unknown(timeout_message()));
             }
             Err(error) => {
-                return Err(LiveFailure::Rejected(format!(
+                return Err(LiveFailure::Unknown(format!(
                     "cannot read the editor bridge response: {error}"
                 )));
             }
@@ -2550,14 +2568,14 @@ fn read_live_response(
                 }));
             }
         }
-        return Err(LiveFailure::Rejected(
+        return Err(LiveFailure::Unknown(
             "editor bridge response is too large".to_owned(),
         ));
     }
     let response = std::str::from_utf8(&response[..end])
-        .map_err(|error| LiveFailure::Rejected(format!("invalid bridge response: {error}")))?;
+        .map_err(|error| LiveFailure::Unknown(format!("invalid bridge response: {error}")))?;
     serde_json::from_str(response.trim())
-        .map_err(|error| LiveFailure::Rejected(format!("invalid bridge response: {error}")))
+        .map_err(|error| LiveFailure::Unknown(format!("invalid bridge response: {error}")))
 }
 
 // Read a handshake through a capability handle opened from a configured read
@@ -2635,6 +2653,22 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
     read_live_response(&mut stream, method, deadline, MAX_LIVE_RESPONSE_BYTES)
 }
 
+/// CLI result for a write whose outcome cannot be determined. A refusal is a
+/// bridge decision; this is a transport or decode failure after the write was
+/// sent, so the caller must check editor state before retrying.
+fn live_unknown_outcome(message: String) -> Value {
+    json!({
+        "operation": "live",
+        "ok": false,
+        "error": {
+            "code": "unknown_outcome",
+            "message": message,
+            "next_action": "Check the editor state before retrying; the write may have been applied.",
+        },
+        "write_may_have_applied": true,
+    })
+}
+
 fn run_live(params: &LiveParams) -> ExitCode {
     let handshake = match fs::read_to_string(&params.handshake) {
         Ok(handshake) => handshake,
@@ -2643,13 +2677,11 @@ fn run_live(params: &LiveParams) -> ExitCode {
     let value = match request_live(&handshake, &params.method, &params.params) {
         Ok(value) => value,
         Err(failure) => {
-            let message =
-                if is_live_write(&params.method) && matches!(failure, LiveFailure::Unknown(_)) {
-                    format!("write outcome is unknown: {}", failure.message())
-                } else {
-                    failure.message().to_owned()
-                };
-            return fail("live", &message);
+            if is_live_write(&params.method) && matches!(failure, LiveFailure::Unknown(_)) {
+                let message = format!("write outcome is unknown: {}", failure.message());
+                return emit(&live_unknown_outcome(message), true);
+            }
+            return fail("live", failure.message());
         }
     };
     let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -2841,6 +2873,98 @@ mod tests {
             other => panic!("expected an unknown write outcome, got {other:?}"),
         }
         server.join().expect("stall server");
+    }
+
+    #[test]
+    fn empty_and_incomplete_frames_are_unknown_not_rejected() {
+        // RED proof: an empty frame and a truncated JSON frame both reached
+        // `serde_json::from_str` and were mapped to Rejected, so a sent write
+        // looked like refused input. Green: a transport or decode failure is
+        // an unknown outcome.
+        for payload in [Vec::new(), b"{\"ok\":true".to_vec()] {
+            let (port, server) = reply_server(payload);
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect server");
+            server.join().expect("reply server");
+            let result = read_live_response(
+                &mut stream,
+                "select_all",
+                Instant::now() + Duration::from_secs(2),
+                MAX_LIVE_RESPONSE_BYTES,
+            );
+            match result {
+                Err(LiveFailure::Unknown(_)) => {}
+                other => panic!("expected an unknown outcome, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn valid_bridge_refusal_is_not_a_transport_failure() {
+        let refusal = json!({"ok": false, "error": {"code": "consent_required"}});
+        let (port, server) = reply_server(format!("{refusal}\n").into_bytes());
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect server");
+        server.join().expect("reply server");
+
+        // A well-formed refusal is a bridge decision, not a transport failure.
+        // It must stay a parseable value with its own error code.
+        let value = read_live_response(
+            &mut stream,
+            "set-layer-visibility",
+            Instant::now() + Duration::from_secs(2),
+            MAX_LIVE_RESPONSE_BYTES,
+        )
+        .expect("valid refusal parses");
+        assert_eq!(value["error"]["code"], "consent_required");
+    }
+
+    #[test]
+    fn live_unknown_outcome_json_carries_the_risk_flag() {
+        // RED proof: the failure path used `fail("live", ...)`, whose JSON had
+        // error.code "invalid_input" and no write_may_have_applied flag.
+        // Green: the dedicated payload reports unknown_outcome and the risk.
+        let value = live_unknown_outcome("write outcome is unknown: timeout".to_owned());
+        assert_eq!(value["error"]["code"], "unknown_outcome");
+        assert_eq!(value["write_may_have_applied"], true);
+        assert_eq!(value["ok"], false);
+
+        // Real input failures keep fail's invalid_input code.
+        let input_failure = OperationError {
+            code: "invalid_input",
+            message: "bad path".to_owned(),
+            next_action: "Check the input and retry.",
+        }
+        .to_result("live");
+        assert_eq!(input_failure["error"]["code"], "invalid_input");
+    }
+
+    #[test]
+    fn run_live_unknown_write_keeps_nonzero_exit() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let server = thread::spawn(move || {
+            let (_stream, _) = listener.accept().expect("accept");
+            thread::sleep(Duration::from_millis(300));
+        });
+        let dir = std::env::temp_dir().join(format!("photrez-live-{}-{port}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let handshake = dir.join("handshake.json");
+        fs::write(
+            &handshake,
+            json!({"session_id": "s", "token": "t", "port": port}).to_string(),
+        )
+        .expect("handshake");
+        let params = LiveParams {
+            handshake,
+            method: "select_all".to_owned(),
+            params: json!({}),
+        };
+
+        // The bridge accepts the write, then closes without a reply. The CLI
+        // must not return success for a write with an unknown outcome.
+        let code = run_live(&params);
+        assert_ne!(code, ExitCode::SUCCESS, "nonzero exit is preserved");
+        server.join().expect("stall server");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
