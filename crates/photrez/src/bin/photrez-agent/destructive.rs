@@ -28,6 +28,7 @@ struct Token {
 #[derive(Clone)]
 struct Entry {
     original: PathBuf,
+    quarantine: PathBuf,
 }
 
 static TOKENS: OnceLock<Mutex<HashMap<String, Token>>> = OnceLock::new();
@@ -86,6 +87,47 @@ fn ok(operation: &str, result: Value) -> Value {
     json!({"ok": true, "operation": operation, "result": result})
 }
 
+fn write_failed(
+    write_error: &std::io::Error,
+    rollback: Result<PathBuf, Value>,
+    entry_id: &str,
+) -> Value {
+    let mut response = error(
+        "write_failed",
+        format!("cannot write target: {write_error}"),
+    );
+    let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) else {
+        return response;
+    };
+    match rollback {
+        Ok(_) => {
+            object.insert("rolled_back".to_owned(), Value::Bool(true));
+        }
+        Err(value) => {
+            let detail = value
+                .get("error")
+                .and_then(|error| error.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown recovery error");
+            object.insert(
+                "message".to_owned(),
+                Value::from(format!(
+                    "cannot write target: {write_error}; rollback failed: {detail}"
+                )),
+            );
+            object.insert(
+                "next_action".to_owned(),
+                Value::from(format!(
+                    "Call restore_quarantine with entry_id {entry_id} to retry recovery."
+                )),
+            );
+            object.insert("rolled_back".to_owned(), Value::Bool(false));
+            object.insert("entry_id".to_owned(), Value::from(entry_id));
+        }
+    }
+    response
+}
+
 fn inside(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| path.starts_with(root))
 }
@@ -131,13 +173,19 @@ fn canonical_in(path: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     Ok(resolved)
 }
 
-fn quarantine_root(roots: &[PathBuf]) -> Result<PathBuf, Value> {
-    let root = roots.first().ok_or_else(|| {
-        error(
-            "path_outside_root",
-            "no write root is configured".to_owned(),
-        )
-    })?;
+fn quarantine_root_for(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, Value> {
+    // Keep quarantine on the same root as the target so staging cannot cross a
+    // filesystem boundary. Pick the deepest match when roots are nested.
+    let root = roots
+        .iter()
+        .filter(|root| fs::canonicalize(root).is_ok_and(|root| path.starts_with(&root)))
+        .max_by_key(|root| root.components().count())
+        .ok_or_else(|| {
+            error(
+                "path_outside_root",
+                "no write root contains the path".to_owned(),
+            )
+        })?;
     Ok(root.join(QUARANTINE_DIR))
 }
 
@@ -150,7 +198,7 @@ fn new_id() -> String {
 }
 
 fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Value> {
-    let quarantine = quarantine_root(roots)?;
+    let quarantine = quarantine_root_for(path, roots)?;
     let id = new_id();
     let staged = quarantine.join(format!("{id}.bin"));
     let metadata = quarantine.join(format!("{id}.json"));
@@ -182,6 +230,7 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
             id.clone(),
             Entry {
                 original: path.to_owned(),
+                quarantine: quarantine.clone(),
             },
         );
     Ok(id)
@@ -332,11 +381,7 @@ pub fn execute(
                 fs::write(&temp, &bytes).and_then(|()| fs::rename(&temp, &target))
             {
                 let _ = fs::remove_file(&temp);
-                let _ = recover(&entry_id, write_roots);
-                return error(
-                    "write_failed",
-                    format!("cannot write target: {write_error}"),
-                );
+                return write_failed(&write_error, recover(&entry_id), &entry_id);
             }
             ok(tool, json!({"overwritten": true, "entry_id": entry_id}))
         }
@@ -344,7 +389,7 @@ pub fn execute(
             let Some(entry_id) = fields.get("entry_id").and_then(Value::as_str) else {
                 return error("invalid_input", "entry_id is required".to_owned());
             };
-            match recover(entry_id, write_roots) {
+            match recover(entry_id) {
                 Ok(path) => ok(
                     tool,
                     json!({"restored": true, "path": path.to_string_lossy()}),
@@ -359,29 +404,21 @@ pub fn execute(
     }
 }
 
-fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
-    let quarantine = quarantine_root(roots)?;
-    let staged = quarantine.join(format!("{entry_id}.bin"));
-    let metadata = quarantine.join(format!("{entry_id}.json"));
-    let original = {
-        let mut index = entries()
+fn recover(entry_id: &str) -> Result<PathBuf, Value> {
+    // Read the entry's own quarantine location. Leave the entry in the index
+    // until the restore succeeds, so every failure stays retryable.
+    let (quarantine, original) = {
+        let index = entries()
             .lock()
             .map_err(|_| error("internal", "recovery index lock was poisoned".to_owned()))?;
         let entry = index
-            .remove(entry_id)
+            .get(entry_id)
             .ok_or_else(|| error("invalid_input", format!("unknown entry: {entry_id}")))?;
-        entry.original
+        (entry.quarantine.clone(), entry.original.clone())
     };
+    let staged = quarantine.join(format!("{entry_id}.bin"));
+    let metadata = quarantine.join(format!("{entry_id}.json"));
     if original.exists() {
-        let mut index = entries()
-            .lock()
-            .map_err(|_| error("internal", "recovery index lock was poisoned".to_owned()))?;
-        index.insert(
-            entry_id.to_owned(),
-            Entry {
-                original: original.clone(),
-            },
-        );
         return Err(error(
             "output_exists",
             "the original path is occupied; refusing to overwrite it".to_owned(),
@@ -398,5 +435,54 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     fs::rename(&staged, &original)
         .map_err(|e| error("recovery_failed", format!("cannot restore file: {e}")))?;
     let _ = fs::remove_file(&metadata);
+    entries()
+        .lock()
+        .map_err(|_| error("internal", "recovery index lock was poisoned".to_owned()))?
+        .remove(entry_id);
     Ok(original)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quarantine_follows_the_root_containing_the_target() {
+        let base = std::env::temp_dir().join(format!("photrez-quarantine-{}", new_id()));
+        let first = base.join("first");
+        let second = base.join("second");
+        fs::create_dir_all(&first).expect("create first root");
+        fs::create_dir_all(&second).expect("create second root");
+        let target = fs::canonicalize(&second).expect("canonical second root");
+        let roots = vec![first, second.clone()];
+        let quarantine = quarantine_root_for(&target, &roots).expect("select quarantine");
+        assert_eq!(quarantine, second.join(QUARANTINE_DIR));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn write_failed_marks_a_successful_rollback() {
+        let value = write_failed(
+            &std::io::Error::other("disk full"),
+            Ok(PathBuf::from("target")),
+            "entry-1",
+        );
+        assert_eq!(value["error"]["rolled_back"], true);
+        assert!(value["error"].get("entry_id").is_none());
+    }
+
+    #[test]
+    fn write_failed_reports_entry_id_when_rollback_fails() {
+        let rollback = Err(error(
+            "recovery_failed",
+            "cannot restore file: denied".to_owned(),
+        ));
+        let value = write_failed(&std::io::Error::other("disk full"), rollback, "entry-1");
+        assert_eq!(value["error"]["rolled_back"], false);
+        assert_eq!(value["error"]["entry_id"], "entry-1");
+        let message = value["error"]["message"].as_str().expect("message");
+        assert!(message.contains("rollback failed"));
+        let action = value["error"]["next_action"].as_str().expect("next action");
+        assert!(action.contains("restore_quarantine"));
+    }
 }

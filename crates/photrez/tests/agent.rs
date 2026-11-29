@@ -258,14 +258,16 @@ fn unknown_layer_and_paths_outside_roots_are_refused() -> Result<(), Box<dyn Err
         .unwrap_err();
     assert_eq!(error_code(&result), "path_outside_root");
 
-    let outside_output = temp_root().join("photrez-agent-outside.png");
-    let _ = fs::remove_file(&outside_output);
+    let outside_workspace = Workspace::new()?;
+    let outside_output = outside_workspace.path("outside.png");
+    let sentinel = b"caller owned sentinel";
+    fs::write(&outside_output, sentinel)?;
     let result = agent
         .render(&input, &outside_output)
         .map_err(|error| error.to_result("render_document"))
         .unwrap_err();
     assert_eq!(error_code(&result), "path_outside_root");
-    assert!(!outside_output.exists());
+    assert_eq!(fs::read(&outside_output)?, sentinel);
     Ok(())
 }
 
@@ -3179,22 +3181,25 @@ fn destructive_overwrite_keeps_the_old_file_and_refuses_occupied_restore()
 #[test]
 fn destructive_confirmation_expires_and_staging_failure_keeps_original()
 -> Result<(), Box<dyn Error>> {
-    let workspace = Workspace::new()?;
-    let target = workspace.path("target.ptz");
-    fs::write(&target, b"keep me")?;
-    let original = fs::read(&target)?;
-    let target_path = target.to_string_lossy().into_owned();
+    // The agent reads the TTL override only in debug builds. The expiry case
+    // is meaningful there; staging failure must still run in release builds.
+    if cfg!(debug_assertions) {
+        let workspace = Workspace::new()?;
+        let target = workspace.path("target.ptz");
+        fs::write(&target, b"keep me")?;
+        let original = fs::read(&target)?;
+        let target_path = target.to_string_lossy().into_owned();
 
-    let mut session = DestructiveMcp::start_with_ttl(&workspace, true, Some("1"))?;
-    let token = destructive_token(&mut session, "delete_file", &target_path)?;
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    let call = session.tool(
-        "delete_file",
-        json!({"path": target_path, "confirmation_token": token}),
-    )?;
-    assert_eq!(destructive_code(call)?, "confirmation_expired");
-    assert_eq!(fs::read(&target)?, original);
-    drop(session);
+        let mut session = DestructiveMcp::start_with_ttl(&workspace, true, Some("1"))?;
+        let token = destructive_token(&mut session, "delete_file", &target_path)?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let call = session.tool(
+            "delete_file",
+            json!({"path": target_path, "confirmation_token": token}),
+        )?;
+        assert_eq!(destructive_code(call)?, "confirmation_expired");
+        assert_eq!(fs::read(&target)?, original);
+    }
 
     let workspace2 = Workspace::new()?;
     fs::write(workspace2.path(".photrez-quarantine"), b"not a directory")?;
@@ -4215,13 +4220,15 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
 
 fn mcp_call(
     binary: &str,
+    read_root: &std::path::Path,
     handshake: &std::path::Path,
     method: &str,
     params: Value,
 ) -> Result<Value, Box<dyn Error>> {
+    let read_root_arg = read_root.to_string_lossy().into_owned();
     let handshake_arg = handshake.to_string_lossy().into_owned();
     let mut child = Command::new(binary)
-        .args(["mcp", "--read-root", &handshake_arg])
+        .args(["mcp", "--read-root", &read_root_arg])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -4285,8 +4292,11 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
     // macOS keeps the temp directory behind a symbolic link; the MCP adapter
     // rejects symlinked roots, so give it the resolved path.
     let handshake = fs::canonicalize(&handshake).unwrap_or(handshake);
+    let read_root = handshake
+        .parent()
+        .ok_or("handshake has no parent directory")?;
 
-    let state = mcp_call(binary, &handshake, "state", json!({}))?;
+    let state = mcp_call(binary, read_root, &handshake, "state", json!({}))?;
     assert_eq!(state["result"]["isError"], false);
     let state_text = state["result"]["content"][0]["text"]
         .as_str()
@@ -4297,11 +4307,12 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
         .as_u64()
         .ok_or("version missing")?;
 
-    let snapshot = mcp_call(binary, &handshake, "ui-snapshot", json!({}))?;
+    let snapshot = mcp_call(binary, read_root, &handshake, "ui-snapshot", json!({}))?;
     assert_eq!(snapshot["result"]["isError"], false);
 
     let changed = mcp_call(
         binary,
+        read_root,
         &handshake,
         "select_all",
         json!({"expected_version": version}),
@@ -4316,9 +4327,21 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
     );
     let mut rejected_handshake: Value = serde_json::from_str(&fs::read_to_string(&handshake)?)?;
     rejected_handshake["token"] = json!("wrong-token");
-    let rejected_path = workspace.path("rejected-handshake.json");
-    fs::write(&rejected_path, rejected_handshake.to_string())?;
-    let rejected = mcp_call(binary, &rejected_path, "state", json!({}))?;
+    let outside_path = workspace.path("rejected-handshake.json");
+    fs::write(&outside_path, rejected_handshake.to_string())?;
+    let rejected = mcp_call(binary, read_root, &outside_path, "state", json!({}))?;
+    assert_eq!(rejected["error"]["code"], -32602);
+    let message = rejected["error"]["message"]
+        .as_str()
+        .ok_or("rejection message missing")?;
+    assert!(
+        message.contains("handshake path is outside the configured read roots"),
+        "{message}"
+    );
+
+    let inside_path = read_root.join("rejected-handshake.json");
+    fs::write(&inside_path, rejected_handshake.to_string())?;
+    let rejected = mcp_call(binary, read_root, &inside_path, "state", json!({}))?;
     assert_eq!(rejected["result"]["isError"], true);
     let rejected_text = rejected["result"]["content"][0]["text"]
         .as_str()
@@ -4329,12 +4352,8 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
     );
     drop(app);
 
-    let missing = mcp_call(
-        binary,
-        &temp_root().join("photrez-mcp-missing-handshake.json"),
-        "state",
-        json!({}),
-    )?;
+    let missing_path = temp_root().join("photrez-mcp-missing-handshake.json");
+    let missing = mcp_call(binary, &temp_root(), &missing_path, "state", json!({}))?;
     assert_eq!(missing["error"]["code"], -32602);
     Ok(())
 }
