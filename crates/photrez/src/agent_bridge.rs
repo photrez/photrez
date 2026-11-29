@@ -165,6 +165,42 @@ fn document_binding_mismatch(bound: Option<&str>, doc_id: &str) -> bool {
     bound.is_some_and(|bound| bound != doc_id)
 }
 
+/// A write must name the document whose state it was prepared from.
+/// `expected_version` alone cannot tell two documents apart when their
+/// versions happen to match, so the prepared id travels with the request.
+fn write_binding_error(bound: Option<&str>, params: &Value, doc_id: &str) -> Option<Value> {
+    if document_binding_mismatch(bound, doc_id) {
+        return Some(error(
+            "document_conflict",
+            "The active document changed since the last state read",
+        ));
+    }
+    let Some(prepared) = params.get("document_id").and_then(Value::as_str) else {
+        return Some(error("invalid_input", "document_id is required for writes"));
+    };
+    if prepared != doc_id {
+        return Some(error(
+            "document_conflict",
+            "The write was prepared for a different document",
+        ));
+    }
+    None
+}
+
+/// Apply the same dimension guard as the headless loader before a command is
+/// built. Core rejects oversized crops, but that refusal must be an input
+/// error, not an internal error after dispatch.
+fn crop_size_error(width: f64, height: f64) -> Option<Value> {
+    if crop_size_within_limit(width, height) {
+        None
+    } else {
+        Some(error(
+            "invalid_input",
+            "crop size must be within the layer limit",
+        ))
+    }
+}
+
 fn wants_render_bytes(method: &str) -> bool {
     matches!(method, "state")
 }
@@ -850,11 +886,8 @@ impl PhotrezApp {
                 .bridge
                 .as_ref()
                 .and_then(|bridge| bridge.state_doc_id.as_deref());
-            if document_binding_mismatch(bound, &doc_id) {
-                return error(
-                    "document_conflict",
-                    "The active document changed since the last state read",
-                );
+            if let Some(value) = write_binding_error(bound, params, &doc_id) {
+                return value;
             }
         }
         let expected = params.get("expected_version").and_then(Value::as_u64);
@@ -1238,6 +1271,9 @@ impl PhotrezApp {
                         "crop needs finite values and a positive size",
                     );
                 };
+                if let Some(value) = crop_size_error(width, height) {
+                    return value;
+                }
                 let delete_cropped_pixels = match delete_cropped_pixels_param(params) {
                     Ok(value) => value,
                     Err(value) => return value,
@@ -1491,8 +1527,9 @@ impl Drop for PhotrezApp {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_REQUEST_BYTES, bridge_token, crop_size_within_limit, delete_cropped_pixels_param,
-        document_binding_mismatch, read_request_line, wants_render_bytes, write_handshake,
+        MAX_REQUEST_BYTES, bridge_token, crop_size_error, crop_size_within_limit,
+        delete_cropped_pixels_param, document_binding_mismatch, read_request_line,
+        wants_render_bytes, write_binding_error, write_handshake,
     };
     use serde_json::json;
     use std::io::Write;
@@ -1589,5 +1626,47 @@ mod tests {
         assert!(!document_binding_mismatch(None, "doc-a"));
         assert!(!document_binding_mismatch(Some("doc-a"), "doc-a"));
         assert!(document_binding_mismatch(Some("doc-a"), "doc-b"));
+    }
+
+    #[test]
+    fn write_binding_requires_the_prepared_document_id() {
+        // Red: a write prepared from B's state passed while A was active
+        // whenever B's version matched A's. The request carried no proof of
+        // which document it was prepared from.
+        let other = write_binding_error(Some("doc-a"), &json!({"document_id": "doc-b"}), "doc-a")
+            .expect("a write prepared for another document must fail");
+        assert_eq!(other["error"]["code"], "document_conflict");
+
+        let missing = write_binding_error(Some("doc-a"), &json!({}), "doc-a")
+            .expect("a write without a prepared id must fail");
+        assert_eq!(missing["error"]["code"], "invalid_input");
+
+        // Green: after reading B's state, a write prepared from B succeeds on B.
+        assert_eq!(
+            write_binding_error(Some("doc-b"), &json!({"document_id": "doc-b"}), "doc-b"),
+            None
+        );
+
+        // A tab switch after reading A is still refused, even with B's id.
+        let switched =
+            write_binding_error(Some("doc-a"), &json!({"document_id": "doc-b"}), "doc-b")
+                .expect("a tab switch must fail");
+        assert_eq!(switched["error"]["code"], "document_conflict");
+    }
+
+    #[test]
+    fn apply_crop_rejects_dimensions_above_the_layer_limit() {
+        // Red: apply_crop built Command::ApplyCrop for any finite positive size.
+        // Core refused dimensions above 16384 and the bridge reported
+        // internal_error although no command reached the document.
+        let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+        assert_eq!(crop_size_error(limit, limit), None);
+        assert_eq!(crop_size_error(1.0, limit), None);
+        let wide = crop_size_error(limit + 1.0, 1.0)
+            .expect("a width above the limit must fail before dispatch");
+        assert_eq!(wide["error"]["code"], "invalid_input");
+        let tall = crop_size_error(1.0, limit + 1.0)
+            .expect("a height above the limit must fail before dispatch");
+        assert_eq!(tall["error"]["code"], "invalid_input");
     }
 }

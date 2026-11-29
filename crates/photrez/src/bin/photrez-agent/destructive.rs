@@ -4,9 +4,11 @@
 //! `--allow-destructive`. Each action needs a single-use token issued by
 //! `prepare_destructive` and bound to one operation and one canonical path.
 //! Tokens and recovery metadata live under the write root so both survive a
-//! process restart. Before any mutation, the existing file moves into a quarantine directory
-//! under a write root with metadata naming its original path, so recovery is
-//! possible. A failed staging leaves the original untouched.
+//! process restart. Token files are reached only through a handle on that
+//! root, so a symlink cannot redirect them outside it. Before any mutation, a
+//! recovery record naming the original path is written under the write root;
+//! then the file moves into quarantine. If writing the record fails, the
+//! original stays untouched.
 
 use std::collections::HashMap;
 use std::fs;
@@ -27,11 +29,16 @@ const QUARANTINE_DIR: &str = ".photrez-quarantine";
 // file named `.photrez-quarantine`, which must not block confirmation issuance.
 const TOKEN_DIR: &str = ".photrez-tokens";
 
-/// Test-only injection for a metadata write that fails after the original has
-/// been moved into quarantine. Mirrors the `fail_finalize_sync` pattern in the
-/// save stream.
+/// Test-only injection for a recovery-record write failure. The original has
+/// not moved yet at that point. Mirrors the `fail_finalize_sync` pattern in
+/// the save stream.
 #[cfg(test)]
 static FAIL_STAGE_METADATA: AtomicBool = AtomicBool::new(false);
+
+/// Test-only injection for a token-record removal that fails after the claim
+/// is held. Mirrors the `FAIL_STAGE_METADATA` pattern.
+#[cfg(test)]
+static FAIL_CONSUME_FINALIZE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 struct Entry {
@@ -133,6 +140,13 @@ fn write_failed(
 
 fn inside(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| path.starts_with(root))
+}
+
+/// Sidecars and token ledgers store paths as JSON strings. `to_str` is the
+/// lossless form: when it returns `Some`, `PathBuf::from` rebuilds the same
+/// native path. Reject other paths before recording or authorizing them.
+fn lossless_path_text(path: &Path) -> Option<&str> {
+    path.to_str()
 }
 
 fn canonical_in(path: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
@@ -275,15 +289,13 @@ fn valid_component(id: &str) -> bool {
 
 const TOKEN_PREFIX: &str = "token-";
 
-fn token_file(quarantine_root: &Path, token: &str) -> Option<PathBuf> {
+/// Bare file name of a token record inside the token directory. Keeping it
+/// relative makes every later operation a Dir-relative call on the root handle.
+fn token_name(token: &str) -> Option<String> {
     if !valid_component(token) {
         return None;
     }
-    Some(
-        quarantine_root
-            .join(TOKEN_DIR)
-            .join(format!("{TOKEN_PREFIX}{token}.json")),
-    )
+    Some(format!("{TOKEN_PREFIX}{token}.json"))
 }
 
 /// Rebuild an entry from the metadata left under a configured write root.
@@ -307,13 +319,13 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
         if value.get("entry_id").and_then(Value::as_str) != Some(entry_id) {
             continue;
         }
-        let Some(original) = value
-            .get("original")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-        else {
+        let Some(original_text) = value.get("original").and_then(Value::as_str) else {
             continue;
         };
+        let original = PathBuf::from(original_text);
+        if lossless_path_text(&original) != Some(original_text) {
+            continue;
+        }
         if original.as_os_str().is_empty()
             || original
                 .components()
@@ -339,6 +351,12 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
     let id = new_id();
     let staged = quarantine.join(format!("{id}.bin"));
     let metadata = quarantine.join(format!("{id}.json"));
+    let Some(original) = lossless_path_text(path) else {
+        return Err(error(
+            "invalid_input",
+            "path does not have a lossless text form".to_owned(),
+        ));
+    };
     // ponytail: a whole directory must never be swept into quarantine by a
     // file-only operation; reject non-regular entries at the handle boundary.
     let entry_type = dir.symlink_metadata(&relative).map_err(|cause| {
@@ -359,6 +377,35 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
             format!("cannot stage file for recovery: {cause}"),
         )
     })?;
+    let entry = Entry {
+        original: path.to_owned(),
+        quarantine: quarantine_root,
+    };
+    let metadata_bytes = serde_json::to_vec(&json!({
+        "entry_id": id,
+        "original": original,
+        "operation": operation,
+    }))
+    .unwrap_or_default();
+    // Persist the record before moving the original. A failure here leaves the
+    // original at its path, so no rollback is needed and no copy is orphaned.
+    if let Err(cause) =
+        create_new_file(&dir, &metadata).and_then(|mut file| file.write_all(&metadata_bytes))
+    {
+        let _ = dir.remove_file(&metadata);
+        return Err(error(
+            "recovery_failed",
+            format!("cannot write recovery metadata: {cause}"),
+        ));
+    }
+    #[cfg(test)]
+    if FAIL_STAGE_METADATA.swap(false, Ordering::SeqCst) {
+        let _ = dir.remove_file(&metadata);
+        return Err(error(
+            "recovery_failed",
+            "injected metadata failure: original left in place".to_owned(),
+        ));
+    }
     dir.rename(&relative, &dir, &staged).map_err(|cause| {
         let _ = dir.remove_file(&metadata);
         error(
@@ -366,79 +413,11 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
             format!("cannot stage file for recovery: {cause}"),
         )
     })?;
-    let entry = Entry {
-        original: path.to_owned(),
-        quarantine: quarantine_root,
-    };
-    #[cfg(test)]
-    if FAIL_STAGE_METADATA.swap(false, Ordering::SeqCst) {
-        return Err(stage_metadata_failed(
-            &dir,
-            &staged,
-            &relative,
-            &entry,
-            &id,
-            "injected metadata failure",
-        ));
-    }
-    let metadata_bytes = serde_json::to_vec(&json!({
-        "entry_id": id,
-        "original": path.to_string_lossy(),
-        "operation": operation,
-    }))
-    .unwrap_or_default();
-    let metadata_write =
-        create_new_file(&dir, &metadata).and_then(|mut file| file.write_all(&metadata_bytes));
-    if let Err(metadata_error) = metadata_write {
-        return Err(stage_metadata_failed(
-            &dir,
-            &staged,
-            &relative,
-            &entry,
-            &id,
-            &metadata_error.to_string(),
-        ));
-    }
     entries()
         .lock()
         .map_err(|_| error("internal", "recovery index lock was poisoned".to_owned()))?
         .insert(id.clone(), entry);
     Ok(id)
-}
-
-/// A metadata write failed after the original moved into quarantine. Publish
-/// the staged original back only while its path is absent. If another writer
-/// published there, keep both files and index the staged original so
-/// `restore_quarantine` can retry with the returned id.
-fn stage_metadata_failed(
-    dir: &Dir,
-    staged: &Path,
-    relative: &Path,
-    entry: &Entry,
-    id: &str,
-    cause: &str,
-) -> Value {
-    match publish_no_replace(dir, staged, relative) {
-        Ok(()) => error(
-            "recovery_failed",
-            format!("cannot write recovery metadata: {cause}; original restored"),
-        ),
-        Err(restore_error) => {
-            if let Ok(mut index) = entries().lock() {
-                index.insert(id.to_owned(), entry.clone());
-            }
-            let mut response = error(
-                "recovery_failed",
-                format!(
-                    "cannot write recovery metadata: {cause}; rollback failed: {restore_error}; original kept in quarantine as entry {id}"
-                ),
-            );
-            if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
-                object.insert("entry_id".to_owned(), Value::from(id));
-            }
-            response
-        }
-    }
 }
 
 fn replay() -> Value {
@@ -448,9 +427,52 @@ fn replay() -> Value {
     )
 }
 
-fn cleanup_expired_tokens(quarantine_root: &Path) {
+/// Open the token directory from an authorized root handle. A symlink or a
+/// non-directory at TOKEN_DIR is refused instead of followed.
+fn token_dir_handle(root: &Path, create: bool) -> Result<Dir, Value> {
+    let dir = Dir::open_ambient_dir(root, ambient_authority())
+        .map_err(|cause| error("internal", format!("cannot open write root: {cause}")))?;
+    match dir.symlink_metadata(TOKEN_DIR) {
+        Ok(kind) if kind.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(error(
+                "internal",
+                "token directory is not a directory".to_owned(),
+            ));
+        }
+        Err(_) if create => {
+            dir.create_dir(TOKEN_DIR).map_err(|cause| {
+                error(
+                    "internal",
+                    format!("cannot create token directory: {cause}"),
+                )
+            })?;
+        }
+        Err(_) => return Err(replay()),
+    }
+    dir.open_dir(TOKEN_DIR)
+        .map_err(|cause| error("internal", format!("cannot open token directory: {cause}")))
+}
+
+/// Read a token record through the handle, rejecting symlinks and non-regular
+/// entries so a swapped-in link cannot redirect the read.
+fn read_token_record(dir: &Dir, name: &Path) -> Result<String, std::io::Error> {
+    let kind = dir.symlink_metadata(name)?;
+    if !kind.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "token record is not a regular file",
+        ));
+    }
+    let bytes = dir.read(name)?;
+    String::from_utf8(bytes).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "token record is not UTF-8")
+    })
+}
+
+fn cleanup_expired_tokens(dir: &Dir) {
     let now = now_ms();
-    let Ok(items) = fs::read_dir(quarantine_root.join(TOKEN_DIR)) else {
+    let Ok(items) = dir.entries() else {
         return;
     };
     for item in items.flatten() {
@@ -459,51 +481,50 @@ fn cleanup_expired_tokens(quarantine_root: &Path) {
         if !name.starts_with(TOKEN_PREFIX) {
             continue;
         }
-        if name.ends_with(".used") && !item.path().with_extension("json").exists() {
-            let _ = fs::remove_file(item.path());
-            continue;
+        if name.ends_with(".used") {
+            let json = name
+                .strip_suffix(".used")
+                .map(|stem| format!("{stem}.json"))
+                .unwrap_or_default();
+            if dir.symlink_metadata(&json).is_err() {
+                let _ = item.remove_file();
+                continue;
+            }
         }
         if !name.ends_with(".json") {
             continue;
         }
-        let expired = fs::read_to_string(item.path())
+        let expired = read_token_record(dir, Path::new(&*name))
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .and_then(|value| value.get("expires_ms").and_then(Value::as_u64))
             .is_some_and(|expires| (expires as u128) <= now);
         if expired {
-            let _ = fs::remove_file(item.path());
+            let _ = item.remove_file();
         }
     }
 }
 
-fn store_token(
-    quarantine_root: &Path,
-    token: &str,
-    operation: &str,
-    path: &Path,
-) -> Result<(), Value> {
-    fs::create_dir_all(quarantine_root.join(TOKEN_DIR)).map_err(|cause| {
-        error(
-            "internal",
-            format!("cannot create token directory: {cause}"),
-        )
-    })?;
-    cleanup_expired_tokens(quarantine_root);
-    let Some(file) = token_file(quarantine_root, token) else {
+fn store_token(root: &Path, token: &str, operation: &str, path: &Path) -> Result<(), Value> {
+    let Some(name) = token_name(token) else {
         return Err(error("internal", "invalid confirmation token".to_owned()));
     };
+    let Some(path_text) = lossless_path_text(path) else {
+        return Err(error(
+            "invalid_input",
+            "path does not have a lossless text form".to_owned(),
+        ));
+    };
+    let dir = token_dir_handle(root, true)?;
+    cleanup_expired_tokens(&dir);
     let bytes = serde_json::to_vec(&json!({
         "token": token,
         "operation": operation,
-        "path": path.to_string_lossy(),
+        "path": path_text,
         "expires_ms": now_ms() + ttl().as_millis(),
     }))
     .unwrap_or_default();
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&file)
+    create_new_file(&dir, Path::new(&name))
         .and_then(|mut handle| handle.write_all(&bytes))
         .map_err(|cause| {
             error(
@@ -522,35 +543,39 @@ fn consume(
     write_roots: &[PathBuf],
 ) -> Result<(), Value> {
     let root = write_root_for(path, write_roots)?;
-    let Some(file) = token_file(&root, token) else {
+    let Some(name) = token_name(token) else {
         return Err(replay());
     };
-    let claim = file.with_extension("used");
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&claim)
-        .map_err(|_| replay())?;
-    let text = match fs::read_to_string(&file) {
+    let dir = match token_dir_handle(&root, false) {
+        Ok(dir) => dir,
+        Err(_) => return Err(replay()),
+    };
+    let record = Path::new(&name);
+    let claim = PathBuf::from(format!("{TOKEN_PREFIX}{token}.used"));
+    create_new_file(&dir, &claim).map_err(|_| replay())?;
+    let text = match read_token_record(&dir, record) {
         Ok(text) => text,
         Err(_) => {
-            let _ = fs::remove_file(&claim);
+            let _ = dir.remove_file(&claim);
             return Err(replay());
         }
     };
     let value = match serde_json::from_str::<Value>(&text) {
         Ok(value) => value,
         Err(_) => {
-            let _ = fs::remove_file(&claim);
+            let _ = dir.remove_file(&claim);
             return Err(replay());
         }
     };
-    let path_text = path.to_string_lossy();
+    let Some(path_text) = lossless_path_text(path) else {
+        let _ = dir.remove_file(&claim);
+        return Err(replay());
+    };
     let matches = value.get("token").and_then(Value::as_str) == Some(token)
         && value.get("operation").and_then(Value::as_str) == Some(operation)
-        && value.get("path").and_then(Value::as_str) == Some(path_text.as_ref());
+        && value.get("path").and_then(Value::as_str) == Some(path_text);
     if !matches {
-        let _ = fs::remove_file(&claim);
+        let _ = dir.remove_file(&claim);
         return Err(error(
             "confirmation_mismatch",
             "the confirmation token does not match this operation and path".to_owned(),
@@ -560,8 +585,23 @@ fn consume(
         .get("expires_ms")
         .and_then(Value::as_u64)
         .is_none_or(|expires| (expires as u128) <= now_ms());
-    let _ = fs::remove_file(&file);
-    let _ = fs::remove_file(&claim);
+    #[cfg(test)]
+    let finalized = if FAIL_CONSUME_FINALIZE.swap(false, Ordering::SeqCst) {
+        Err(std::io::Error::other("injected finalize failure"))
+    } else {
+        dir.remove_file(record)
+    };
+    #[cfg(not(test))]
+    let finalized = dir.remove_file(record);
+    if let Err(cause) = finalized {
+        // Keep the claim: once the record is gone it is the only single-use
+        // evidence. Releasing it here would let a retry claim the token again.
+        return Err(error(
+            "internal",
+            format!("cannot finalize confirmation token: {cause}"),
+        ));
+    }
+    let _ = dir.remove_file(&claim);
     if expired {
         return Err(error(
             "confirmation_expired",
@@ -811,10 +851,12 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// RED proof: the old path deleted the staged file after a metadata write
-    /// failure, destroying the only copy of the original.
+    /// RED proof: the old path moved the original into quarantine before
+    /// writing metadata, then deleted the staged file when that write failed,
+    /// destroying the only copy. Green: the record is written first, so a
+    /// failure leaves the original at its path.
     #[test]
-    fn metadata_failure_restores_the_original_instead_of_deleting_it() {
+    fn metadata_failure_leaves_the_original_in_place() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
         let base = std::env::temp_dir().join(format!("photrez-stage-meta-{}", new_id()));
         fs::create_dir_all(&base).expect("test root is created");
@@ -931,70 +973,49 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// RED proof: the old `fs::rename(staged, path)` in `stage_metadata_failed`
-    /// replaced the file another writer published at the vacated path and
-    /// destroyed the only staged copy; the assertions on both files would
-    /// fail. Green: the hard link is refused, both files stay, the recovery id
-    /// is returned, and the entry remains retryable until restoration works.
+    /// RED proof: when a rollback failed because the original path was
+    /// occupied, the entry lived only in the process-local index. A restore
+    /// after a restart returned `unknown entry` even though the record and the
+    /// staged file were still present. Green: the record written before the
+    /// move rebuilds the entry and restores it once the path is free.
     #[test]
-    fn metadata_failure_keeps_both_files_when_the_target_is_occupied() {
-        let (base, dir) = test_dir();
-        let quarantine = Path::new(QUARANTINE_DIR);
-        dir.create_dir_all(quarantine).expect("quarantine exists");
-        let staged = quarantine.join("meta-entry.bin");
-        let relative = Path::new("target.ptz");
-        create_new_file(&dir, &staged)
-            .and_then(|mut file| file.write_all(b"original bytes"))
-            .expect("staged original exists");
-        fs::write(base.join(relative), b"other writer").expect("other writer publishes first");
+    fn failed_rollback_restores_with_an_empty_process_index() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-rollback-{}-", new_id()));
+        fs::create_dir_all(&base).expect("test root is created");
+        let base = fs::canonicalize(&base).expect("root canonicalizes");
+        let target = base.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("original is written");
+        let roots = std::slice::from_ref(&base);
 
-        let entry = Entry {
-            original: base.join(relative),
-            quarantine: base.join(quarantine),
-        };
-        let response = stage_metadata_failed(
-            &dir,
-            &staged,
-            relative,
-            &entry,
-            "meta-entry",
-            "metadata denied",
-        );
-        assert_eq!(response["error"]["code"], "recovery_failed");
-        assert_eq!(response["error"]["entry_id"], "meta-entry");
+        let id = stage(&target, "overwrite_file", roots).expect("stage succeeds");
+        let metadata = base.join(QUARANTINE_DIR).join(format!("{id}.json"));
+        assert!(metadata.is_file(), "recovery record exists before the move");
+
+        // The write to the target failed and rollback could not publish the
+        // staged original because another writer occupied its path.
+        fs::write(&target, b"other writer").expect("other writer occupies the path");
+        let refused = recover(&id, roots).expect_err("rollback is refused");
+        assert_eq!(refused["error"]["code"], "output_exists");
+
+        // A new process has no memory of the stage or the failed rollback.
+        entries().lock().expect("index").clear();
+        fs::remove_file(&target).expect("destination freed");
+
+        let mut fields = serde_json::Map::new();
+        fields.insert("entry_id".to_owned(), Value::from(id));
+        let restored = execute("restore_quarantine", &fields, true, &[], roots);
         assert_eq!(
-            fs::read(base.join(relative)).expect("published file kept"),
-            b"other writer"
+            restored["ok"], true,
+            "restore works from the on-disk record"
         );
         assert_eq!(
-            fs::read(base.join(&staged)).expect("staged original kept"),
+            fs::read(&target).expect("original restored"),
             b"original bytes"
         );
         assert!(
-            entries().lock().expect("index").contains_key("meta-entry"),
-            "staged original is indexed for retry"
-        );
-
-        assert!(
-            recover("meta-entry", std::slice::from_ref(&base)).is_err(),
-            "recovery refuses an occupied original"
-        );
-        assert!(
-            entries().lock().expect("index").contains_key("meta-entry"),
-            "failed recovery leaves the entry in place"
-        );
-
-        fs::remove_file(base.join(relative)).expect("remove the other writer's file");
-        let restored = recover("meta-entry", std::slice::from_ref(&base))
-            .expect("restore once the path is free");
-        assert_eq!(restored, base.join(relative));
-        assert_eq!(
-            fs::read(&restored).expect("original restored"),
-            b"original bytes"
-        );
-        assert!(
-            !entries().lock().expect("index").contains_key("meta-entry"),
-            "successful recovery removes the entry"
+            !metadata.exists(),
+            "metadata is removed after a successful restore"
         );
         let _ = fs::remove_dir_all(&base);
     }
@@ -1107,6 +1128,125 @@ mod tests {
             "token is single use"
         );
         assert!(!target.exists(), "target stays deleted");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: `consume` released the `.used` claim even when removing the
+    /// token record failed, so a retry could claim the token a second time.
+    /// Green: a finalize failure keeps both the claim and the record.
+    #[test]
+    fn consume_keeps_the_claim_when_finalizing_fails() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-finalize-{}-", new_id()));
+        let root = base.join("write");
+        fs::create_dir_all(&root).expect("write root");
+        let root = fs::canonicalize(&root).expect("canonical write root");
+        let target = root.join("target.ptz");
+        fs::write(&target, b"old bytes").expect("target exists");
+        let roots = std::slice::from_ref(&root);
+
+        let mut fields = serde_json::Map::new();
+        fields.insert("operation".to_owned(), Value::from("delete_file"));
+        fields.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute("prepare_destructive", &fields, true, &[], roots);
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let name = token_name(&token).expect("token name");
+        let claim = PathBuf::from(format!("{TOKEN_PREFIX}{token}.used"));
+        FAIL_CONSUME_FINALIZE.store(true, Ordering::SeqCst);
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+        let failed = execute("delete_file", &call, true, &[], roots);
+        assert_eq!(
+            failed["error"]["code"], "internal",
+            "finalize failure is reported"
+        );
+
+        let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("root handle");
+        assert!(
+            dir.symlink_metadata(Path::new(TOKEN_DIR).join(&claim))
+                .is_ok(),
+            "claim is kept when finalizing fails"
+        );
+        assert!(
+            dir.symlink_metadata(Path::new(TOKEN_DIR).join(&name))
+                .is_ok(),
+            "token record is kept when finalizing fails"
+        );
+        assert!(target.exists(), "no mutation was authorized");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: `store_token` and `consume` resolved TOKEN_DIR with ambient
+    /// authority, so a symlink at that name redirected reads and writes
+    /// outside the write root. Green: the root handle refuses the symlink.
+    #[cfg(unix)]
+    #[test]
+    fn token_directory_symlink_cannot_redirect_consumption() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-token-link-{}-", new_id()));
+        let root = base.join("write");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).expect("write root");
+        fs::create_dir_all(&outside).expect("outside dir");
+        let root = fs::canonicalize(&root).expect("canonical write root");
+        let target = root.join("target.ptz");
+        fs::write(&target, b"old bytes").expect("target exists");
+        let roots = std::slice::from_ref(&root);
+
+        let mut fields = serde_json::Map::new();
+        fields.insert("operation".to_owned(), Value::from("delete_file"));
+        fields.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute("prepare_destructive", &fields, true, &[], roots);
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        fs::remove_dir_all(root.join(TOKEN_DIR)).expect("remove the real token dir");
+        let record_name = token_name(&token).expect("token name");
+        fs::write(
+            outside.join(&record_name),
+            json!({
+                "token": token,
+                "operation": "delete_file",
+                "path": target.to_string_lossy(),
+                "expires_ms": now_ms() + 60_000,
+            })
+            .to_string(),
+        )
+        .expect("outside token record");
+        std::os::unix::fs::symlink(&outside, root.join(TOKEN_DIR)).expect("token dir symlink");
+
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+        let result = execute("delete_file", &call, true, &[], roots);
+        assert_eq!(
+            result["error"]["code"], "confirmation_replay",
+            "symlink redirection is refused"
+        );
+        assert!(target.exists(), "target was not deleted");
+        assert!(
+            outside.join(&record_name).is_file(),
+            "outside token record was not consumed"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

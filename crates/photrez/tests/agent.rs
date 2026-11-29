@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -13,6 +15,31 @@ use serde_json::{Value, json};
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/bounded-raster.ptz");
 static NEXT_WORKSPACE: AtomicU64 = AtomicU64::new(1);
+
+// A live write must name the document from the last state read. Keep that id
+// beside the session it came from so helpers never bind a write to another app.
+thread_local! {
+    static LIVE_DOC_IDS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
+
+fn is_live_write(method: &str) -> bool {
+    !matches!(
+        method,
+        "state" | "viewport_state" | "viewport-state" | "ui-snapshot" | "ui_snapshot"
+    )
+}
+
+fn remember_document_id(key: &str, value: &Value) {
+    if let Some(id) = value["result"]["document_id"].as_str() {
+        LIVE_DOC_IDS.with(|ids| {
+            ids.borrow_mut().insert(key.to_owned(), id.to_owned());
+        });
+    }
+}
+
+fn remembered_document_id(key: &str) -> Option<String> {
+    LIVE_DOC_IDS.with(|ids| ids.borrow().get(key).cloned())
+}
 
 // Red: read_until/read_line on the test thread hung when a server never
 // answered. Green: a worker thread parses stdout into a channel; the receiver
@@ -2999,6 +3026,9 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let via_cli = run_live_cli(&handshake_path, &["--method", "ui-snapshot"])?;
     assert_eq!(via_cli["ok"], true);
 
+    let document_id = result["result"]["active_document_id"]
+        .as_str()
+        .ok_or("active document id missing")?;
     let changed = run_live_cli(
         &handshake_path,
         &[
@@ -3010,6 +3040,8 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
             "false",
             "--expected-version",
             "0",
+            "--document-id",
+            document_id,
         ],
     )?;
     assert_eq!(changed["ok"], true);
@@ -3522,7 +3554,13 @@ fn live_request(handshake: &Value, body: Value) -> Result<Value, Box<dyn Error>>
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     continue;
                 }
-                return Ok(serde_json::from_str(line.trim())?);
+                let value: Value = serde_json::from_str(line.trim())?;
+                if body["method"] == "state"
+                    && let Some(key) = body["session_id"].as_str()
+                {
+                    remember_document_id(key, &value);
+                }
+                return Ok(value);
             }
             Err(error) => {
                 last_error = Some(error.to_string());
@@ -3534,6 +3572,14 @@ fn live_request(handshake: &Value, body: Value) -> Result<Value, Box<dyn Error>>
 }
 
 fn raw_body(handshake: &Value, method: &str, params: Value) -> Value {
+    let mut params = params;
+    if is_live_write(method)
+        && params.get("document_id").is_none()
+        && let Some(key) = handshake["session_id"].as_str()
+        && let Some(id) = remembered_document_id(key)
+    {
+        params["document_id"] = json!(id);
+    }
     json!({
         "session_id": handshake["session_id"],
         "token": handshake["token"],
@@ -4402,32 +4448,37 @@ fn mcp_call(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    let mut params = params;
+    if is_live_write(method) && params.get("document_id").is_none() {
+        let key = handshake.to_string_lossy();
+        if let Some(id) = remembered_document_id(&key) {
+            params["document_id"] = json!(id);
+        }
+    }
     let arguments = json!({
         "handshake": handshake_arg,
         "method": method,
         "params": params,
     });
-    {
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| std::io::Error::other("MCP stdin is not piped"))?;
-        writeln!(
-            stdin,
-            "{}",
-            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"test","version":"0"}}})
-        )?;
-        writeln!(
-            stdin,
-            "{}",
-            json!({"jsonrpc":"2.0","method":"notifications/initialized"})
-        )?;
-        writeln!(
-            stdin,
-            "{}",
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"live_call","arguments":arguments}})
-        )?;
-    }
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("MCP stdin is not piped"))?;
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"test","version":"0"}}})
+    )?;
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )?;
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"live_call","arguments":arguments}})
+    )?;
     let stdout = child
         .stdout
         .take()
@@ -4436,6 +4487,13 @@ fn mcp_call(
     for line in BufReader::new(stdout).lines() {
         let response: Value = serde_json::from_str(&line?)?;
         if response["id"] == 2 {
+            if method == "state"
+                && let Some(text) = response["result"]["content"][0]["text"].as_str()
+                && let Ok(inner) = serde_json::from_str::<Value>(text)
+            {
+                let key = handshake.to_string_lossy();
+                remember_document_id(&key, &inner);
+            }
             value = Some(response);
             break;
         }
@@ -4528,6 +4586,50 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>> {
+    let root = temp_root().join(format!("photrez-mcp-timeout-{}", std::process::id()));
+    fs::create_dir_all(&root)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    // Accept the request, then stall: the editor may still apply the write.
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut line = String::new();
+            let _ = BufReader::new(&mut stream).read_line(&mut line);
+            std::thread::sleep(Duration::from_secs(7));
+        }
+    });
+    let handshake_path = root.join("handshake.json");
+    fs::write(
+        &handshake_path,
+        json!({"session_id": "timeout-session", "token": "timeout-token", "port": port})
+            .to_string(),
+    )?;
+
+    let binary = env!("CARGO_BIN_EXE_photrez-agent");
+    let response = mcp_call(
+        binary,
+        &root,
+        &handshake_path,
+        "select_all",
+        json!({"document_id": "doc-1", "expected_version": 0}),
+    )?;
+
+    // Red: the timeout was mapped to invalid_params (-32602), telling the
+    // client its input was refused and nothing was applied. Green: the tool
+    // reports that the write's outcome is unknown.
+    assert!(response.get("error").is_none(), "{response}");
+    assert_eq!(response["result"]["isError"], true);
+    let text = response["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or("timed-out write text missing")?;
+    let body: Value = serde_json::from_str(text)?;
+    assert_eq!(body["error"]["code"], "unknown_outcome");
+    assert_eq!(body["write_may_have_applied"], true);
+    Ok(())
+}
+
+#[test]
 fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
     // The macOS runner does not keep a stable GUI session for a live bridge
     // handshake; Windows and Linux cover this path.
@@ -4547,6 +4649,10 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
         let version = state["result"]["document_version"]
             .as_u64()
             .ok_or("document version missing")?;
+        let document_id = state["result"]["document_id"]
+            .as_str()
+            .ok_or("document id missing")?
+            .to_owned();
         let layer = state["result"]["layers"]
             .as_array()
             .and_then(|layers| layers.first())
@@ -4567,6 +4673,8 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
                 "false",
                 "--expected-version",
                 &version.to_string(),
+                "--document-id",
+                &document_id,
             ],
         )?;
         assert_eq!(changed["ok"], true);

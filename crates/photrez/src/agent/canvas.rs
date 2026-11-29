@@ -220,36 +220,62 @@ impl Agent {
 mod tests {
     use super::Agent;
     use std::fs;
+    use std::io::{self, ErrorKind};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/bounded-raster.ptz");
     static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
 
-    fn temp_root() -> PathBuf {
-        let base = std::env::temp_dir();
-        let base = fs::canonicalize(&base).unwrap_or(base);
-        let root = base.join(format!(
-            "photrez-crop-noop-{}-{}",
-            std::process::id(),
-            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root).expect("create temp root");
-        root
+    /// Owns one temp directory. Drop removes it, including on assertion panic.
+    #[derive(Debug)]
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new() -> Self {
+            let base = std::env::temp_dir();
+            let base = fs::canonicalize(&base).unwrap_or(base);
+            loop {
+                let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+                match Self::from_id(&base, id) {
+                    Ok(root) => return root,
+                    // A stale directory from an earlier run is not our root.
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(err) => panic!("create temp root: {err}"),
+                }
+            }
+        }
+
+        fn from_id(base: &Path, id: u64) -> io::Result<Self> {
+            let root = base.join(format!("photrez-crop-noop-{}-{}", std::process::id(), id));
+            fs::create_dir(&root)?;
+            Ok(Self(root))
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn temp_root() -> TempRoot {
+        TempRoot::new()
     }
 
     // Red/green proof: the old `!extra && bounds match` branch returned
     // changed:false and saved the outside layer untouched. Green: the request
     // reaches core, which reports the destructive crop as a change.
+    // Temp dir proof: exclusive create skips a stale id; Drop cleans up on panic.
     #[test]
     fn full_canvas_apply_crop_reaches_core_when_layer_is_outside() {
         let root = temp_root();
-        let input = root.join("input.ptz");
-        let moved = root.join("moved.ptz");
-        let output = root.join("output.ptz");
+        let input = root.0.join("input.ptz");
+        let moved = root.0.join("moved.ptz");
+        let output = root.0.join("output.ptz");
         fs::write(&input, FIXTURE).expect("write fixture");
 
-        let roots = std::slice::from_ref(&root);
+        let roots = std::slice::from_ref(&root.0);
         let agent = Agent::new(roots, roots).expect("valid roots");
         let inspected = agent.inspect(&input).expect("inspect fixture");
         let width = inspected["dimensions"]["width"].as_f64().unwrap();
@@ -275,8 +301,26 @@ mod tests {
             result["changed"], true,
             "a full-canvas destructive crop must not be skipped"
         );
+    }
 
-        fs::remove_dir_all(&root).ok();
+    /// RED: `create_dir_all` joined a stale directory from an earlier run, and
+    /// an assertion panic skipped the manual cleanup.
+    /// GREEN: a taken id is refused and Drop removes the directory even
+    /// during unwinding. `TempRoot::new` uses the same refusal to skip stale
+    /// ids.
+    #[test]
+    fn temp_root_refuses_taken_id_and_removes_directory_on_drop() {
+        let base = std::env::temp_dir();
+        let base = fs::canonicalize(&base).unwrap_or(base);
+        let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+        let root = TempRoot::from_id(&base, id).expect("create temp root");
+        let path = root.0.clone();
+
+        let err = TempRoot::from_id(&base, id).expect_err("taken id must be refused");
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+
+        drop(root);
+        assert!(!path.exists());
     }
 
     // Red/green proof: before the layer-limit guard an oversized crop passed
