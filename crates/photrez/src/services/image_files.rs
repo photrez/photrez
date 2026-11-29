@@ -174,48 +174,7 @@ pub(crate) fn write_export_new(path: &Path, bytes: &[u8]) -> Result<(), ServiceE
 }
 
 fn write_export_with(path: &Path, bytes: &[u8], no_replace: bool) -> Result<(), ServiceError> {
-    use std::fs::{self, OpenOptions};
-    use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
-
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .ok_or_else(|| ServiceError::Validation("export path has no file name".into()))?;
-    let mut temp_name = name.to_os_string();
-    temp_name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temp_path = parent.join(temp_name);
-
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp_path)
-        .map_err(ServiceError::Io)?;
-    let write_result = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&temp_path);
-        return Err(ServiceError::Io(error));
-    }
-    let publish = if no_replace {
-        super::save_stream::publish_no_replace(&temp_path, path)
-    } else {
-        fs::rename(&temp_path, path).map_err(ServiceError::Io)
-    };
-    if let Err(error) = publish {
-        let _ = fs::remove_file(&temp_path);
-        return Err(error);
-    }
-    Ok(())
+    super::save_stream::write_file_atomic(path, bytes, no_replace)
 }
 
 #[cfg(test)]

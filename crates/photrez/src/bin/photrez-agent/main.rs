@@ -10,6 +10,7 @@ use std::sync::Arc;
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use photrez::agent::{Agent, Operation, OperationError};
+use photrez::services::file_io::RootFileIo;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListResourcesResult,
     ListToolsResult, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
@@ -1066,9 +1067,7 @@ fn cli() -> Command {
             command = command.arg(write_root_arg());
         }
         command = command.arg(read_root_arg());
-        if spec.tool != "inspect_document" {
-            command = command.arg(json_arg());
-        }
+        command = command.arg(json_arg());
         for field in spec.fields {
             command = command.arg(field_arg(field));
         }
@@ -1231,6 +1230,13 @@ fn cli() -> Command {
                     .value_name("N")
                     .num_args(1)
                     .help("Selection angle in radians"),
+            )
+            .arg(
+                Arg::new("rotation")
+                    .long("rotation")
+                    .value_name("N")
+                    .num_args(1)
+                    .help("Layer rotation in radians for transform-layer"),
             )
             .arg(
                 Arg::new("scale-x")
@@ -1797,6 +1803,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
             "width",
             "height",
             "angle",
+            "rotation",
             "scale-x",
             "scale-y",
             "brightness",
@@ -1881,15 +1888,20 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
     }
     let op = operation_from_fields(spec.tool, &fields)
         .map_err(|message| clap::Error::raw(ErrorKind::InvalidValue, message))?;
+    let inspect = spec.tool == "inspect_document";
     Ok(Parsed {
         tool: Some(spec.tool),
-        json: subcommand.get_flag("json"),
+        json: inspect || subcommand.get_flag("json"),
         op: Some(op),
         live: None,
         destructive: None,
         allow_destructive: false,
         read_roots: roots(subcommand, "read-root"),
-        write_roots: roots(subcommand, "write-root"),
+        write_roots: if inspect {
+            Vec::new()
+        } else {
+            roots(subcommand, "write-root")
+        },
     })
 }
 
@@ -2253,7 +2265,18 @@ impl ServerHandler for AgentServer {
                 return Err(McpError::invalid_params("unknown live method", None));
             }
             let params = fields.get("params").cloned().unwrap_or_else(|| json!({}));
-            let value = request_live(std::path::Path::new(handshake), method, &params)
+            let files = RootFileIo::new(self.read_roots.as_slice(), &[]).map_err(|error| {
+                McpError::invalid_params(format!("invalid read roots: {error}"), None)
+            })?;
+            let handshake_path = files
+                .authorize_input(std::path::Path::new(handshake))
+                .map_err(|error| {
+                    McpError::invalid_params(
+                        format!("handshake path is outside the configured read roots: {error}"),
+                        None,
+                    )
+                })?;
+            let value = request_live(&handshake_path, method, &params)
                 .map_err(|message| McpError::invalid_params(message, None))?;
             let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
             let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());

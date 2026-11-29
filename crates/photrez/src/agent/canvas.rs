@@ -105,6 +105,14 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
+        let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+        if width > limit || height > limit {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: crop size must be within the layer limit"),
+                next_action: next_action("invalid_input"),
+            });
+        }
         let (_, document) = load(&self.files, path, OP)?;
         let content = document.content_snapshot().ok_or_else(|| OperationError {
             code: "internal",
@@ -211,5 +219,34 @@ impl Agent {
             },
             json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height, "canvas_width": target_width.unwrap_or(width), "canvas_height": target_height.unwrap_or(height)}}]),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Agent;
+    use std::path::Path;
+
+    // Red/green proof: before the layer-limit guard an oversized crop passed
+    // validation and reached document load (a filesystem error). With the guard
+    // the method returns invalid_input before any document access.
+    #[test]
+    fn crop_canvas_rejects_oversized_size_without_document() {
+        let agent = Agent::new(&[], &[]).expect("empty roots are valid");
+        let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+        let path = Path::new("missing.ptz");
+        let output = Path::new("out.png");
+
+        let wide = agent
+            .crop_canvas(path, 0.0, 0.0, limit + 1.0, 10.0, output)
+            .expect_err("oversized width must be refused");
+        assert_eq!(wide.code, "invalid_input");
+        assert!(wide.message.contains("layer limit"));
+
+        let tall = agent
+            .crop_canvas(path, 0.0, 0.0, 10.0, limit + 1.0, output)
+            .expect_err("oversized height must be refused");
+        assert_eq!(tall.code, "invalid_input");
+        assert!(tall.message.contains("layer limit"));
     }
 }

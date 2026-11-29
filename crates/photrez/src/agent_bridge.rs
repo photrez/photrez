@@ -213,6 +213,22 @@ fn serve(listener: TcpListener, cancel: Arc<AtomicBool>, requests: Sender<Bridge
     }
 }
 
+/// Builds a handshake token from fresh random bytes. The process id and the
+/// listening port are deliberately not inputs, so a local process cannot
+/// predict the token from public process information.
+fn bridge_token() -> Option<String> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).ok()?;
+    let mut token = String::with_capacity(70);
+    token.push_str("token-");
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in bytes {
+        token.push(char::from(HEX[(byte >> 4) as usize]));
+        token.push(char::from(HEX[(byte & 0x0f) as usize]));
+    }
+    Some(token)
+}
+
 /// Start the bridge only when the process was launched with an explicit live
 /// session request. The environment variables carry the handshake file, never
 /// a fixed port, so a second process cannot guess the endpoint.
@@ -229,7 +245,9 @@ pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
         Err(_) => return,
     };
     let session_id = format!("session-{}", std::process::id());
-    let token = format!("token-{}-{}", std::process::id(), port);
+    let Some(token) = bridge_token() else {
+        return;
+    };
     let handshake = json!({"session_id": session_id, "token": token, "port": port});
     if std::fs::write(&file, serde_json::to_string(&handshake).unwrap_or_default()).is_err() {
         return;
@@ -1341,5 +1359,27 @@ impl Drop for PhotrezApp {
         if let Some(bridge) = self.bridge.as_ref() {
             bridge.cancel.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bridge_token;
+
+    #[test]
+    fn bridge_token_is_unpredictable_and_carries_no_process_identity() {
+        let first = bridge_token().expect("random source must work in tests");
+        let second = bridge_token().expect("random source must work in tests");
+
+        assert_ne!(first, second);
+        assert_eq!(first.len(), 70);
+        assert!(first.starts_with("token-"));
+        assert!(first[6..].bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(!first[6..].contains('-'));
+
+        // The old format embedded the pid and port after a second separator.
+        let predictable = format!("token-{}-{}", std::process::id(), 65535);
+        assert!(!first.contains(&predictable));
+        assert!(!second.contains(&predictable));
     }
 }

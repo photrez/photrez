@@ -175,11 +175,20 @@ pub(crate) fn rasterize_text(
     }
     let line_count = baselines.len();
     let line_width = line_widths.iter().copied().fold(0.0f32, f32::max);
+    // Center/right area lines sit near the box edge while `line_w` reports
+    // only the text advance, so both bitmaps need the layout box width.
+    // Left-aligned area keeps the measured advance: its output is already
+    // bounded by the ink and the pinned wrapping golden depends on it.
+    let layout_width = if area && data.align != TextAlign::Left {
+        box_width_px
+    } else {
+        line_width
+    };
 
     // First pass: measure the ink bounds on a generous scratch bitmap. Ink
     // bounds come from the drawn ink's ascent and descent, which is ink rather
     // than line-box height; the scratch bounds give the same input.
-    let temp_width = (line_width + PADDING * 2.0 + 8.0).ceil().max(1.0) as u32;
+    let temp_width = (layout_width + PADDING * 2.0 + 8.0).ceil().max(1.0) as u32;
     let temp_height = (line_count as f32 * line_height_px + PADDING * 2.0 + 8.0)
         .ceil()
         .max(1.0) as u32;
@@ -225,7 +234,7 @@ pub(crate) fn rasterize_text(
     }
     let ink_per_line = line_height_px.max(ascent + descent);
     let stroke_pad = stroke.as_ref().map_or(0.0, |stroke| stroke.pad);
-    let mut width = (line_width + PADDING * 2.0 + stroke_pad * 2.0)
+    let mut width = (layout_width + PADDING * 2.0 + stroke_pad * 2.0)
         .ceil()
         .max(1.0) as u32;
     let mut height = ((line_count as f32 - 1.0) * line_height_px
@@ -863,6 +872,38 @@ mod tests {
             (area.width, area.height),
             (point.width, point.height)
         );
+    }
+
+    /// A short area line is placed against the full box width by alignment.
+    #[test]
+    fn area_short_text_is_not_clipped_by_alignment() {
+        for (align, label) in [(TextAlign::Center, "center"), (TextAlign::Right, "right")] {
+            let mut data = params();
+            data.box_mode = TextBoxMode::Area;
+            data.box_width = 400.0;
+            data.box_height = 40.0;
+            data.align = align;
+            // Red/green proof: on the old code this panicked with EmptyInk.
+            // cosmic-text put the glyphs near x=400 while `line_w` reported only
+            // the "Ag" advance, so the line_w + 12 scratch bitmap clipped all of
+            // them; sizing both bitmaps from the area layout width turns it green.
+            let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+                .unwrap_or_else(|error| panic!("{label} area text rasterizes: {error:?}"));
+            assert!(alpha_sum(&result) > 0, "{label} area text paints no ink");
+            let mut max_x = 0u32;
+            for y in 0..result.height {
+                for x in 0..result.width {
+                    if result.pixels[((y * result.width + x) * 4 + 3) as usize] != 0 {
+                        max_x = max_x.max(x);
+                    }
+                }
+            }
+            assert!(
+                max_x > result.width / 2,
+                "{label} glyphs clipped: ink ends at {max_x} of {}",
+                result.width
+            );
+        }
     }
 
     /// A box without a positive size has no finite layout target.

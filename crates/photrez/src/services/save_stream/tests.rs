@@ -472,3 +472,95 @@ fn symlink_substitution_is_rejected_without_touching_its_target() {
         .cancel(handle)
         .expect("failed finalize session remains cancellable");
 }
+
+#[test]
+fn dir_scoped_publish_commits_both_modes_without_leaving_a_temp_file() {
+    let directory = TestDir::new("dir-scoped");
+    let document = br#"{"format":1}"#;
+    let layer = png();
+    let stream = SaveStream;
+
+    let replace_path = directory.path().join("replace.ptz");
+    let handle = stream
+        .begin(target(directory.path(), "replace.ptz"), document)
+        .expect("replace save starts");
+    stream
+        .write_layer(handle, "paint", &layer)
+        .expect("layer writes");
+    stream.end(handle).expect("replace commits");
+    let mut archive = zip::ZipArchive::new(File::open(&replace_path).expect("replace exists"))
+        .expect("replace is a ZIP archive");
+    assert_eq!(read_entry(&mut archive, "document.json"), document);
+    assert_eq!(read_entry(&mut archive, "layers/paint.png"), layer);
+    drop(archive);
+
+    let new_path = directory.path().join("new.ptz");
+    let handle = stream
+        .begin_no_replace(target(directory.path(), "new.ptz"), document)
+        .expect("no-replace save starts");
+    stream
+        .write_layer(handle, "paint", &layer)
+        .expect("layer writes");
+    stream.end(handle).expect("no-replace commits");
+    let mut archive = zip::ZipArchive::new(File::open(&new_path).expect("new target exists"))
+        .expect("new target is a ZIP archive");
+    assert_eq!(read_entry(&mut archive, "document.json"), document);
+    drop(archive);
+
+    let entries: Vec<_> = fs::read_dir(directory.path())
+        .expect("directory reads")
+        .map(|entry| entry.expect("entry reads").path())
+        .collect();
+    assert_eq!(entries.len(), 2, "no temporary file remains");
+    assert!(entries.contains(&replace_path));
+    assert!(entries.contains(&new_path));
+}
+
+/// RED proof: with the old temp creation, a parent replaced by a symlink after
+/// authorization redirected the temp file and the publish outside the write
+/// root. cap-std's `open_dir` refuses to resolve that link beneath the anchor.
+#[test]
+fn a_parent_swapped_for_a_symlink_cannot_redirect_the_write() {
+    let root = TestDir::new("parent-swap-root");
+    let outside = TestDir::new("parent-swap-outside");
+    let sub = root.path().join("sub");
+    fs::create_dir(&sub).expect("subdirectory is created");
+    let authorized = LocalFileIo::new(root.path(), root.path().join("approvals.json"))
+        .expect("authorizer opens")
+        .authorize_save_target(&sub.join("out.ptz"))
+        .expect("target is authorized before the swap");
+
+    fs::remove_dir(&sub).expect("real subdirectory is removed");
+    let linked = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &sub)
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(outside.path(), &sub)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(())
+        }
+    };
+    if linked.is_err() {
+        eprintln!("SKIP parent symlink: host cannot create a directory symlink");
+        return;
+    }
+
+    let result = SaveStream.begin(authorized, br#"{"format":1}"#);
+    assert!(result.is_err(), "the swapped parent must refuse the write");
+    assert!(
+        !outside.path().join("out.ptz").exists(),
+        "nothing lands in the linked directory"
+    );
+    let entries: Vec<_> = fs::read_dir(outside.path())
+        .expect("outside directory reads")
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "no temporary file lands outside the root"
+    );
+}

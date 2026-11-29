@@ -1,8 +1,9 @@
 use super::error::ServiceError;
 use super::file_io::SaveTarget;
 use super::ptz_limits::{self, ArchiveBudget};
+use cap_std::fs::{Dir, OpenOptions};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,7 +32,9 @@ enum SessionState {
 struct Session {
     state: SessionState,
     mode: PublishMode,
-    temp_path: PathBuf,
+    dir: Dir,
+    temp_name: PathBuf,
+    final_name: PathBuf,
     final_path: PathBuf,
     layer_ids: HashSet<String>,
     budget: ArchiveBudget,
@@ -102,7 +105,8 @@ impl SaveStream {
         }
 
         let setup = (|| {
-            let (temp_path, file) = create_temp_file(&final_path)?;
+            let (dir, final_name) = open_authorized_dir(&final_path)?;
+            let (temp_name, file) = create_temp_file(&dir, &final_name)?;
             let mut writer = ZipWriter::new(file);
             let write_result = writer
                 .start_file("document.json", file_options())
@@ -110,15 +114,15 @@ impl SaveStream {
                 .and_then(|()| writer.write_all(document_json).map_err(ServiceError::Io));
             if let Err(error) = write_result {
                 drop(writer);
-                return match remove_temp_file(&temp_path) {
+                return match dir.remove_file(&temp_name) {
                     Ok(()) => Err(error),
-                    Err(cleanup_error) => Err(cleanup_error),
+                    Err(cleanup_error) => Err(ServiceError::Io(cleanup_error)),
                 };
             }
-            Ok((temp_path, writer))
+            Ok((dir, final_name, temp_name, writer))
         })();
 
-        let (temp_path, writer) = match setup {
+        let (dir, final_name, temp_name, writer) = match setup {
             Ok(setup) => setup,
             Err(error) => {
                 release_path_lock(&final_path);
@@ -138,7 +142,9 @@ impl SaveStream {
             Session {
                 state: SessionState::Writing(Box::new(writer)),
                 mode,
-                temp_path,
+                dir,
+                temp_name,
+                final_name,
                 final_path,
                 layer_ids: HashSet::new(),
                 budget,
@@ -217,12 +223,13 @@ impl SaveStream {
     }
 
     pub fn end(&self, handle: SaveHandle) -> Result<(), ServiceError> {
-        let (writer, temp_path, final_path, fail_sync, mode) = {
+        let (writer, dir, temp_name, final_name, final_path, fail_sync, mode) = {
             let mut registry = registry();
             let session = registry
                 .sessions
                 .get_mut(&handle)
                 .ok_or_else(|| ServiceError::Conflict("Save session is not active".into()))?;
+            let dir = session.dir.try_clone().map_err(ServiceError::Io)?;
             let writer = match std::mem::replace(&mut session.state, SessionState::Finalizing) {
                 SessionState::Writing(writer) => writer,
                 state @ (SessionState::Finalizing | SessionState::CleanupOnly) => {
@@ -238,14 +245,24 @@ impl SaveStream {
             let fail_sync = false;
             (
                 writer,
-                session.temp_path.clone(),
+                dir,
+                session.temp_name.clone(),
+                session.final_name.clone(),
                 session.final_path.clone(),
                 fail_sync,
                 session.mode,
             )
         };
 
-        match finalize_to_disk(*writer, &temp_path, &final_path, fail_sync, mode) {
+        match finalize_to_disk(
+            *writer,
+            &dir,
+            &temp_name,
+            &final_name,
+            &final_path,
+            fail_sync,
+            mode,
+        ) {
             Ok(()) => {
                 let mut registry = registry();
                 registry.sessions.remove(&handle);
@@ -302,25 +319,43 @@ fn file_options() -> SimpleFileOptions {
         .external_attributes(0o600 << 16)
 }
 
-fn create_temp_file(destination: &Path) -> Result<(PathBuf, File), ServiceError> {
-    let parent = destination
+/// Open the authorized parent once and keep a handle to it. Every later write
+/// stays relative to this handle, so a swapped pathname cannot redirect it.
+fn open_authorized_dir(path: &Path) -> Result<(Dir, PathBuf), ServiceError> {
+    let parent = path
         .parent()
-        .ok_or_else(|| ServiceError::Validation("Destination path has no parent".into()))?;
-    let filename = destination
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // cap-std's `open_dir` keeps resolution beneath the handle it starts from.
+    // Opening the parent's parent first means a parent swapped for a symlink
+    // pointing outside is refused, instead of being followed by a plain
+    // `open_ambient_dir(parent)` call.
+    let (anchor, parent_name) = match parent.parent() {
+        Some(anchor) if !anchor.as_os_str().is_empty() => (anchor, parent.file_name()),
+        _ => (parent, None),
+    };
+    let anchor_dir =
+        Dir::open_ambient_dir(anchor, cap_std::ambient_authority()).map_err(ServiceError::Io)?;
+    let dir = match parent_name {
+        Some(name) => anchor_dir.open_dir(name).map_err(ServiceError::Io)?,
+        None => anchor_dir,
+    };
+    let name = path
         .file_name()
         .ok_or_else(|| ServiceError::Validation("Destination path has no file name".into()))?;
+    Ok((dir, PathBuf::from(name)))
+}
 
+fn create_temp_file(dir: &Dir, final_name: &Path) -> Result<(PathBuf, File), ServiceError> {
     for _ in 0..TEMP_FILE_ATTEMPTS {
         let id = NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
-        let mut temp_name = filename.to_os_string();
+        let mut temp_name = final_name.as_os_str().to_os_string();
         temp_name.push(format!(".{}.{}.tmp", std::process::id(), id));
-        let temp_path = parent.join(temp_name);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-        {
-            Ok(file) => return Ok((temp_path, file)),
+        let temp_name = PathBuf::from(temp_name);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        match dir.open_with(&temp_name, &options) {
+            Ok(file) => return Ok((temp_name, file.into_std())),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(ServiceError::Io(error)),
         }
@@ -344,8 +379,8 @@ fn ensure_target_replaceable(path: &Path) -> Result<(), ServiceError> {
     }
 }
 
-fn remove_temp_file(path: &Path) -> Result<(), ServiceError> {
-    match fs::remove_file(path) {
+fn remove_temp_file(dir: &Dir, name: &Path) -> Result<(), ServiceError> {
+    match dir.remove_file(name) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(ServiceError::Io(error)),
@@ -384,12 +419,14 @@ fn remove_session_temp_file(session: &mut Session) -> Result<(), ServiceError> {
             "injected temp file removal failure",
         )));
     }
-    remove_temp_file(&session.temp_path)
+    remove_temp_file(&session.dir, &session.temp_name)
 }
 
 fn finalize_to_disk(
     writer: ZipWriter<File>,
-    temp_path: &Path,
+    dir: &Dir,
+    temp_name: &Path,
+    final_name: &Path,
     final_path: &Path,
     fail_sync: bool,
     mode: PublishMode,
@@ -407,20 +444,25 @@ fn finalize_to_disk(
     match mode {
         PublishMode::Replace => {
             ensure_target_replaceable(final_path)?;
-            fs::rename(temp_path, final_path).map_err(ServiceError::Io)
+            dir.rename(temp_name, dir, final_name)
+                .map_err(ServiceError::Io)
         }
-        PublishMode::NoReplace => publish_no_replace(temp_path, final_path),
+        PublishMode::NoReplace => publish_no_replace(dir, temp_name, final_name),
     }
 }
 
 /// Publish a completed temp file without replacing anything at the destination.
 ///
-/// The temp file is created in the destination's parent, so the hard link stays
-/// on one filesystem. `create_new` semantics make a concurrent claimant fail.
-/// Filesystems without hard links refuse the write instead of falling back to
-/// replace.
-pub(crate) fn publish_no_replace(temp_path: &Path, final_path: &Path) -> Result<(), ServiceError> {
-    match fs::symlink_metadata(final_path) {
+/// Both names are resolved through the open directory handle, so the link
+/// cannot land in a directory swapped in after authorization. `create_new`
+/// semantics make a concurrent claimant fail. Filesystems without hard links
+/// refuse the write instead of falling back to replace.
+pub(crate) fn publish_no_replace(
+    dir: &Dir,
+    temp_name: &Path,
+    final_name: &Path,
+) -> Result<(), ServiceError> {
+    match dir.symlink_metadata(final_name) {
         Ok(_) => {
             return Err(ServiceError::Conflict(
                 "Destination already exists".to_owned(),
@@ -429,15 +471,43 @@ pub(crate) fn publish_no_replace(temp_path: &Path, final_path: &Path) -> Result<
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(ServiceError::Io(error)),
     }
-    fs::hard_link(temp_path, final_path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::AlreadyExists => {
-            ServiceError::Conflict("Destination already exists".to_owned())
-        }
-        _ => ServiceError::Io(error),
-    })?;
+    dir.hard_link(temp_name, dir, final_name)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                ServiceError::Conflict("Destination already exists".to_owned())
+            }
+            _ => ServiceError::Io(error),
+        })?;
     // The destination is live once the link exists. A failed temp cleanup must
     // not turn a successful publication into a reported write failure.
-    let _ = remove_temp_file(temp_path);
+    let _ = dir.remove_file(temp_name);
+    Ok(())
+}
+
+/// Write one authorized file through a directory-handle-scoped temp file.
+pub(crate) fn write_file_atomic(
+    path: &Path,
+    bytes: &[u8],
+    no_replace: bool,
+) -> Result<(), ServiceError> {
+    let (dir, final_name) = open_authorized_dir(path)?;
+    let (temp_name, mut file) = create_temp_file(&dir, &final_name)?;
+    let write_result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = write_result {
+        let _ = dir.remove_file(&temp_name);
+        return Err(ServiceError::Io(error));
+    }
+    let publish = if no_replace {
+        publish_no_replace(&dir, &temp_name, &final_name)
+    } else {
+        dir.rename(&temp_name, &dir, &final_name)
+            .map_err(ServiceError::Io)
+    };
+    if let Err(error) = publish {
+        let _ = dir.remove_file(&temp_name);
+        return Err(error);
+    }
     Ok(())
 }
 

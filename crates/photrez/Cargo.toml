@@ -36,6 +36,8 @@ expect_used = "deny"
 panic = "deny"
 
 [dependencies]
+getrandom = "0.4"
+cap-std = "4.0.3"
 # Exact pin (`=0.9.0`): which GPUI API this builds against must be
 # readable from the manifest alone. `profiler` enables the platform present
 # trace used only by the `measure-frames` binary; it is a Tier C decision the
