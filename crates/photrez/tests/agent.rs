@@ -189,7 +189,10 @@ fn live_a11y_ready(handshake: &Value) -> Result<bool, Box<dyn Error>> {
     // snapshot could arrive after the deadline and still count as ready. Green:
     // pass the readiness deadline to the transport, retry until a usable tree
     // arrives before it, then fail instead of skipping silently.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // Red: a 10s local deadline expired while headless GPU startup on Linux
+    // was still building the first tree. Green: reuse the transport deadline
+    // so readiness waits up to LIVE_REQUEST_TIMEOUT and then fails bounded.
+    let deadline = live_deadline();
     loop {
         let response = live_request(
             handshake,
@@ -741,7 +744,8 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .as_str()
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
-    assert_eq!(catalog["count"], 43);
+    // The catalog counts the enabled tools plus live_call, matching tools/list.
+    assert_eq!(catalog["count"], 44);
     assert_eq!(responses[7]["id"], 8);
     assert_eq!(responses[7]["error"]["code"], -32602);
     let capabilities_text = responses[8]["result"]["contents"][0]["text"]
@@ -2784,18 +2788,27 @@ fn apply_crop_discards_outside_pixels() -> Result<(), Box<dyn Error>> {
     assert_eq!(cropped["dimensions"]["width"], 1);
     assert_eq!(cropped["dimensions"]["height"], 1);
 
-    agent.run(Operation::Render {
+    // Red: cropped.png and uncropped.png differ only in size, so byte
+    // inequality also held for a viewport clip. Green: after restoring the
+    // original canvas size, the kept pixel survives and the removed pixel is
+    // transparent, which a clip alone cannot produce.
+    agent.run(Operation::ResizeCanvas {
         path: out("cropped.ptz"),
-        output: out("cropped.png"),
+        width: 2.0,
+        height: 1.0,
+        output: out("expanded.ptz"),
     })?;
-    agent.run(Operation::Render {
-        path: input,
-        output: out("uncropped.png"),
-    })?;
-    assert_ne!(
-        fs::read(out("cropped.png"))?,
-        fs::read(out("uncropped.png"))?
-    );
+    let files = photrez::services::file_io::RootFileIo::new(
+        std::slice::from_ref(&workspace.root),
+        std::slice::from_ref(&workspace.root),
+    )?;
+    let expanded =
+        photrez::services::document::load_document_candidate(&files, &out("expanded.ptz"))?;
+    let (width, height, pixels) = expanded.canonical_rgba();
+    assert_eq!((width, height), (2, 1));
+    let original = photrez::services::document::load_document_candidate(&files, &input)?;
+    assert_eq!(&pixels[0..4], &original.canonical_rgba().2[0..4]);
+    assert_eq!(&pixels[4..8], &[0, 0, 0, 0]);
 
     let idempotent = agent.run(Operation::ApplyCrop {
         rotation: None,
@@ -3635,6 +3648,18 @@ fn launch_live(
     launch_live_inner(name, consent, expired, false)
 }
 
+/// A reply lost after a write was sent leaves an indeterminate outcome. Use
+/// the stalled-write shape so callers never mistake a retry for a refusal.
+fn indeterminate_live_write() -> Value {
+    json!({
+        "error": {
+            "code": "unknown_outcome",
+            "message": "The write reply was lost; the write may have been applied",
+        },
+        "write_may_have_applied": true,
+    })
+}
+
 fn live_request(
     handshake: &Value,
     body: Value,
@@ -3642,6 +3667,7 @@ fn live_request(
 ) -> Result<Value, Box<dyn Error>> {
     let port = handshake["port"].as_u64().ok_or("handshake port missing")? as u16;
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let method = body["method"].as_str().unwrap_or("");
     let mut last_error = None;
     for _ in 0..20 {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -3662,13 +3688,26 @@ fn live_request(
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
+                // Past this point the request is on the wire.
                 let mut line = String::new();
                 if BufReader::new(stream).read_line(&mut line).is_err() || line.is_empty() {
+                    // Red: retry resent the body with its original
+                    // expected_version; an applied write then looked like a
+                    // version conflict. Green: report the unknown outcome.
+                    if is_live_write(method) {
+                        return Ok(indeterminate_live_write());
+                    }
                     last_error = Some("read failed".to_owned());
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
-                let value: Value = serde_json::from_str(line.trim())?;
+                let value: Value = match serde_json::from_str(line.trim()) {
+                    Ok(value) => value,
+                    Err(_) if is_live_write(method) => {
+                        return Ok(indeterminate_live_write());
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 // Red: a snapshot read after the deadline still reported a usable
                 // tree. Green: reject it so readiness ends with its deadline.
                 if body["method"] == "ui-snapshot"
@@ -4603,19 +4642,25 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
         )?["error"]["code"],
         "consent_required"
     );
-    let snapshot = live_request(
-        &read_only.handshake,
-        raw_body(&read_only.handshake, "ui-snapshot", json!({})),
-        live_deadline(),
-    )?;
-    for name in ["resize_canvas", "crop_canvas", "apply_crop"] {
-        assert!(
-            snapshot["result"]["unavailable_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| {
-                    entry["name"] == name && entry["reason"] == "Write consent was not granted"
-                }))
-        );
+    // Red: this editor could publish its handshake before the first tree was
+    // captured, so the snapshot answered ui_unavailable. Green: wait for a
+    // usable tree before asserting the catalog; consent refusal stays checked
+    // even where no tree is available.
+    if live_a11y_ready(&read_only.handshake)? {
+        let snapshot = live_request(
+            &read_only.handshake,
+            raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+            live_deadline(),
+        )?;
+        for name in ["resize_canvas", "crop_canvas", "apply_crop"] {
+            assert!(
+                snapshot["result"]["unavailable_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| {
+                        entry["name"] == name && entry["reason"] == "Write consent was not granted"
+                    }))
+            );
+        }
     }
     drop(read_only);
     Ok(())
@@ -4759,15 +4804,14 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
 
     let inside_path = read_root.join("rejected-handshake.json");
     fs::write(&inside_path, rejected_handshake.to_string())?;
+    // A wrong token cannot answer the identity challenge, so the client
+    // refuses locally before sending state parameters to the loopback peer.
     let rejected = mcp_call(binary, read_root, &inside_path, "state", json!({}))?;
-    assert_eq!(rejected["result"]["isError"], true);
-    let rejected_text = rejected["result"]["content"][0]["text"]
+    assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
+    let message = rejected["error"]["message"]
         .as_str()
-        .ok_or("rejected text missing")?;
-    assert_eq!(
-        serde_json::from_str::<Value>(rejected_text)?["error"]["code"],
-        "token_rejected"
-    );
+        .ok_or("rejection message missing")?;
+    assert!(message.contains("did not prove"), "{message}");
     drop(app);
 
     // Red: the missing handshake lived outside the read root, so the test
@@ -4822,6 +4866,36 @@ fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>
     let body: Value = serde_json::from_str(text)?;
     assert_eq!(body["error"]["code"], "unknown_outcome");
     assert_eq!(body["write_may_have_applied"], true);
+    Ok(())
+}
+
+#[test]
+fn live_write_with_lost_reply_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let (sends_tx, sends_rx) = mpsc::channel();
+    // Accept the first request, then close without a reply. The write may
+    // still have committed, so no retry may reuse its expected_version.
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut line = String::new();
+            let _ = BufReader::new(&mut stream).read_line(&mut line);
+            let _ = sends_tx.send(1);
+        }
+    });
+    let handshake = json!({"session_id": "lost-reply", "token": "t", "port": port});
+    let body = raw_body(&handshake, "select_all", json!({"expected_version": 0}));
+    let response = live_request(
+        &handshake,
+        body,
+        std::time::Instant::now() + Duration::from_secs(2),
+    )?;
+
+    // Red: the lost reply made the helper resend the same body until the
+    // deadline. Green: one send and an indeterminate outcome are reported.
+    assert_eq!(response["error"]["code"], "unknown_outcome");
+    assert_eq!(response["write_may_have_applied"], true);
+    assert_eq!(sends_rx.recv_timeout(Duration::from_secs(1))?, 1);
     Ok(())
 }
 

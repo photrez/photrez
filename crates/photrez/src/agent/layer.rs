@@ -38,6 +38,22 @@ fn reordered_order(layers: &[PtzLayer], from: usize, to: usize) -> Option<Vec<&s
     Some(ids)
 }
 
+/// Re-seating the Background can leave the dragged layer at its old index while
+/// other layers move. Report every layer whose saved index actually changes.
+fn reorder_changes(current: &[&str], projected: &[&str]) -> Vec<Value> {
+    current
+        .iter()
+        .enumerate()
+        .filter_map(|(from, id)| {
+            projected
+                .iter()
+                .position(|candidate| candidate == id)
+                .filter(|to| *to != from)
+                .map(|to| change("index", id, json!(from), json!(to)))
+        })
+        .collect()
+}
+
 impl Agent {
     pub fn set_layer_visibility(
         &self,
@@ -226,9 +242,7 @@ impl Agent {
         if current == projected {
             return self.unchanged(OP, path, output, json!([]));
         }
-        let Some(final_index) = projected.iter().position(|id| *id == layer_id) else {
-            return self.unchanged(OP, path, output, json!([]));
-        };
+        let changes = json!(reorder_changes(&current, &projected));
         self.mutate_loaded(
             OP,
             document,
@@ -237,7 +251,7 @@ impl Agent {
                 id: layer_id.to_owned(),
                 to,
             },
-            json!([change("index", layer_id, json!(from), json!(final_index))]),
+            changes,
         )
     }
 
@@ -664,6 +678,35 @@ mod tests {
         let order = reordered_order(&layers, 0, 1).expect("reorder to the middle");
         assert_eq!(order[1], layers[0].id.as_str());
         assert_eq!(reordered_order(&layers, 2, 0), None);
+    }
+
+    #[test]
+    fn reorder_reports_every_layer_whose_index_changes() {
+        // RED before fix: with [B, Background, A] moving B to index 1, core saved
+        // [B, A, Background] but the result reported only B: 0 -> 0.
+        // GREEN: compare saved and projected stacks and report each moved index.
+        let mut layers = three_layer_stack(); // [B, A, Background]
+        let b_id = layers[0].id.clone();
+        let a_id = layers[1].id.clone();
+        let background_id = layers[2].id.clone();
+        layers.swap(1, 2); // [B, Background, A]: Background off the bottom.
+        let projected = reordered_order(&layers, 0, 1).expect("reorder B");
+        let current: Vec<&str> = layers.iter().map(|layer| layer.id.as_str()).collect();
+        let changes = reorder_changes(&current, &projected);
+        assert_eq!(changes.len(), 2);
+        assert!(changes.iter().any(|item| item["layer_id"] == background_id
+            && item["from"] == json!(1)
+            && item["to"] == json!(2)));
+        assert!(changes.iter().any(|item| item["layer_id"] == a_id
+            && item["from"] == json!(2)
+            && item["to"] == json!(1)));
+        assert!(changes.iter().all(|item| item["layer_id"] != b_id));
+
+        // An unchanged full order still reports no changes.
+        let layers = three_layer_stack();
+        let current: Vec<&str> = layers.iter().map(|layer| layer.id.as_str()).collect();
+        let projected = reordered_order(&layers, 1, 1).expect("identity reorder");
+        assert!(reorder_changes(&current, &projected).is_empty());
     }
 
     #[test]

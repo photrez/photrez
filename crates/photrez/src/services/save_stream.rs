@@ -337,6 +337,12 @@ fn open_authorized_dir(
         .file_name()
         .ok_or_else(|| ServiceError::Validation("Destination path has no file name".into()))?;
     if let Some((root_dir, relative)) = capability {
+        // The destination name must come from the authorized relative path.
+        // When the caller targets the write root itself, `relative` is empty:
+        // refuse it instead of opening "." and naming the file after the root.
+        let relative_name = relative
+            .file_name()
+            .ok_or_else(|| ServiceError::Validation("Destination path has no file name".into()))?;
         // The root handle was opened while the root was being authorized.
         // Every remaining component is resolved beneath it, so replacing an
         // ancestor pathname with a symlink cannot redirect the write.
@@ -345,7 +351,7 @@ fn open_authorized_dir(
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let dir = root_dir.open_dir(parent).map_err(ServiceError::Io)?;
-        return Ok((dir, PathBuf::from(name)));
+        return Ok((dir, PathBuf::from(relative_name)));
     }
     let parent = path
         .parent()
@@ -589,6 +595,40 @@ fn map_zip_error(error: zip::result::ZipError) -> ServiceError {
         zip::result::ZipError::Io(error) => ServiceError::Io(error),
         error => ServiceError::Internal(format!("ZIP archive write failed: {error}")),
     }
+}
+
+/// RED proof: `open_authorized_dir` took the destination name from `path` and
+/// opened `"."`, so a target equal to the write root created `/root/root`
+/// while the caller reported `/root` as written. Green: the name comes from
+/// the authorized relative path and the root directory itself is refused.
+#[cfg(test)]
+#[test]
+fn authorized_root_directory_is_not_a_writable_destination() {
+    use crate::services::file_io::RootFileIo;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = std::env::temp_dir().join(format!(
+        "photrez-root-target-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&base).expect("root directory is created");
+    let base = std::fs::canonicalize(&base).expect("root canonicalizes");
+    let target = RootFileIo::new(&[], std::slice::from_ref(&base))
+        .expect("root authorizer opens")
+        .authorize_output_target(&base)
+        .expect("the root path itself is authorized");
+
+    let result = write_file_atomic(&target, b"payload", false);
+    assert!(result.is_err(), "the root directory is refused as a file");
+    assert!(
+        !base
+            .join(base.file_name().expect("root has a name"))
+            .exists(),
+        "no file named after the root was created inside it"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[cfg(test)]

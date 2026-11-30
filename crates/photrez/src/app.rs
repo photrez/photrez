@@ -684,6 +684,21 @@ fn ensure_ptz_path(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Pair a captured accessibility tree with the document that rendered it.
+/// GPUI returns the last completed frame's tree, so a document switch leaves
+/// the old tree in the buffer. An empty tree marks that switch frame; the
+/// bridge reads it as unavailable until a frame with the new document lands.
+fn a11y_frame_snapshot(
+    current_doc: Option<String>,
+    last_frame_doc: Option<String>,
+    tree: Option<String>,
+) -> Option<(Option<String>, String)> {
+    if last_frame_doc != current_doc {
+        return Some((current_doc, String::new()));
+    }
+    tree.map(|tree| (current_doc, tree))
+}
+
 /// The window's restorable geometry: a normal window's bounds, or a maximized
 /// window's restore bounds plus its state. `WindowBounds::Maximized` carries
 /// the restore rect by contract, so a maximized window is never remembered as
@@ -709,10 +724,10 @@ impl Render for App {
         // Only the live bridge reads the captured tree. Drop the cached tree
         // when no bridge exists so a stale one is never served after revoke.
         if self.bridge.is_some() {
-            let captured_doc = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
-            self.a11y_snapshot = window
-                .debug_a11y_tree_json()
-                .map(|tree| (captured_doc, tree));
+            let current_doc = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
+            let last_frame_doc = self.a11y_snapshot.as_ref().and_then(|(doc, _)| doc.clone());
+            let tree = window.debug_a11y_tree_json();
+            self.a11y_snapshot = a11y_frame_snapshot(current_doc, last_frame_doc, tree);
             if self.a11y_active && self.a11y_snapshot.is_none() {
                 window.refresh();
             }
@@ -867,6 +882,26 @@ mod tests;
 
 #[cfg(test)]
 mod a11y_capture_tests {
+    use super::a11y_frame_snapshot;
+
+    /// RED: the tree from the old frame was labeled with the document opening
+    /// now, so its controls were served under the new document id. GREEN: the
+    /// switch frame publishes no tree and the next frame pairs the new tree
+    /// with the new document.
+    #[test]
+    fn a11y_tree_is_labeled_with_the_frame_that_built_it() {
+        let old = Some("doc-a".to_owned());
+        let current = Some("doc-b".to_owned());
+        assert_eq!(
+            a11y_frame_snapshot(current.clone(), old, Some("tree-a".to_owned())),
+            Some((current.clone(), String::new()))
+        );
+        assert_eq!(
+            a11y_frame_snapshot(current.clone(), current.clone(), Some("tree-b".to_owned())),
+            Some((current, "tree-b".to_owned()))
+        );
+    }
+
     /// RED: render captured the accessibility tree on every frame, even with
     /// no bridge to read it. GREEN: capture is gated on a live bridge and the
     /// cached tree is cleared when the bridge stops.
@@ -881,6 +916,7 @@ mod a11y_capture_tests {
         assert!(head.contains("self.a11y_active = window.is_a11y_active()"));
         assert!(head.contains("if self.bridge.is_some()"));
         assert!(head.contains(".debug_a11y_tree_json()"));
+        assert!(head.contains("a11y_frame_snapshot("));
         assert!(head.contains("self.a11y_snapshot = None"));
     }
 }

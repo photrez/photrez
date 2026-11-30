@@ -66,6 +66,16 @@ thread_local! {
 #[cfg(test)]
 static FAIL_SOURCE_COPY: AtomicBool = AtomicBool::new(false);
 
+/// Test-only injection for a stop between sidecar creation and the original
+/// moving into quarantine. No staged file may exist at that point.
+#[cfg(test)]
+static FAIL_STAGE_BEFORE_MOVE: AtomicBool = AtomicBool::new(false);
+
+/// Test-only injection for a temp cleanup failure after publication. The
+/// destination is already live and must not be reported as a write failure.
+#[cfg(test)]
+static FAIL_PUBLISH_CLEANUP: AtomicBool = AtomicBool::new(false);
+
 #[derive(Clone)]
 struct Entry {
     original: PathBuf,
@@ -144,6 +154,7 @@ fn error(code: &'static str, message: String) -> Value {
             "The token does not match this operation and path; request a new one."
         }
         "confirmation_expired" => "The confirmation token expired; request a new one.",
+        "copy_failed" => "The target is unchanged. Request a new confirmation token and retry.",
         "recovery_failed" => "The file was not changed. Check the quarantine directory and retry.",
         _ => "Check the request and retry.",
     };
@@ -335,7 +346,21 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
         dir.hard_link(from, dir, to)
     };
     match linked {
-        Ok(()) => dir.remove_file(from),
+        Ok(()) => {
+            // The destination is live once the link exists. A failed cleanup
+            // of the source temp must not be reported as a publication
+            // failure that rollback cannot undo at an occupied destination.
+            #[cfg(test)]
+            let cleanup = if FAIL_PUBLISH_CLEANUP.swap(false, Ordering::SeqCst) {
+                Err(std::io::Error::other("injected publish cleanup failure"))
+            } else {
+                dir.remove_file(from)
+            };
+            #[cfg(not(test))]
+            let cleanup = dir.remove_file(from);
+            let _ = cleanup;
+            Ok(())
+        }
         // A hard link refuses an occupied destination atomically. The reserve
         // in `stage_move` gives the same no-replace guarantee where hard links
         // are unavailable; a collision still returns an error and keeps `from`.
@@ -387,6 +412,32 @@ fn stage_move(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
         return Err(cause);
     }
     Ok(())
+}
+
+/// Move an original straight to its final quarantine name without reserving
+/// an empty file there. The recovery id is exclusive to this call, so an
+/// interruption leaves either the original in place or the full bytes staged;
+/// a sidecar can never publish an empty placeholder as the original.
+fn stage_original(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+    if !dir.symlink_metadata(from)?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "destructive operations require a regular file",
+        ));
+    }
+    if dir.symlink_metadata(to).is_ok() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "stage destination is occupied",
+        ));
+    }
+    #[cfg(test)]
+    if FAIL_STAGE_BEFORE_MOVE.swap(false, Ordering::SeqCst) {
+        return Err(std::io::Error::other(
+            "injected stage interruption before move",
+        ));
+    }
+    dir.rename(from, dir, to)
 }
 
 /// Write a recovery record under a fresh id. An exclusive-create collision
@@ -593,9 +644,11 @@ fn stage_with_id(
         metadata: metadata.clone(),
         dir,
     };
-    // `stage_move` removes its own reservation on failure. Only the sidecar
-    // created here may be removed; a pre-existing `.bin` belongs elsewhere.
-    stage_move(&entry.dir, &relative, &staged).map_err(|cause| {
+    // `stage_original` never leaves an empty file at the staged name, so a
+    // sidecar cannot outlive an interrupted move and publish an empty original.
+    // Only the sidecar created here may be removed; a pre-existing `.bin`
+    // belongs elsewhere and is refused by the destination check.
+    stage_original(&entry.dir, &relative, &staged).map_err(|cause| {
         let _ = entry.dir.remove_file(&metadata);
         error(
             "recovery_failed",
@@ -957,7 +1010,10 @@ pub fn execute(
                 return value;
             }
             match stage(&canonical, "delete_file", write_roots) {
-                Ok(entry_id) => ok(tool, json!({"deleted": true, "entry_id": entry_id})),
+                Ok(entry_id) => ok(
+                    tool,
+                    json!({"deleted": true, "committed": true, "entry_id": entry_id}),
+                ),
                 Err(value) => value,
             }
         }
@@ -1026,7 +1082,10 @@ pub fn execute(
             if let Err(cause) = copy_source(&mut source_file, &mut temp_file) {
                 drop(temp_file);
                 let _ = dir.remove_file(&temp);
-                return error("invalid_input", format!("cannot read source: {cause}"));
+                return error(
+                    "copy_failed",
+                    format!("cannot copy source to target: {cause}"),
+                );
             }
             drop(source_file);
             drop(temp_file);
@@ -1041,7 +1100,10 @@ pub fn execute(
                 let _ = dir.remove_file(&temp);
                 return write_failed(&write_error, recover(&entry_id, write_roots), &entry_id);
             }
-            ok(tool, json!({"overwritten": true, "entry_id": entry_id}))
+            ok(
+                tool,
+                json!({"overwritten": true, "committed": true, "entry_id": entry_id}),
+            )
         }
         "restore_quarantine" => {
             let Some(entry_id) = fields.get("entry_id").and_then(Value::as_str) else {
@@ -1050,7 +1112,7 @@ pub fn execute(
             match recover(entry_id, write_roots) {
                 Ok(path) => ok(
                     tool,
-                    json!({"restored": true, "path": path.to_string_lossy()}),
+                    json!({"restored": true, "committed": true, "path": path.to_string_lossy()}),
                 ),
                 Err(value) => value,
             }
@@ -1582,6 +1644,248 @@ mod tests {
             b"original bytes"
         );
         assert!(!base.join(source).exists(), "original was moved");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: the old `stage_move` reserved an empty `.bin` at the final
+    /// name before moving the original. A stop between those steps left a
+    /// valid sidecar next to an empty staged file, so restore published empty
+    /// bytes. Green: the staged name never appears until the full bytes move.
+    #[test]
+    fn interrupted_stage_leaves_no_empty_staged_file() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        FAIL_STAGE_BEFORE_MOVE.store(true, Ordering::SeqCst);
+        let (base, _dir) = test_dir();
+        let target = base.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("original file");
+        let roots = std::slice::from_ref(&base);
+        let id = "interrupted";
+
+        let mut ids = std::iter::once(id.to_owned());
+        let result = stage_with_id(&target, "delete_file", roots, || {
+            ids.next().expect("next id")
+        });
+        assert!(result.is_err(), "the interruption is reported");
+        assert_eq!(
+            fs::read(&target).expect("original still in place"),
+            b"original bytes",
+            "the original never moved"
+        );
+        assert!(
+            !base.join(QUARANTINE_DIR).join(format!("{id}.bin")).exists(),
+            "no empty placeholder was left at the staged name"
+        );
+        assert!(
+            !base
+                .join(QUARANTINE_DIR)
+                .join(format!("{id}.json"))
+                .exists(),
+            "this call's sidecar was cleaned up"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A truly empty source is still a regular file. Staging must not add a
+    /// size gate, so zero bytes survive a quarantine round trip.
+    #[test]
+    fn an_empty_original_stages_and_restores() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (base, _dir) = test_dir();
+        let target = base.join("empty.ptz");
+        fs::write(&target, b"").expect("empty original");
+        let roots = std::slice::from_ref(&base);
+        let id = stage(&target, "delete_file", roots).expect("empty file stages");
+        assert_eq!(
+            fs::read(base.join(QUARANTINE_DIR).join(format!("{id}.bin"))).expect("staged file"),
+            Vec::<u8>::new(),
+            "empty original is staged without a size gate"
+        );
+        let mut fields = serde_json::Map::new();
+        fields.insert("entry_id".to_owned(), Value::from(id));
+        let restored = execute("restore_quarantine", &fields, true, &[], roots);
+        assert_eq!(restored["ok"], true, "restore succeeds");
+        assert_eq!(
+            fs::read(&target).expect("restored empty file"),
+            Vec::<u8>::new(),
+            "empty bytes are restored"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: a copy failure returned `invalid_input ("cannot read
+    /// source")`, hiding that the write may have failed and that the spent
+    /// token cannot be replayed. Green: `copy_failed` names both directions,
+    /// states the target is unchanged, and asks for a fresh token.
+    #[test]
+    fn copy_failure_reports_copy_failed_and_requires_a_new_token() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        FAIL_SOURCE_COPY.store(true, Ordering::SeqCst);
+        let base = std::env::temp_dir().join(format!("photrez-copy-code-{}-", new_id()));
+        let read_root = base.join("read");
+        let write_root = base.join("write");
+        fs::create_dir_all(&read_root).expect("read root");
+        fs::create_dir_all(&write_root).expect("write root");
+        let read_root = fs::canonicalize(read_root).expect("canonical read root");
+        let write_root = fs::canonicalize(write_root).expect("canonical write root");
+        let source = read_root.join("source.ptz");
+        let target = write_root.join("target.ptz");
+        fs::write(&source, vec![3u8; 4096]).expect("source");
+        fs::write(&target, b"old bytes").expect("target");
+
+        let mut prepare = serde_json::Map::new();
+        prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
+        prepare.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute(
+            "prepare_destructive",
+            &prepare,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "source".to_owned(),
+            Value::from(source.to_string_lossy().to_string()),
+        );
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+
+        let result = execute(
+            "overwrite_file",
+            &call,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        assert_ne!(result["ok"], true, "copy failure is reported");
+        assert_eq!(result["error"]["code"], "copy_failed");
+        let message = result["error"]["message"].as_str().expect("message");
+        assert!(
+            message.contains("copy source to target"),
+            "read or write is named"
+        );
+        let action = result["error"]["next_action"]
+            .as_str()
+            .expect("next action");
+        assert!(
+            action.contains("target is unchanged"),
+            "target state is stated"
+        );
+        assert!(
+            action.contains("new confirmation token"),
+            "a fresh token is required"
+        );
+        assert_eq!(fs::read(&target).expect("target kept"), b"old bytes");
+
+        let replay = execute(
+            "overwrite_file",
+            &call,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        assert_eq!(
+            replay["error"]["code"], "confirmation_replay",
+            "the spent token cannot be replayed"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: `publish_no_replace` returned `remove_file(from)`, so a
+    /// cleanup failure after the hard link was live reported `write_failed`
+    /// although the destination was visible and rollback refused an occupied
+    /// target. Green: a live destination is always a success.
+    #[test]
+    fn publish_cleanup_failure_still_reports_success() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        FAIL_PUBLISH_CLEANUP.store(true, Ordering::SeqCst);
+        let (base, dir) = test_dir();
+        let from = Path::new("new.bin");
+        let to = Path::new("target.bin");
+        create_new_file(&dir, from)
+            .and_then(|mut file| file.write_all(b"new bytes"))
+            .expect("temp created");
+
+        publish_no_replace(&dir, from, to).expect("publication succeeds despite cleanup failure");
+        assert_eq!(fs::read(base.join(to)).expect("published"), b"new bytes");
+        assert!(base.join(from).exists(), "uncleaned source temp remains");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Successful destructive calls report a committed state and the recovery
+    /// id, so a caller interrupted later still has the id restore needs.
+    #[test]
+    fn overwrite_success_reports_committed_state_and_recovery_id() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-commit-{}-", new_id()));
+        let read_root = base.join("read");
+        let write_root = base.join("write");
+        fs::create_dir_all(&read_root).expect("read root");
+        fs::create_dir_all(&write_root).expect("write root");
+        let read_root = fs::canonicalize(read_root).expect("canonical read root");
+        let write_root = fs::canonicalize(write_root).expect("canonical write root");
+        let source = read_root.join("source.ptz");
+        let target = write_root.join("target.ptz");
+        fs::write(&source, b"new bytes").expect("source");
+        fs::write(&target, b"old bytes").expect("target");
+
+        let mut prepare = serde_json::Map::new();
+        prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
+        prepare.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute(
+            "prepare_destructive",
+            &prepare,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "source".to_owned(),
+            Value::from(source.to_string_lossy().to_string()),
+        );
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+
+        let result = execute(
+            "overwrite_file",
+            &call,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        assert_eq!(result["ok"], true, "overwrite succeeds: {result}");
+        assert_eq!(result["result"]["overwritten"], true);
+        assert_eq!(result["result"]["committed"], true);
+        let id = result["result"]["entry_id"].as_str().expect("recovery id");
+        assert!(!id.is_empty(), "recovery id is reported");
+        assert!(
+            write_root
+                .join(QUARANTINE_DIR)
+                .join(format!("{id}.json"))
+                .is_file(),
+            "recovery record exists for the reported id"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
