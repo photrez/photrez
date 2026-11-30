@@ -276,6 +276,29 @@ pub(crate) fn rasterize_text(
         .as_ref()
         .filter(|s| s.align == TextStrokeAlign::Outside)
     {
+        // A transparent fill must not let the outside stroke colour the glyph
+        // interior: mask the stroke with inverse glyph coverage. An opaque fill
+        // keeps the existing interior, which the fill then covers.
+        let outside_mask = (color[3] != 255).then(|| {
+            let mut coverage = vec![0u8; pixels.len()];
+            draw_buffer(
+                &mut buffer,
+                &mut *font_system,
+                &mut cache,
+                draw_x,
+                draw_y,
+                width,
+                height,
+                &mut coverage,
+                [color[0], color[1], color[2], 255],
+            );
+            coverage
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| 255 - pixel[3])
+                .collect::<Vec<u8>>()
+        });
         stroke_buffer(
             &mut buffer,
             &mut *font_system,
@@ -286,7 +309,7 @@ pub(crate) fn rasterize_text(
             height,
             stroke.line_width(),
             stroke.color,
-            None,
+            outside_mask.as_deref(),
             &mut pixels,
         );
         draw_buffer(
@@ -509,7 +532,10 @@ fn stroke_buffer(
         return;
     };
     let mut paint = Paint::default();
-    paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
+    // Rasterize the mask opaque and apply the requested opacity once in
+    // `source_over`. Painting the mask with `color[3]` and multiplying again
+    // there squares a translucent stroke's alpha.
+    paint.set_color_rgba8(color[0], color[1], color[2], 255);
     paint.anti_alias = true;
     let stroke = SkiaStroke {
         width: line_width,
@@ -1022,6 +1048,85 @@ mod tests {
         assert!(
             red_pixels > 0,
             "an opaque inside stroke must paint over a transparent fill"
+        );
+    }
+
+    /// RED before fix: the outside stroke was composited with no mask, so its
+    /// inner half coloured the glyph interior of a transparent fill. GREEN:
+    /// inverse glyph coverage removes that half while the outer half stays.
+    #[test]
+    fn transparent_fill_keeps_an_outside_stroke_outside_the_glyph() {
+        let mut data = params();
+        data.color = "#000000".to_owned();
+        let solid = rasterize_text(&data, Some(TEST_FONT), 1.0).expect("solid text rasterizes");
+
+        data.color = "#00000000".to_owned();
+        data.stroke.width = 4.0;
+        data.stroke.color = "#ff0000".to_owned();
+        data.stroke.align = Some(TextStrokeAlign::Outside);
+        let stroked = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("transparent fill with an outside stroke rasterizes");
+
+        // The stroke pad grows each side by 4 px and shifts the glyphs by the
+        // same amount, so a solid interior pixel (x, y) lands at (x + 4, y + 4).
+        let pad = 4u32;
+        let mut solid_interior = 0;
+        let mut lit_interior = 0;
+        for y in pad..stroked.height {
+            for x in pad..stroked.width {
+                let fx = x - pad;
+                let fy = y - pad;
+                if fx >= solid.width || fy >= solid.height {
+                    continue;
+                }
+                if solid.pixels[((fy * solid.width + fx) * 4 + 3) as usize] != 255 {
+                    continue;
+                }
+                solid_interior += 1;
+                if stroked.pixels[((y * stroked.width + x) * 4 + 3) as usize] != 0 {
+                    lit_interior += 1;
+                }
+            }
+        }
+        assert!(solid_interior > 0, "test must find a solid glyph interior");
+        assert_eq!(
+            lit_interior, 0,
+            "a transparent fill with an outside stroke must leave the glyph interior clear"
+        );
+        assert!(alpha_sum(&stroked) > 0, "the outer stroke must still paint");
+    }
+
+    /// RED before fix: a translucent stroke was rasterized with its alpha and
+    /// `source_over` multiplied by the same alpha, squaring its opacity. GREEN:
+    /// the mask stays opaque and the opacity is applied once.
+    #[test]
+    fn translucent_stroke_applies_opacity_once() {
+        let peak_alpha = |hex: &str| -> u8 {
+            let mut data = params();
+            data.color = "#00000000".to_owned();
+            data.stroke.width = 4.0;
+            data.stroke.color = hex.to_owned();
+            data.stroke.align = Some(TextStrokeAlign::Center);
+            let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+                .unwrap_or_else(|error| panic!("translucent stroke rasterizes: {error:?}"));
+            result
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[3])
+                .max()
+                .expect("a stroke paints pixels")
+        };
+        let opaque = peak_alpha("#ff0000ff");
+        let half = peak_alpha("#ff000080");
+        // Opaque strokes are unchanged; half opacity must land near half of the
+        // opaque peak, not near the squared quarter.
+        assert!(opaque >= 250, "opaque stroke alpha {opaque} must stay full");
+        assert!(
+            u32::from(half) * 100 >= u32::from(opaque) * 35
+                && u32::from(half) * 100 <= u32::from(opaque) * 65,
+            "translucent stroke alpha {half} must be about half of {opaque}"
         );
     }
 

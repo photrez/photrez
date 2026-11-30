@@ -15,9 +15,9 @@ use super::input::{blend_name, layer_by_id, load, parse_blend, parse_lock};
 use super::result::change;
 
 /// Mirror core's Reorder arm: remove and reinsert, then pin the Background at
-/// the bottom. Returns the moved layer's final index, or `None` when core
-/// refuses the move because the layer is the Background.
-fn reordered_index(layers: &[PtzLayer], from: usize, to: usize) -> Option<usize> {
+/// the bottom. Returns the projected layer order, or `None` when core refuses
+/// the move because the layer is the Background.
+fn reordered_order(layers: &[PtzLayer], from: usize, to: usize) -> Option<Vec<&str>> {
     let moved = layers.get(from)?;
     if moved.is_background == Some(true) {
         return None;
@@ -34,7 +34,8 @@ fn reordered_index(layers: &[PtzLayer], from: usize, to: usize) -> Option<usize>
         let id = ids.remove(pos);
         ids.push(id);
     }
-    ids.iter().position(|id| *id == moved_id)
+    debug_assert!(ids.contains(&moved_id));
+    Some(ids)
 }
 
 impl Agent {
@@ -208,10 +209,7 @@ impl Agent {
                 message: format!("{OP}: no layer with id {layer_id}"),
                 next_action: next_action("unknown_layer"),
             })?;
-        if from == to {
-            return self.unchanged(OP, path, output, json!([]));
-        }
-        let Some(final_index) = reordered_index(&content.layers, from, to) else {
+        let Some(projected) = reordered_order(&content.layers, from, to) else {
             return Err(OperationError {
                 code: "invalid_input",
                 message: format!(
@@ -220,9 +218,17 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         };
-        if final_index == from {
+        let current: Vec<&str> = content
+            .layers
+            .iter()
+            .map(|layer| layer.id.as_str())
+            .collect();
+        if current == projected {
             return self.unchanged(OP, path, output, json!([]));
         }
+        let Some(final_index) = projected.iter().position(|id| *id == layer_id) else {
+            return self.unchanged(OP, path, output, json!([]));
+        };
         self.mutate_loaded(
             OP,
             document,
@@ -653,8 +659,32 @@ mod tests {
         // Background move is refused instead of reported as a change.
         let layers = three_layer_stack();
         assert_eq!(layers[2].is_background, Some(true));
-        assert_eq!(reordered_index(&layers, 0, 2), Some(1));
-        assert_eq!(reordered_index(&layers, 0, 1), Some(1));
-        assert_eq!(reordered_index(&layers, 2, 0), None);
+        let order = reordered_order(&layers, 0, 2).expect("reorder the top layer");
+        assert_eq!(order[1], layers[0].id.as_str());
+        let order = reordered_order(&layers, 0, 1).expect("reorder to the middle");
+        assert_eq!(order[1], layers[0].id.as_str());
+        assert_eq!(reordered_order(&layers, 2, 0), None);
+    }
+
+    #[test]
+    fn reorder_noop_uses_the_full_projected_order() {
+        // RED before fix: the guard compared only the moved index with `from`.
+        // Re-seating Background changed the whole stack while that index stayed
+        // the same, so the save was skipped.
+        // GREEN: a no-op needs the complete projected order to match.
+        let mut layers = three_layer_stack();
+        layers.swap(1, 2); // [B, Background, A]: Background is off the bottom.
+        let projected = reordered_order(&layers, 0, 1).expect("reorder B");
+        let current: Vec<&str> = layers.iter().map(|layer| layer.id.as_str()).collect();
+        assert_eq!(
+            projected.iter().position(|id| *id == layers[0].id.as_str()),
+            Some(0)
+        );
+        assert_ne!(projected, current);
+
+        let layers = three_layer_stack();
+        let projected = reordered_order(&layers, 1, 1).expect("identity reorder");
+        let current: Vec<&str> = layers.iter().map(|layer| layer.id.as_str()).collect();
+        assert_eq!(projected, current);
     }
 }

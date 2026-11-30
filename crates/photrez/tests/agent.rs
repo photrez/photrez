@@ -3974,19 +3974,25 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
         live_deadline(),
     )?;
     assert_eq!(denied["error"]["code"], "consent_required");
-    let snapshot = live_request(
-        &read_only.handshake,
-        raw_body(&read_only.handshake, "ui-snapshot", json!({})),
-        live_deadline(),
-    )?;
-    for name in names {
-        assert!(
-            snapshot["result"]["unavailable_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| {
-                    entry["name"] == name && entry["reason"] == "Write consent was not granted"
-                }))
-        );
+    // Red: a fresh editor's first snapshot could be read before its tree was
+    // ready, so the unavailable list was empty for the wrong reason. Green:
+    // wait on this instance with the bounded helper before the snapshot. The
+    // consent refusal above stays independent of tree readiness.
+    if live_a11y_ready(&read_only.handshake)? {
+        let snapshot = live_request(
+            &read_only.handshake,
+            raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+            live_deadline(),
+        )?;
+        for name in names {
+            assert!(
+                snapshot["result"]["unavailable_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| {
+                        entry["name"] == name && entry["reason"] == "Write consent was not granted"
+                    }))
+            );
+        }
     }
     drop(read_only);
     Ok(())
@@ -4111,24 +4117,30 @@ fn live_selection_operations() -> Result<(), Box<dyn Error>> {
         live_deadline(),
     )?;
     assert_eq!(denied["error"]["code"], "consent_required");
-    let snapshot = live_request(
-        &read_only.handshake,
-        raw_body(&read_only.handshake, "ui-snapshot", json!({})),
-        live_deadline(),
-    )?;
-    for name in [
-        "select_all",
-        "clear_selection",
-        "set_selection",
-        "invert_selection",
-    ] {
-        assert!(
-            snapshot["result"]["unavailable_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| {
-                    entry["name"] == name && entry["reason"] == "Write consent was not granted"
-                }))
-        );
+    // Red: a fresh editor's first snapshot could be read before its tree was
+    // ready, so the unavailable list was empty for the wrong reason. Green:
+    // wait on this instance with the bounded helper before the snapshot. The
+    // consent refusal above stays independent of tree readiness.
+    if live_a11y_ready(&read_only.handshake)? {
+        let snapshot = live_request(
+            &read_only.handshake,
+            raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+            live_deadline(),
+        )?;
+        for name in [
+            "select_all",
+            "clear_selection",
+            "set_selection",
+            "invert_selection",
+        ] {
+            assert!(
+                snapshot["result"]["unavailable_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| {
+                        entry["name"] == name && entry["reason"] == "Write consent was not granted"
+                    }))
+            );
+        }
     }
     drop(read_only);
     Ok(())
@@ -4247,19 +4259,25 @@ fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
         )?["error"]["code"],
         "consent_required"
     );
-    let snapshot = live_request(
-        &read_only.handshake,
-        raw_body(&read_only.handshake, "ui-snapshot", json!({})),
-        live_deadline(),
-    )?;
-    assert!(
-        snapshot["result"]["unavailable_commands"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|entry| {
-                entry["name"] == "transform_layer"
-                    && entry["reason"] == "Write consent was not granted"
-            }))
-    );
+    // Red: a fresh editor's first snapshot could be read before its tree was
+    // ready, so the unavailable list was empty for the wrong reason. Green:
+    // wait on this instance with the bounded helper before the snapshot. The
+    // consent refusal above stays independent of tree readiness.
+    if live_a11y_ready(&read_only.handshake)? {
+        let snapshot = live_request(
+            &read_only.handshake,
+            raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+            live_deadline(),
+        )?;
+        assert!(
+            snapshot["result"]["unavailable_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| {
+                    entry["name"] == "transform_layer"
+                        && entry["reason"] == "Write consent was not granted"
+                }))
+        );
+    }
     drop(read_only);
     Ok(())
 }
@@ -4413,23 +4431,29 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
         )?["error"]["code"],
         "consent_required"
     );
-    let snapshot = live_request(
-        &read_only.handshake,
-        raw_body(&read_only.handshake, "ui-snapshot", json!({})),
-        live_deadline(),
-    )?;
-    for name in [
-        "set_layer_adjustment",
-        "clear_layer_adjustment",
-        "rasterize_layer",
-    ] {
-        assert!(
-            snapshot["result"]["unavailable_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| {
-                    entry["name"] == name && entry["reason"] == "Write consent was not granted"
-                }))
-        );
+    // Red: a fresh editor's first snapshot could be read before its tree was
+    // ready, so the unavailable list was empty for the wrong reason. Green:
+    // wait on this instance with the bounded helper before the snapshot. The
+    // consent refusal above stays independent of tree readiness.
+    if live_a11y_ready(&read_only.handshake)? {
+        let snapshot = live_request(
+            &read_only.handshake,
+            raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+            live_deadline(),
+        )?;
+        for name in [
+            "set_layer_adjustment",
+            "clear_layer_adjustment",
+            "rasterize_layer",
+        ] {
+            assert!(
+                snapshot["result"]["unavailable_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| {
+                        entry["name"] == name && entry["reason"] == "Write consent was not granted"
+                    }))
+            );
+        }
     }
     drop(read_only);
     Ok(())

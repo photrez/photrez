@@ -189,6 +189,25 @@ pub fn init_gpui_host(
     gpui_kit::init(cx);
 }
 
+/// Install bridge consent without hiding a startup recovery prompt.
+///
+/// The installer is injected so the recovery regression test exercises this
+/// order without binding a socket or changing the bridge environment.
+pub(crate) fn start_bridge_after_recovery(
+    app: &gpui_kit::Entity<app::App>,
+    cx: &mut App,
+    install: impl FnOnce(&gpui_kit::Entity<app::App>, &mut App),
+) {
+    let recovery_at_startup =
+        app.read(cx).state.read(cx).active_dialog == Some(crate::state::DialogId::Recovery);
+    install(app, cx);
+    // The bridge can install consent over the startup recovery choice.
+    // Keep recovery in front and release consent when it closes.
+    if recovery_at_startup {
+        app.update(cx, |app, cx| app.defer_bridge_consent(cx));
+    }
+}
+
 /// Runs the application: toolkit init, locale, fonts, and the main window.
 ///
 /// This is the only startup path. `main.rs` calls it; tests and measurement
@@ -292,14 +311,7 @@ pub fn run() {
         // startup cannot proceed without a window; the message is the diagnostic
         gpui_kit::open_window(options, cx, move |window, cx| {
             let app = cx.new(|cx| app::App::new(window, settings, open_path, cx));
-            let recovery_at_startup =
-                app.read(cx).state.read(cx).active_dialog == Some(crate::state::DialogId::Recovery);
-            agent_bridge::start(&app, cx);
-            // The bridge can install consent over the startup recovery choice.
-            // Keep recovery in front and release consent when it closes.
-            if recovery_at_startup {
-                app.update(cx, |app, cx| app.defer_bridge_consent(cx));
-            }
+            start_bridge_after_recovery(&app, cx, agent_bridge::start);
             app
         })
         .expect("failed to open window");

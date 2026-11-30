@@ -1373,11 +1373,12 @@ fn f_num(fields: &Map<String, Value>, key: &str) -> Result<f64, String> {
 }
 
 // Red: CLI numbers arrived as strings and were dropped, so apply-crop used the
-// crop rectangle size. Green: numeric strings parse, and a supplied invalid
-// value is an input error instead of an omitted field.
+// crop rectangle size. An explicit null also defaulted, hiding a bad payload.
+// Green: only an absent key defaults; finite numbers and finite numeric strings
+// parse, and null or other malformed values are input errors.
 fn f_opt_num(fields: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
     match fields.get(key) {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(value) => {
             let number = value
                 .as_f64()
@@ -2116,7 +2117,7 @@ fn live_call_schema() -> Map<String, Value> {
     );
     properties.insert(
         "params".to_owned(),
-        json!({"type": "object", "description": "Method arguments such as layer_id, document_id from the last state read, and expected_version"}),
+        json!({"type": "object", "description": "Method arguments such as layer_id, document_id from the last state read, expected_version, and session_generation. rotation and angle are radians in live calls; the CLI keeps the same radians contract"}),
     );
     schema.insert("properties".to_owned(), Value::Object(properties));
     schema.insert("required".to_owned(), json!(["handshake", "method"]));
@@ -2834,6 +2835,25 @@ mod tests {
     }
 
     #[test]
+    fn f_opt_num_defaults_only_when_the_key_is_absent() {
+        // Red: an explicit null returned the same default as an absent key.
+        let mut fields = Map::new();
+        fields.insert("opacity".to_owned(), Value::Null);
+        assert!(f_opt_num(&fields, "opacity").is_err());
+        fields.insert("opacity".to_owned(), json!("not-a-number"));
+        assert!(f_opt_num(&fields, "opacity").is_err());
+        fields.insert("opacity".to_owned(), json!("Infinity"));
+        assert!(f_opt_num(&fields, "opacity").is_err());
+
+        // Green: absence defaults; finite JSON numbers and numeric strings work.
+        assert_eq!(f_opt_num(&Map::new(), "opacity"), Ok(None));
+        fields.insert("opacity".to_owned(), json!(0.5));
+        assert_eq!(f_opt_num(&fields, "opacity"), Ok(Some(0.5)));
+        fields.insert("opacity".to_owned(), json!("1.25"));
+        assert_eq!(f_opt_num(&fields, "opacity"), Ok(Some(1.25)));
+    }
+
+    #[test]
     fn read_live_response_holds_the_first_frame_under_the_cap() {
         let first = json!({"ok": true});
         let payload = format!("{}\n{}\n", first, json!({"ok": false}));
@@ -2858,8 +2878,25 @@ mod tests {
 
     #[test]
     fn oversized_state_response_keeps_the_document_binding() {
+        // Red: the fixture put metadata at the result root, but the producer
+        // emits a first-sorting `binding` object before the pixel array. A
+        // hand-written root-level fixture hid that the salvage helpers read
+        // the binding copy from the truncated prefix. Green: the fixture uses
+        // the producer's explicit byte order, so the helpers see the same
+        // fields the bridge emits before `render_bytes`.
         let mut payload = String::from(
-            "{\"ok\":true,\"result\":{\"document_id\":\"doc-7\",\"document_version\":9,\"session_generation\":4,\"render_bytes\":[",
+            "{\"ok\":true,\"result\":{\"binding\":{\"document_id\":\"doc-7\",\"document_version\":9,\"session_generation\":4},\"document_id\":\"doc-7\",\"document_version\":9,\"dirty\":false,\"layers\":[],\"selection\":[],\"dimensions\":{\"width\":1,\"height\":1},\"render_bytes\":[",
+        );
+        let binding_end = payload.find("},\"document_id\"").expect("binding ends");
+        for key in ["document_id", "document_version", "session_generation"] {
+            assert!(
+                payload[..binding_end].contains(&format!("\"{key}\":")),
+                "binding carries {key} before the pixel array"
+            );
+        }
+        assert!(
+            payload.find("\"render_bytes\"").unwrap() > binding_end,
+            "pixel array is emitted after the binding"
         );
         payload.push_str(&"0,".repeat(400));
         payload.push_str("]}}\n");

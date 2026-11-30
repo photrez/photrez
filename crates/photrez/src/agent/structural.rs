@@ -468,13 +468,7 @@ impl Agent {
         const OP: &str = "add_layer";
         self.validated_layer_size(OP, width, height)?;
         let (_, mut document) = load(&self.files, path, OP)?;
-        if layer_by_id(&document, layer_id).is_some() {
-            return Err(OperationError {
-                code: "invalid_input",
-                message: format!("{OP}: layer id {layer_id} already exists"),
-                next_action: next_action("invalid_input"),
-            });
-        }
+        require_valid_new_id(&document, layer_id, OP)?;
         let document_id = document.document_id().to_owned();
         document
             .registry
@@ -1467,6 +1461,31 @@ mod tests {
             "invalid_input"
         );
         assert!(require_valid_new_id(&document, "background", "test").is_err());
+    }
+
+    #[test]
+    fn add_layer_validates_the_new_id_before_applying() {
+        // RED before fix: add_layer checked only uniqueness, so an empty id
+        // reached core and the saver wrote a file the loader rejects.
+        // GREEN: the shared preflight refuses empty ids; unused ids still work.
+        let root = temp_root();
+        let input = root.0.join("input.ptz");
+        let output = root.0.join("output.ptz");
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        one_layer_document()
+            .save_to_no_replace(&agent.files, &input, &agent.save_stream)
+            .expect("save document");
+
+        let error = agent
+            .add_layer(&input, "", "Empty", 1.0, 1.0, &output)
+            .expect_err("empty id must be refused");
+        assert_eq!(error.code, "invalid_input");
+
+        let result = agent
+            .add_layer(&input, "fresh", "Fresh", 1.0, 1.0, &output)
+            .expect("valid unused id");
+        assert_eq!(result["changed"], true);
     }
 
     #[test]

@@ -265,7 +265,7 @@ A typical thumbnail job uses these tools in order:
 3. `resize_canvas` or `crop_canvas` if the composition needs a different frame.
 4. `render_document` with the final `.ptz` and an `output_path` ending in `.png`.
 
-Every write refuses an existing destination, so give each step a new filename. `inspect_document` reports the dimensions, layer list and selection so an agent can verify a result before rendering it. Results are JSON on stdout. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full operation list, resource URIs and refusal codes.
+Every write refuses an existing destination, so give each step a new filename. `inspect_document` reports the dimensions, layer list and selection so an agent can verify a result before rendering it. Each MCP tool returns operation JSON in its response content, not as standalone stdout. The CLI writes JSON to stdout only with `--json`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full operation list, resource URIs and refusal codes.
 
 For control of the document currently open in the editor, launch Photrez with `PHOTREZ_AGENT_BRIDGE_FILE` set to a handshake path. The editor writes a session id, token and loopback port there. Pass that path to the `live_call` MCP tool with a `method` and `params`; it uses the same consent rules as `photrez-agent live` and adds no listener or file write. See [CONTRIBUTING.md](CONTRIBUTING.md) for the live method list.
 

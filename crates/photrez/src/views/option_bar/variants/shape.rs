@@ -56,6 +56,29 @@ fn preview_stop_color(text: &str) -> Option<[u8; 4]> {
     Some([channel(0)?, channel(2)?, channel(4)?, channel(6)?])
 }
 
+/// Fallback strip colours match `shape_gradient_from_paint`: the transparent
+/// preset is set first, then Reverse swaps the two ends. `gradient_preview`
+/// follows the paint tool, where Reverse does not apply to that preset.
+fn shape_preview_from_paint(
+    fg: [u8; 4],
+    bg: [u8; 4],
+    fg_transparent: bool,
+    reverse: bool,
+) -> (Hsla, Hsla) {
+    let mut from = fg;
+    let mut to = if fg_transparent {
+        let mut transparent = fg;
+        transparent[3] = 0;
+        transparent
+    } else {
+        bg
+    };
+    if reverse {
+        std::mem::swap(&mut from, &mut to);
+    }
+    (crate::palette::hsla(from), crate::palette::hsla(to))
+}
+
 /// In edit mode the preview strip shows the selected shape's own stops. The
 /// tool swatches are defaults and only paint the next shape drawn.
 fn shape_preview_endpoints(
@@ -77,7 +100,7 @@ fn shape_preview_endpoints(
             let to = preview_stop_color(&last.color)?;
             Some((crate::palette::hsla(from), crate::palette::hsla(to)))
         })
-        .unwrap_or_else(|| gradient_preview(fg, bg, fg_transparent, reverse))
+        .unwrap_or_else(|| shape_preview_from_paint(fg, bg, fg_transparent, reverse))
 }
 
 pub(super) fn shape_label(kind: ShapeTool) -> &'static str {
@@ -482,5 +505,29 @@ mod shape_preview_tests {
             assert!(close(from, crate::palette::hsla(fg)));
             assert!(close(to, crate::palette::hsla(bg)));
         }
+    }
+
+    /// RED: the no-shape fallback used `gradient_preview`, which ignores
+    /// Reverse when the FG-to-transparent preset is on. The shape fill sets
+    /// that preset first, then Reverse swaps the ends, so the strip showed
+    /// foreground fading out where the fill runs transparent to foreground.
+    /// GREEN: the fallback applies the preset before Reverse.
+    #[test]
+    fn transparent_fallback_honours_reverse_in_paint_order() {
+        let fg = [20, 200, 10, 255];
+        let bg = [10, 20, 200, 255];
+        let transparent_fg = [20, 200, 10, 0];
+
+        let (from, to) = shape_preview_endpoints(None, fg, bg, true, false);
+        assert!(close(from, crate::palette::hsla(fg)));
+        assert!(close(to, crate::palette::hsla(transparent_fg)));
+
+        let (from, to) = shape_preview_endpoints(None, fg, bg, true, true);
+        assert!(close(from, crate::palette::hsla(transparent_fg)));
+        assert!(close(to, crate::palette::hsla(fg)));
+
+        let (from, to) = shape_preview_endpoints(None, fg, bg, false, true);
+        assert!(close(from, crate::palette::hsla(bg)));
+        assert!(close(to, crate::palette::hsla(fg)));
     }
 }

@@ -10,9 +10,13 @@
 //! then the file moves into quarantine. If writing the record fails, the
 //! original stays untouched.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+#[cfg(test)]
+use std::io::Read;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,10 +51,20 @@ static FAIL_RECORD_WRITE: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static FAIL_CONSUME_FINALIZE: AtomicBool = AtomicBool::new(false);
 
-/// Test-only injection for a hard-link failure. Simulates a write volume that
-/// cannot publish through a hard link, so restore must use another primitive.
+// Test-only injection for a hard-link failure. Thread-local so a parallel
+// publish on another test thread cannot consume the injected failure.
 #[cfg(test)]
-static FAIL_HARD_LINK: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    // Initializers are already const; clippy flags the macro declaration.
+    #[allow(clippy::missing_const_for_thread_local)]
+    static FAIL_HARD_LINK: Cell<bool> = const { Cell::new(false) };
+    #[allow(clippy::missing_const_for_thread_local)]
+    static HARD_LINK_FALLBACK_USED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Test-only injection for a source copy failure after a partial write.
+#[cfg(test)]
+static FAIL_SOURCE_COPY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 struct Entry {
@@ -308,7 +322,11 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
 /// staging, so a file staged by `delete_file` stays restorable there.
 fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
-    let injected = FAIL_HARD_LINK.swap(false, Ordering::SeqCst);
+    let injected = FAIL_HARD_LINK.with(|flag| flag.replace(false));
+    #[cfg(test)]
+    if injected {
+        HARD_LINK_FALLBACK_USED.with(|flag| flag.set(true));
+    }
     #[cfg(not(test))]
     let injected = false;
     let linked = if injected {
@@ -817,9 +835,11 @@ fn open_source_nonblocking(dir: &Dir, relative: &Path) -> std::io::Result<cap_st
     dir.open_with(relative, &options)
 }
 
-/// Read a source through a retained root handle. A symlink swapped in after
-/// validation is rejected instead of being followed outside the read root.
-fn read_authorized_source(dir: &Dir, relative: &Path) -> Result<Vec<u8>, Value> {
+/// Open a validated source through a retained root handle. A symlink swapped
+/// in after validation is rejected instead of being followed outside the read
+/// root. The caller streams from this handle, so a large source is never held
+/// in memory as a whole.
+fn read_authorized_source(dir: &Dir, relative: &Path) -> Result<cap_std::fs::File, Value> {
     let kind = dir
         .symlink_metadata(relative)
         .map_err(|cause| error("invalid_input", format!("cannot read source: {cause}")))?;
@@ -829,7 +849,7 @@ fn read_authorized_source(dir: &Dir, relative: &Path) -> Result<Vec<u8>, Value> 
             "source is not a regular file".to_owned(),
         ));
     }
-    let mut file = open_source_nonblocking(dir, relative)
+    let file = open_source_nonblocking(dir, relative)
         .map_err(|cause| error("invalid_input", format!("cannot read source: {cause}")))?;
     let opened = file
         .metadata()
@@ -840,10 +860,31 @@ fn read_authorized_source(dir: &Dir, relative: &Path) -> Result<Vec<u8>, Value> 
             "source is not a regular file".to_owned(),
         ));
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|cause| error("invalid_input", format!("cannot read source: {cause}")))?;
-    Ok(bytes)
+    Ok(file)
+}
+
+/// Stream a validated source into the reserved temporary file. The test
+/// injection stops after one chunk so cleanup can be checked deterministically.
+#[cfg(test)]
+fn copy_source(
+    source: &mut cap_std::fs::File,
+    temp: &mut cap_std::fs::File,
+) -> std::io::Result<()> {
+    if FAIL_SOURCE_COPY.swap(false, Ordering::SeqCst) {
+        let mut chunk = [0u8; 8];
+        let count = source.read(&mut chunk)?;
+        temp.write_all(&chunk[..count])?;
+        return Err(std::io::Error::other("injected source copy failure"));
+    }
+    std::io::copy(source, temp).map(|_| ())
+}
+
+#[cfg(not(test))]
+fn copy_source(
+    source: &mut cap_std::fs::File,
+    temp: &mut cap_std::fs::File,
+) -> std::io::Result<()> {
+    std::io::copy(source, temp).map(|_| ())
 }
 
 pub fn execute(
@@ -959,33 +1000,44 @@ pub fn execute(
                 Ok(parts) => parts,
                 Err(value) => return value,
             };
-            let bytes = match read_authorized_source(&source_dir, &source_relative) {
-                Ok(bytes) => bytes,
-                Err(value) => return value,
-            };
-            let entry_id = match stage(&target, "overwrite_file", write_roots) {
-                Ok(id) => id,
+            let mut source_file = match read_authorized_source(&source_dir, &source_relative) {
+                Ok(file) => file,
                 Err(value) => return value,
             };
             let (dir, _, relative) = match root_dir_for(&target, write_roots) {
                 Ok(parts) => parts,
                 Err(value) => return value,
             };
-            let temp = Path::new(QUARANTINE_DIR).join(format!("{entry_id}.tmp"));
+            // Fill an exclusive temporary file before staging the original. A
+            // failed copy removes only that file, so the source stays in place.
+            let temp = Path::new(QUARANTINE_DIR).join(format!("{}.tmp", new_id()));
             let temp_file = dir
                 .create_dir_all(QUARANTINE_DIR)
                 .and_then(|()| create_new_file(&dir, &temp));
             let mut temp_file = match temp_file {
                 Ok(file) => file,
                 Err(write_error) => {
-                    return write_failed(&write_error, recover(&entry_id, write_roots), &entry_id);
+                    return error(
+                        "write_failed",
+                        format!("cannot write target: {write_error}"),
+                    );
                 }
             };
-            let write_result = temp_file.write_all(&bytes);
+            if let Err(cause) = copy_source(&mut source_file, &mut temp_file) {
+                drop(temp_file);
+                let _ = dir.remove_file(&temp);
+                return error("invalid_input", format!("cannot read source: {cause}"));
+            }
+            drop(source_file);
             drop(temp_file);
-            let write_result =
-                write_result.and_then(|()| publish_no_replace(&dir, &temp, &relative));
-            if let Err(write_error) = write_result {
+            let entry_id = match stage(&target, "overwrite_file", write_roots) {
+                Ok(id) => id,
+                Err(value) => {
+                    let _ = dir.remove_file(&temp);
+                    return value;
+                }
+            };
+            if let Err(write_error) = publish_no_replace(&dir, &temp, &relative) {
                 let _ = dir.remove_file(&temp);
                 return write_failed(&write_error, recover(&entry_id, write_roots), &entry_id);
             }
@@ -1208,6 +1260,83 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// RED proof: `read_authorized_source` buffered the whole source and the
+    /// original was staged before the bytes were written, so a copy failure
+    /// left the original quarantined. Green: bytes stream into an exclusive
+    /// temp before staging; a failed copy removes that temp and leaves both
+    /// the source and the target untouched.
+    #[test]
+    fn overwrite_copy_failure_leaves_the_original_in_place() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        FAIL_SOURCE_COPY.store(true, Ordering::SeqCst);
+        let base = std::env::temp_dir().join(format!("photrez-copy-{}-", new_id()));
+        let read_root = base.join("read");
+        let write_root = base.join("write");
+        fs::create_dir_all(&read_root).expect("read root");
+        fs::create_dir_all(&write_root).expect("write root");
+        let read_root = fs::canonicalize(read_root).expect("canonical read root");
+        let write_root = fs::canonicalize(write_root).expect("canonical write root");
+        let source = read_root.join("source.ptz");
+        let target = write_root.join("target.ptz");
+        let source_bytes = vec![7u8; 1 << 20];
+        fs::write(&source, &source_bytes).expect("large source");
+        fs::write(&target, b"old bytes").expect("target exists");
+
+        let mut prepare = serde_json::Map::new();
+        prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
+        prepare.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute(
+            "prepare_destructive",
+            &prepare,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "source".to_owned(),
+            Value::from(source.to_string_lossy().to_string()),
+        );
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+        let result = execute(
+            "overwrite_file",
+            &call,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        assert_ne!(result["ok"], true, "copy failure is reported");
+        assert_eq!(
+            fs::read(&target).expect("target kept"),
+            b"old bytes",
+            "original was not staged"
+        );
+        assert_eq!(
+            fs::read(&source).expect("source kept"),
+            source_bytes,
+            "source is still intact"
+        );
+        let quarantine = write_root.join(QUARANTINE_DIR);
+        let leftovers: Vec<_> = fs::read_dir(&quarantine)
+            .expect("quarantine exists")
+            .filter_map(|entry| entry.ok())
+            .collect();
+        assert!(leftovers.is_empty(), "failed copy left no temp file");
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// RED proof: the old path moved the original into quarantine before
     /// writing metadata, then deleted the staged file when that write failed,
     /// destroying the only copy. Green: the record is written first, so a
@@ -1299,6 +1428,7 @@ mod tests {
     /// succeeds once the destination is free.
     #[test]
     fn publish_no_replace_preserves_a_file_published_after_staging() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
         let (base, dir) = test_dir();
         let from = Path::new("new.bin");
         let to = Path::new("target.bin");
@@ -1668,10 +1798,10 @@ mod tests {
         let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("root handle");
         let plain = Path::new("plain.ptz");
         fs::write(root.join(plain), b"inside").expect("source exists");
-        assert_eq!(
-            read_authorized_source(&dir, plain).expect("plain file reads"),
-            b"inside"
-        );
+        let mut source = read_authorized_source(&dir, plain).expect("plain file opens");
+        let mut bytes = Vec::new();
+        source.read_to_end(&mut bytes).expect("plain file streams");
+        assert_eq!(bytes, b"inside");
         let link = Path::new("link.ptz");
         std::os::unix::fs::symlink(&outside, root.join(link)).expect("symlink created");
         assert!(
@@ -1704,9 +1834,8 @@ mod tests {
         });
         let outcome = receiver.recv_timeout(Duration::from_secs(2));
         assert!(outcome.is_ok(), "open did not block on the pipe");
-        assert_eq!(
-            outcome.expect("open returned").expect("pipe opened"),
-            false,
+        assert!(
+            !outcome.expect("open returned").expect("pipe opened"),
             "opened pipe is not a regular file"
         );
         assert!(
@@ -1954,14 +2083,16 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// RED proof: restore published through `hard_link`, so a volume without
-    /// hard links could stage a file but could never restore it. Green: a
-    /// hard-link failure falls back to the rename reservation used by staging,
-    /// and an occupied destination keeps the staged file and recovery id.
+    /// RED proof: a process-global hard-link flag leaked into other tests that
+    /// published through the same helper, and the assertion did not prove that
+    /// this restore took the fallback. Green: the injection is thread-local and
+    /// the fallback is observed for the intended recover call. An occupied
+    /// destination still keeps the staged file and recovery id.
     #[test]
     fn restore_falls_back_when_hard_links_are_unavailable() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
-        FAIL_HARD_LINK.store(false, Ordering::SeqCst);
+        FAIL_HARD_LINK.with(|flag| flag.set(false));
+        HARD_LINK_FALLBACK_USED.with(|flag| flag.set(false));
         let base = std::env::temp_dir().join(format!("photrez-restore-fallback-{}", new_id()));
         fs::create_dir_all(&base).expect("test root is created");
         let base = fs::canonicalize(&base).expect("root canonicalizes");
@@ -1985,8 +2116,14 @@ mod tests {
         );
 
         fs::remove_file(&target).expect("destination freed");
-        FAIL_HARD_LINK.store(true, Ordering::SeqCst);
+        // Scope the failure to this thread's publish: a parallel test must not
+        // consume it, and this recover must exercise the rename reservation.
+        FAIL_HARD_LINK.with(|flag| flag.set(true));
         let restored = recover(&id, roots).expect("restore works without hard links");
+        assert!(
+            HARD_LINK_FALLBACK_USED.with(|flag| flag.get()),
+            "the intended recover exercised the fallback"
+        );
         assert_eq!(restored, target);
         assert_eq!(
             fs::read(&target).expect("original restored"),
