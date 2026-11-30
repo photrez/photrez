@@ -60,6 +60,8 @@ fn rendered_layer_size(layer: &PtzLayer) -> (f64, f64) {
 /// the artwork returns when the canvas grows. Refuse that destructive crop.
 /// Corners and crop rotation follow the compositor and the core crop mapping:
 /// `x`/`y` is the bitmap origin, and rotation happens about the crop center.
+/// Core then scales the rotated crop coordinates onto the final canvas, so the
+/// bounds test uses the final size, not the crop rectangle.
 #[allow(clippy::too_many_arguments)]
 fn reject_destructive_parametric_crossings(
     layers: &[PtzLayer],
@@ -69,11 +71,17 @@ fn reject_destructive_parametric_crossings(
     width: f64,
     height: f64,
     rotation: f64,
+    target_width: Option<f64>,
+    target_height: Option<f64>,
     operation: &str,
 ) -> Result<(), OperationError> {
     if !destructive {
         return Ok(());
     }
+    let final_width = target_width.unwrap_or(width);
+    let final_height = target_height.unwrap_or(height);
+    let resize_x = final_width / width;
+    let resize_y = final_height / height;
     let crop_center_x = x + width / 2.0;
     let crop_center_y = y + height / 2.0;
     let crop_rad = -rotation.to_radians();
@@ -107,12 +115,14 @@ fn reject_destructive_parametric_crossings(
             let document_y = center_y + local_x * layer_sin + local_y * layer_cos;
             let offset_x = document_x - crop_center_x;
             let offset_y = document_y - crop_center_y;
-            let mapped_x = width / 2.0 + offset_x * crop_cos - offset_y * crop_sin;
-            let mapped_y = height / 2.0 + offset_x * crop_sin + offset_y * crop_cos;
-            mapped_x < -slack
-                || mapped_y < -slack
-                || mapped_x > width + slack
-                || mapped_y > height + slack
+            let rotated_x = offset_x * crop_cos - offset_y * crop_sin;
+            let rotated_y = offset_x * crop_sin + offset_y * crop_cos;
+            let final_x = (width / 2.0 + rotated_x) * resize_x;
+            let final_y = (height / 2.0 + rotated_y) * resize_y;
+            final_x < -slack
+                || final_y < -slack
+                || final_x > final_width + slack
+                || final_y > final_height + slack
         })
     });
     if crossing {
@@ -333,6 +343,8 @@ impl Agent {
             width,
             height,
             rotation.unwrap_or(0.0),
+            target_width,
+            target_height,
             OP,
         )?;
         let changes = json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height, "canvas_width": target_width.unwrap_or(width), "canvas_height": target_height.unwrap_or(height)}}]);
@@ -557,19 +569,23 @@ mod tests {
         shape.transform.x = 0.5;
         layers.push(shape);
         assert!(
-            reject_destructive_parametric_crossings(&layers, true, 0.0, 0.0, 1.0, 1.0, 0.0, "test")
-                .is_err()
+            reject_destructive_parametric_crossings(
+                &layers, true, 0.0, 0.0, 1.0, 1.0, 0.0, None, None, "test"
+            )
+            .is_err()
         );
         assert!(
             reject_destructive_parametric_crossings(
-                &layers, false, 0.0, 0.0, 1.0, 1.0, 0.0, "test"
+                &layers, false, 0.0, 0.0, 1.0, 1.0, 0.0, None, None, "test"
             )
             .is_ok()
         );
         let raster = vec![layers[0].clone()];
         assert!(
-            reject_destructive_parametric_crossings(&raster, true, 0.0, 0.0, 1.0, 1.0, 0.0, "test")
-                .is_ok()
+            reject_destructive_parametric_crossings(
+                &raster, true, 0.0, 0.0, 1.0, 1.0, 0.0, None, None, "test"
+            )
+            .is_ok()
         );
     }
 
@@ -641,6 +657,8 @@ mod tests {
                 1.0,
                 1.0,
                 0.0,
+                None,
+                None,
                 "test"
             )
             .is_err()
@@ -682,6 +700,8 @@ mod tests {
                 10.0,
                 2.0,
                 0.0,
+                None,
+                None,
                 "test"
             )
             .is_ok()
@@ -695,6 +715,122 @@ mod tests {
                 10.0,
                 2.0,
                 90.0,
+                None,
+                None,
+                "test"
+            )
+            .unwrap_err()
+            .code,
+            "invalid_input"
+        );
+    }
+
+    #[test]
+    fn rotated_crossing_uses_the_rendered_bitmap_center() {
+        // RED before fix: the old extent used the metadata box, so a stroked
+        // shape whose painted corners left the crop after its own rotation was
+        // accepted and its parameters survived the destructive bake.
+        // GREEN: the centre and corners come from the same rendered bitmap the
+        // compositor places, for any layer rotation.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        shape.shape_params = Some(ShapeParams {
+            width: 1.0,
+            height: 1.0,
+            stroke: photrez_core::document::layer_params::ShapeStroke {
+                enabled: true,
+                width: 2.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        shape.transform.x = 2.0;
+        shape.transform.y = 2.0;
+        shape.transform.rotation = 45.0;
+
+        assert_eq!(
+            reject_destructive_parametric_crossings(
+                &[shape],
+                true,
+                0.0,
+                0.0,
+                8.0,
+                8.0,
+                0.0,
+                None,
+                None,
+                "test"
+            )
+            .unwrap_err()
+            .code,
+            "invalid_input"
+        );
+    }
+
+    #[test]
+    fn destructive_crop_checks_bounds_after_target_resize() {
+        // RED before fix: the guard had no target size and compared corners
+        // only with the crop rectangle, so the resized canvas was absent from
+        // the verdict.
+        // GREEN: corners are mapped through the core resize/rotation chain and
+        // checked on the final canvas. With no target the crop rectangle stays
+        // the final canvas and the same request is still accepted.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        shape.shape_params = Some(ShapeParams {
+            width: 8.0,
+            height: 1.0,
+            ..Default::default()
+        });
+        shape.transform.x = 0.0;
+        shape.transform.y = 0.5;
+
+        // A half-width target shrinks the layer onto the final canvas; it still
+        // fits, so the request must not be refused for the resize alone.
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[shape.clone()],
+                true,
+                0.0,
+                0.0,
+                10.0,
+                2.0,
+                0.0,
+                Some(5.0),
+                Some(2.0),
+                "test"
+            )
+            .is_ok()
+        );
+        // The same target with a quarter turn stands the layer upright; its
+        // painted corners leave the final canvas and the crop is refused.
+        assert_eq!(
+            reject_destructive_parametric_crossings(
+                &[shape],
+                true,
+                0.0,
+                0.0,
+                10.0,
+                2.0,
+                90.0,
+                Some(5.0),
+                Some(2.0),
                 "test"
             )
             .unwrap_err()

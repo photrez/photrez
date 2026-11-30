@@ -58,6 +58,11 @@ pub(crate) struct Bridge {
     pub token: String,
     pub consent: BridgeConsent,
     pub consent_expires: Option<Instant>,
+    /// Generation of the current grant. A stale expiry redraw is ignored.
+    pub consent_generation: u64,
+    /// One-shot redraw armed for this grant's deadline. Dropped on renew or
+    /// revoke so it cannot repaint a later grant.
+    pub consent_redraw: Option<gpui_kit::Task<()>>,
     pub cancel: Arc<AtomicBool>,
     // Document reported by the last state read. Writes must target it so a
     // tab switch cannot redirect an edit to a different document.
@@ -184,6 +189,17 @@ fn document_binding_mismatch(bound: Option<&str>, doc_id: &str) -> bool {
 fn consent_expired(bridge: &Bridge) -> bool {
     bridge.consent != BridgeConsent::None
         && bridge.consent_expires.is_none_or(|at| Instant::now() >= at)
+}
+
+/// The deadline of the current, still-live grant. No grant, no consent, or an
+/// already passed deadline yields nothing, so no redraw is armed for it.
+fn consent_redraw_deadline(bridge: Option<&Bridge>) -> Option<(u64, Instant)> {
+    let bridge = bridge?;
+    let deadline = (bridge.consent != BridgeConsent::None)
+        .then_some(bridge.consent_expires)
+        .flatten()
+        .filter(|at| Instant::now() < *at)?;
+    Some((bridge.consent_generation, deadline))
 }
 
 /// A write must name the document and state read it was prepared from.
@@ -467,6 +483,8 @@ pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
         } else {
             Some(Instant::now() + CONSENT_LIFETIME)
         },
+        consent_generation: 0,
+        consent_redraw: None,
         cancel,
         state_doc_id: None,
         state_generation: 0,
@@ -501,11 +519,53 @@ impl PhotrezApp {
         self.bridge.as_ref().is_some_and(consent_expired)
     }
 
-    pub(crate) fn allow_bridge_read(&mut self, cx: &mut Context<Self>) {
-        if let Some(bridge) = self.bridge.as_mut() {
-            bridge.consent = BridgeConsent::Read;
-            bridge.consent_expires = Some(Instant::now() + CONSENT_LIFETIME);
+    /// Arm one redraw for the active grant's deadline. Render calls this each
+    /// frame; a grant keeps a single task, and a renew or revoke drops it so a
+    /// stale timer cannot repaint a later grant.
+    pub(crate) fn maybe_schedule_consent_redraw(&mut self, cx: &mut Context<Self>) {
+        let Some((generation, deadline)) = consent_redraw_deadline(self.bridge.as_ref()) else {
+            if let Some(bridge) = self.bridge.as_mut() {
+                bridge.consent_redraw = None;
+            }
+            return;
+        };
+        if self
+            .bridge
+            .as_ref()
+            .and_then(|bridge| bridge.consent_redraw.as_ref())
+            .is_some()
+        {
+            return;
         }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let task = cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(remaining).await;
+            let _ = weak.update(cx, |app, cx| {
+                let current = app.bridge.as_ref();
+                if current.is_some_and(|bridge| {
+                    bridge.consent_generation == generation
+                        && bridge.consent_expires == Some(deadline)
+                }) {
+                    cx.notify();
+                }
+            });
+        });
+        if let Some(bridge) = self.bridge.as_mut() {
+            bridge.consent_redraw = Some(task);
+        }
+    }
+
+    fn renew_consent(&mut self, consent: BridgeConsent) {
+        if let Some(bridge) = self.bridge.as_mut() {
+            bridge.consent = consent;
+            bridge.consent_expires = Some(Instant::now() + CONSENT_LIFETIME);
+            bridge.consent_generation = bridge.consent_generation.wrapping_add(1);
+            bridge.consent_redraw = None;
+        }
+    }
+
+    pub(crate) fn allow_bridge_read(&mut self, cx: &mut Context<Self>) {
+        self.renew_consent(BridgeConsent::Read);
         // Granting returns the user to the canvas; the non-modal Revoke bar
         // stays available from the workspace shell.
         self.close_active_dialog(cx);
@@ -513,10 +573,7 @@ impl PhotrezApp {
     }
 
     pub(crate) fn allow_bridge_write(&mut self, cx: &mut Context<Self>) {
-        if let Some(bridge) = self.bridge.as_mut() {
-            bridge.consent = BridgeConsent::ReadWrite;
-            bridge.consent_expires = Some(Instant::now() + CONSENT_LIFETIME);
-        }
+        self.renew_consent(BridgeConsent::ReadWrite);
         self.close_active_dialog(cx);
         cx.notify();
     }
@@ -557,6 +614,18 @@ impl PhotrezApp {
             return Err(error("consent_required", "Write consent was not granted"));
         }
         Ok(())
+    }
+
+    /// The bridge dispatches undo and redo through `step_history`, which moves
+    /// the core cursor only. Editor-only sources (a live transform drag, the
+    /// crop tool's mini history) are unreachable from the bridge, so a snapshot
+    /// must not advertise them as available commands.
+    fn core_history_availability(cursor: Option<(u64, usize)>) -> (bool, bool) {
+        let Some((cursor, entries)) = cursor else {
+            return (false, false);
+        };
+        let cursor = cursor as usize;
+        (cursor > 0, cursor < entries)
     }
 
     fn ui_snapshot(&self, cx: &Context<Self>) -> Result<Value, Value> {
@@ -661,8 +730,15 @@ impl PhotrezApp {
         } else {
             (true, "")
         };
-        let can_undo = history.0 && self.can_undo_document(cx);
-        let can_redo = history.0 && self.can_redo_document(cx);
+        let core_cursor = doc_id.as_ref().and_then(|id| {
+            self.sessions
+                .get(id)
+                .and_then(|session| session.loaded_document().registry.history_query(id))
+                .map(|query| (query.cursor, query.entries.len()))
+        });
+        let (core_undo, core_redo) = Self::core_history_availability(core_cursor);
+        let can_undo = history.0 && core_undo;
+        let can_redo = history.0 && core_redo;
         let visibility = if doc_id.is_none() {
             (false, "No document is open")
         } else if self.bridge_consent() != BridgeConsent::ReadWrite {
@@ -1586,18 +1662,51 @@ impl Drop for PhotrezApp {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bridge, BridgeConsent, MAX_REQUEST_BYTES, bridge_token, consent_expired, crop_size_error,
-        crop_size_within_limit, delete_cropped_pixels_param, document_binding_mismatch,
-        preview_within_budget, read_request_line, wants_render_bytes, write_binding_error,
-        write_handshake,
+        Bridge, BridgeConsent, MAX_REQUEST_BYTES, PhotrezApp, bridge_token, consent_expired,
+        consent_redraw_deadline, crop_size_error, crop_size_within_limit,
+        delete_cropped_pixels_param, document_binding_mismatch, preview_within_budget,
+        read_request_line, wants_render_bytes, write_binding_error, write_handshake,
     };
     use serde_json::json;
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
+    use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::thread;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
+
+    static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(1);
+
+    /// Owns one fixture directory. `Drop` removes it on success and while a
+    /// failed assertion unwinds, so one test never leaves a file for the next.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let base = std::env::temp_dir();
+            let base = std::fs::canonicalize(&base).unwrap_or(base);
+            loop {
+                let id = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
+                let path = base.join(format!("photrez-{label}-{}-{id}", std::process::id()));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("create fixture directory: {error}"),
+                }
+            }
+        }
+
+        fn path(&self) -> &std::path::Path {
+            self.0.as_path()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn request_line_rejects_oversize_payload() {
@@ -1619,19 +1728,44 @@ mod tests {
 
     #[test]
     fn handshake_file_rejects_existing_file() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "photrez-handshake-{}-{nonce}.json",
-            std::process::id()
-        ));
+        // Red: the fixture used a shared temp path and removed it only after
+        // both assertions, so a failed assert left the file for the next run.
+        let temp = TempDir::new("handshake");
+        let path = temp.path().join("handshake.json");
         std::fs::write(&path, b"existing").expect("seed");
         let payload = json!({"session_id": "s", "token": "t", "port": 1});
         assert!(write_handshake(&path, &payload).is_err());
         assert_eq!(std::fs::read(&path).expect("read"), b"existing");
-        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn handshake_fixture_directory_is_removed_on_assertion_failure() {
+        // Red: an assertion failure skipped the cleanup call and left the
+        // fixture behind. Green: Drop removes it while the panic unwinds.
+        let mut leaked = None;
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let temp = TempDir::new("handshake-panic");
+            let path = temp.path().to_path_buf();
+            leaked = Some(path.clone());
+            std::fs::write(&path, b"fixture").expect("seed");
+            assert_eq!(std::fs::read(&path).expect("read"), b"different");
+        }));
+        assert!(failed.is_err(), "the inner assertion must fail");
+        assert!(!leaked.expect("fixture path").exists());
+    }
+
+    #[test]
+    fn ui_snapshot_history_availability_uses_the_core_cursor_only() {
+        // Red: the snapshot used can_undo_document/can_redo_document, which also
+        // count a live transform drag and the crop tool's mini history. Those
+        // sources cannot be moved by a bridge undo, so the snapshot advertised
+        // a command that did nothing. Green: only the core cursor is read.
+        let availability = PhotrezApp::core_history_availability;
+        assert_eq!(availability(None), (false, false));
+        assert_eq!(availability(Some((0, 0))), (false, false));
+        assert_eq!(availability(Some((0, 2))), (false, true));
+        assert_eq!(availability(Some((2, 2))), (true, false));
+        assert_eq!(availability(Some((1, 3))), (true, true));
     }
 
     #[test]
@@ -1783,6 +1917,8 @@ mod tests {
             token: "token".to_owned(),
             consent,
             consent_expires: expires,
+            consent_generation: 1,
+            consent_redraw: None,
             cancel: Arc::new(AtomicBool::new(false)),
             state_doc_id: None,
             state_generation: 0,
@@ -1797,6 +1933,40 @@ mod tests {
             BridgeConsent::ReadWrite,
             Some(Instant::now() - Duration::from_secs(1))
         )));
+    }
+
+    #[test]
+    fn consent_redraw_targets_only_the_current_unexpired_grant() {
+        // Red: the shell repainted only on another render, so an idle window
+        // kept showing the granted controls after the deadline; a redraw from
+        // a revoked grant could also flip a fresh one. Green: only the current
+        // live grant yields a deadline and generation for the one-shot timer.
+        let future = Instant::now() + Duration::from_secs(60);
+        let past = Instant::now() - Duration::from_secs(1);
+        let bridge = |consent, expires| Bridge {
+            session_id: "session".to_owned(),
+            token: "token".to_owned(),
+            consent,
+            consent_expires: expires,
+            consent_generation: 7,
+            consent_redraw: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            state_doc_id: None,
+            state_generation: 0,
+        };
+        assert_eq!(consent_redraw_deadline(None), None);
+        assert_eq!(
+            consent_redraw_deadline(Some(&bridge(BridgeConsent::None, Some(future)))),
+            None
+        );
+        assert_eq!(
+            consent_redraw_deadline(Some(&bridge(BridgeConsent::Read, Some(past)))),
+            None
+        );
+        assert_eq!(
+            consent_redraw_deadline(Some(&bridge(BridgeConsent::ReadWrite, Some(future)))),
+            Some((7, future))
+        );
     }
 
     #[test]

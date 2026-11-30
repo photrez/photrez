@@ -13,7 +13,7 @@ use photrez_core::document::layer_params::{
 use photrez_core::protocol::{Command, TransformPatch};
 
 use super::App;
-use crate::state::ShapeFillMode;
+use crate::state::{ShapeFillMode, ToolId};
 
 /// The weight dropdown's values, ordered smallest to largest.
 pub(crate) const TEXT_WEIGHTS: [f64; 7] = [100.0, 300.0, 400.0, 500.0, 600.0, 700.0, 900.0];
@@ -242,7 +242,10 @@ impl App {
         if let Some(value) = arrow {
             self.apply_shape_edit(cx, |params| params.arrow_head = value);
         }
-        if flag == ToolFlag::GradientReverse {
+        // Red: the shape gradient was reversed even with a non-Shape tool active.
+        // Green: the shared flag still flips for every tool, but the core shape
+        // edit runs only while Shape is the active tool.
+        if flag == ToolFlag::GradientReverse && self.state.read(cx).active_tool == ToolId::Shape {
             self.apply_shape_gradient(cx, GradientEdit::Reverse);
         }
         cx.notify();

@@ -188,7 +188,7 @@ opt-in.
 | `flatten` | `flatten` | Flatten all layers into one Background |
 | `rasterize-layer` | `rasterize_layer` | Rasterize a shape or text layer |
 | `apply-basic-adjustment` | `apply_basic_adjustment` | Bake adjustment metadata into pixels |
-| `apply-crop` | `apply_crop` | Crop destructively and discard outside pixels |
+| `apply-crop` | `apply_crop` | Crop destructively; discarding outside pixels is the default; pass `--delete_cropped_pixels false` to retain them |
 | `render` | `render_document` | Render document pixels to a new PNG |
 | `duplicate-layers` | `duplicate_layers` | Duplicate several layers with their pixels in one history entry; pass `--layer` and `--new-layer-id` once per pair |
 | `delete-layers` | `delete_layers` | Delete several layers in one history entry; pass `--layer` once per id |

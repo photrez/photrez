@@ -169,22 +169,32 @@ fn agent(workspace: &Workspace) -> Result<Agent, Box<dyn Error>> {
     Ok(Agent::new(root, root)?)
 }
 
-/// A live UI snapshot needs a rendered accessibility tree. A headless platform
-/// can run the bridge without ever presenting a frame, so the editor answers
-/// `ui_unavailable`. Those platforms skip a11y-dependent live assertions; the
-/// in-process tests already cover the same catalog logic.
+/// A live UI snapshot needs a rendered accessibility tree. The macOS runner
+/// truncates the large debug tree, so that platform is skipped explicitly; the
+/// in-process tests cover the same catalog logic there. Every other runner is
+/// expected to present a tree, so this helper waits for a usable snapshot up
+/// to a deadline and fails when none arrives.
 fn live_a11y_ready(handshake: &Value) -> Result<bool, Box<dyn Error>> {
-    // On the macOS runner the large debug accessibility tree truncates the
-    // local bridge reply, so this live snapshot has no stable target there.
-    // Windows exercises this path in CI; headless platforms refuse it outright.
     if cfg!(target_os = "macos") {
         return Ok(false);
     }
-    let response = live_request(handshake, raw_body(handshake, "ui-snapshot", json!({})))?;
-    match response["error"]["code"].as_str() {
-        Some("ui_unavailable") => Ok(false),
-        Some(code) => Err(format!("unexpected ui-snapshot error: {code}").into()),
-        None => Ok(response["ok"] == true),
+    // Red: one early `ui_unavailable` reply was read as a permanent skip, so a
+    // tree still being built let a11y tests pass without any snapshot. Green:
+    // retry until a usable snapshot arrives or the deadline expires, then fail
+    // instead of skipping silently. An unexpected error stays a hard failure.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let response = live_request(handshake, raw_body(handshake, "ui-snapshot", json!({})))?;
+        match response["error"]["code"].as_str() {
+            Some("ui_unavailable") => {}
+            Some(code) => return Err(format!("unexpected ui-snapshot error: {code}").into()),
+            None if response["ok"] == true => return Ok(true),
+            None => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("no usable accessibility tree before deadline".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 

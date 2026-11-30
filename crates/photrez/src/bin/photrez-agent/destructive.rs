@@ -16,7 +16,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cap_std::ambient_authority;
@@ -50,7 +50,10 @@ static FAIL_CONSUME_FINALIZE: AtomicBool = AtomicBool::new(false);
 #[derive(Clone)]
 struct Entry {
     original: PathBuf,
-    quarantine: PathBuf,
+    root: PathBuf,
+    staged: PathBuf,
+    metadata: PathBuf,
+    dir: Arc<Dir>,
 }
 
 static ENTRIES: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
@@ -247,6 +250,12 @@ fn root_dir_for(path: &Path, roots: &[PathBuf]) -> Result<(Dir, PathBuf, PathBuf
             "path is a root directory".to_owned(),
         ));
     }
+    if relative.starts_with(Path::new(QUARANTINE_DIR)) {
+        return Err(error(
+            "invalid_input",
+            "quarantine files cannot be destructive targets".to_owned(),
+        ));
+    }
     let dir = Dir::open_ambient_dir(&root, ambient_authority()).map_err(|cause| {
         error(
             "recovery_failed",
@@ -269,6 +278,29 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
 fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     dir.hard_link(from, dir, to)?;
     dir.remove_file(from)
+}
+
+/// Check the write root before a confirmation is spent. Volumes without hard
+/// links cannot publish without replacing an existing entry, so overwrite is
+/// refused up front instead of leaving the original quarantined.
+fn no_replace_supported(dir: &Dir) -> bool {
+    let quarantine = Path::new(QUARANTINE_DIR);
+    if dir.create_dir_all(quarantine).is_err() {
+        return false;
+    }
+    let id = new_id();
+    let first = quarantine.join(format!("{id}.probe-a"));
+    let second = quarantine.join(format!("{id}.probe-b"));
+    let Ok(file) = create_new_file(dir, &first) else {
+        return false;
+    };
+    drop(file);
+    let supported = dir.hard_link(&first, dir, &second).is_ok();
+    if supported {
+        let _ = dir.remove_file(&second);
+    }
+    let _ = dir.remove_file(&first);
+    supported
 }
 
 /// Move a regular file into quarantine with one rename through the root handle.
@@ -394,8 +426,13 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
         .filter_map(|root| fs::canonicalize(root).ok())
         .collect();
     for root in &canonical_roots {
-        let quarantine = root.join(QUARANTINE_DIR);
-        let Ok(text) = fs::read_to_string(quarantine.join(format!("{entry_id}.json"))) else {
+        let Ok(dir) = Dir::open_ambient_dir(root, ambient_authority()) else {
+            continue;
+        };
+        let quarantine = Path::new(QUARANTINE_DIR);
+        let metadata = quarantine.join(format!("{entry_id}.json"));
+        let staged = quarantine.join(format!("{entry_id}.bin"));
+        let Ok(text) = read_regular_file(&dir, &metadata) else {
             continue;
         };
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
@@ -416,23 +453,37 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
                 .components()
                 .any(|part| matches!(part, std::path::Component::ParentDir))
             || !inside(&original, &canonical_roots)
-            || original.starts_with(&quarantine)
-            || !quarantine.join(format!("{entry_id}.bin")).is_file()
+            || original.starts_with(root.join(quarantine))
         {
             continue;
         }
+        match dir.symlink_metadata(&staged) {
+            Ok(kind) if kind.file_type().is_file() => {}
+            _ => continue,
+        }
         return Ok(Entry {
             original,
-            quarantine,
+            root: root.clone(),
+            staged,
+            metadata,
+            dir: Arc::new(dir),
         });
     }
     Err(error("invalid_input", format!("unknown entry: {entry_id}")))
 }
 
 fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Value> {
+    stage_with_id(path, operation, roots, new_id)
+}
+
+fn stage_with_id(
+    path: &Path,
+    operation: &str,
+    roots: &[PathBuf],
+    next_id: impl FnMut() -> String,
+) -> Result<String, Value> {
     let (dir, root, relative) = root_dir_for(path, roots)?;
     let quarantine = Path::new(QUARANTINE_DIR);
-    let quarantine_root = root.join(quarantine);
     let Some(original) = lossless_path_text(path) else {
         return Err(error(
             "invalid_input",
@@ -459,14 +510,10 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
             format!("cannot stage file for recovery: {cause}"),
         )
     })?;
-    let entry = Entry {
-        original: path.to_owned(),
-        quarantine: quarantine_root,
-    };
     // Persist the record before moving the original. A failure here leaves the
     // original at its path, so no rollback is needed and no copy is orphaned.
     let (id, staged, metadata) =
-        create_recovery_record(&dir, quarantine, original, operation, new_id)?;
+        create_recovery_record(&dir, quarantine, original, operation, next_id)?;
     #[cfg(test)]
     if FAIL_STAGE_METADATA.swap(false, Ordering::SeqCst) {
         let _ = dir.remove_file(&metadata);
@@ -475,9 +522,17 @@ fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Valu
             "injected metadata failure: original left in place".to_owned(),
         ));
     }
-    stage_move(&dir, &relative, &staged).map_err(|cause| {
-        let _ = dir.remove_file(&staged);
-        let _ = dir.remove_file(&metadata);
+    let entry = Entry {
+        original: path.to_owned(),
+        root,
+        staged: staged.clone(),
+        metadata: metadata.clone(),
+        dir: Arc::new(dir),
+    };
+    // `stage_move` removes its own reservation on failure. Only the sidecar
+    // created here may be removed; a pre-existing `.bin` belongs elsewhere.
+    stage_move(&entry.dir, &relative, &staged).map_err(|cause| {
+        let _ = entry.dir.remove_file(&metadata);
         error(
             "recovery_failed",
             format!("cannot stage file for recovery: {cause}"),
@@ -524,20 +579,19 @@ fn token_dir_handle(root: &Path, create: bool) -> Result<Dir, Value> {
         .map_err(|cause| error("internal", format!("cannot open token directory: {cause}")))
 }
 
-/// Read a token record through the handle, rejecting symlinks and non-regular
+/// Read a record through the root handle, rejecting symlinks and non-regular
 /// entries so a swapped-in link cannot redirect the read.
-fn read_token_record(dir: &Dir, name: &Path) -> Result<String, std::io::Error> {
+fn read_regular_file(dir: &Dir, name: &Path) -> Result<String, std::io::Error> {
     let kind = dir.symlink_metadata(name)?;
     if !kind.file_type().is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "token record is not a regular file",
+            "record is not a regular file",
         ));
     }
     let bytes = dir.read(name)?;
-    String::from_utf8(bytes).map_err(|_| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, "token record is not UTF-8")
-    })
+    String::from_utf8(bytes)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "record is not UTF-8"))
 }
 
 fn cleanup_expired_tokens(dir: &Dir) {
@@ -564,7 +618,7 @@ fn cleanup_expired_tokens(dir: &Dir) {
         if !name.ends_with(".json") {
             continue;
         }
-        let expired = read_token_record(dir, Path::new(&*name))
+        let expired = read_regular_file(dir, Path::new(&*name))
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .and_then(|value| value.get("expires_ms").and_then(Value::as_u64))
@@ -638,6 +692,7 @@ fn consume(
     write_roots: &[PathBuf],
 ) -> Result<(), Value> {
     let root = write_root_for(path, write_roots)?;
+    root_dir_for(path, write_roots)?;
     let Some(name) = token_name(token) else {
         return Err(replay());
     };
@@ -648,7 +703,7 @@ fn consume(
     let record = Path::new(&name);
     let claim = PathBuf::from(format!("{TOKEN_PREFIX}{token}.used"));
     create_new_file(&dir, &claim).map_err(|_| replay())?;
-    let text = match read_token_record(&dir, record) {
+    let text = match read_regular_file(&dir, record) {
         Ok(text) => text,
         Err(_) => {
             let _ = dir.remove_file(&claim);
@@ -706,6 +761,17 @@ fn consume(
     Ok(())
 }
 
+/// Open a source without waiting for a writer. On Unix a pipe swapped in
+/// after validation would otherwise block `open` until a writer appears.
+fn open_source_nonblocking(dir: &Dir, relative: &Path) -> std::io::Result<cap_std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    // ponytail: cap-std hides `nonblock` behind its cap-fs-ext shim. The
+    // inherent setter avoids adding a dependency for one flag.
+    options._cap_fs_ext_nonblock(true);
+    dir.open_with(relative, &options)
+}
+
 /// Read a source through a retained root handle. A symlink swapped in after
 /// validation is rejected instead of being followed outside the read root.
 fn read_authorized_source(dir: &Dir, relative: &Path) -> Result<Vec<u8>, Value> {
@@ -718,9 +784,17 @@ fn read_authorized_source(dir: &Dir, relative: &Path) -> Result<Vec<u8>, Value> 
             "source is not a regular file".to_owned(),
         ));
     }
-    let mut file = dir
-        .open(relative)
+    let mut file = open_source_nonblocking(dir, relative)
         .map_err(|cause| error("invalid_input", format!("cannot read source: {cause}")))?;
+    let opened = file
+        .metadata()
+        .map_err(|cause| error("invalid_input", format!("cannot read source: {cause}")))?;
+    if !opened.file_type().is_file() {
+        return Err(error(
+            "invalid_input",
+            "source is not a regular file".to_owned(),
+        ));
+    }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|cause| error("invalid_input", format!("cannot read source: {cause}")))?;
@@ -758,6 +832,10 @@ pub fn execute(
                 Ok(path) => path,
                 Err(value) => return value,
             };
+            // A confirmation must never authorize a quarantined recovery file.
+            if let Err(value) = root_dir_for(&canonical, write_roots) {
+                return value;
+            }
             let token = new_id();
             let root = match write_root_for(&canonical, write_roots) {
                 Ok(root) => root,
@@ -818,6 +896,17 @@ pub fn execute(
                 Ok(path) => path,
                 Err(value) => return value,
             };
+            let (write_dir, _, _) = match root_dir_for(&target, write_roots) {
+                Ok(parts) => parts,
+                Err(value) => return value,
+            };
+            if !no_replace_supported(&write_dir) {
+                return error(
+                    "unsupported_volume",
+                    "overwrite_file needs hard-link publication; the write volume does not support it"
+                        .to_owned(),
+                );
+            }
             if let Err(value) = consume(token, "overwrite_file", &target, write_roots) {
                 return value;
             }
@@ -880,48 +969,66 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // Leave the entry in the index until the restore succeeds, so every
     // failure stays retryable. An entry missing from the in-memory index is
     // rebuilt from metadata under a configured write root after a restart.
-    let (quarantine, original) = {
+    let entry = {
         let cached = entries()
             .lock()
             .map_err(|_| error("internal", "recovery index lock was poisoned".to_owned()))?
             .get(entry_id)
             .cloned();
         match cached {
-            Some(entry) => (entry.quarantine.clone(), entry.original.clone()),
+            Some(entry) => entry,
             None => {
                 let loaded = load_entry(entry_id, roots)?;
                 let mut index = entries().lock().map_err(|_| {
                     error("internal", "recovery index lock was poisoned".to_owned())
                 })?;
                 index.insert(entry_id.to_owned(), loaded.clone());
-                (loaded.quarantine.clone(), loaded.original)
+                loaded
             }
         }
     };
-    let staged = quarantine.join(format!("{entry_id}.bin"));
-    let metadata = quarantine.join(format!("{entry_id}.json"));
-    if original.exists() {
+    let dir = &entry.dir;
+    let original = &entry.original;
+    let relative = original.strip_prefix(&entry.root).map_err(|_| {
+        error(
+            "invalid_input",
+            "recovery target is outside its write root".to_owned(),
+        )
+    })?;
+    let staged_kind = dir.symlink_metadata(&entry.staged).map_err(|cause| {
+        error(
+            "recovery_failed",
+            format!("cannot inspect staged file: {cause}"),
+        )
+    })?;
+    if !staged_kind.file_type().is_file() {
+        return Err(error(
+            "recovery_failed",
+            "staged recovery entry is not a regular file".to_owned(),
+        ));
+    }
+    if dir.symlink_metadata(relative).is_ok() {
         return Err(error(
             "output_exists",
             "the original path is occupied; refusing to overwrite it".to_owned(),
         ));
     }
-    if let Some(parent) = original.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
+    if let Some(parent) = relative.parent() {
+        dir.create_dir_all(parent).map_err(|cause| {
             error(
                 "recovery_failed",
-                format!("cannot recreate parent directory: {e}"),
+                format!("cannot recreate parent directory: {cause}"),
             )
         })?;
     }
-    fs::rename(&staged, &original)
-        .map_err(|e| error("recovery_failed", format!("cannot restore file: {e}")))?;
-    let _ = fs::remove_file(&metadata);
+    publish_no_replace(dir, &entry.staged, relative)
+        .map_err(|cause| error("recovery_failed", format!("cannot restore file: {cause}")))?;
+    let _ = dir.remove_file(&entry.metadata);
     entries()
         .lock()
         .map_err(|_| error("internal", "recovery index lock was poisoned".to_owned()))?
         .remove(entry_id);
-    Ok(original)
+    Ok(original.clone())
 }
 
 #[cfg(test)]
@@ -943,6 +1050,116 @@ mod tests {
         let roots = vec![first, second.clone()];
         let quarantine = quarantine_root_for(&target, &roots).expect("select quarantine");
         assert_eq!(quarantine, second.join(QUARANTINE_DIR));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: `prepare_destructive` issued a token for a file inside
+    /// quarantine and `delete_file` consumed it, so a confirmation could
+    /// authorize staging of a recovery record. Green: both calls refuse the
+    /// path before a token record or a claim is created.
+    #[test]
+    fn quarantine_paths_cannot_get_or_consume_a_token() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-qpath-{}-", new_id()));
+        let root = base.join("root");
+        let quarantine = root.join(QUARANTINE_DIR);
+        fs::create_dir_all(&quarantine).expect("quarantine exists");
+        let root = fs::canonicalize(root).expect("canonical root");
+        let inside = quarantine.join("record.bin");
+        fs::write(&inside, b"keep me").expect("quarantine file exists");
+        let roots = std::slice::from_ref(&root);
+        let text = inside.to_string_lossy().to_string();
+
+        let mut prepare = serde_json::Map::new();
+        prepare.insert("operation".to_owned(), Value::from("delete_file"));
+        prepare.insert("path".to_owned(), Value::from(text.clone()));
+        let issued = execute("prepare_destructive", &prepare, true, &[], roots);
+        assert_ne!(issued["ok"], true, "preparation refuses a quarantine path");
+
+        // Even a token issued before the guard must not authorize the delete.
+        let token = issued["result"]["confirmation_token"]
+            .as_str()
+            .unwrap_or("fallback-token")
+            .to_owned();
+        let mut call = serde_json::Map::new();
+        call.insert("path".to_owned(), Value::from(text));
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+        let deleted = execute("delete_file", &call, true, &[], roots);
+        assert_ne!(deleted["ok"], true, "quarantine path cannot be deleted");
+        assert_eq!(fs::read(&inside).expect("quarantine file kept"), b"keep me");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: overwrite consumed the token and staged the original before
+    /// publication was attempted, so an unusable staging volume left the
+    /// original quarantined and the token spent. Green: the volume check runs
+    /// first; the token record and claim stay and the original is untouched.
+    #[test]
+    fn overwrite_rejects_unusable_staging_before_consuming_the_token() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-volume-{}-", new_id()));
+        let read_root = base.join("read");
+        let write_root = base.join("write");
+        fs::create_dir_all(&read_root).expect("read root");
+        fs::create_dir_all(&write_root).expect("write root");
+        let read_root = fs::canonicalize(read_root).expect("canonical read root");
+        let write_root = fs::canonicalize(write_root).expect("canonical write root");
+        let target = write_root.join("target.ptz");
+        let source = read_root.join("source.ptz");
+        fs::write(&target, b"old bytes").expect("target exists");
+        fs::write(&source, b"new bytes").expect("source exists");
+
+        let mut prepare = serde_json::Map::new();
+        prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
+        prepare.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute(
+            "prepare_destructive",
+            &prepare,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        assert_eq!(prepared["ok"], true, "prepare succeeds");
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+
+        fs::write(write_root.join(QUARANTINE_DIR), b"blocker")
+            .expect("quarantine path is occupied by a file");
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "source".to_owned(),
+            Value::from(source.to_string_lossy().to_string()),
+        );
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token.clone()));
+        let result = execute(
+            "overwrite_file",
+            &call,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        assert_ne!(result["ok"], true, "overwrite is refused");
+        assert_eq!(fs::read(&target).expect("original kept"), b"old bytes");
+        let record = write_root
+            .join(TOKEN_DIR)
+            .join(token_name(&token).expect("token name"));
+        assert!(record.is_file(), "token record survives");
+        assert!(
+            !write_root
+                .join(TOKEN_DIR)
+                .join(format!("{TOKEN_PREFIX}{token}.used"))
+                .exists(),
+            "no claim was created"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1221,6 +1438,42 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// RED proof: the `stage_move` error handler removed the staged `.bin`
+    /// path unconditionally, so a file published at that path by another
+    /// writer was destroyed. Green: only the sidecar created by this stage is
+    /// removed; the pre-existing `.bin` and the original both survive.
+    #[test]
+    fn stage_failure_keeps_a_pre_existing_staged_file() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-bin-{}-", new_id()));
+        fs::create_dir_all(&base).expect("test root");
+        let base = fs::canonicalize(base).expect("canonical root");
+        let target = base.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("original file");
+        let roots = std::slice::from_ref(&base);
+        let quarantine = Path::new(QUARANTINE_DIR);
+        fs::create_dir_all(base.join(quarantine)).expect("quarantine dir");
+        let id = "occupied-bin";
+        let staged = quarantine.join(format!("{id}.bin"));
+        fs::write(base.join(&staged), b"pre-existing").expect("occupied staging path");
+
+        let mut ids = std::iter::once(id.to_owned());
+        let result = stage_with_id(&target, "delete_file", roots, || {
+            ids.next().expect("next id")
+        });
+        assert!(result.is_err(), "staging is refused");
+        assert_eq!(
+            fs::read(base.join(&staged)).expect("pre-existing file kept"),
+            b"pre-existing"
+        );
+        assert!(
+            !base.join(quarantine.join(format!("{id}.json"))).exists(),
+            "this call's sidecar was removed"
+        );
+        assert_eq!(fs::read(&target).expect("original kept"), b"original bytes");
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// RED proof: `create_new_file(...).and_then(write_all)` chained creation
     /// and writing, so a write failure left the empty record behind and a retry
     /// under the same token was refused as a collision. Green: creation errors
@@ -1228,6 +1481,9 @@ mod tests {
     /// record this call created.
     #[test]
     fn store_token_separates_creation_from_writing() {
+        // The process-wide FAIL_TOKEN_WRITE flag must not be consumed by a
+        // parallel `prepare_destructive` call. Serialize with those tests.
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
         let (base, dir) = test_dir();
         let token = "test-token";
         let name = PathBuf::from(token_name(token).expect("token name"));
@@ -1376,6 +1632,41 @@ mod tests {
         assert!(
             read_authorized_source(&dir, link).is_err(),
             "symlink swapped after validation is refused"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: `dir.open` blocked on a pipe substituted for a validated
+    /// source, so an overwrite could hang until a writer appeared. Green: the
+    /// non-blocking open returns at once and the opened handle is refused
+    /// because it is not a regular file.
+    #[cfg(unix)]
+    #[test]
+    fn source_open_is_non_blocking() {
+        let (base, dir) = test_dir();
+        let pipe = Path::new("pipe.ptz");
+        let status = std::process::Command::new("mkfifo")
+            .arg(base.join(pipe))
+            .status()
+            .expect("mkfifo is available");
+        assert!(status.success(), "pipe was created");
+        let reader = dir.try_clone().expect("clone root handle");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = open_source_nonblocking(&reader, pipe)
+                .and_then(|file| file.metadata().map(|kind| kind.file_type().is_file()));
+            let _ = sender.send(outcome);
+        });
+        let outcome = receiver.recv_timeout(Duration::from_secs(2));
+        assert!(outcome.is_ok(), "open did not block on the pipe");
+        assert_eq!(
+            outcome.expect("open returned").expect("pipe opened"),
+            false,
+            "opened pipe is not a regular file"
+        );
+        assert!(
+            read_authorized_source(&dir, pipe).is_err(),
+            "overwrite source is refused"
         );
         let _ = fs::remove_dir_all(&base);
     }
@@ -1644,6 +1935,62 @@ mod tests {
         let error = recover(id, roots).expect_err("outside original is refused");
         assert_eq!(error["error"]["code"], "invalid_input");
         assert!(!outside.exists(), "outside path was not touched");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: `fs::rename(&staged, &original)` published whatever sat at
+    /// the staged path, including a directory substituted after staging.
+    /// Green: restore inspects the staged entry and refuses non-regular data.
+    #[test]
+    fn restore_refuses_a_non_regular_staged_entry() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-staged-kind-{}-", new_id()));
+        let root = base.join("root");
+        fs::create_dir_all(&root).expect("root exists");
+        let root = fs::canonicalize(root).expect("root canonicalizes");
+        let target = root.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("target exists");
+        let roots = std::slice::from_ref(&root);
+        let id = stage(&target, "delete_file", roots).expect("stage succeeds");
+        let staged = root.join(QUARANTINE_DIR).join(format!("{id}.bin"));
+        fs::remove_file(&staged).expect("remove staged file");
+        fs::create_dir(&staged).expect("publish a directory at the staged path");
+
+        let refused = recover(&id, roots).expect_err("non-regular staged entry is refused");
+        assert_eq!(refused["error"]["code"], "recovery_failed");
+        assert!(!target.exists(), "nothing was restored");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: restore used the absolute path saved at staging time, so a
+    /// parent replaced with a symlink redirected the final rename outside the
+    /// approved root. Green: the retained root handle resolves only relative
+    /// paths inside the root and refuses the switched parent.
+    #[cfg(unix)]
+    #[test]
+    fn restore_stays_bound_to_the_staging_root() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-bound-{}-", new_id()));
+        let root = base.join("root");
+        let parent = root.join("sub");
+        fs::create_dir_all(&parent).expect("parent exists");
+        let target = parent.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("target exists");
+        let root = fs::canonicalize(root).expect("root canonicalizes");
+        let roots = std::slice::from_ref(&root);
+        let id = stage(&target, "delete_file", roots).expect("stage succeeds");
+
+        let outside = base.join("outside");
+        fs::create_dir_all(&outside).expect("outside dir exists");
+        fs::remove_dir_all(root.join("sub")).expect("remove the original parent");
+        std::os::unix::fs::symlink(&outside, root.join("sub")).expect("switch the parent");
+
+        let refused = recover(&id, roots).expect_err("switched parent is refused");
+        assert_eq!(refused["error"]["code"], "recovery_failed");
+        assert!(
+            !outside.join("target.ptz").exists(),
+            "nothing was written outside the root"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 }
