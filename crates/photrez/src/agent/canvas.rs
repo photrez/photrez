@@ -35,6 +35,29 @@ fn validate_crop_layer_count(
     Ok(())
 }
 
+/// Core refuses a crop whose final canvas exceeds the layer dimension. Check
+/// the effective size before loading: an explicit target overrides the crop
+/// rectangle, so validating the rectangle itself would reject valid targets.
+fn validate_crop_output_size(
+    width: f64,
+    height: f64,
+    target_width: Option<f64>,
+    target_height: Option<f64>,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let final_width = target_width.unwrap_or(width);
+    let final_height = target_height.unwrap_or(height);
+    let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+    if final_width > limit || final_height > limit {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!("{operation}: crop output size must be within the layer limit"),
+            next_action: next_action("invalid_input"),
+        });
+    }
+    Ok(())
+}
+
 /// The compositor rasterizes shapes and text before placing them. Its bounds
 /// come from that bitmap, not from the metadata box.
 fn rendered_layer_size(layer: &PtzLayer) -> (f64, f64) {
@@ -318,6 +341,7 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
+        validate_crop_output_size(width, height, target_width, target_height, OP)?;
         let fill = fill_background
             .map(|value| {
                 parse_rgba_hex(value).ok_or_else(|| OperationError {
@@ -423,6 +447,29 @@ mod tests {
 
     fn temp_root() -> TempRoot {
         TempRoot::new()
+    }
+
+    #[test]
+    fn apply_crop_output_limit_uses_the_effective_target_size() {
+        // RED before fix: a 16385x2 target passed the finite/positive guards,
+        // core refused the oversized output and mutate_loaded returned internal.
+        // GREEN: the effective target is checked against the limit before load.
+        let err =
+            validate_crop_output_size(100.0, 100.0, Some(16_385.0), Some(2.0), "test").unwrap_err();
+        assert_eq!(err.code, "invalid_input");
+        assert!(validate_crop_output_size(100.0, 100.0, Some(16_384.0), Some(2.0), "test").is_ok());
+        assert!(validate_crop_output_size(100.0, 100.0, None, None, "test").is_ok());
+        // An explicit valid target still overrides an oversized crop rectangle.
+        assert!(
+            validate_crop_output_size(20_000.0, 20_000.0, Some(100.0), Some(100.0), "test").is_ok()
+        );
+        // Without a target, the crop rectangle is the effective size.
+        assert_eq!(
+            validate_crop_output_size(20_000.0, 2.0, None, None, "test")
+                .unwrap_err()
+                .code,
+            "invalid_input"
+        );
     }
 
     // Red/green proof: the old `!extra && bounds match` branch returned

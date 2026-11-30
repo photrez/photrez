@@ -2018,6 +2018,12 @@ fn fail(operation: &str, message: &str) -> ExitCode {
     emit(&error.to_result(operation), true)
 }
 
+/// True when the raw arguments select the MCP subcommand. Used on the parse
+/// error path, where no parsed command is available to inspect.
+fn is_mcp_invocation(args: &[String]) -> bool {
+    args.get(1).is_some_and(|value| value == "mcp")
+}
+
 fn schema_for(spec: &Spec) -> Map<String, Value> {
     let mut schema = Map::new();
     schema.insert("type".to_owned(), json!("object"));
@@ -2076,6 +2082,8 @@ fn live_annotations() -> ToolAnnotations {
 }
 
 const LIVE_CALL_TOOL: &str = "live_call";
+const LIVE_CALL_ABOUT: &str = "Run one live editor operation through the opt-in handshake";
+const LIVE_CALL_FIELDS: &[&str] = &["handshake", "method", "params"];
 const LIVE_METHODS: &[&str] = &[
     "state",
     "set_layer_visibility",
@@ -2129,27 +2137,45 @@ const COMMANDS_URI: &str = "photrez://commands";
 const CAPABILITIES_URI: &str = "photrez://capabilities";
 const ROOTS_URI: &str = "photrez://roots";
 
-fn documents_resource(read_roots: &[PathBuf]) -> Value {
+/// Enumerate through handles opened once at startup. A pathname swap after
+/// startup cannot redirect this listing to another directory.
+fn documents_resource(read_roots: &[PathBuf], read_dirs: &[Dir]) -> Value {
     let mut documents = Vec::new();
-    for root in read_roots {
-        let Ok(entries) = fs::read_dir(root) else {
+    for (root, dir) in read_roots.iter().zip(read_dirs.iter()) {
+        let Ok(entries) = dir.entries() else {
             continue;
         };
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("ptz") {
+            let name = entry.file_name();
+            if Path::new(&name)
+                .extension()
+                .and_then(|value| value.to_str())
+                != Some("ptz")
+            {
                 continue;
             }
-            let size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-            documents.push(json!({"path": path.to_string_lossy(), "bytes": size}));
+            let bytes = dir
+                .symlink_metadata(&name)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            documents.push(json!({"path": root.join(&name).to_string_lossy(), "bytes": bytes}));
         }
     }
     documents.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
     json!({"read_roots": read_roots, "documents": documents})
 }
 
-fn commands_resource() -> Value {
-    let commands: Vec<Value> = SPECS
+/// Specs exposed by `tools/list`. Resources use this same list so they never
+/// advertise a tool the server hides.
+fn enabled_specs(allow_destructive: bool) -> Vec<&'static Spec> {
+    SPECS
+        .iter()
+        .filter(|spec| allow_destructive || !destructive::is_destructive(spec.tool))
+        .collect()
+}
+
+fn commands_resource(allow_destructive: bool) -> Value {
+    let mut commands: Vec<Value> = enabled_specs(allow_destructive)
         .iter()
         .map(|spec| {
             let schema = schema_for(spec);
@@ -2172,14 +2198,37 @@ fn commands_resource() -> Value {
             })
         })
         .collect();
+    // live_call is part of tools/list, so the catalog carries it too.
+    let live_schema = live_call_schema();
+    let live_fields: Vec<Value> = LIVE_CALL_FIELDS
+        .iter()
+        .map(|name| {
+            json!({
+                "name": name,
+                "type": live_schema["properties"][*name]["type"],
+                "description": live_schema["properties"][*name]["description"],
+            })
+        })
+        .collect();
+    commands.push(json!({
+        "tool": LIVE_CALL_TOOL,
+        "name": LIVE_CALL_TOOL,
+        "description": LIVE_CALL_ABOUT,
+        "fields": live_fields,
+    }));
     json!({"count": commands.len(), "commands": commands})
 }
 
-fn capabilities_resource(read_roots: &[PathBuf], write_roots: &[PathBuf]) -> Value {
+fn capabilities_resource(
+    read_roots: &[PathBuf],
+    write_roots: &[PathBuf],
+    allow_destructive: bool,
+) -> Value {
     json!({
-        "protocol": "2026-07-28",
+        "supported_protocol": "2026-07-28",
         "transport": "stdio",
-        "operations": SPECS.len(),
+        // One entry per enabled spec plus live_call, matching tools/list.
+        "operations": enabled_specs(allow_destructive).len() + 1,
         "read_roots": read_roots.len(),
         "write_roots": write_roots.len(),
         "write_policy": "no-replace",
@@ -2199,6 +2248,7 @@ fn roots_resource(read_roots: &[PathBuf], write_roots: &[PathBuf]) -> Value {
 struct AgentServer {
     agent: Arc<Agent>,
     read_roots: Arc<Vec<PathBuf>>,
+    read_dirs: Arc<Vec<Dir>>,
     write_roots: Arc<Vec<PathBuf>>,
     allow_destructive: bool,
 }
@@ -2235,9 +2285,11 @@ impl ServerHandler for AgentServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         let value = match request.uri.as_str() {
-            DOCUMENTS_URI => documents_resource(&self.read_roots),
-            COMMANDS_URI => commands_resource(),
-            CAPABILITIES_URI => capabilities_resource(&self.read_roots, &self.write_roots),
+            DOCUMENTS_URI => documents_resource(&self.read_roots, &self.read_dirs),
+            COMMANDS_URI => commands_resource(self.allow_destructive),
+            CAPABILITIES_URI => {
+                capabilities_resource(&self.read_roots, &self.write_roots, self.allow_destructive)
+            }
             ROOTS_URI => roots_resource(&self.read_roots, &self.write_roots),
             _ => {
                 return Err(McpError::invalid_params(
@@ -2255,9 +2307,8 @@ impl ServerHandler for AgentServer {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let mut tools: Vec<Tool> = SPECS
+        let mut tools: Vec<Tool> = enabled_specs(self.allow_destructive)
             .iter()
-            .filter(|spec| self.allow_destructive || !destructive::is_destructive(spec.tool))
             .map(|spec| {
                 Tool::new(spec.tool, spec.about, Arc::new(schema_for(spec)))
                     .with_annotations(annotations_for(spec.tool))
@@ -2266,7 +2317,7 @@ impl ServerHandler for AgentServer {
         tools.push(
             Tool::new(
                 LIVE_CALL_TOOL,
-                "Run one live editor operation through the opt-in handshake",
+                LIVE_CALL_ABOUT,
                 Arc::new(live_call_schema()),
             )
             .with_annotations(live_annotations()),
@@ -2402,10 +2453,22 @@ fn run_mcp(
         .enable_all()
         .build()
         .map_err(|error| format!("cannot start tokio runtime: {error}"))?;
+    // Open one handle per read root before serving. The document inventory
+    // later enumerates through these handles, not through the path names.
+    let read_dirs = read_roots
+        .iter()
+        .map(|root| {
+            let canonical = fs::canonicalize(root)
+                .map_err(|error| format!("cannot open read root {}: {error}", root.display()))?;
+            Dir::open_ambient_dir(&canonical, cap_std::ambient_authority())
+                .map_err(|error| format!("cannot open read root {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     runtime.block_on(async {
         let server = AgentServer {
             agent: Arc::new(agent),
             read_roots: Arc::new(read_roots),
+            read_dirs: Arc::new(read_dirs),
             write_roots: Arc::new(write_roots),
             allow_destructive,
         }
@@ -2616,6 +2679,18 @@ fn read_handshake_under_root(
     Err("handshake path is outside the configured read roots".to_owned())
 }
 
+/// Must match `agent_bridge::challenge_proof`. The token has 128 random bits,
+/// so a listener that cannot read the owner-only handshake file cannot forge
+/// this digest. No new dependency is needed for this proof.
+fn live_challenge_proof(token: &str, nonce: &str) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    token.hash(&mut hasher);
+    nonce.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, LiveFailure> {
     let handshake: Value = serde_json::from_str(handshake)
         .map_err(|error| LiveFailure::Rejected(format!("invalid handshake file: {error}")))?;
@@ -2638,6 +2713,34 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
         .map_err(|error| {
             LiveFailure::Rejected(format!("cannot set bridge write timeout: {error}"))
         })?;
+    // Prove the peer owns the session token before sending any request
+    // parameters. The challenge carries only a fresh nonce, so a different
+    // listener on the handshake port cannot answer it.
+    let nonce = format!(
+        "n{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let challenge = format!("{}\n", json!({"method": "challenge", "nonce": nonce}));
+    stream.write_all(challenge.as_bytes()).map_err(|_| {
+        LiveFailure::Rejected("the bridge closed before the identity challenge".to_owned())
+    })?;
+    let proof_deadline = Instant::now() + LIVE_RESPONSE_TIMEOUT;
+    let proof = read_live_response(
+        &mut stream,
+        "state",
+        proof_deadline,
+        MAX_LIVE_RESPONSE_BYTES,
+    )?;
+    let expected = live_challenge_proof(token, &nonce);
+    if proof["ok"] != true || proof["challenge"].as_str() != Some(expected.as_str()) {
+        return Err(LiveFailure::Rejected(
+            "the bridge did not prove it owns the session token".to_owned(),
+        ));
+    }
+
     let request = json!({
         "session_id": session,
         "token": token,
@@ -2711,6 +2814,12 @@ fn main() -> ExitCode {
                 print!("{error}");
                 return ExitCode::SUCCESS;
             }
+            if is_mcp_invocation(&args) {
+                // MCP stdout carries only protocol messages. Report argument
+                // errors on stderr before the transport starts.
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
             return fail("operation", &error.to_string());
         }
     };
@@ -2764,6 +2873,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::thread;
 
@@ -2775,6 +2885,42 @@ mod tests {
             stream.write_all(&bytes).expect("write test reply");
         });
         (port, handle)
+    }
+
+    /// RED before fix: request_live sent session params to any listener on the
+    /// handshake port. GREEN: it challenges first and sends nothing when the
+    /// peer cannot prove it knows the token.
+    #[test]
+    fn live_call_rejects_an_unproven_peer_before_sending_params() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let port = listener.local_addr().expect("local address").port();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept test client");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone test stream"));
+            let mut challenge = String::new();
+            reader.read_line(&mut challenge).expect("read challenge");
+            assert_eq!(
+                serde_json::from_str::<Value>(challenge.trim()).expect("challenge json")["method"],
+                "challenge"
+            );
+            let mut stream = stream;
+            writeln!(stream, "{}", json!({"ok": true, "challenge": "wrong"}))
+                .expect("write forged proof");
+            stream
+                .set_read_timeout(Some(Duration::from_millis(200)))
+                .expect("set test read timeout");
+            let mut params = String::new();
+            let _ = reader.read_line(&mut params);
+            params
+        });
+        let handshake = json!({"session_id": "s", "token": "token-abc", "port": port}).to_string();
+        let error = request_live(&handshake, "state", &json!({})).expect_err("peer is rejected");
+        assert!(matches!(error, LiveFailure::Rejected(_)), "{error:?}");
+        let params = server.join().expect("test server");
+        assert!(
+            params.is_empty(),
+            "must not send request params to an unproven peer"
+        );
     }
 
     /// RED proof: `is_optional_field` marked every shared field name optional,
@@ -3063,5 +3209,98 @@ mod tests {
         let live = parsed.live.expect("live params");
         assert_eq!(live.params["document_id"], "doc-9");
         assert_eq!(live.params["expected_version"], 3);
+    }
+
+    /// Red: capabilities reported `protocol` as if negotiated, and the count
+    /// used every SPEC. Green: the value is labelled as supported, and the
+    /// count follows the same enabled list as tools/list.
+    #[test]
+    fn capabilities_labels_supported_protocol_and_enabled_count() {
+        let capabilities = capabilities_resource(&[], &[], false);
+        assert_eq!(capabilities["supported_protocol"], "2026-07-28");
+        assert!(capabilities.get("protocol").is_none());
+        assert_eq!(
+            capabilities["operations"],
+            (enabled_specs(false).len() + 1) as u64
+        );
+    }
+
+    /// Red: the catalog listed every SPEC, so it advertised tools hidden from
+    /// tools/list. Green: catalog and count come from the filtered specs plus
+    /// live_call that tools/list uses.
+    #[test]
+    fn resources_track_enabled_mcp_tools() {
+        let hidden = SPECS
+            .iter()
+            .find(|spec| destructive::is_destructive(spec.tool))
+            .expect("a destructive spec exists")
+            .tool;
+        let catalog = commands_resource(false);
+        let tools: Vec<&str> = catalog["commands"]
+            .as_array()
+            .expect("command array")
+            .iter()
+            .filter_map(|entry| entry["tool"].as_str())
+            .collect();
+        assert!(!tools.contains(&hidden), "{hidden} must stay hidden");
+        assert!(tools.contains(&LIVE_CALL_TOOL));
+        assert_eq!(catalog["count"], (enabled_specs(false).len() + 1) as u64);
+
+        let open = commands_resource(true);
+        let open_tools: Vec<&str> = open["commands"]
+            .as_array()
+            .expect("command array")
+            .iter()
+            .filter_map(|entry| entry["tool"].as_str())
+            .collect();
+        assert!(open_tools.contains(&hidden));
+    }
+
+    /// Red: every parse error went through `fail`, which writes a JSON object
+    /// to stdout; MCP needs stderr. Green: MCP calls are recognised so their
+    /// argument errors stay off the protocol stream.
+    #[test]
+    fn mcp_invocation_is_recognised_from_raw_arguments() {
+        let mcp: Vec<String> = ["photrez-agent", "mcp", "--read-root"]
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect();
+        let cli: Vec<String> = ["photrez-agent", "inspect-document", "--read-root"]
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect();
+        assert!(is_mcp_invocation(&mcp));
+        assert!(!is_mcp_invocation(&cli));
+    }
+
+    /// Red: the inventory called fs::read_dir on the configured path, so a
+    /// swapped directory could supply names and sizes. Green: the listing
+    /// reads through a startup handle and keeps the extension filter.
+    #[test]
+    fn documents_resource_uses_the_authorized_handle() {
+        let base = std::env::temp_dir().join(format!("photrez-docs-{}", std::process::id()));
+        let configured = base.join("configured");
+        let authorized = base.join("authorized");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&configured).expect("configured dir");
+        fs::create_dir_all(&authorized).expect("authorized dir");
+        fs::write(configured.join("decoy.ptz"), b"12345").expect("decoy document");
+        fs::write(authorized.join("listed.ptz"), b"1234567890").expect("listed document");
+        fs::write(authorized.join("notes.txt"), b"ignored").expect("non document");
+
+        let dir = Dir::open_ambient_dir(&authorized, cap_std::ambient_authority())
+            .expect("authorized handle");
+        // The configured path and the handle deliberately differ. Only the
+        // handle's entries may appear, which proves the path is not reopened.
+        let value = documents_resource(
+            std::slice::from_ref(&configured),
+            std::slice::from_ref(&dir),
+        );
+        let documents = value["documents"].as_array().expect("documents");
+        assert_eq!(documents.len(), 1, "only the handle's .ptz is listed");
+        let expected = configured.join("listed.ptz").to_string_lossy().into_owned();
+        assert_eq!(documents[0]["path"], expected.as_str());
+        assert_eq!(documents[0]["bytes"], 10);
+        let _ = fs::remove_dir_all(&base);
     }
 }

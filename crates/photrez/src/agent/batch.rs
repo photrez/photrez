@@ -21,6 +21,15 @@ fn is_raster_source(document: &LoadedDocument, id: &str) -> bool {
 }
 
 fn require_unique_ids(operation: &str, ids: &[String]) -> Result<(), OperationError> {
+    // Core rejects an empty batch, so an empty list must not reach it and come
+    // back as a successful no-op publication.
+    if ids.is_empty() {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!("{operation}: at least one layer id is required"),
+            next_action: next_action("invalid_input"),
+        });
+    }
     if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
         return Err(OperationError {
             code: "invalid_input",
@@ -458,6 +467,27 @@ mod tests {
                 .code,
             "resource_limit"
         );
+    }
+
+    #[test]
+    fn require_unique_ids_rejects_empty_batches() {
+        // RED before fix: an empty layer_ids list passed validation, so the four
+        // metadata setters published a new PTZ with ok:true while core refuses
+        // an empty batch.
+        // GREEN: empty is invalid; duplicates stay invalid; a nonempty unique
+        // list stays valid and can still become a no-op batch.
+        assert_eq!(
+            require_unique_ids("test", &[]).unwrap_err().code,
+            "invalid_input"
+        );
+        assert_eq!(
+            require_unique_ids("test", &["a".to_owned(), "a".to_owned()])
+                .unwrap_err()
+                .code,
+            "invalid_input"
+        );
+        assert!(require_unique_ids("test", &["a".to_owned()]).is_ok());
+        assert!(require_unique_ids("test", &["a".to_owned(), "b".to_owned()]).is_ok());
     }
 
     #[test]

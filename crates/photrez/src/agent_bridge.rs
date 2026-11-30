@@ -263,9 +263,12 @@ fn crop_size_error(width: f64, height: f64) -> Option<Value> {
 
 /// Live tool specs document rotation and selection angles in radians. Core
 /// stores degrees, so convert at the bridge boundary before geometry or a
-/// no-op comparison sees the value.
-fn live_angle_degrees(radians: f64) -> f64 {
-    radians.to_degrees()
+/// no-op comparison sees the value. A large finite radian value can overflow to
+/// infinity in degrees, which core rejects as invalid geometry; report that as
+/// invalid input instead of an internal error.
+fn live_angle_degrees(radians: f64) -> Option<f64> {
+    let degrees = radians.to_degrees();
+    degrees.is_finite().then_some(degrees)
 }
 
 /// Final pixel dimensions must be whole numbers. Fractional crop origins stay
@@ -381,18 +384,63 @@ fn read_request_line(mut stream: &TcpStream, cancel: &AtomicBool) -> Option<Stri
     String::from_utf8(line).ok()
 }
 
-fn handle_connection(mut stream: TcpStream, requests: Sender<BridgeRequest>, cancel: &AtomicBool) {
+/// Proof that the loopback peer knows the session token. The token has 128
+/// random bits, so a listener that cannot read the owner-only handshake file
+/// cannot forge this value. The client computes the same digest before sending
+/// request parameters.
+fn challenge_proof(token: &str, nonce: &str) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    token.hash(&mut hasher);
+    nonce.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    requests: Sender<BridgeRequest>,
+    cancel: &AtomicBool,
+    token: &str,
+) {
     let _ = stream.set_write_timeout(Some(RESPONSE_TIMEOUT));
-    let line = match read_request_line(&stream, cancel) {
-        Some(line) => line,
-        None => return,
-    };
-    let parsed: Value = match serde_json::from_str(line.trim()) {
-        Ok(value) => value,
-        Err(_) => {
-            let _ = stream.write_all(b"{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"message\":\"Malformed request\"}}\n");
-            return;
+    // A client may first challenge the peer to prove it owns the session
+    // token. Only then does it send the real request on the same connection.
+    let mut parsed: Option<Value> = None;
+    for _ in 0..2 {
+        let line = match read_request_line(&stream, cancel) {
+            Some(line) => line,
+            None => return,
+        };
+        match serde_json::from_str(line.trim()) {
+            Ok(value) => parsed = Some(value),
+            Err(_) => {
+                let _ = stream.write_all(b"{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"message\":\"Malformed request\"}}\n");
+                return;
+            }
         }
+        let method = parsed
+            .as_ref()
+            .and_then(|value| value.get("method"))
+            .and_then(Value::as_str);
+        if method == Some("challenge") {
+            let nonce = parsed
+                .as_ref()
+                .and_then(|value| value.get("nonce"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let proof = challenge_proof(token, nonce);
+            let text = format!("{}\n", json!({"ok": true, "challenge": proof}));
+            if stream.write_all(text.as_bytes()).is_err() {
+                return;
+            }
+            parsed = None;
+            continue;
+        }
+        break;
+    }
+    let Some(parsed) = parsed else {
+        return;
     };
     let (reply_tx, reply_rx) = channel();
     let request = BridgeRequest {
@@ -426,11 +474,16 @@ fn handle_connection(mut stream: TcpStream, requests: Sender<BridgeRequest>, can
     let _ = stream.write_all(text.as_bytes());
 }
 
-fn serve(listener: TcpListener, cancel: Arc<AtomicBool>, requests: Sender<BridgeRequest>) {
+fn serve(
+    listener: TcpListener,
+    cancel: Arc<AtomicBool>,
+    requests: Sender<BridgeRequest>,
+    token: String,
+) {
     let _ = listener.set_nonblocking(true);
     while !cancel.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _)) => handle_connection(stream, requests.clone(), &cancel),
+            Ok((stream, _)) => handle_connection(stream, requests.clone(), &cancel, &token),
             Err(ref kind) if kind.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(POLL_INTERVAL);
             }
@@ -779,7 +832,8 @@ pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
     let (requests_tx, requests_rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let thread_cancel = Arc::clone(&cancel);
-    thread::spawn(move || serve(listener, thread_cancel, requests_tx));
+    let serve_token = token.clone();
+    thread::spawn(move || serve(listener, thread_cancel, requests_tx, serve_token));
 
     let weak: WeakEntity<PhotrezApp> = entity.downgrade();
     let task = cx.spawn(async move |cx| {
@@ -1789,7 +1843,12 @@ impl PhotrezApp {
                 if scale_x <= 0.0 || scale_y <= 0.0 {
                     return error("invalid_input", "scale_x and scale_y must be positive");
                 }
-                let rotation = live_angle_degrees(rotation);
+                let Some(rotation) = live_angle_degrees(rotation) else {
+                    return error(
+                        "invalid_input",
+                        "rotation must convert to a finite degree value",
+                    );
+                };
                 let Some(flip_h) = params.get("flip_h").and_then(Value::as_bool) else {
                     return error("invalid_input", "flip_h must be a boolean");
                 };
@@ -1941,12 +2000,18 @@ impl PhotrezApp {
                 if width <= 0.0 || height <= 0.0 {
                     return error("invalid_input", "width and height must be positive");
                 }
+                let Some(angle) = live_angle_degrees(angle) else {
+                    return error(
+                        "invalid_input",
+                        "angle must convert to a finite degree value",
+                    );
+                };
                 let next = SelectionState {
                     x,
                     y,
                     width,
                     height,
-                    angle: live_angle_degrees(angle),
+                    angle,
                     shape: None,
                     inverted: None,
                 };
@@ -1991,12 +2056,12 @@ impl Drop for PhotrezApp {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bridge, BridgeConsent, MAX_REQUEST_BYTES, PhotrezApp, bridge_token, consent_expired,
-        consent_redraw_deadline, control_enabled, crop_canvas_is_unchanged, crop_size_error,
-        crop_size_within_limit, delete_cropped_pixels_param, document_binding_mismatch,
-        integral_pixel_dimensions, live_angle_degrees, ordered_state_binding,
-        preview_within_budget, read_request_line, visibility_is_unchanged, wants_render_bytes,
-        write_binding_error, write_handshake,
+        Bridge, BridgeConsent, MAX_REQUEST_BYTES, PhotrezApp, bridge_token, challenge_proof,
+        consent_expired, consent_redraw_deadline, control_enabled, crop_canvas_is_unchanged,
+        crop_size_error, crop_size_within_limit, delete_cropped_pixels_param,
+        document_binding_mismatch, integral_pixel_dimensions, live_angle_degrees,
+        ordered_state_binding, preview_within_budget, read_request_line, visibility_is_unchanged,
+        wants_render_bytes, write_binding_error, write_handshake,
     };
     use serde_json::json;
     use std::io::Write;
@@ -2145,6 +2210,16 @@ mod tests {
         assert_eq!(availability(Some((0, 2))), (false, true));
         assert_eq!(availability(Some((2, 2))), (true, false));
         assert_eq!(availability(Some((1, 3))), (true, true));
+    }
+
+    /// RED before fix: no proof existed, so any loopback listener could answer.
+    /// GREEN: the digest depends on both the secret token and the fresh nonce.
+    #[test]
+    fn challenge_proof_binds_the_token_and_nonce() {
+        let proof = challenge_proof("token-abc", "n1");
+        assert_eq!(proof, challenge_proof("token-abc", "n1"));
+        assert_ne!(proof, challenge_proof("token-abd", "n1"));
+        assert_ne!(proof, challenge_proof("token-abc", "n2"));
     }
 
     #[test]
@@ -2453,10 +2528,14 @@ mod tests {
     fn live_angles_are_converted_from_radians_to_degrees() {
         // Red: live transform_layer and set_selection passed documented radian
         // inputs to core, which stores degrees, so a 90-degree intent became a
-        // 1.57-degree edit and the no-op compare never matched.
-        // Green: the bridge converts at the boundary before either use.
-        assert!((live_angle_degrees(std::f64::consts::PI) - 180.0).abs() < 1e-9);
-        assert!((live_angle_degrees(0.0)).abs() < 1e-9);
+        // 1.57-degree edit and the no-op compare never matched. A finite radian
+        // input could also overflow to infinite degrees and reach core.
+        // Green: the bridge converts at the boundary, rejects a non-finite
+        // conversion as invalid input, and uses the value before either compare.
+        assert!((live_angle_degrees(std::f64::consts::PI).unwrap() - 180.0).abs() < 1e-9);
+        assert!((live_angle_degrees(std::f64::consts::FRAC_PI_2).unwrap() - 90.0).abs() < 1e-9);
+        assert!(live_angle_degrees(0.0).unwrap().abs() < 1e-9);
+        assert!(live_angle_degrees(1e308).is_none());
         let source = include_str!("agent_bridge.rs");
         let transform = source
             .split("\"transform_layer\" | \"transform-layer\" => {")
@@ -2466,7 +2545,7 @@ mod tests {
             .next()
             .expect("arm body");
         let converted = transform
-            .find("let rotation = live_angle_degrees(rotation);")
+            .find("let Some(rotation) = live_angle_degrees(rotation) else")
             .expect("converted rotation");
         let compared = transform
             .find("same(\"rotation\", rotation)")
@@ -2480,7 +2559,7 @@ mod tests {
             .next()
             .expect("arm body");
         let converted = selection
-            .find("angle: live_angle_degrees(angle),")
+            .find("let Some(angle) = live_angle_degrees(angle) else")
             .expect("converted angle");
         let compared = selection
             .find("let unchanged")

@@ -206,13 +206,15 @@ root. To render a file that a previous command wrote, pass its directory as a
 read root too.
 
 Without `--json`, a successful command writes a short line to stdout. A failed
-command exits nonzero, writes diagnostics to stderr, and writes no JSON to
-stdout. With `--json`, stdout holds one JSON object with `operation`, `ok`,
-`changed`, `document_id`, `changes`, `document_version`, `output_path`, and
-`error`; a failed command exits nonzero and still writes that object. `inspect`
-uses JSON mode by default, without `--json`. Error codes are `invalid_input`,
-`unknown_layer`, `path_outside_root`, `output_exists`, `resource_limit`,
-`write_failed`, and `internal`. Each error carries a `next_action`.
+operation exits nonzero, writes diagnostics to stderr, and writes no JSON to
+stdout. Invalid input is different: the parser's `fail` writes an `invalid_input`
+JSON object to stdout even without `--json`. With `--json`, stdout holds one
+JSON object with `operation`, `ok`, `changed`, `document_id`, `changes`,
+`document_version`, `output_path`, and `error`; a failed operation exits
+nonzero and still writes that object. `inspect` and `live` use JSON mode by
+default, without `--json`. Error codes are `invalid_input`, `unknown_layer`,
+`path_outside_root`, `output_exists`, `resource_limit`, `write_failed`, and
+`internal`. Each error carries a `next_action`.
 `document_version` is the process-local engine counter, not the PTZ format
 version.
 
@@ -230,8 +232,9 @@ command plus arguments:
 }
 ```
 
-The server exposes every tool in the table above, in the listed order. It uses
-MCP `2026-07-28`. stdout carries protocol messages only, so diagnostics go to
+The server exposes every tool in the table above, in the listed order, except
+destructive tools without `--allow-destructive`. It advertises support for MCP
+`2026-07-28`. stdout carries protocol messages only, so diagnostics go to
 stderr. Two failure shapes exist. Missing or invalid arguments are rejected
 before dispatch: `operation_from_fields` fails and the server returns a JSON-RPC
 `invalid_params` error, not a tool result. A dispatched operation that fails
@@ -257,7 +260,7 @@ handshake is an MCP invalid-params error.
 
 The server also exposes four read-only resources: `photrez://documents` lists
 `.ptz` files under the read roots, `photrez://commands` is the command catalog
-with field types, `photrez://capabilities` reports protocol, write policy, live session support, and the live method list,
+with field types, `photrez://capabilities` reports the supported MCP protocol version, write policy, live session support, and the live method list,
 and `photrez://roots` lists the configured roots. Each read returns JSON text.
 An unknown URI returns JSON-RPC `-32602`; an empty `contents` list is never used
 to signal a missing resource.
