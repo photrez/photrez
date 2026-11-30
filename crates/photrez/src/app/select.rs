@@ -176,7 +176,11 @@ impl App {
         if let Some(mode) = fill_mode {
             self.set_shape_fill_mode(mode, cx);
         }
+        // The shared gradient ids also drive the raster tool. Only the Shape
+        // tool may edit a selected shape's own gradient; otherwise the paint
+        // defaults set above are the whole change.
         if matches!(id, "opt-gradient-type" | "opt-gradient-preset")
+            && self.state.read(cx).active_tool == crate::state::ToolId::Shape
             && self
                 .state
                 .read(cx)
@@ -248,5 +252,25 @@ impl App {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod gradient_target_tests {
+    /// RED: a selected gradient shape was edited even while the raster
+    /// Gradient tool was active. GREEN: shape setters run only for the Shape
+    /// tool, so a raster selection changes the paint defaults alone.
+    #[test]
+    fn shared_gradient_selectors_edit_shapes_only_for_the_shape_tool() {
+        let source = include_str!("select.rs");
+        let guard = source
+            .split("if matches!(id, \"opt-gradient-type\" | \"opt-gradient-preset\")")
+            .nth(1)
+            .expect("gradient branch")
+            .split("let state = self.state.read(cx);")
+            .next()
+            .expect("gradient guard");
+        assert!(guard.contains("active_tool == crate::state::ToolId::Shape"));
+        assert!(guard.contains("selected_shape"));
     }
 }

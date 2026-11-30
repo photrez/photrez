@@ -74,6 +74,27 @@ pub(super) fn validate_layer_count(
     Ok(())
 }
 
+/// Check the projected stack before cloning a raster buffer or applying the
+/// duplicate command. A duplicate that lands exactly on the limit is valid.
+fn require_duplicate_capacity(
+    current: usize,
+    additions: usize,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let count = current + additions;
+    if count > crate::services::ptz_limits::MAX_LAYER_COUNT {
+        return Err(OperationError {
+            code: "resource_limit",
+            message: format!(
+                "{operation}: duplicate produces {count} layers; the PTZ limit is {}",
+                crate::services::ptz_limits::MAX_LAYER_COUNT
+            ),
+            next_action: next_action("resource_limit"),
+        });
+    }
+    Ok(())
+}
+
 /// `require_new_id` checks emptiness and uniqueness only. The loader also
 /// checks PTZ id syntax on every layer, including metadata-only layers.
 pub(super) fn require_valid_new_id(
@@ -981,6 +1002,13 @@ impl Agent {
         const OP: &str = "duplicate_layer";
         let (_, mut document) = load(&self.files, path, OP)?;
         require_valid_new_id(&document, new_id, OP)?;
+        require_duplicate_capacity(
+            document
+                .content_snapshot()
+                .map_or(0, |content| content.layers.len()),
+            1,
+            OP,
+        )?;
         let source = layer_by_id(&document, layer_id)
             .cloned()
             .ok_or_else(|| OperationError {
@@ -1360,6 +1388,48 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::io::{self, ErrorKind};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+
+    /// Owns one temp directory. Drop removes it, including on assertion panic.
+    #[derive(Debug)]
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new() -> Self {
+            let base = std::env::temp_dir();
+            let base = fs::canonicalize(&base).unwrap_or(base);
+            loop {
+                let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+                let path = base.join(format!("photrez-duplicate-{}-{id}", std::process::id()));
+                match Self::from_path(path) {
+                    Ok(root) => return root,
+                    // A stale directory from an earlier run is not our root.
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(err) => panic!("create temp root: {err}"),
+                }
+            }
+        }
+
+        fn from_path(path: PathBuf) -> io::Result<Self> {
+            fs::create_dir(&path)?;
+            Ok(Self(path))
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn temp_root() -> TempRoot {
+        TempRoot::new()
+    }
 
     fn one_layer_document() -> LoadedDocument {
         LoadedDocument::seeded_background(
@@ -1419,7 +1489,11 @@ mod tests {
                         x: None,
                         y: None,
                         layer_type: Some(LayerType::Shape),
-                        shape_params: Some(ShapeParams::default()),
+                        shape_params: Some(ShapeParams {
+                            width: 1.0,
+                            height: 1.0,
+                            ..Default::default()
+                        }),
                         text_data: None,
                     }),
                 )
@@ -1440,7 +1514,11 @@ mod tests {
                     x: None,
                     y: None,
                     layer_type: Some(LayerType::Shape),
-                    shape_params: Some(ShapeParams::default()),
+                    shape_params: Some(ShapeParams {
+                        width: 1.0,
+                        height: 1.0,
+                        ..Default::default()
+                    }),
                     text_data: None,
                 }),
             )
@@ -1448,6 +1526,101 @@ mod tests {
         assert_eq!(
             validate_layer_count(&document, "test").unwrap_err().code,
             "resource_limit"
+        );
+    }
+
+    #[test]
+    fn duplicate_capacity_rejects_only_above_the_limit() {
+        // RED before fix: no projected check existed, so the save-time count
+        // guard was the only rejection and a duplicate command was applied first.
+        // GREEN: a duplicate landing exactly on the limit passes.
+        let limit = crate::services::ptz_limits::MAX_LAYER_COUNT;
+        assert!(require_duplicate_capacity(limit - 1, 1, "test").is_ok());
+        assert_eq!(
+            require_duplicate_capacity(limit, 1, "test")
+                .unwrap_err()
+                .code,
+            "resource_limit"
+        );
+    }
+
+    #[test]
+    fn duplicate_layer_preflight_runs_before_raster_copy() {
+        // RED before fix: an at-limit document with a raster source that has no
+        // buffer reached the raster lookup and reported invalid_input from the
+        // copy step, or applied DuplicateLayer before the save-time guard.
+        // GREEN: the projected count is refused with resource_limit first.
+        let root = temp_root();
+        let input = root.0.join("at-limit.ptz");
+        let output = root.0.join("copy.ptz");
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let mut document = one_layer_document();
+        let document_id = document.document_id().to_owned();
+        for n in 0..198 {
+            document
+                .registry
+                .apply_command(
+                    &document_id,
+                    envelope(Command::AddLayer {
+                        id: format!("shape-{n}"),
+                        name: "Shape".to_owned(),
+                        width: 1.0,
+                        height: 1.0,
+                        index: 0,
+                        x: None,
+                        y: None,
+                        layer_type: Some(LayerType::Shape),
+                        shape_params: Some(ShapeParams {
+                            width: 1.0,
+                            height: 1.0,
+                            ..Default::default()
+                        }),
+                        text_data: None,
+                    }),
+                )
+                .unwrap();
+        }
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::AddLayer {
+                    id: "empty-raster".to_owned(),
+                    name: "Empty".to_owned(),
+                    width: 1.0,
+                    height: 1.0,
+                    index: 0,
+                    x: None,
+                    y: None,
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                }),
+            )
+            .unwrap();
+        seed_pixels(
+            &mut document,
+            "empty-raster",
+            1,
+            1,
+            vec![255, 0, 0, 255],
+            "test",
+        )
+        .expect("raster source has pixels");
+        assert_eq!(document.content_snapshot().unwrap().layers.len(), 200);
+        document
+            .save_to_no_replace(&agent.files, &input, &agent.save_stream)
+            .expect("save at-limit document");
+
+        let error = agent
+            .duplicate_layer(&input, "empty-raster", "copy", &output)
+            .expect_err("one more layer must exceed the limit");
+        assert_eq!(error.code, "resource_limit", "error: {}", error.message);
+        assert!(
+            error.message.contains("produces 201 layers"),
+            "the preflight must reject before the raster copy: {}",
+            error.message
         );
     }
 

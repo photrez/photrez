@@ -4,6 +4,7 @@ use rust_i18n::t;
 
 use super::*;
 use crate::state::ShapeFillMode;
+use photrez_core::document::layer_params::{ShapeGradientKind, ShapeParams};
 
 pub(super) const SHAPE_KIND_OPTIONS: [&str; 10] = [
     "Rect", "Ellipse", "Line", "Triangle", "Star", "Arrow", "Heart", "Diamond", "Bubble", "Hexagon",
@@ -25,6 +26,20 @@ fn fill_mode_label(mode: ShapeFillMode) -> String {
         ShapeFillMode::Gradient => String::from(t!("tools.gradient")),
         ShapeFillMode::None => String::from(t!("tools.options.none")),
     }
+}
+
+/// The type selector follows the selected shape's stored gradient kind. Only
+/// a shape without a stored gradient uses the tool's radial flag.
+fn selected_gradient_radial(params: Option<&ShapeParams>, default_radial: bool) -> bool {
+    params.map_or(default_radial, |params| {
+        params
+            .fill
+            .gradient
+            .as_ref()
+            .map_or(default_radial, |gradient| {
+                gradient.kind == ShapeGradientKind::Radial
+            })
+    })
 }
 
 /// Preview-only colour parse. The transparent gradient preset stores an
@@ -144,7 +159,7 @@ pub(super) fn shape_items(
                 .unwrap_or(s.fg_color),
             s.fg_color,
             s.bg_color,
-            s.gradient_radial,
+            selected_gradient_radial(layer, s.gradient_radial),
             s.gradient_fg_transparent,
             s.gradient_reverse,
             layer.map_or(s.shape_stroke, |params| params.stroke.enabled),
@@ -346,7 +361,7 @@ pub(super) fn shape_items(
 mod shape_preview_tests {
     use super::*;
     use photrez_core::document::layer_params::{
-        ShapeFill, ShapeFillKind, ShapeGradient, ShapeGradientStop, ShapeParams,
+        ShapeFill, ShapeFillKind, ShapeGradient, ShapeGradientKind, ShapeGradientStop, ShapeParams,
     };
 
     fn close(a: Hsla, b: Hsla) -> bool {
@@ -365,6 +380,35 @@ mod shape_preview_tests {
             },
             ..ShapeParams::default()
         }
+    }
+
+    /// RED: the type selector read the tool's radial flag even for a selected
+    /// shape, so a stored linear shape showed Radial while the flag was on.
+    /// GREEN: the stored kind wins; only a shape with no stored gradient uses
+    /// the tool flag.
+    #[test]
+    fn gradient_type_selector_uses_the_stored_kind() {
+        let linear = selected(
+            ShapeFillKind::Gradient,
+            Some(ShapeGradient {
+                kind: ShapeGradientKind::Linear,
+                ..ShapeGradient::default()
+            }),
+        );
+        assert!(!selected_gradient_radial(Some(&linear), true));
+
+        let radial = selected(
+            ShapeFillKind::Gradient,
+            Some(ShapeGradient {
+                kind: ShapeGradientKind::Radial,
+                ..ShapeGradient::default()
+            }),
+        );
+        assert!(selected_gradient_radial(Some(&radial), false));
+
+        assert!(selected_gradient_radial(None, true));
+        let no_stored = selected(ShapeFillKind::Gradient, None);
+        assert!(!selected_gradient_radial(Some(&no_stored), false));
     }
 
     #[test]

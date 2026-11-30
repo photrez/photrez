@@ -108,7 +108,11 @@ pub(crate) fn shape_gradient_from_paint(
     let mut first = state.fg_color;
     let mut second = state.bg_color;
     if state.gradient_fg_transparent {
-        first[3] = 0;
+        // Fade the foreground into itself; the ordinary preset keeps the
+        // foreground/background pair. Set the transparent stop before Reverse
+        // swaps the two ends.
+        second = first;
+        second[3] = 0;
     }
     if state.gradient_reverse {
         std::mem::swap(&mut first, &mut second);
@@ -1220,6 +1224,36 @@ mod tests {
         assert_eq!(gradient.stops[1].color, "#0000FF");
         assert_eq!(gradient.end, [40.0, 40.0]);
         assert_eq!(gradient.radius, 20.0);
+    }
+
+    /// RED: the transparent preset zeroed the first stop, so it replaced the
+    /// opaque foreground with transparency. GREEN: it keeps the opaque
+    /// foreground first and puts the transparent foreground second, before
+    /// Reverse swaps the two ends.
+    #[test]
+    fn fg_transparent_keeps_the_foreground_first_and_fades_the_second() {
+        let state = crate::state::AppState {
+            fg_color: [10, 20, 30, 255],
+            bg_color: [200, 210, 220, 255],
+            gradient_fg_transparent: true,
+            ..Default::default()
+        };
+        let gradient = shape_gradient_from_paint(&state, 40.0, 40.0, None);
+        assert_eq!(gradient.stops[0].color, "#0A141E");
+        assert_eq!(gradient.stops[1].color, "#0a141e00");
+    }
+
+    /// The ordinary preset still runs foreground to background.
+    #[test]
+    fn ordinary_gradient_keeps_the_fg_bg_pair() {
+        let state = crate::state::AppState {
+            fg_color: [10, 20, 30, 255],
+            bg_color: [200, 210, 220, 255],
+            ..Default::default()
+        };
+        let gradient = shape_gradient_from_paint(&state, 40.0, 40.0, None);
+        assert_eq!(gradient.stops[0].color, "#0A141E");
+        assert_eq!(gradient.stops[1].color, "#C8D2DC");
     }
 
     /// RED: a preset took the kind from the radial flag, so a stored radial

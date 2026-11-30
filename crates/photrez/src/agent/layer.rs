@@ -515,10 +515,48 @@ mod tests {
     use super::*;
     use crate::services::document::LoadedDocument;
     use std::fs;
+    use std::io::{self, ErrorKind};
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/bounded-raster.ptz");
     static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+
+    /// Owns one temp directory. Drop removes it, including on assertion panic.
+    #[derive(Debug)]
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new() -> Self {
+            let base = std::env::temp_dir();
+            let base = fs::canonicalize(&base).unwrap_or(base);
+            loop {
+                let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+                let path = base.join(format!("photrez-opacity-{}-{id}", std::process::id()));
+                match Self::from_path(path) {
+                    Ok(root) => return root,
+                    // A stale directory from an earlier run is not our root.
+                    Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                    Err(err) => panic!("create temp root: {err}"),
+                }
+            }
+        }
+
+        fn from_path(path: PathBuf) -> io::Result<Self> {
+            fs::create_dir(&path)?;
+            Ok(Self(path))
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn temp_root() -> TempRoot {
+        TempRoot::new()
+    }
 
     #[test]
     fn set_layer_opacity_applies_tiny_nonzero_to_zero() {
@@ -526,19 +564,14 @@ mod tests {
         // returned changed:false without writing the layer.
         // GREEN: exact equality sends the request to core, which saves opacity
         // zero; an exact repeat still stays a no-op.
-        let root = std::env::temp_dir().join(format!(
-            "photrez-opacity-{}-{}",
-            std::process::id(),
-            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root).expect("create temp root");
-        let input = root.join("input.ptz");
-        let tiny = root.join("tiny.ptz");
-        let output = root.join("output.ptz");
-        let repeat = root.join("repeat.ptz");
+        let root = temp_root();
+        let input = root.0.join("input.ptz");
+        let tiny = root.0.join("tiny.ptz");
+        let output = root.0.join("output.ptz");
+        let repeat = root.0.join("repeat.ptz");
         fs::write(&input, FIXTURE).expect("write fixture");
 
-        let roots = std::slice::from_ref(&root);
+        let roots = std::slice::from_ref(&root.0);
         let agent = Agent::new(roots, roots).expect("valid roots");
         let inspected = agent.inspect(&input).expect("inspect fixture");
         let layer_id = inspected["layers"][0]["layer_id"]
@@ -561,8 +594,22 @@ mod tests {
             .set_layer_opacity(&output, &layer_id, 0.0, &repeat)
             .expect("repeat zero opacity");
         assert_eq!(unchanged["changed"], false, "an exact repeat is a no-op");
+    }
 
-        fs::remove_dir_all(&root).ok();
+    /// RED before fix: `create_dir_all` joined a stale directory from an earlier
+    /// run, and an assertion panic skipped the manual cleanup.
+    /// GREEN: exclusive create refuses a taken path; Drop removes only the
+    /// directory this test created, even during unwinding.
+    #[test]
+    fn opacity_temp_root_refuses_taken_path_and_removes_directory_on_drop() {
+        let root = temp_root();
+        let path = root.0.clone();
+
+        let err = TempRoot::from_path(path.clone()).expect_err("taken path must be refused");
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+
+        drop(root);
+        assert!(!path.exists());
     }
 
     fn three_layer_stack() -> Vec<PtzLayer> {

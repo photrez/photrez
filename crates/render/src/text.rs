@@ -315,8 +315,22 @@ pub(crate) fn rasterize_text(
         if let Some(stroke) = stroke.as_ref() {
             // Only the inside alignment clips the stroke to the fill; a center
             // stroke keeps the half of the line that falls outside the glyph.
+            // Derive the mask from glyph coverage, not from the painted fill:
+            // a transparent fill must still let an opaque inside stroke show.
             let fill_mask = (stroke.align == TextStrokeAlign::Inside).then(|| {
-                pixels
+                let mut coverage = vec![0u8; pixels.len()];
+                draw_buffer(
+                    &mut buffer,
+                    &mut *font_system,
+                    &mut cache,
+                    draw_x,
+                    draw_y,
+                    width,
+                    height,
+                    &mut coverage,
+                    [color[0], color[1], color[2], 255],
+                );
+                coverage
                     .as_chunks::<4>()
                     .0
                     .iter()
@@ -982,6 +996,32 @@ mod tests {
         assert!(
             alpha_sum(&translucent) > 0,
             "translucent text must keep its alpha"
+        );
+    }
+
+    /// RED before fix: the inside-stroke mask came from the painted fill, so a
+    /// transparent fill gave an all-zero mask and the opaque inside stroke
+    /// painted nothing. GREEN: the mask comes from glyph coverage, so the
+    /// stroke shows while the fill stays transparent.
+    #[test]
+    fn transparent_fill_keeps_an_opaque_inside_stroke() {
+        let mut data = params();
+        data.color = "#00000000".to_owned();
+        data.stroke.width = 4.0;
+        data.stroke.color = "#ff0000".to_owned();
+        data.stroke.align = Some(TextStrokeAlign::Inside);
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("transparent fill with an inside stroke rasterizes");
+        let red_pixels = result
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[3] > 0 && pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60)
+            .count();
+        assert!(
+            red_pixels > 0,
+            "an opaque inside stroke must paint over a transparent fill"
         );
     }
 
