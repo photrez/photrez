@@ -82,6 +82,7 @@
 
 use gpui_kit::base::{FocusTrapElement, h_flex, v_flex};
 use gpui_kit::component::Icon;
+use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnimationExt, BoxShadow, Div, Entity, FontWeight, Hsla, TestSupportExt, div, hsla, px, relative,
@@ -423,6 +424,26 @@ fn consent_controls(granted: bool) -> ConsentControls {
     }
 }
 
+/// A consent action that is a real keyboard target. `Button` carries focus
+/// and Enter/Space activation; the label names the control for assistive tech.
+fn consent_button(id: &'static str, label: &str, primary: bool) -> Button {
+    Button::new(id)
+        .h(px(BTN_H))
+        .min_w(px(BTN_MIN_W))
+        .px(px(BAR_PX))
+        .rounded(px(BTN_R))
+        .border_1()
+        .border_color(if primary {
+            color::ACCENT
+        } else {
+            color::FIELD_BORDER
+        })
+        .bg(if primary { color::ACCENT } else { color::FIELD })
+        .text_color(if primary { color::BG } else { color::TEXT })
+        .label(label)
+        .accessibility_label(label.to_owned())
+}
+
 /// Non-modal control shown while access is granted. It stays mounted after
 /// the consent dialog closes so the user can revoke without reopening it.
 pub fn bridge_granted_bar(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
@@ -444,16 +465,12 @@ pub fn bridge_granted_bar(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoE
                 .gap(px(12.0))
                 .child(div().child("Agent live access is granted."))
                 .child(
-                    dialog_action_button(
-                        "Revoke",
-                        false,
-                        "bridge-revoke",
-                        cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    consent_button("bridge-revoke", "Revoke", false)
+                        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
                             app.revoke_bridge(cx);
-                        }),
-                    )
-                    .into_any_element(),
+                        }))
+                        .into_any_element(),
                 ),
         )
 }
@@ -608,36 +625,24 @@ pub fn render_dialog(
             if consent_controls(bridge_granted) == ConsentControls::Revoke {
                 bridge_granted_bar(cx).into_any_element()
             } else {
-                let read = dialog_action_button(
-                    "Allow read",
-                    false,
-                    "bridge-allow-read",
-                    cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                let read = consent_button("bridge-allow-read", "Allow read", false)
+                    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
                         app.allow_bridge_read(cx);
-                    }),
-                )
-                .into_any_element();
-                let write = dialog_action_button(
-                    "Allow write",
-                    true,
-                    "bridge-allow-write",
-                    cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    }))
+                    .into_any_element();
+                let write = consent_button("bridge-allow-write", "Allow write", true)
+                    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
                         app.allow_bridge_write(cx);
-                    }),
-                )
-                .into_any_element();
-                let deny = dialog_action_button(
-                    "Deny",
-                    false,
-                    "bridge-deny",
-                    cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    }))
+                    .into_any_element();
+                let deny = consent_button("bridge-deny", "Deny", false)
+                    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
                         app.deny_bridge(cx);
-                    }),
-                )
-                .into_any_element();
+                    }))
+                    .into_any_element();
                 div()
                     .id("dialog-agent-consent")
                     .test_support()
@@ -932,6 +937,31 @@ mod about;
 mod chrome;
 mod content;
 mod drag;
+#[cfg(test)]
+mod consent_button_tests {
+    /// RED: the consent actions were clickable divs from `dialog_action_button`,
+    /// so keyboard users could not focus or activate them. GREEN: each action
+    /// is a GPUI Kit Button with an accessible label and its original listener.
+    #[test]
+    fn consent_actions_are_keyboard_accessible_buttons() {
+        let source = include_str!("dialogs.rs");
+        for (id, label) in [
+            ("bridge-revoke", "Revoke"),
+            ("bridge-deny", "Deny"),
+            ("bridge-allow-read", "Allow read"),
+            ("bridge-allow-write", "Allow write"),
+        ] {
+            let needle = format!("consent_button(\"{id}\", \"{label}\"");
+            assert!(source.contains(&needle), "missing {needle}");
+        }
+        assert!(source.contains(".accessibility_label(label.to_owned())"));
+        assert!(source.contains("app.revoke_bridge(cx)"));
+        assert!(source.contains("app.deny_bridge(cx)"));
+        assert!(source.contains("app.allow_bridge_read(cx)"));
+        assert!(source.contains("app.allow_bridge_write(cx)"));
+    }
+}
+
 mod export;
 mod new_document;
 mod print;

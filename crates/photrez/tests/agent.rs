@@ -56,6 +56,13 @@ fn remembered_generation(key: &str) -> Option<u64> {
 // answered. Green: a worker thread parses stdout into a channel; the receiver
 // applies a deadline, kills the child, and names the pending request id.
 const MCP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+// Red: one transport call could block for 30s after a readiness helper's own
+// deadline, so a late snapshot still counted as a usable tree. Green: every
+// live call carries an absolute deadline and each read uses the time left.
+const LIVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+fn live_deadline() -> std::time::Instant {
+    std::time::Instant::now() + LIVE_REQUEST_TIMEOUT
+}
 type ResponseLines = mpsc::Receiver<Result<Value, String>>;
 
 fn spawn_response_reader(stdout: std::process::ChildStdout) -> ResponseLines {
@@ -178,13 +185,17 @@ fn live_a11y_ready(handshake: &Value) -> Result<bool, Box<dyn Error>> {
     if cfg!(target_os = "macos") {
         return Ok(false);
     }
-    // Red: one early `ui_unavailable` reply was read as a permanent skip, so a
-    // tree still being built let a11y tests pass without any snapshot. Green:
-    // retry until a usable snapshot arrives or the deadline expires, then fail
-    // instead of skipping silently. An unexpected error stays a hard failure.
+    // Red: one early `ui_unavailable` reply was read as a permanent skip, and a
+    // snapshot could arrive after the deadline and still count as ready. Green:
+    // pass the readiness deadline to the transport, retry until a usable tree
+    // arrives before it, then fail instead of skipping silently.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let response = live_request(handshake, raw_body(handshake, "ui-snapshot", json!({})))?;
+        let response = live_request(
+            handshake,
+            raw_body(handshake, "ui-snapshot", json!({})),
+            deadline,
+        )?;
         match response["error"]["code"].as_str() {
             Some("ui_unavailable") => {}
             Some(code) => return Err(format!("unexpected ui-snapshot error: {code}").into()),
@@ -251,7 +262,11 @@ fn live_mutate(
     version: u64,
 ) -> Result<(Value, u64), Box<dyn Error>> {
     params["expected_version"] = json!(version);
-    let result = live_request(handshake, raw_body(handshake, method, params))?;
+    let result = live_request(
+        handshake,
+        raw_body(handshake, method, params),
+        live_deadline(),
+    )?;
     assert_eq!(result["ok"], true, "{method}: {result}");
     assert_eq!(result["result"]["changed"], true, "{method}");
     let next = result["result"]["document_version"]
@@ -3002,6 +3017,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let result = live_request(
         &app.handshake,
         raw_body(&app.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     assert_eq!(result["ok"], true);
     let controls = result["result"]["controls"]
@@ -3071,7 +3087,11 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let document_id = result["result"]["active_document_id"]
         .as_str()
         .ok_or("active document id missing")?;
-    let state = live_request(&app.handshake, raw_body(&app.handshake, "state", json!({})))?;
+    let state = live_request(
+        &app.handshake,
+        raw_body(&app.handshake, "state", json!({})),
+        live_deadline(),
+    )?;
     let generation = state["result"]["session_generation"]
         .as_u64()
         .ok_or("session generation missing")?;
@@ -3096,6 +3116,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let after_edit = live_request(
         &app.handshake,
         raw_body(&app.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     assert_eq!(after_edit["result"]["command_availability"]["undo"], true);
     let after_available = after_edit["result"]["available_commands"]
@@ -3116,18 +3137,24 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
             .any(|entry| entry["name"] == "undo")
     );
 
-    let after_state = live_request(&app.handshake, raw_body(&app.handshake, "state", json!({})))?;
+    let after_state = live_request(
+        &app.handshake,
+        raw_body(&app.handshake, "state", json!({})),
+        live_deadline(),
+    )?;
     let current = after_state["result"]["document_version"]
         .as_u64()
         .ok_or("version missing")?;
     let undone = live_request(
         &app.handshake,
         raw_body(&app.handshake, "undo", json!({"expected_version": current})),
+        live_deadline(),
     )?;
     assert_eq!(undone["ok"], true);
     let after_undo = live_request(
         &app.handshake,
         raw_body(&app.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     assert_eq!(
         after_undo["result"]["command_enablement"]["undo"]["available"],
@@ -3140,9 +3167,17 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     drop(app);
 
     let no_document = launch_live_with_shot("no-document", Some("write"), false, true, None, None)?;
+    // Red: this instance's first snapshot was read before its tree was ready,
+    // so command availability could be empty for the wrong reason. Green: wait
+    // on this instance with the bounded helper and assert it is ready first.
+    assert!(
+        live_a11y_ready(&no_document.handshake)?,
+        "no accessibility tree for the no-document instance"
+    );
     let result = live_request(
         &no_document.handshake,
         raw_body(&no_document.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     assert_eq!(result["ok"], true);
     assert_eq!(result["result"]["active_document_id"], Value::Null);
@@ -3168,6 +3203,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let result = live_request(
         &inactive.handshake,
         raw_body(&inactive.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     assert_eq!(result["error"]["code"], "ui_unavailable");
     assert!(
@@ -3180,6 +3216,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let result = live_request(
         &no_read.handshake,
         raw_body(&no_read.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     assert_eq!(result["error"]["code"], "consent_required");
     assert_eq!(
@@ -3598,30 +3635,48 @@ fn launch_live(
     launch_live_inner(name, consent, expired, false)
 }
 
-fn live_request(handshake: &Value, body: Value) -> Result<Value, Box<dyn Error>> {
+fn live_request(
+    handshake: &Value,
+    body: Value,
+    deadline: std::time::Instant,
+) -> Result<Value, Box<dyn Error>> {
     let port = handshake["port"].as_u64().ok_or("handshake port missing")? as u16;
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let mut last_error = None;
     for _ in 0..20 {
-        match TcpStream::connect(("127.0.0.1", port)) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("bridge request deadline expired: {last_error:?}").into());
+        }
+        match TcpStream::connect_timeout(&address, remaining) {
             Ok(mut stream) => {
-                if stream
-                    .set_read_timeout(Some(std::time::Duration::from_secs(30)))
-                    .is_err()
-                {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err("bridge request deadline expired before read".into());
+                }
+                if stream.set_read_timeout(Some(remaining)).is_err() {
                     continue;
                 }
                 if writeln!(stream, "{}", body).is_err() {
                     last_error = Some("write failed".to_owned());
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
                 let mut line = String::new();
                 if BufReader::new(stream).read_line(&mut line).is_err() || line.is_empty() {
                     last_error = Some("read failed".to_owned());
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
                 let value: Value = serde_json::from_str(line.trim())?;
+                // Red: a snapshot read after the deadline still reported a usable
+                // tree. Green: reject it so readiness ends with its deadline.
+                if body["method"] == "ui-snapshot"
+                    && value["ok"] == true
+                    && std::time::Instant::now() > deadline
+                {
+                    return Err("ui-snapshot arrived after the readiness deadline".into());
+                }
                 if body["method"] == "state"
                     && let Some(key) = body["session_id"].as_str()
                 {
@@ -3631,7 +3686,7 @@ fn live_request(handshake: &Value, body: Value) -> Result<Value, Box<dyn Error>>
             }
             Err(error) => {
                 last_error = Some(error.to_string());
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
     }
@@ -3683,7 +3738,11 @@ fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
-        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+        live_request(
+            &app.handshake,
+            raw_body(&app.handshake, method, params),
+            live_deadline(),
+        )
     };
     let state = || req("state", json!({}));
     let version = state()?["result"]["document_version"]
@@ -3742,13 +3801,13 @@ fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
     let mut wrong_session = raw_body(&app.handshake, "viewport_state", json!({}));
     wrong_session["session_id"] = json!("other");
     assert_eq!(
-        live_request(&app.handshake, wrong_session)?["error"]["code"],
+        live_request(&app.handshake, wrong_session, live_deadline())?["error"]["code"],
         "session_unknown"
     );
     let mut wrong_token = raw_body(&app.handshake, "viewport_state", json!({}));
     wrong_token["token"] = json!("wrong");
     assert_eq!(
-        live_request(&app.handshake, wrong_token)?["error"]["code"],
+        live_request(&app.handshake, wrong_token, live_deadline())?["error"]["code"],
         "token_rejected"
     );
     drop(app);
@@ -3757,6 +3816,7 @@ fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
     let denied = live_request(
         &no_consent.handshake,
         raw_body(&no_consent.handshake, "viewport_state", json!({})),
+        live_deadline(),
     )?;
     assert_eq!(denied["error"]["code"], "consent_required");
     drop(no_consent);
@@ -3782,7 +3842,11 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
-        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+        live_request(
+            &app.handshake,
+            raw_body(&app.handshake, method, params),
+            live_deadline(),
+        )
     };
     let state = || req("state", json!({}));
     let initial = state()?;
@@ -3884,11 +3948,11 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
 
     let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
     wrong_session["session_id"] = json!("other-session");
-    let result = live_request(&app.handshake, wrong_session)?;
+    let result = live_request(&app.handshake, wrong_session, live_deadline())?;
     assert_eq!(result["error"]["code"], "session_unknown");
     let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
     wrong_token["token"] = json!("wrong-token");
-    let result = live_request(&app.handshake, wrong_token)?;
+    let result = live_request(&app.handshake, wrong_token, live_deadline())?;
     assert_eq!(result["error"]["code"], "token_rejected");
     drop(app);
 
@@ -3907,11 +3971,13 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
             "set_layer_opacity",
             json!({"layer_id": "raster-1", "opacity": 0.5, "expected_version": 0}),
         ),
+        live_deadline(),
     )?;
     assert_eq!(denied["error"]["code"], "consent_required");
     let snapshot = live_request(
         &read_only.handshake,
         raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     for name in names {
         assert!(
@@ -3934,7 +4000,11 @@ fn live_selection_operations() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
-        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+        live_request(
+            &app.handshake,
+            raw_body(&app.handshake, method, params),
+            live_deadline(),
+        )
     };
     let state = || req("state", json!({}));
     let mut version = state()?["result"]["document_version"]
@@ -4019,13 +4089,13 @@ fn live_selection_operations() -> Result<(), Box<dyn Error>> {
     let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
     wrong_session["session_id"] = json!("other");
     assert_eq!(
-        live_request(&app.handshake, wrong_session)?["error"]["code"],
+        live_request(&app.handshake, wrong_session, live_deadline())?["error"]["code"],
         "session_unknown"
     );
     let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
     wrong_token["token"] = json!("wrong");
     assert_eq!(
-        live_request(&app.handshake, wrong_token)?["error"]["code"],
+        live_request(&app.handshake, wrong_token, live_deadline())?["error"]["code"],
         "token_rejected"
     );
     drop(app);
@@ -4038,11 +4108,13 @@ fn live_selection_operations() -> Result<(), Box<dyn Error>> {
             "select_all",
             json!({"expected_version": 0}),
         ),
+        live_deadline(),
     )?;
     assert_eq!(denied["error"]["code"], "consent_required");
     let snapshot = live_request(
         &read_only.handshake,
         raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     for name in [
         "select_all",
@@ -4072,7 +4144,11 @@ fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
-        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+        live_request(
+            &app.handshake,
+            raw_body(&app.handshake, method, params),
+            live_deadline(),
+        )
     };
     let state = || req("state", json!({}));
     let mut version = state()?["result"]["document_version"]
@@ -4148,13 +4224,13 @@ fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
     let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
     wrong_session["session_id"] = json!("other");
     assert_eq!(
-        live_request(&app.handshake, wrong_session)?["error"]["code"],
+        live_request(&app.handshake, wrong_session, live_deadline())?["error"]["code"],
         "session_unknown"
     );
     let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
     wrong_token["token"] = json!("wrong");
     assert_eq!(
-        live_request(&app.handshake, wrong_token)?["error"]["code"],
+        live_request(&app.handshake, wrong_token, live_deadline())?["error"]["code"],
         "token_rejected"
     );
     drop(app);
@@ -4166,13 +4242,15 @@ fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
     assert_eq!(
         live_request(
             &read_only.handshake,
-            raw_body(&read_only.handshake, "transform_layer", denied)
+            raw_body(&read_only.handshake, "transform_layer", denied),
+            live_deadline()
         )?["error"]["code"],
         "consent_required"
     );
     let snapshot = live_request(
         &read_only.handshake,
         raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     assert!(
         snapshot["result"]["unavailable_commands"]
@@ -4197,7 +4275,11 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
-        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+        live_request(
+            &app.handshake,
+            raw_body(&app.handshake, method, params),
+            live_deadline(),
+        )
     };
     let state = || req("state", json!({}));
     let mut version = state()?["result"]["document_version"]
@@ -4307,13 +4389,13 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
     let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
     wrong_session["session_id"] = json!("other");
     assert_eq!(
-        live_request(&app.handshake, wrong_session)?["error"]["code"],
+        live_request(&app.handshake, wrong_session, live_deadline())?["error"]["code"],
         "session_unknown"
     );
     let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
     wrong_token["token"] = json!("wrong");
     assert_eq!(
-        live_request(&app.handshake, wrong_token)?["error"]["code"],
+        live_request(&app.handshake, wrong_token, live_deadline())?["error"]["code"],
         "token_rejected"
     );
     drop(app);
@@ -4326,13 +4408,15 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
     assert_eq!(
         live_request(
             &read_only.handshake,
-            raw_body(&read_only.handshake, "rasterize_layer", denied)
+            raw_body(&read_only.handshake, "rasterize_layer", denied),
+            live_deadline()
         )?["error"]["code"],
         "consent_required"
     );
     let snapshot = live_request(
         &read_only.handshake,
         raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     for name in [
         "set_layer_adjustment",
@@ -4361,7 +4445,11 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
-        live_request(&app.handshake, raw_body(&app.handshake, method, params))
+        live_request(
+            &app.handshake,
+            raw_body(&app.handshake, method, params),
+            live_deadline(),
+        )
     };
     let state = || req("state", json!({}));
     let mut version = state()?["result"]["document_version"]
@@ -4467,13 +4555,13 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
     let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
     wrong_session["session_id"] = json!("other");
     assert_eq!(
-        live_request(&app.handshake, wrong_session)?["error"]["code"],
+        live_request(&app.handshake, wrong_session, live_deadline())?["error"]["code"],
         "session_unknown"
     );
     let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
     wrong_token["token"] = json!("wrong");
     assert_eq!(
-        live_request(&app.handshake, wrong_token)?["error"]["code"],
+        live_request(&app.handshake, wrong_token, live_deadline())?["error"]["code"],
         "token_rejected"
     );
     drop(app);
@@ -4486,13 +4574,15 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
     assert_eq!(
         live_request(
             &read_only.handshake,
-            raw_body(&read_only.handshake, "resize_canvas", denied)
+            raw_body(&read_only.handshake, "resize_canvas", denied),
+            live_deadline()
         )?["error"]["code"],
         "consent_required"
     );
     let snapshot = live_request(
         &read_only.handshake,
         raw_body(&read_only.handshake, "ui-snapshot", json!({})),
+        live_deadline(),
     )?;
     for name in ["resize_canvas", "crop_canvas", "apply_crop"] {
         assert!(
@@ -4656,8 +4746,12 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
     );
     drop(app);
 
-    let missing_path = temp_root().join("photrez-mcp-missing-handshake.json");
-    let missing = mcp_call(binary, &temp_root(), &missing_path, "state", json!({}))?;
+    // Red: the missing handshake lived outside the read root, so the test
+    // passed on outside-root rejection instead of a missing file. Green: the
+    // uncreated path sits under the workspace read root passed to mcp_call.
+    let missing_path = workspace.path("missing-handshake.json");
+    assert!(!missing_path.exists());
+    let missing = mcp_call(binary, &workspace.root, &missing_path, "state", json!({}))?;
     assert_eq!(missing["error"]["code"], -32602);
     Ok(())
 }
@@ -4761,18 +4855,22 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
         )?;
         assert_eq!(changed["ok"], true);
 
-        let after = live_request(&app.handshake, raw_body(&app.handshake, "state", json!({})))?;
+        let after = live_request(
+            &app.handshake,
+            raw_body(&app.handshake, "state", json!({})),
+            live_deadline(),
+        )?;
         assert_eq!(after["result"]["document_version"], version + 1);
         assert_eq!(after["result"]["layers"][0]["visible"], false);
 
         let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
         wrong_session["session_id"] = json!("other-session");
-        let result = live_request(&app.handshake, wrong_session)?;
+        let result = live_request(&app.handshake, wrong_session, live_deadline())?;
         assert_eq!(result["error"]["code"], "session_unknown");
 
         let mut wrong_token = raw_body(&app.handshake, "state", json!({}));
         wrong_token["token"] = json!("wrong-token");
-        let result = live_request(&app.handshake, wrong_token)?;
+        let result = live_request(&app.handshake, wrong_token, live_deadline())?;
         assert_eq!(result["error"]["code"], "token_rejected");
 
         let conflict = live_request(
@@ -4782,6 +4880,7 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
                 "set-layer-visibility",
                 json!({"layer_id": layer_id.clone(), "visible": true, "expected_version": 0}),
             ),
+            live_deadline(),
         )?;
         assert_eq!(conflict["error"]["code"], "version_conflict");
 
@@ -4791,6 +4890,7 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
         let undone = live_request(
             &app.handshake,
             raw_body(&app.handshake, "undo", json!({"expected_version": current})),
+            live_deadline(),
         )?;
         assert_eq!(undone["ok"], true);
 
@@ -4802,6 +4902,7 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
     let result = live_request(
         &no_consent.handshake,
         raw_body(&no_consent.handshake, "state", json!({})),
+        live_deadline(),
     )?;
     assert_eq!(result["error"]["code"], "consent_required");
     drop(no_consent);
@@ -4811,6 +4912,7 @@ fn live_bridge_success_and_all_refusals() -> Result<(), Box<dyn Error>> {
         let result = live_request(
             &expired.handshake,
             raw_body(&expired.handshake, "state", json!({})),
+            live_deadline(),
         )?;
         assert_eq!(result["error"]["code"], "consent_expired");
     }

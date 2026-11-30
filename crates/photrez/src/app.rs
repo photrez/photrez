@@ -706,12 +706,18 @@ impl Render for App {
         }
         self.window_scale = window.scale_factor();
         self.a11y_active = window.is_a11y_active();
-        let captured_doc = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
-        self.a11y_snapshot = window
-            .debug_a11y_tree_json()
-            .map(|tree| (captured_doc, tree));
-        if self.a11y_active && self.a11y_snapshot.is_none() {
-            window.refresh();
+        // Only the live bridge reads the captured tree. Drop the cached tree
+        // when no bridge exists so a stale one is never served after revoke.
+        if self.bridge.is_some() {
+            let captured_doc = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
+            self.a11y_snapshot = window
+                .debug_a11y_tree_json()
+                .map(|tree| (captured_doc, tree));
+            if self.a11y_active && self.a11y_snapshot.is_none() {
+                window.refresh();
+            }
+        } else {
+            self.a11y_snapshot = None;
         }
         self.maybe_schedule_viewport_projection(cx);
         self.maybe_schedule_crop_preview(cx);
@@ -858,3 +864,23 @@ impl Render for App {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod a11y_capture_tests {
+    /// RED: render captured the accessibility tree on every frame, even with
+    /// no bridge to read it. GREEN: capture is gated on a live bridge and the
+    /// cached tree is cleared when the bridge stops.
+    #[test]
+    fn a11y_snapshot_is_captured_only_for_a_live_bridge() {
+        let source = include_str!("app.rs");
+        let render = source.split("fn render(").nth(1).expect("render body");
+        let head = render
+            .split("self.maybe_schedule_viewport_projection")
+            .next()
+            .expect("render head");
+        assert!(head.contains("self.a11y_active = window.is_a11y_active()"));
+        assert!(head.contains("if self.bridge.is_some()"));
+        assert!(head.contains(".debug_a11y_tree_json()"));
+        assert!(head.contains("self.a11y_snapshot = None"));
+    }
+}

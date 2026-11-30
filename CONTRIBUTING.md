@@ -367,6 +367,11 @@ request bound to another document or an earlier session is refused with
 Closing the editor or revoking consent stops the bridge and cancels any request
 in flight.
 
+A write can return `unknown_outcome` with `write_may_have_applied: true`. This
+result means the reply was lost after the write was sent. The editor may still
+apply the write after the reply. Read `state` and check the editor before you
+retry. Do not treat `unknown_outcome` as proof that the edit was refused.
+
 ### Checks
 
 Before opening a pull request, run the local workspace gates:

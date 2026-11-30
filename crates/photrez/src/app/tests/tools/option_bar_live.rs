@@ -527,10 +527,16 @@ fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
             .selected_shape
             .clone()
             .expect("shape parameters");
+        let stops = &params.fill.gradient.as_ref().expect("gradient").stops;
         assert_eq!(
-            params.fill.gradient.as_ref().expect("gradient").stops[0].color,
+            stops[0].color,
+            crate::palette::to_hex(fg),
+            "FG to transparent keeps the first stop opaque"
+        );
+        assert_eq!(
+            stops[1].color,
             format!("#{:02x}{:02x}{:02x}00", fg[0], fg[1], fg[2]),
-            "FG to transparent writes the first stop"
+            "FG to transparent fades the second stop"
         );
 
         window.click("opt-more", cx);
@@ -544,10 +550,16 @@ fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
             .selected_shape
             .clone()
             .expect("shape parameters");
+        let stops = &params.fill.gradient.as_ref().expect("gradient").stops;
         assert_eq!(
-            params.fill.gradient.as_ref().expect("gradient").stops[0].color,
-            crate::palette::to_hex(bg),
-            "Reverse swaps the stops on the layer"
+            stops[0].color,
+            format!("#{:02x}{:02x}{:02x}00", fg[0], fg[1], fg[2]),
+            "Reverse mirrors the stored transparent-first preset"
+        );
+        assert_eq!(
+            stops[1].color,
+            crate::palette::to_hex(fg),
+            "Reverse keeps the opaque foreground as the second stop"
         );
 
         content.update(cx, |app, cx| {

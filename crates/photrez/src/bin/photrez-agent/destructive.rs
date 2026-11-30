@@ -47,6 +47,11 @@ static FAIL_RECORD_WRITE: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static FAIL_CONSUME_FINALIZE: AtomicBool = AtomicBool::new(false);
 
+/// Test-only injection for a hard-link failure. Simulates a write volume that
+/// cannot publish through a hard link, so restore must use another primitive.
+#[cfg(test)]
+static FAIL_HARD_LINK: AtomicBool = AtomicBool::new(false);
+
 #[derive(Clone)]
 struct Entry {
     original: PathBuf,
@@ -60,6 +65,35 @@ static ENTRIES: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
 
 fn entries() -> &'static Mutex<HashMap<String, Entry>> {
     ENTRIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static ROOT_HANDLES: OnceLock<Mutex<HashMap<PathBuf, Arc<Dir>>>> = OnceLock::new();
+
+fn root_handles() -> &'static Mutex<HashMap<PathBuf, Arc<Dir>>> {
+    ROOT_HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Reuse one handle per canonical root. Reopening a configured path lets a
+/// symlink swapped in later redirect a write or a recovery outside that root.
+fn trusted_root_dir(root: &Path) -> Result<Arc<Dir>, Value> {
+    if let Some(handle) = root_handles()
+        .lock()
+        .ok()
+        .and_then(|handles| handles.get(root).cloned())
+    {
+        return Ok(handle);
+    }
+    let opened = Dir::open_ambient_dir(root, ambient_authority()).map_err(|cause| {
+        error(
+            "recovery_failed",
+            format!("cannot open write root: {cause}"),
+        )
+    })?;
+    let handle = Arc::new(opened);
+    let mut handles = root_handles()
+        .lock()
+        .map_err(|_| error("internal", "root handle cache was poisoned".to_owned()))?;
+    Ok(handles.entry(root.to_owned()).or_insert(handle).clone())
 }
 
 fn ttl() -> Duration {
@@ -236,7 +270,7 @@ fn quarantine_root_for(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, Value>
 /// Open a capability restricted to the authorized write root. Every later
 /// filesystem call uses a path relative to this handle, so a symlink cannot
 /// redirect a write outside the root.
-fn root_dir_for(path: &Path, roots: &[PathBuf]) -> Result<(Dir, PathBuf, PathBuf), Value> {
+fn root_dir_for(path: &Path, roots: &[PathBuf]) -> Result<(Arc<Dir>, PathBuf, PathBuf), Value> {
     let root = write_root_for(path, roots)?;
     let relative = path.strip_prefix(&root).map_err(|_| {
         error(
@@ -256,12 +290,7 @@ fn root_dir_for(path: &Path, roots: &[PathBuf]) -> Result<(Dir, PathBuf, PathBuf
             "quarantine files cannot be destructive targets".to_owned(),
         ));
     }
-    let dir = Dir::open_ambient_dir(&root, ambient_authority()).map_err(|cause| {
-        error(
-            "recovery_failed",
-            format!("cannot open write root: {cause}"),
-        )
-    })?;
+    let dir = trusted_root_dir(&root)?;
     Ok((dir, root, relative.to_owned()))
 }
 
@@ -275,14 +304,31 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
 
 /// Publish `from` at `to` only while `to` is absent. A hard link cannot replace
 /// an existing directory entry, and removing `from` leaves one published file.
+/// Volumes without hard links use the same reserve-then-rename primitive as
+/// staging, so a file staged by `delete_file` stays restorable there.
 fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
-    dir.hard_link(from, dir, to)?;
-    dir.remove_file(from)
+    #[cfg(test)]
+    let injected = FAIL_HARD_LINK.swap(false, Ordering::SeqCst);
+    #[cfg(not(test))]
+    let injected = false;
+    let linked = if injected {
+        Err(std::io::Error::other("injected hard-link failure"))
+    } else {
+        dir.hard_link(from, dir, to)
+    };
+    match linked {
+        Ok(()) => dir.remove_file(from),
+        // A hard link refuses an occupied destination atomically. The reserve
+        // in `stage_move` gives the same no-replace guarantee where hard links
+        // are unavailable; a collision still returns an error and keeps `from`.
+        Err(_) => stage_move(dir, from, to),
+    }
 }
 
-/// Check the write root before a confirmation is spent. Volumes without hard
-/// links cannot publish without replacing an existing entry, so overwrite is
-/// refused up front instead of leaving the original quarantined.
+/// Check the write root before a confirmation is spent. Overwrite keeps this
+/// early refusal for volumes without hard links. Restore does not need it:
+/// `publish_no_replace` falls back to a reserve-then-rename publish so a staged
+/// file stays recoverable on those volumes.
 fn no_replace_supported(dir: &Dir) -> bool {
     let quarantine = Path::new(QUARANTINE_DIR);
     if dir.create_dir_all(quarantine).is_err() {
@@ -426,7 +472,7 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
         .filter_map(|root| fs::canonicalize(root).ok())
         .collect();
     for root in &canonical_roots {
-        let Ok(dir) = Dir::open_ambient_dir(root, ambient_authority()) else {
+        let Ok(dir) = trusted_root_dir(root) else {
             continue;
         };
         let quarantine = Path::new(QUARANTINE_DIR);
@@ -466,7 +512,7 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
             root: root.clone(),
             staged,
             metadata,
-            dir: Arc::new(dir),
+            dir,
         });
     }
     Err(error("invalid_input", format!("unknown entry: {entry_id}")))
@@ -527,7 +573,7 @@ fn stage_with_id(
         root,
         staged: staged.clone(),
         metadata: metadata.clone(),
-        dir: Arc::new(dir),
+        dir,
     };
     // `stage_move` removes its own reservation on failure. Only the sidecar
     // created here may be removed; a pre-existing `.bin` belongs elsewhere.
@@ -555,8 +601,7 @@ fn replay() -> Value {
 /// Open the token directory from an authorized root handle. A symlink or a
 /// non-directory at TOKEN_DIR is refused instead of followed.
 fn token_dir_handle(root: &Path, create: bool) -> Result<Dir, Value> {
-    let dir = Dir::open_ambient_dir(root, ambient_authority())
-        .map_err(|cause| error("internal", format!("cannot open write root: {cause}")))?;
+    let dir = trusted_root_dir(root)?;
     match dir.symlink_metadata(TOKEN_DIR) {
         Ok(kind) if kind.file_type().is_dir() => {}
         Ok(_) => {
@@ -1909,6 +1954,49 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// RED proof: restore published through `hard_link`, so a volume without
+    /// hard links could stage a file but could never restore it. Green: a
+    /// hard-link failure falls back to the rename reservation used by staging,
+    /// and an occupied destination keeps the staged file and recovery id.
+    #[test]
+    fn restore_falls_back_when_hard_links_are_unavailable() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        FAIL_HARD_LINK.store(false, Ordering::SeqCst);
+        let base = std::env::temp_dir().join(format!("photrez-restore-fallback-{}", new_id()));
+        fs::create_dir_all(&base).expect("test root is created");
+        let base = fs::canonicalize(&base).expect("root canonicalizes");
+        let target = base.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("original is written");
+        let roots = std::slice::from_ref(&base);
+        let id = stage(&target, "delete_file", roots).expect("stage succeeds");
+        let staged = base.join(QUARANTINE_DIR).join(format!("{id}.bin"));
+        let metadata = base.join(QUARANTINE_DIR).join(format!("{id}.json"));
+
+        // An occupied destination is refused before publishing, so the staged
+        // bytes and the recovery id stay available for a retry.
+        fs::write(&target, b"other writer").expect("destination occupied");
+        let refused = recover(&id, roots).expect_err("occupied destination is refused");
+        assert_eq!(refused["error"]["code"], "output_exists");
+        assert!(staged.is_file(), "staged file is retained");
+        assert!(metadata.is_file(), "recovery record is retained");
+        assert!(
+            entries().lock().expect("index").contains_key(&id),
+            "recovery id is retained"
+        );
+
+        fs::remove_file(&target).expect("destination freed");
+        FAIL_HARD_LINK.store(true, Ordering::SeqCst);
+        let restored = recover(&id, roots).expect("restore works without hard links");
+        assert_eq!(restored, target);
+        assert_eq!(
+            fs::read(&target).expect("original restored"),
+            b"original bytes"
+        );
+        assert!(!staged.exists(), "staged file was consumed");
+        assert!(!metadata.exists(), "recovery record was consumed");
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// Invalid metadata must never point a restore outside the write roots.
     #[test]
     fn recovery_rejects_metadata_pointing_outside_the_roots() {
@@ -1991,6 +2079,37 @@ mod tests {
             !outside.join("target.ptz").exists(),
             "nothing was written outside the root"
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: each `stage` opened a fresh `Dir`, so two entries from one
+    /// configured root kept different handles. Green: both entries share the
+    /// single trusted handle cached for that root, and both still restore.
+    #[test]
+    fn recovery_entries_share_one_root_handle() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-handles-{}-", new_id()));
+        fs::create_dir_all(&base).expect("test root");
+        let base = fs::canonicalize(&base).expect("canonical root");
+        let first = base.join("first.ptz");
+        let second = base.join("second.ptz");
+        fs::write(&first, b"first bytes").expect("first file");
+        fs::write(&second, b"second bytes").expect("second file");
+        let roots = std::slice::from_ref(&base);
+
+        let first_id = stage(&first, "delete_file", roots).expect("first stage");
+        let second_id = stage(&second, "delete_file", roots).expect("second stage");
+        {
+            let index = entries().lock().expect("index");
+            let first_entry = index.get(&first_id).expect("first entry");
+            let second_entry = index.get(&second_id).expect("second entry");
+            assert!(
+                Arc::ptr_eq(&first_entry.dir, &second_entry.dir),
+                "entries from one root share one handle"
+            );
+        }
+        assert!(recover(&first_id, roots).is_ok(), "first entry restores");
+        assert!(recover(&second_id, roots).is_ok(), "second entry restores");
         let _ = fs::remove_dir_all(&base);
     }
 }

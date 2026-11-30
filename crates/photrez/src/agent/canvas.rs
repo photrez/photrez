@@ -838,4 +838,68 @@ mod tests {
             "invalid_input"
         );
     }
+
+    #[test]
+    fn quarter_turn_corners_on_crop_edge_are_accepted() {
+        // RED before fix: cos(-90 degrees) was about 6.1e-17 instead of zero.
+        // At a 2047 px offset that moved an edge corner past the bound by an
+        // ulp, so the epsilons-only guard refused a corner exactly on the edge.
+        // GREEN: quarter turns use exact coefficients; a corner one pixel
+        // beyond the edge is still refused.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        shape.shape_params = Some(ShapeParams {
+            width: 2.0,
+            height: 2.0,
+            ..Default::default()
+        });
+        shape.transform.x = 4092.0;
+        shape.transform.y = 4092.0;
+
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[shape.clone()],
+                true,
+                0.0,
+                0.0,
+                4094.0,
+                4094.0,
+                90.0,
+                None,
+                None,
+                "test"
+            )
+            .is_ok(),
+            "a corner exactly on the rotated crop edge must be accepted"
+        );
+
+        let mut outside = shape;
+        outside.transform.x += 1.0;
+        assert_eq!(
+            reject_destructive_parametric_crossings(
+                &[outside],
+                true,
+                0.0,
+                0.0,
+                4094.0,
+                4094.0,
+                90.0,
+                None,
+                None,
+                "test"
+            )
+            .unwrap_err()
+            .code,
+            "invalid_input",
+            "a genuinely out-of-crop corner must still be refused"
+        );
+    }
 }

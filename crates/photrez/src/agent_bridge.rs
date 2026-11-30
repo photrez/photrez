@@ -281,6 +281,14 @@ fn layer_by_id<'a>(layers: &'a [Value], id: &str) -> Option<&'a Value> {
     layers.iter().find(|layer| layer["layer_id"] == id)
 }
 
+/// A visibility request that matches the current state needs no command.
+fn visibility_is_unchanged(layer: &Value, visible: bool) -> bool {
+    layer
+        .get("visible")
+        .and_then(Value::as_bool)
+        .is_some_and(|current| current == visible)
+}
+
 /// Read one request line under an absolute deadline and a byte ceiling.
 /// Returns `None` on timeout, oversize input, cancellation, or invalid UTF-8.
 fn read_request_line(mut stream: &TcpStream, cancel: &AtomicBool) -> Option<String> {
@@ -393,6 +401,259 @@ fn bridge_token() -> Option<String> {
     Some(token)
 }
 
+/// Win32 DACL work for the token file. The SDK entry points are declared here
+/// so no crate is added; advapi32 and kernel32 are present in every Windows
+/// process. The DACL is set before the first token byte is written.
+#[cfg(windows)]
+mod handshake_acl {
+    #![allow(unsafe_code)]
+    // SAFETY: only token, SID and named-object DACL calls; every buffer is owned here.
+    // Win32 declarations are kept together even when a test-only or alternate
+    // path does not call every entry point.
+    #![allow(dead_code)]
+
+    use std::ffi::{OsStr, c_void};
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr;
+
+    type Handle = *mut c_void;
+    type Sid = *mut c_void;
+
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER_CLASS: u32 = 1;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    const ERROR_SUCCESS: u32 = 0;
+    const SE_FILE_OBJECT: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0004;
+    // Inherited entries would let other users read through the parent directory.
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    #[cfg(test)]
+    const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const ACL_REVISION: u8 = 2;
+
+    #[repr(C)]
+    struct SidAndAttributes {
+        sid: Sid,
+        _attributes: u32,
+    }
+
+    #[repr(C)]
+    struct TokenUser {
+        user: SidAndAttributes,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> Handle;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(process: Handle, desired_access: u32, token: *mut Handle) -> i32;
+        fn GetTokenInformation(
+            token: Handle,
+            class: u32,
+            information: *mut c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn SetNamedSecurityInfoW(
+            name: *mut u16,
+            object_type: u32,
+            security_info: u32,
+            owner: Sid,
+            group: Sid,
+            dacl: *const c_void,
+            sacl: *const c_void,
+        ) -> u32;
+        fn GetNamedSecurityInfoW(
+            name: *mut u16,
+            object_type: u32,
+            security_info: u32,
+            owner: *mut Sid,
+            group: *mut Sid,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            descriptor: *mut *mut c_void,
+        ) -> u32;
+        fn GetAclInformation(
+            acl: *mut c_void,
+            information: *mut c_void,
+            length: u32,
+            class: u32,
+        ) -> i32;
+        fn GetAce(acl: *mut c_void, index: u32, ace: *mut *mut c_void) -> i32;
+    }
+
+    fn wide_name(path: &Path) -> Vec<u16> {
+        OsStr::new(path.as_os_str())
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// SID length from its revision and sub-authority count.
+    fn sid_len(sid: *const u8) -> Option<usize> {
+        unsafe { (*sid == 1).then_some(8 + 4 * (*sid.add(1) as usize)) }
+    }
+
+    /// Copy the current user's SID out of the process token.
+    fn current_user_sid() -> Option<Vec<u8>> {
+        let mut token: Handle = ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        // u64 words keep the SID pointer inside TOKEN_USER aligned.
+        let mut buffer = vec![0_u64; 64];
+        let used = loop {
+            let mut returned = 0_u32;
+            if unsafe {
+                GetTokenInformation(
+                    token,
+                    TOKEN_USER_CLASS,
+                    buffer.as_mut_ptr().cast(),
+                    (buffer.len() * size_of::<u64>()) as u32,
+                    &mut returned,
+                )
+            } != 0
+            {
+                break Some(returned as usize);
+            }
+            if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
+                || returned as usize <= buffer.len() * size_of::<u64>()
+            {
+                break None;
+            }
+            buffer.resize((returned as usize).div_ceil(8), 0);
+        };
+        let sid = used.and_then(|used| {
+            if used < size_of::<TokenUser>() {
+                return None;
+            }
+            let user = unsafe { &*buffer.as_ptr().cast::<TokenUser>() };
+            let start = user.user.sid as *const u8;
+            if start.is_null() {
+                return None;
+            }
+            let len = sid_len(start)?;
+            Some(unsafe { std::slice::from_raw_parts(start, len) }.to_vec())
+        });
+        unsafe { CloseHandle(token) };
+        sid
+    }
+
+    /// One allow ACE for the current user, in DWORD-aligned storage.
+    fn current_user_dacl(sid: &[u8]) -> Vec<u32> {
+        let ace_size = 8 + sid.len();
+        let total = 8 + ace_size;
+        let mut words = vec![0_u32; total.div_ceil(4)];
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), total) };
+        bytes[0] = ACL_REVISION;
+        bytes[2..4].copy_from_slice(&(total as u16).to_le_bytes());
+        bytes[4..6].copy_from_slice(&1_u16.to_le_bytes());
+        bytes[8] = ACCESS_ALLOWED_ACE_TYPE;
+        bytes[10..12].copy_from_slice(&(ace_size as u16).to_le_bytes());
+        bytes[12..16].copy_from_slice(&GENERIC_ALL.to_le_bytes());
+        bytes[16..].copy_from_slice(sid);
+        words
+    }
+
+    /// Replace the inherited DACL on a freshly created token file.
+    pub(super) fn restrict_to_current_user(path: &Path) -> bool {
+        let Some(sid) = current_user_sid() else {
+            return false;
+        };
+        let dacl = current_user_dacl(&sid);
+        let mut name = wide_name(path);
+        unsafe {
+            SetNamedSecurityInfoW(
+                name.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                dacl.as_ptr().cast(),
+                ptr::null(),
+            ) == ERROR_SUCCESS
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn only_current_user_has_access(path: &Path) -> bool {
+        #[repr(C)]
+        struct AclSizeInformation {
+            ace_count: u32,
+            _acl_size: u32,
+            _free_space: u32,
+        }
+        const ACL_SIZE_INFORMATION_CLASS: u32 = 2;
+
+        let Some(expected) = current_user_sid() else {
+            return false;
+        };
+        let mut name = wide_name(path);
+        let mut dacl: *mut c_void = ptr::null_mut();
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        if unsafe {
+            GetNamedSecurityInfoW(
+                name.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut dacl,
+                ptr::null_mut(),
+                &mut descriptor,
+            )
+        } != ERROR_SUCCESS
+        {
+            return false;
+        }
+        let allowed = unsafe {
+            let mut info = AclSizeInformation {
+                ace_count: 0,
+                _acl_size: 0,
+                _free_space: 0,
+            };
+            if GetAclInformation(
+                dacl,
+                (&mut info as *mut AclSizeInformation).cast(),
+                size_of::<AclSizeInformation>() as u32,
+                ACL_SIZE_INFORMATION_CLASS,
+            ) == 0
+                || info.ace_count != 1
+            {
+                false
+            } else {
+                let mut ace: *mut c_void = ptr::null_mut();
+                if GetAce(dacl, 0, &mut ace) == 0 {
+                    false
+                } else {
+                    let bytes = ace.cast::<u8>();
+                    let mask = ptr::read_unaligned(bytes.add(4).cast::<u32>());
+                    let start = bytes.add(8);
+                    let len = sid_len(start).unwrap_or(0);
+                    // Windows may map GENERIC_ALL to FILE_ALL_ACCESS in a DACL.
+                    (mask == GENERIC_ALL || mask == FILE_ALL_ACCESS)
+                        && *bytes == ACCESS_ALLOWED_ACE_TYPE
+                        && len == expected.len()
+                        && std::slice::from_raw_parts(start, len) == expected
+                }
+            }
+        };
+        unsafe { LocalFree(descriptor) };
+        allowed
+    }
+}
+
 #[cfg(unix)]
 fn create_handshake_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -404,11 +665,27 @@ fn create_handshake_file(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn create_handshake_file(path: &Path) -> std::io::Result<std::fs::File> {
-    // create_new rejects an existing file instead of truncating it. On
-    // Windows the directory ACL decides who can read the token, so the caller
-    // must place the handshake file in a user-private directory.
+    // create_new rejects an existing file instead of truncating it.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    if !handshake_acl::restrict_to_current_user(path) {
+        // An unprotected token must never reach the directory.
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "cannot restrict the handshake file to the current user",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn create_handshake_file(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1055,34 +1332,19 @@ impl PhotrezApp {
                 let Some(visible) = params.get("visible").and_then(Value::as_bool) else {
                     return error("invalid_input", "visible must be a boolean");
                 };
-                if !layers.iter().any(|layer| layer["layer_id"] == layer_id) {
+                let Some(layer) = layer_by_id(&layers, layer_id) else {
                     return error("unknown_layer", "No layer with that id is open");
-                }
-                let envelope = CommandEnvelope {
-                    contract_version: CONTRACT_VERSION,
-                    expected_version: Some(version),
-                    command: Command::SetLayersVisible {
+                };
+                self.apply_layer_command(
+                    &doc_id,
+                    version,
+                    visibility_is_unchanged(layer, visible),
+                    Command::SetLayersVisible {
                         ids: vec![layer_id.to_owned()],
                         visible,
                     },
-                };
-                let applied = self
-                    .sessions
-                    .get_mut(&doc_id)
-                    .and_then(|session| {
-                        session
-                            .loaded_document_mut()
-                            .registry
-                            .apply_command(&doc_id, envelope)
-                            .ok()
-                    })
-                    .is_some();
-                if !applied {
-                    return error("internal_error", "The core refused the command");
-                }
-                let _ = self.sessions.mark_history_dirty(&doc_id);
-                self.refresh_bridge_ui(cx);
-                json!({"ok": true, "result": {"changed": true, "document_version": version + 1}})
+                    cx,
+                )
             }
             "set_layer_opacity" | "set-layer-opacity" => {
                 if let Err(value) = self.check_version(expected, version) {
@@ -1665,7 +1927,8 @@ mod tests {
         Bridge, BridgeConsent, MAX_REQUEST_BYTES, PhotrezApp, bridge_token, consent_expired,
         consent_redraw_deadline, crop_size_error, crop_size_within_limit,
         delete_cropped_pixels_param, document_binding_mismatch, preview_within_budget,
-        read_request_line, wants_render_bytes, write_binding_error, write_handshake,
+        read_request_line, visibility_is_unchanged, wants_render_bytes, write_binding_error,
+        write_handshake,
     };
     use serde_json::json;
     use std::io::Write;
@@ -1738,20 +2001,68 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"existing");
     }
 
+    #[cfg(windows)]
     #[test]
-    fn handshake_fixture_directory_is_removed_on_assertion_failure() {
-        // Red: an assertion failure skipped the cleanup call and left the
-        // fixture behind. Green: Drop removes it while the panic unwinds.
+    fn handshake_file_grants_access_only_to_the_current_user() {
+        // Red: the file inherited the parent directory DACL, so another local
+        // user could read the session token. Green: the DACL is replaced with
+        // one allow ACE for the current user before token bytes are written.
+        let temp = TempDir::new("handshake-acl");
+        let path = temp.path().join("handshake.json");
+        let payload = json!({"session_id": "s", "token": "token-abc", "port": 1});
+        write_handshake(&path, &payload).expect("write handshake");
+        assert!(
+            super::handshake_acl::only_current_user_has_access(&path),
+            "the token file must not be readable by other users"
+        );
+    }
+
+    #[test]
+    fn matching_visibility_request_is_a_no_op() {
+        // Red: the handler dispatched SetLayersVisible for every request,
+        // even when the layer already had the requested state, so the version
+        // advanced and history was marked dirty. Green: the unchanged decision
+        // short-circuits through apply_layer_command with changed:false.
+        let visible = json!({"layer_id": "l1", "visible": true});
+        assert!(visibility_is_unchanged(&visible, true));
+        assert!(!visibility_is_unchanged(&visible, false));
+        let hidden = json!({"layer_id": "l2", "visible": false});
+        assert!(visibility_is_unchanged(&hidden, false));
+        assert!(!visibility_is_unchanged(&hidden, true));
+        // Missing state must dispatch instead of counting as a match.
+        assert!(!visibility_is_unchanged(&json!({"layer_id": "l3"}), true));
+    }
+
+    #[test]
+    fn handshake_fixture_file_is_removed_on_assertion_failure() {
+        // Red: the fixture wrote to the directory itself, so `seed` panicked
+        // and catch_unwind saw a setup error instead of the assertion under
+        // test. Green: a file inside the owned directory carries the bytes,
+        // the panic names the deliberate assertion, and Drop removes the tree.
         let mut leaked = None;
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let temp = TempDir::new("handshake-panic");
-            let path = temp.path().to_path_buf();
-            leaked = Some(path.clone());
+            leaked = Some(temp.path().to_path_buf());
+            let path = temp.path().join("handshake.json");
             std::fs::write(&path, b"fixture").expect("seed");
             assert_eq!(std::fs::read(&path).expect("read"), b"different");
         }));
-        assert!(failed.is_err(), "the inner assertion must fail");
-        assert!(!leaked.expect("fixture path").exists());
+        let payload = failed.expect_err("the inner assertion must fail");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&'static str>().copied())
+            .expect("panic payload must carry a message");
+        assert!(
+            message.contains("assertion"),
+            "panic must come from the deliberate assertion, not setup: {message}"
+        );
+        let path = leaked.expect("fixture path");
+        assert!(!path.exists(), "the fixture directory must be gone");
+        assert!(
+            !path.join("handshake.json").exists(),
+            "the fixture file must be gone"
+        );
     }
 
     #[test]
