@@ -109,6 +109,12 @@ pub(crate) fn rasterize_text(
     }
     let color = parse_hex_color(&data.color).ok_or(TextError::InvalidColor)?;
     let stroke = StrokeSpec::from_data(data, scale)?;
+    let stroke_pad = stroke.as_ref().map_or(0.0, |stroke| stroke.pad);
+    let draw_pad = PADDING + stroke_pad;
+    // Padded drawing shifts every glyph right by `draw_pad`. An area box must
+    // give alignment the remaining width, or the right edge is clipped by the
+    // outer box when the final bitmap is bounded by it.
+    let box_inner_width = box_width_px - 2.0 * draw_pad;
 
     let font_px = (data.font_size * scale) as f32;
     let line_height_px = (data.line_height * data.font_size * scale) as f32;
@@ -144,7 +150,15 @@ pub(crate) fn rasterize_text(
     let mut buffer = Buffer::new(&mut *font_system, Metrics::new(font_px, line_height_px));
     if area {
         // Area mode wraps to the request box; cosmic-text owns the line breaks.
-        buffer.set_size(Some(box_width_px), Some(box_height_px));
+        // Centre and right alignment place glyphs against the layout edge, so
+        // they lay out in the padded inner width while wrapping still uses the
+        // requested box.
+        let layout_box_width = if data.align == TextAlign::Left {
+            box_width_px
+        } else {
+            box_inner_width.max(1.0)
+        };
+        buffer.set_size(Some(layout_box_width), Some(box_height_px));
         buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
         buffer.shape_until_scroll(&mut *font_system, false);
     } else {
@@ -180,7 +194,7 @@ pub(crate) fn rasterize_text(
     // Left-aligned area keeps the measured advance: its output is already
     // bounded by the ink and the pinned wrapping golden depends on it.
     let layout_width = if area && data.align != TextAlign::Left {
-        box_width_px
+        box_inner_width.max(1.0)
     } else {
         line_width
     };
@@ -194,6 +208,10 @@ pub(crate) fn rasterize_text(
         .max(1.0) as u32;
     let mut temp = vec![0u8; temp_width as usize * temp_height as usize * 4];
     let mut cache = SwashCache::new();
+    // Measure ink from glyph geometry, not from the requested fill alpha. A
+    // fully transparent fill is a valid transparent layer and still needs a
+    // sized bitmap; whitespace-only text still paints no glyph and is refused.
+    let mask_color = [color[0], color[1], color[2], 255];
     draw_buffer(
         &mut buffer,
         &mut *font_system,
@@ -203,7 +221,7 @@ pub(crate) fn rasterize_text(
         temp_width,
         temp_height,
         &mut temp,
-        color,
+        mask_color,
     );
 
     let mut any_ink = false;
@@ -233,7 +251,6 @@ pub(crate) fn rasterize_text(
         descent *= ratio;
     }
     let ink_per_line = line_height_px.max(ascent + descent);
-    let stroke_pad = stroke.as_ref().map_or(0.0, |stroke| stroke.pad);
     let mut width = (layout_width + PADDING * 2.0 + stroke_pad * 2.0)
         .ceil()
         .max(1.0) as u32;
@@ -874,7 +891,7 @@ mod tests {
         );
     }
 
-    /// A short area line is placed against the full box width by alignment.
+    /// A short area line is placed against the padded inner width by alignment.
     #[test]
     fn area_short_text_is_not_clipped_by_alignment() {
         for (align, label) in [(TextAlign::Center, "center"), (TextAlign::Right, "right")] {
@@ -883,17 +900,23 @@ mod tests {
             data.box_width = 400.0;
             data.box_height = 40.0;
             data.align = align;
+            data.underline = Some(true);
             // Red/green proof: on the old code this panicked with EmptyInk.
             // cosmic-text put the glyphs near x=400 while `line_w` reported only
             // the "Ag" advance, so the line_w + 12 scratch bitmap clipped all of
-            // them; sizing both bitmaps from the area layout width turns it green.
+            // them; sizing both bitmaps from the inner layout width turns it green.
+            // The underline proves more than a midpoint hit: it must run from
+            // the first to the last ink column without being cut by the box.
             let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
                 .unwrap_or_else(|error| panic!("{label} area text rasterizes: {error:?}"));
             assert!(alpha_sum(&result) > 0, "{label} area text paints no ink");
+            let pixel = |x: u32, y: u32| result.pixels[((y * result.width + x) * 4 + 3) as usize];
+            let mut min_x = u32::MAX;
             let mut max_x = 0u32;
             for y in 0..result.height {
                 for x in 0..result.width {
-                    if result.pixels[((y * result.width + x) * 4 + 3) as usize] != 0 {
+                    if pixel(x, y) != 0 {
+                        min_x = min_x.min(x);
                         max_x = max_x.max(x);
                     }
                 }
@@ -902,6 +925,17 @@ mod tests {
                 max_x > result.width / 2,
                 "{label} glyphs clipped: ink ends at {max_x} of {}",
                 result.width
+            );
+            assert!(
+                max_x + PADDING as u32 <= result.width,
+                "{label} drawing ate the right padding: ink at {max_x} of {}",
+                result.width
+            );
+            let underline_complete =
+                (0..result.height).any(|y| (min_x..=max_x).all(|x| pixel(x, y) != 0));
+            assert!(
+                underline_complete,
+                "{label} underline does not cover the whole {min_x}..={max_x} run"
             );
         }
     }
@@ -922,6 +956,33 @@ mod tests {
                 "{field}: a non-positive box must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn fully_transparent_text_rasterizes_as_a_transparent_layer() {
+        // RED before fix: the scratch pass drew with alpha zero, found no ink
+        // and returned EmptyInk, so a saved transparent text layer could not be
+        // rendered at all.
+        // GREEN: glyph geometry supplies the ink bounds and the final fill is
+        // transparent; ordinary translucent text keeps its alpha.
+        let mut data = params();
+        data.color = "#00000000".to_owned();
+        let transparent =
+            rasterize_text(&data, Some(TEST_FONT), 1.0).expect("fully transparent text rasterizes");
+        assert!(transparent.width > 0 && transparent.height > 0);
+        assert_eq!(
+            alpha_sum(&transparent),
+            0,
+            "a transparent layer paints no ink"
+        );
+
+        data.color = "#00000080".to_owned();
+        let translucent =
+            rasterize_text(&data, Some(TEST_FONT), 1.0).expect("translucent text rasterizes");
+        assert!(
+            alpha_sum(&translucent) > 0,
+            "translucent text must keep its alpha"
+        );
     }
 
     fn params() -> TextData {

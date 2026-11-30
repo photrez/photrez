@@ -16,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, Context, Entity, Pixels, TestSupportExt, Window, div, px};
 
@@ -68,16 +69,15 @@ fn bridge_expired_bar(cx: &mut Context<crate::app::App>) -> impl IntoElement {
                 .gap(px(12.0))
                 .child(div().child("Agent live access expired. Grant access again."))
                 .child(
-                    div()
-                        .id("bridge-renew")
-                        .test_support()
+                    Button::new("bridge-renew")
+                        .label("Renew access")
                         .h(px(26.0))
                         .px(px(10.0))
                         .rounded(px(6.0))
                         .border_1()
                         .border_color(color::ACCENT)
                         .bg(color::ACCENT)
-                        .child(div().child("Renew access"))
+                        .text_color(color::BG)
                         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
                             app.state.update(cx, |state, cx| {
@@ -806,4 +806,25 @@ fn canvas_hitbox(
         capture,
         doc_size,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bridge_renew_is_a_keyboard_accessible_button() {
+        // Red: the renew control was a clickable div, so keyboard users could
+        // not focus or activate it. Green: a GPUI Kit Button carries the label
+        // and the same consent-dialog listener, and grants nothing by itself.
+        let source = include_str!("workspace.rs");
+        let bar = source
+            .split("fn bridge_expired_bar")
+            .nth(1)
+            .expect("expired bar")
+            .split("/// Render the full shell")
+            .next()
+            .expect("expired bar body");
+        assert!(bar.contains("Button::new(\"bridge-renew\")"));
+        assert!(bar.contains(".label(\"Renew access\")"));
+        assert!(bar.contains("DialogId::AgentConsent"));
+    }
 }

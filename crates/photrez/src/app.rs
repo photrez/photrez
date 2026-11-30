@@ -715,6 +715,7 @@ impl Render for App {
         }
         self.maybe_schedule_viewport_projection(cx);
         self.maybe_schedule_crop_preview(cx);
+        self.maybe_schedule_consent_redraw(cx);
         if self.state.read(cx).overlay_owns_canvas() {
             crate::app::cursor::set_rotate(false, 0);
             crate::app::cursor::set_brush_hidden(false);

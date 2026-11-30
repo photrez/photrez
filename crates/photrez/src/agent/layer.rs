@@ -129,7 +129,9 @@ impl Agent {
                 next_action: next_action("unknown_layer"),
             });
         };
-        if (current - opacity).abs() < f64::EPSILON {
+        // Exact equality only. An epsilon window silently keeps a tiny nonzero
+        // opacity when the caller asks for full transparency.
+        if current == opacity {
             return self.unchanged(OP, path, output, json!([]));
         }
         self.mutate_loaded(
@@ -512,6 +514,56 @@ impl Agent {
 mod tests {
     use super::*;
     use crate::services::document::LoadedDocument;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/bounded-raster.ptz");
+    static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn set_layer_opacity_applies_tiny_nonzero_to_zero() {
+        // RED before fix: the epsilon guard treated 1e-20 as equal to zero and
+        // returned changed:false without writing the layer.
+        // GREEN: exact equality sends the request to core, which saves opacity
+        // zero; an exact repeat still stays a no-op.
+        let root = std::env::temp_dir().join(format!(
+            "photrez-opacity-{}-{}",
+            std::process::id(),
+            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).expect("create temp root");
+        let input = root.join("input.ptz");
+        let tiny = root.join("tiny.ptz");
+        let output = root.join("output.ptz");
+        let repeat = root.join("repeat.ptz");
+        fs::write(&input, FIXTURE).expect("write fixture");
+
+        let roots = std::slice::from_ref(&root);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let inspected = agent.inspect(&input).expect("inspect fixture");
+        let layer_id = inspected["layers"][0]["layer_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let tiny_result = agent
+            .set_layer_opacity(&input, &layer_id, 1e-20, &tiny)
+            .expect("set tiny opacity");
+        assert_eq!(tiny_result["changed"], true);
+        let result = agent
+            .set_layer_opacity(&tiny, &layer_id, 0.0, &output)
+            .expect("set zero opacity");
+        assert_eq!(result["changed"], true, "a tiny value is not zero");
+        let after = agent.inspect(&output).expect("inspect output");
+        assert_eq!(after["layers"][0]["opacity"].as_f64(), Some(0.0));
+
+        let unchanged = agent
+            .set_layer_opacity(&output, &layer_id, 0.0, &repeat)
+            .expect("repeat zero opacity");
+        assert_eq!(unchanged["changed"], false, "an exact repeat is a no-op");
+
+        fs::remove_dir_all(&root).ok();
+    }
 
     fn three_layer_stack() -> Vec<PtzLayer> {
         let mut document = LoadedDocument::seeded_background(
