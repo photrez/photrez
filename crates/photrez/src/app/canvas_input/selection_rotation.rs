@@ -94,6 +94,20 @@ impl App {
         let Some(drag) = self.selection_rotation_drag.take() else {
             return;
         };
+        // A clear (or any other edit) during the drag may have replaced the
+        // selection. Do not restore the captured one over a newer selection.
+        let selection_changed = self.committed_selection().is_none_or(|current| {
+            current.x != drag.selection.x
+                || current.y != drag.selection.y
+                || current.width != drag.selection.width
+                || current.height != drag.selection.height
+                || current.shape != drag.selection.shape
+                || current.inverted != drag.selection.inverted
+        });
+        if selection_changed {
+            cx.notify();
+            return;
+        }
         let selection = SelectionState {
             angle: drag.preview_angle,
             ..drag.selection.clone()

@@ -261,6 +261,16 @@ impl App {
         if self.shape_fill_mode(cx) != ShapeFillMode::Gradient {
             return;
         }
+        // Line geometry has no gradient stroke; keep its foreground fill.
+        if self
+            .state
+            .read(cx)
+            .selected_shape
+            .as_ref()
+            .is_some_and(|params| params.kind == ShapeKind::Line)
+        {
+            return;
+        }
         let ((width, height), stored) = {
             let state = self.state.read(cx);
             let shape = state.selected_shape.as_ref();
@@ -410,8 +420,19 @@ impl App {
                 None => shape_gradient_from_paint(state, width, height, None),
             }
         };
+        let selected_line = self
+            .state
+            .read(cx)
+            .selected_shape
+            .as_ref()
+            .is_some_and(|params| params.kind == ShapeKind::Line);
         self.apply_shape_edit(cx, |params| match mode {
             ShapeFillMode::Solid => {
+                params.fill.kind = ShapeFillKind::Solid;
+                params.fill.gradient = None;
+            }
+            ShapeFillMode::Gradient if selected_line => {
+                // Line strokes have no gradient fill; keep the foreground.
                 params.fill.kind = ShapeFillKind::Solid;
                 params.fill.gradient = None;
             }

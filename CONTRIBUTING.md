@@ -125,8 +125,12 @@ arguments after `dev` and `dev-ui` are forwarded to the app after `--`.
 starting the editor. It accesses files only inside the directories you pass as
 roots. A path is not usable merely because it exists.
 
-Every write refuses an existing destination. Choose a new output path for each
-run. Source files are never modified.
+Ordinary document edits and rendering require an input `.ptz` and a new
+destination. They refuse an existing destination and never modify the source.
+`create-document` needs no input file. `overwrite-file` and `delete-file` are
+exceptions that require confirmation: with `--allow-destructive` and a
+single-use token from `prepare-destructive`, `overwrite-file` replaces the
+target and `delete-file` moves it into `.photrez-quarantine` in the write root.
 
 ```bash
 cargo run -p photrez --bin photrez-agent -- inspect \
@@ -138,9 +142,9 @@ cargo run -p photrez --bin photrez-agent -- render \
   --read-root <dir> --write-root <dir> --json <input.ptz> <new-output.png>
 ```
 
-The same boundary exposes 42 operations. Every write operation takes an input
-`.ptz` and a new output path. CLI names are kebab-case; MCP tool names are the
-same names in snake_case.
+The same boundary exposes 42 operations. Ordinary write operations take an
+input `.ptz` and a new output path; `create-document` takes no input. CLI names
+are kebab-case; MCP tool names are the same names in snake_case.
 
 Four operations are destructive and disabled by default. Start the process with
 `--allow-destructive` to expose them. `prepare-destructive` previews the
@@ -201,10 +205,12 @@ flag list, and `--version` for the build version.
 root. To render a file that a previous command wrote, pass its directory as a
 read root too.
 
-Without `--json`, a short line goes to the terminal. With `--json`, stdout
-holds one JSON object with `operation`, `ok`, `changed`, `document_id`,
-`changes`, `document_version`, `output_path`, and `error`. A failed command
-exits nonzero and still writes that object. Error codes are `invalid_input`,
+Without `--json`, a successful command writes a short line to stdout. A failed
+command exits nonzero, writes diagnostics to stderr, and writes no JSON to
+stdout. With `--json`, stdout holds one JSON object with `operation`, `ok`,
+`changed`, `document_id`, `changes`, `document_version`, `output_path`, and
+`error`; a failed command exits nonzero and still writes that object. `inspect`
+uses JSON mode by default, without `--json`. Error codes are `invalid_input`,
 `unknown_layer`, `path_outside_root`, `output_exists`, `resource_limit`,
 `write_failed`, and `internal`. Each error carries a `next_action`.
 `document_version` is the process-local engine counter, not the PTZ format

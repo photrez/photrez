@@ -650,8 +650,8 @@ pub fn render_dialog(
                         "Agent live access",
                         420.0,
                         div()
-                            .child("An agent requested access to the open document.")
-                            .child(div().child("Read allows state inspection. Write allows broad edits to the open document, including changes that discard pixels. The bridge does not write files.")),
+                            .child("An agent requested live access.")
+                            .child(div().child("Read allows state inspection. Write allows broad edits to the active document, including changes that discard pixels. The grant applies to whichever document is active, not only the one open when you grant access. It stays in force until the grant expires or you revoke it. The bridge does not write files.")),
                         vec![deny, read, write],
                         chrome::dialog_close_button(cx.listener(
                             |app, _: &gpui_kit::ClickEvent, _window, cx| {

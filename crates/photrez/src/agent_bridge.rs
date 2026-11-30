@@ -261,6 +261,60 @@ fn crop_size_error(width: f64, height: f64) -> Option<Value> {
     }
 }
 
+/// Live tool specs document rotation and selection angles in radians. Core
+/// stores degrees, so convert at the bridge boundary before geometry or a
+/// no-op comparison sees the value.
+fn live_angle_degrees(radians: f64) -> f64 {
+    radians.to_degrees()
+}
+
+/// Final pixel dimensions must be whole numbers. Fractional crop origins stay
+/// valid, so only the size is checked here.
+fn integral_pixel_dimensions(width: f64, height: f64) -> bool {
+    width.fract() == 0.0 && height.fract() == 0.0
+}
+
+/// A full-frame crop is a no-op only when no selection is present. With a
+/// selection, the crop must reach core so the selection can be cleared.
+fn crop_canvas_is_unchanged(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    doc_w: f64,
+    doc_h: f64,
+    has_selection: bool,
+) -> bool {
+    !has_selection
+        && x == 0.0
+        && y == 0.0
+        && (doc_w - width).abs() < f64::EPSILON
+        && (doc_h - height).abs() < f64::EPSILON
+}
+
+/// A missing `aria.disabled` is unknown, not enabled. Only a boolean source
+/// can decide the control's enabled state; command enablement is a different
+/// concept and must not be substituted here.
+fn control_enabled(node: &Value) -> Value {
+    node.get("aria")
+        .and_then(|aria| aria.get("disabled"))
+        .and_then(Value::as_bool)
+        .map(|disabled| json!(!disabled))
+        .unwrap_or(Value::Null)
+}
+
+/// serde_json may sort object keys or keep insertion order depending on the
+/// features unified into the build. A first-sorting key carries the document
+/// binding so an oversized state frame exposes it before the pixel array in
+/// either case.
+fn ordered_state_binding(doc_id: &str, version: u64, generation: u64) -> Value {
+    json!({
+        "document_id": doc_id,
+        "document_version": version,
+        "session_generation": generation,
+    })
+}
+
 fn wants_render_bytes(method: &str) -> bool {
     matches!(method, "state")
 }
@@ -940,10 +994,7 @@ impl PhotrezApp {
                 .and_then(|value| value.get("label"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let enabled = !aria
-                .and_then(|value| value.get("disabled"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let enabled = control_enabled(node);
             controls.push(json!({
                 "id": id,
                 "role": role,
@@ -1310,6 +1361,7 @@ impl PhotrezApp {
                 json!({
                     "ok": true,
                     "result": {
+                        "binding": ordered_state_binding(&doc_id, version, generation),
                         "document_id": doc_id,
                         "document_version": version,
                         "dirty": dirty,
@@ -1618,6 +1670,9 @@ impl PhotrezApp {
                 if width < 1.0 || height < 1.0 || width > limit || height > limit {
                     return error("invalid_input", "dimensions must be within the layer limit");
                 }
+                if !integral_pixel_dimensions(width, height) {
+                    return error("invalid_input", "width and height must be whole pixels");
+                }
                 let unchanged =
                     (doc_w - width).abs() < f64::EPSILON && (doc_h - height).abs() < f64::EPSILON;
                 self.apply_layer_command(
@@ -1641,10 +1696,18 @@ impl PhotrezApp {
                 if !crop_size_within_limit(width, height) {
                     return error("invalid_input", "crop size must be within the layer limit");
                 }
-                let unchanged = x == 0.0
-                    && y == 0.0
-                    && (doc_w - width).abs() < f64::EPSILON
-                    && (doc_h - height).abs() < f64::EPSILON;
+                if !integral_pixel_dimensions(width, height) {
+                    return error("invalid_input", "crop size must be whole pixels");
+                }
+                let unchanged = crop_canvas_is_unchanged(
+                    x,
+                    y,
+                    width,
+                    height,
+                    doc_w,
+                    doc_h,
+                    selection.is_some(),
+                );
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -1670,6 +1733,9 @@ impl PhotrezApp {
                 };
                 if let Some(value) = crop_size_error(width, height) {
                     return value;
+                }
+                if !integral_pixel_dimensions(width, height) {
+                    return error("invalid_input", "crop size must be whole pixels");
                 }
                 let delete_cropped_pixels = match delete_cropped_pixels_param(params) {
                     Ok(value) => value,
@@ -1723,6 +1789,7 @@ impl PhotrezApp {
                 if scale_x <= 0.0 || scale_y <= 0.0 {
                     return error("invalid_input", "scale_x and scale_y must be positive");
                 }
+                let rotation = live_angle_degrees(rotation);
                 let Some(flip_h) = params.get("flip_h").and_then(Value::as_bool) else {
                     return error("invalid_input", "flip_h must be a boolean");
                 };
@@ -1879,7 +1946,7 @@ impl PhotrezApp {
                     y,
                     width,
                     height,
-                    angle,
+                    angle: live_angle_degrees(angle),
                     shape: None,
                     inverted: None,
                 };
@@ -1925,10 +1992,11 @@ impl Drop for PhotrezApp {
 mod tests {
     use super::{
         Bridge, BridgeConsent, MAX_REQUEST_BYTES, PhotrezApp, bridge_token, consent_expired,
-        consent_redraw_deadline, crop_size_error, crop_size_within_limit,
-        delete_cropped_pixels_param, document_binding_mismatch, preview_within_budget,
-        read_request_line, visibility_is_unchanged, wants_render_bytes, write_binding_error,
-        write_handshake,
+        consent_redraw_deadline, control_enabled, crop_canvas_is_unchanged, crop_size_error,
+        crop_size_within_limit, delete_cropped_pixels_param, document_binding_mismatch,
+        integral_pixel_dimensions, live_angle_degrees, ordered_state_binding,
+        preview_within_budget, read_request_line, visibility_is_unchanged, wants_render_bytes,
+        write_binding_error, write_handshake,
     };
     use serde_json::json;
     use std::io::Write;
@@ -2316,5 +2384,152 @@ mod tests {
             .expect("arm body");
         assert!(arm.contains("self.set_camera(target, cx);"));
         assert!(!arm.contains("self.fit_to_screen(cx);"));
+    }
+
+    #[test]
+    fn full_frame_crop_noop_requires_no_selection() {
+        // Red: the fast path skipped every full-frame crop, so a live crop
+        // over a selection never reached core and left the selection in place.
+        // Green: an active selection forces dispatch even for a full frame.
+        assert!(crop_canvas_is_unchanged(
+            0.0, 0.0, 10.0, 20.0, 10.0, 20.0, false
+        ));
+        assert!(!crop_canvas_is_unchanged(
+            0.0, 0.0, 10.0, 20.0, 10.0, 20.0, true
+        ));
+        // A fractional origin still dispatches, with or without a selection.
+        assert!(!crop_canvas_is_unchanged(
+            1.5, 0.0, 10.0, 20.0, 10.0, 20.0, false
+        ));
+        assert!(!crop_canvas_is_unchanged(
+            1.5, 0.0, 10.0, 20.0, 10.0, 20.0, true
+        ));
+    }
+
+    #[test]
+    fn accessibility_enabled_state_is_unknown_without_a_disabled_source() {
+        // Red: a missing aria.disabled defaulted to enabled, so a control the
+        // tree could not describe was advertised as available.
+        // Green: only a boolean source decides; anything else is null.
+        assert_eq!(
+            control_enabled(&json!({"aria": {"disabled": true}})),
+            json!(false)
+        );
+        assert_eq!(
+            control_enabled(&json!({"aria": {"disabled": false}})),
+            json!(true)
+        );
+        assert_eq!(control_enabled(&json!({"aria": {}})), json!(null));
+        assert_eq!(control_enabled(&json!({})), json!(null));
+        // A non-boolean disabled value is not evidence of enabled either.
+        assert_eq!(
+            control_enabled(&json!({"aria": {"disabled": "false"}})),
+            json!(null)
+        );
+    }
+
+    #[test]
+    fn live_dimensions_must_be_whole_pixels() {
+        // Red: resize_canvas, crop_canvas and apply_crop accepted fractional
+        // sizes, so core truncated them and the reported size did not match.
+        // Green: all three guards run before dispatch; origins stay free.
+        assert!(integral_pixel_dimensions(10.0, 20.0));
+        assert!(!integral_pixel_dimensions(10.5, 20.0));
+        assert!(!integral_pixel_dimensions(10.0, 20.25));
+        let source = include_str!("agent_bridge.rs");
+        let production = source
+            .split("mod tests {")
+            .next()
+            .expect("production source");
+        assert_eq!(
+            production
+                .matches("if !integral_pixel_dimensions(width, height)")
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn live_angles_are_converted_from_radians_to_degrees() {
+        // Red: live transform_layer and set_selection passed documented radian
+        // inputs to core, which stores degrees, so a 90-degree intent became a
+        // 1.57-degree edit and the no-op compare never matched.
+        // Green: the bridge converts at the boundary before either use.
+        assert!((live_angle_degrees(std::f64::consts::PI) - 180.0).abs() < 1e-9);
+        assert!((live_angle_degrees(0.0)).abs() < 1e-9);
+        let source = include_str!("agent_bridge.rs");
+        let transform = source
+            .split("\"transform_layer\" | \"transform-layer\" => {")
+            .nth(1)
+            .expect("transform arm")
+            .split("\"viewport_state\" | \"viewport-state\" => {")
+            .next()
+            .expect("arm body");
+        let converted = transform
+            .find("let rotation = live_angle_degrees(rotation);")
+            .expect("converted rotation");
+        let compared = transform
+            .find("same(\"rotation\", rotation)")
+            .expect("rotation no-op compare");
+        assert!(converted < compared);
+        let selection = source
+            .split("\"set_selection\" | \"set-selection\" => {")
+            .nth(1)
+            .expect("set_selection arm")
+            .split("\"invert_selection\" | \"invert-selection\" => {")
+            .next()
+            .expect("arm body");
+        let converted = selection
+            .find("angle: live_angle_degrees(angle),")
+            .expect("converted angle");
+        let compared = selection
+            .find("let unchanged")
+            .expect("selection no-op compare");
+        assert!(converted < compared);
+    }
+
+    #[test]
+    fn state_binding_sorts_before_the_pixel_array() {
+        // Red: the state result listed session_generation after render_bytes,
+        // so an oversized frame lost the binding in the salvaged prefix.
+        // Green: a first-sorting key carries the binding bytes into that prefix.
+        let plain = json!({
+            "document_id": "doc-7",
+            "document_version": 9,
+            "dirty": false,
+            "render_bytes": [0, 0],
+            "session_generation": 4,
+        });
+        let before = plain.to_string();
+        assert!(
+            before.find("\"session_generation\"").unwrap()
+                > before.find("\"render_bytes\"").unwrap()
+        );
+        let ordered = json!({
+            "binding": ordered_state_binding("doc-7", 9, 4),
+            "render_bytes": [0, 0],
+        })
+        .to_string();
+        for key in ["document_id", "document_version", "session_generation"] {
+            assert!(
+                ordered.find(&format!("\"{key}\"")).unwrap()
+                    < ordered.find("\"render_bytes\"").unwrap()
+            );
+        }
+        let source = include_str!("agent_bridge.rs");
+        let state_arm = source
+            .split("\"state\" => {")
+            .nth(1)
+            .expect("state arm")
+            .split("\"set_layer_visibility\" | \"set-layer-visibility\" => {")
+            .next()
+            .expect("arm body");
+        let binding = state_arm
+            .find("\"binding\": ordered_state_binding")
+            .expect("binding key");
+        let pixels = state_arm
+            .find("\"render_bytes\": render_bytes")
+            .expect("render bytes key");
+        assert!(binding < pixels);
     }
 }

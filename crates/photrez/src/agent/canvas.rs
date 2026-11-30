@@ -113,12 +113,20 @@ fn reject_destructive_parametric_crossings(
             let local_y = (corner_y - bitmap_height / 2.0) * scale_y;
             let document_x = center_x + local_x * layer_cos - local_y * layer_sin;
             let document_y = center_y + local_x * layer_sin + local_y * layer_cos;
-            let offset_x = document_x - crop_center_x;
-            let offset_y = document_y - crop_center_y;
-            let rotated_x = offset_x * crop_cos - offset_y * crop_sin;
-            let rotated_y = offset_x * crop_sin + offset_y * crop_cos;
-            let final_x = (width / 2.0 + rotated_x) * resize_x;
-            let final_y = (height / 2.0 + rotated_y) * resize_y;
+            // Core leaves a locked layer's transform untouched. Check where its
+            // corner stays; unlocked layers move to the position core writes.
+            let (final_x, final_y) = if layer.locked {
+                (document_x, document_y)
+            } else {
+                let offset_x = document_x - crop_center_x;
+                let offset_y = document_y - crop_center_y;
+                let rotated_x = offset_x * crop_cos - offset_y * crop_sin;
+                let rotated_y = offset_x * crop_sin + offset_y * crop_cos;
+                (
+                    (width / 2.0 + rotated_x) * resize_x,
+                    (height / 2.0 + rotated_y) * resize_y,
+                )
+            };
             final_x < -slack
                 || final_y < -slack
                 || final_x > final_width + slack
@@ -584,6 +592,87 @@ mod tests {
         assert!(
             reject_destructive_parametric_crossings(
                 &raster, true, 0.0, 0.0, 1.0, 1.0, 0.0, None, None, "test"
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn locked_crossing_uses_the_unchanged_position() {
+        // RED before fix: every parametric layer was mapped through the crop,
+        // so a locked shape left outside the smaller canvas was accepted.
+        // GREEN: locked corners are checked where core leaves them. An unlocked
+        // rectangle still uses its transformed position and stays acceptable.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        shape.shape_params = Some(ShapeParams {
+            width: 2.0,
+            height: 2.0,
+            ..Default::default()
+        });
+        shape.width = 2.0;
+        shape.height = 2.0;
+        shape.transform.x = 0.0;
+        shape.transform.y = 0.0;
+        shape.locked = true;
+
+        assert_eq!(
+            reject_destructive_parametric_crossings(
+                &[shape.clone()],
+                true,
+                0.0,
+                0.0,
+                2.0,
+                2.0,
+                0.0,
+                Some(1.0),
+                Some(1.0),
+                "test"
+            )
+            .unwrap_err()
+            .code,
+            "invalid_input"
+        );
+
+        shape.locked = false;
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[shape.clone()],
+                true,
+                0.0,
+                0.0,
+                2.0,
+                2.0,
+                0.0,
+                Some(1.0),
+                Some(1.0),
+                "test"
+            )
+            .is_ok()
+        );
+
+        shape.transform.x = 2.0;
+        shape.transform.y = 2.0;
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[shape],
+                true,
+                2.0,
+                2.0,
+                2.0,
+                2.0,
+                0.0,
+                None,
+                None,
+                "test"
             )
             .is_ok()
         );
