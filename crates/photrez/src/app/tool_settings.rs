@@ -166,6 +166,18 @@ enum GradientEdit {
     SelectMode,
 }
 
+/// The renderer rejects a radial gradient whose radius is not positive. A
+/// linear gradient may keep radius 0, so a type switch to Radial must supply a
+/// radius. Derive it from the stored start/end span; when those coincide, use a
+/// small positive radius so the commit is still drawable.
+fn ensure_usable_gradient_radius(gradient: &mut ShapeGradient) {
+    if gradient.kind == ShapeGradientKind::Radial && gradient.radius <= 0.0 {
+        let reach =
+            (gradient.end[0] - gradient.start[0]).hypot(gradient.end[1] - gradient.start[1]);
+        gradient.radius = if reach > 0.0 { reach } else { 1.0 };
+    }
+}
+
 /// Pick the gradient a control edit writes to the selected shape. A preset
 /// rebuilds stops from paint; all other edits with a stored gradient keep its
 /// kind. Only a new gradient takes the kind from the paint flags.
@@ -176,7 +188,7 @@ fn shape_gradient_for_edit(
     stored: Option<&ShapeGradient>,
     edit: GradientEdit,
 ) -> ShapeGradient {
-    match (edit, stored) {
+    let mut gradient = match (edit, stored) {
         (
             GradientEdit::KeepStops | GradientEdit::Reverse | GradientEdit::SelectMode,
             Some(existing),
@@ -189,7 +201,9 @@ fn shape_gradient_for_edit(
         }
         // No stored gradient yet: construct one from the paint flags.
         _ => shape_gradient_from_paint(state, width, height, stored),
-    }
+    };
+    ensure_usable_gradient_radius(&mut gradient);
+    gradient
 }
 
 /// Refresh an existing gradient's controls without discarding its stops.
@@ -1173,6 +1187,31 @@ mod tests {
         assert_eq!(result.start, [2.0, 3.0]);
         assert_eq!(result.end, [40.0, 40.0]);
         assert_eq!(result.radius, 20.0);
+    }
+
+    /// RED: switching a Linear gradient with radius 0 to Radial committed a
+    /// gradient the renderer rejects because radial radius must be positive.
+    /// GREEN: the editor derives a positive radius from the stored span before
+    /// the SetLayerParams commit.
+    #[test]
+    fn radial_type_switch_from_zero_radius_gets_a_positive_radius() {
+        let mut stored = stored_gradient();
+        stored.radius = 0.0;
+        let state = crate::state::AppState {
+            gradient_radial: true,
+            ..Default::default()
+        };
+        let result =
+            shape_gradient_for_edit(&state, 40.0, 40.0, Some(&stored), GradientEdit::KeepStops);
+        assert_eq!(result.kind, ShapeGradientKind::Radial);
+        assert!(
+            result.radius > 0.0,
+            "a committed radial gradient must have a positive radius"
+        );
+        assert_eq!(
+            result.radius,
+            (stored.end[0] - stored.start[0]).hypot(stored.end[1] - stored.start[1])
+        );
     }
 
     /// RED: the old Reverse path swapped only the paint fg/bg colors and

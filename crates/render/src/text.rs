@@ -276,7 +276,14 @@ pub(crate) fn rasterize_text(
     // Top-baseline mode places the ink top at the padding. cosmic-text's line
     // box has a different top offset, so the measured ink top shifts back to
     // the same padding and the bitmap origin lands there.
-    let draw_x = PADDING + stroke_pad;
+    // Area mode keeps the capped box size. Right and centred lines shift left
+    // by the measured overhang so synthetic italic ink stays inside the box.
+    let area_shift = if area && data.align != TextAlign::Left {
+        overhang as f32
+    } else {
+        0.0
+    };
+    let draw_x = (PADDING + stroke_pad - area_shift).max(0.0);
     let draw_y = PADDING + stroke_pad - (font_px / 8.0 + 1.0);
     // Outside alignment strokes before filling, so the fill covers the inner
     // half of the doubled line; center and inside alignments fill first.
@@ -284,29 +291,28 @@ pub(crate) fn rasterize_text(
         .as_ref()
         .filter(|s| s.align == TextStrokeAlign::Outside)
     {
-        // A transparent fill must not let the outside stroke colour the glyph
-        // interior: mask the stroke with inverse glyph coverage. An opaque fill
-        // keeps the existing interior, which the fill then covers.
-        let outside_mask = (color[3] != 255).then(|| {
-            let mut coverage = vec![0u8; pixels.len()];
-            draw_buffer(
-                &mut buffer,
-                &mut *font_system,
-                &mut cache,
-                draw_x,
-                draw_y,
-                width,
-                height,
-                &mut coverage,
-                [color[0], color[1], color[2], 255],
-            );
-            coverage
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|pixel| 255 - pixel[3])
-                .collect::<Vec<u8>>()
-        });
+        // Inverse glyph coverage keeps the doubled outside stroke off the
+        // glyph interior for every fill opacity. Using the same geometry for
+        // alpha 255 and 254 avoids a one-step fill change shifting an
+        // antialiased edge by a large amount.
+        let mut coverage = vec![0u8; pixels.len()];
+        draw_buffer(
+            &mut buffer,
+            &mut *font_system,
+            &mut cache,
+            draw_x,
+            draw_y,
+            width,
+            height,
+            &mut coverage,
+            [color[0], color[1], color[2], 255],
+        );
+        let outside_mask: Vec<u8> = coverage
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| 255 - pixel[3])
+            .collect();
         stroke_buffer(
             &mut buffer,
             &mut *font_system,
@@ -317,7 +323,7 @@ pub(crate) fn rasterize_text(
             height,
             stroke.line_width(),
             stroke.color,
-            outside_mask.as_deref(),
+            Some(outside_mask.as_slice()),
             &mut pixels,
         );
         draw_buffer(
@@ -1107,6 +1113,73 @@ mod tests {
             "a transparent fill with an outside stroke must leave the glyph interior clear"
         );
         assert!(alpha_sum(&stroked) > 0, "the outer stroke must still paint");
+    }
+
+    /// RED before fix: the outside mask existed only below fill alpha 255, so
+    /// one step from opaque changed an antialiased stroke edge from 255 to 191.
+    /// GREEN: the inverse glyph mask applies to every fill, so edge alpha tracks
+    /// the fill opacity by at most one step.
+    #[test]
+    fn outside_stroke_edge_coverage_is_continuous_at_full_opacity() {
+        let stroked = |color: &str| {
+            let mut data = params();
+            data.color = color.to_owned();
+            data.stroke.width = 4.0;
+            data.stroke.color = "#ff0000".to_owned();
+            data.stroke.align = Some(TextStrokeAlign::Outside);
+            rasterize_text(&data, Some(TEST_FONT), 1.0)
+                .unwrap_or_else(|error| panic!("{color} rasterizes: {error:?}"))
+        };
+        let opaque = stroked("#000000ff");
+        let almost = stroked("#000000fe");
+        assert_eq!(
+            (opaque.width, opaque.height),
+            (almost.width, almost.height),
+            "fill alpha must not resize the bitmap"
+        );
+        let mut max_delta = 0u8;
+        let mut partial_edges = 0usize;
+        for (full, near) in opaque
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(almost.pixels.as_chunks::<4>().0.iter())
+        {
+            max_delta = max_delta.max(full[3].abs_diff(near[3]));
+            if full[3] > 0 && full[3] < 255 {
+                partial_edges += 1;
+            }
+        }
+        assert!(partial_edges > 0, "test must find antialiased stroke edges");
+        assert!(
+            max_delta <= 4,
+            "fill alpha 255 -> 254 changed edge alpha by {max_delta}"
+        );
+    }
+
+    /// RED before fix: the measured italic overhang grew the width, but area
+    /// mode capped it back to the box and clipped right-aligned ink. GREEN:
+    /// right/centre lines shift left by the measured overhang while the bitmap
+    /// stays exactly the area box size.
+    #[test]
+    fn right_aligned_area_italic_keeps_overhang_inside_the_box() {
+        let mut data = base_text();
+        data.content = "f".to_owned();
+        data.font_style = TextFontStyle::Italic;
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 60.0;
+        data.box_height = 40.0;
+        data.align = TextAlign::Right;
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("right-aligned area italic rasterizes");
+        assert_eq!(result.width, 60, "area bitmap must stay at the box width");
+        assert!(result.height <= 40, "area bitmap must fit the box height");
+        assert!(
+            right_slack(&result) >= PADDING as i64,
+            "right-aligned italic overhang was clipped: slack {}",
+            right_slack(&result)
+        );
     }
 
     /// RED before fix: a translucent stroke was rasterized with its alpha and

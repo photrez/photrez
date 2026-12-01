@@ -353,6 +353,10 @@ fn open_authorized_dir(
         let dir = root_dir.open_dir(parent).map_err(ServiceError::Io)?;
         return Ok((dir, PathBuf::from(relative_name)));
     }
+    // Approval canonicalizes the path before it reaches this branch, so a
+    // symlink chosen by the user is already resolved. Resolve the parent
+    // through its grandparent: a symlink swapped in after approval is then
+    // refused, matching the capability branch's confinement.
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -628,6 +632,44 @@ fn authorized_root_directory_is_not_a_writable_destination() {
             .exists(),
         "no file named after the root was created inside it"
     );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A user-selected symlinked parent is resolved when the path is approved,
+/// so the path-only write uses the real directory. Approval-time resolution
+/// keeps a later symlink swap refused by the existing security test instead
+/// of following ambient symlinks at write time.
+#[cfg(all(test, unix))]
+#[test]
+fn path_only_write_uses_the_parent_canonicalized_at_approval() {
+    use crate::services::file_io::{FileIo, LocalFileIo};
+    use std::os::unix::fs::symlink;
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = std::env::temp_dir().join(format!(
+        "photrez-symlink-parent-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&base).expect("base directory is created");
+    let real = base.join("real");
+    std::fs::create_dir_all(&real).expect("real parent is created");
+    let link = base.join("link");
+    symlink(&real, &link).expect("parent symlink is created");
+
+    let io = LocalFileIo::new(&real, base.join("approvals.json")).expect("authorizer opens");
+    let target = io
+        .authorize_save_target(&link.join("export.ptz"))
+        .expect("selected path is approved and canonicalized");
+    write_file_atomic(&target, b"payload", false).expect("path-only write succeeds");
+    assert_eq!(
+        std::fs::read(real.join("export.ptz")).expect("file lands in the real parent"),
+        b"payload".to_vec(),
+        "approval resolved the user-selected symlink"
+    );
+
     let _ = std::fs::remove_dir_all(&base);
 }
 

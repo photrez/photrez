@@ -2728,12 +2728,15 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
         LiveFailure::Rejected("the bridge closed before the identity challenge".to_owned())
     })?;
     let proof_deadline = Instant::now() + LIVE_RESPONSE_TIMEOUT;
+    // This read happens before any mutation is sent. Report a failure as a
+    // refusal, not an unknown write, so no caller offers a retry.
     let proof = read_live_response(
         &mut stream,
         "state",
         proof_deadline,
         MAX_LIVE_RESPONSE_BYTES,
-    )?;
+    )
+    .map_err(|failure| LiveFailure::Rejected(failure.message().to_owned()))?;
     let expected = live_challenge_proof(token, &nonce);
     if proof["ok"] != true || proof["challenge"].as_str() != Some(expected.as_str()) {
         return Err(LiveFailure::Rejected(
@@ -2756,7 +2759,22 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
     // runtime. Green: reads use a deadline and a size limit; callers run this
     // blocking transport off the runtime thread.
     let deadline = Instant::now() + LIVE_RESPONSE_TIMEOUT;
-    read_live_response(&mut stream, method, deadline, MAX_LIVE_RESPONSE_BYTES)
+    let reply = read_live_response(&mut stream, method, deadline, MAX_LIVE_RESPONSE_BYTES)?;
+    // Red: a JSON reply such as `null` or `{}` was returned as a normal reply,
+    // so a write that may have applied looked accepted. Green: an unrecognised
+    // reply after a write reports an unknown outcome; callers then add
+    // write_may_have_applied. Bridge refusals keep their current shape.
+    let ok = reply.get("ok").and_then(Value::as_bool);
+    let refusal = reply
+        .get("error")
+        .and_then(|value| value.get("code"))
+        .and_then(Value::as_str);
+    if ok != Some(true) && !(ok == Some(false) && refusal.is_some()) {
+        return Err(LiveFailure::Unknown(
+            "the editor bridge reply was neither a success nor a refusal".to_owned(),
+        ));
+    }
+    Ok(reply)
 }
 
 /// CLI result for a write whose outcome cannot be determined. A refusal is a
@@ -2887,6 +2905,33 @@ mod tests {
         (port, handle)
     }
 
+    const TEST_LIVE_TOKEN: &str = "[REDACTED:API key param]";
+
+    // A fake bridge that proves the challenge, then answers the mutation. The
+    // proof algorithm mirrors the editor bridge so the client proceeds to send
+    // the request before this server writes the chosen reply.
+    fn proving_reply_server(second_reply: Vec<u8>) -> (u16, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let port = listener.local_addr().expect("local address").port();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept test client");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone test stream"));
+            let mut challenge = String::new();
+            reader.read_line(&mut challenge).expect("read challenge");
+            let frame: Value = serde_json::from_str(challenge.trim()).expect("challenge json");
+            assert_eq!(frame["method"], "challenge");
+            let nonce = frame["nonce"].as_str().expect("challenge nonce");
+            let proof = live_challenge_proof(TEST_LIVE_TOKEN, nonce);
+            writeln!(stream, "{}", json!({"ok": true, "challenge": proof}))
+                .expect("write challenge reply");
+            let mut request = String::new();
+            let _ = reader.read_line(&mut request);
+            assert!(!request.is_empty(), "client must send the request");
+            stream.write_all(&second_reply).expect("write second reply");
+        });
+        (port, handle)
+    }
+
     /// RED before fix: request_live sent session params to any listener on the
     /// handshake port. GREEN: it challenges first and sends nothing when the
     /// peer cannot prove it knows the token.
@@ -2920,6 +2965,70 @@ mod tests {
         assert!(
             params.is_empty(),
             "must not send request params to an unproven peer"
+        );
+    }
+
+    /// RED before fix: a reply of `{}` parsed as JSON and was returned as a
+    /// normal reply, so a sent write looked accepted. GREEN: request_live
+    /// turns an unrecognised reply into Unknown; callers then report
+    /// unknown_outcome with write_may_have_applied.
+    #[test]
+    fn live_write_with_an_unrecognised_reply_is_unknown() {
+        let (port, server) = proving_reply_server(b"{}\n".to_vec());
+        let handshake =
+            json!({"session_id": "s", "token": TEST_LIVE_TOKEN, "port": port}).to_string();
+        let failure = request_live(&handshake, "select_all", &json!({}))
+            .expect_err("an unrecognised reply is not a success");
+        assert!(matches!(failure, LiveFailure::Unknown(_)), "{failure:?}");
+        server.join().expect("test server");
+    }
+
+    /// A real bridge refusal keeps its response shape. The new reply check
+    /// must not convert it into an unknown outcome.
+    #[test]
+    fn live_bridge_refusal_is_returned_as_a_reply() {
+        let reply =
+            b"{\"ok\":false,\"error\":{\"code\":\"version_conflict\",\"message\":\"stale\"}}\n";
+        let (port, server) = proving_reply_server(reply.to_vec());
+        let handshake =
+            json!({"session_id": "s", "token": TEST_LIVE_TOKEN, "port": port}).to_string();
+        let value = request_live(&handshake, "select_all", &json!({}))
+            .expect("a bridge refusal is a normal reply");
+        assert_eq!(value["error"]["code"], "version_conflict");
+        server.join().expect("test server");
+    }
+
+    /// RED before fix: a failure while reading the proof was Unknown, so a
+    /// write reported unknown_outcome although nothing was sent. GREEN: proof
+    /// failures are Rejected; only failures after the mutation stays Unknown.
+    #[test]
+    fn live_proof_read_failure_is_rejected_before_any_write() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let port = listener.local_addr().expect("local address").port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept test client");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone test stream"));
+            let mut challenge = String::new();
+            reader.read_line(&mut challenge).expect("read challenge");
+            stream
+                .write_all(b"not-json\n")
+                .expect("write malformed challenge reply");
+            stream
+                .set_read_timeout(Some(Duration::from_millis(200)))
+                .expect("set test read timeout");
+            let mut request = String::new();
+            let _ = reader.read_line(&mut request);
+            request
+        });
+        let handshake =
+            json!({"session_id": "s", "token": TEST_LIVE_TOKEN, "port": port}).to_string();
+        let failure = request_live(&handshake, "select_all", &json!({}))
+            .expect_err("a malformed proof reply is rejected");
+        assert!(matches!(failure, LiveFailure::Rejected(_)), "{failure:?}");
+        let request = server.join().expect("test server");
+        assert!(
+            request.is_empty(),
+            "no mutation request may be sent before a valid proof"
         );
     }
 

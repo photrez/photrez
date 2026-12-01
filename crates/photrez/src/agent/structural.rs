@@ -1043,14 +1043,16 @@ impl Agent {
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
-        Ok(structural_success(
-            OP,
-            &document_id,
-            std::slice::from_ref(&source.id),
-            new_id,
-            version,
-            output,
-        ))
+        // The source survives a duplicate. Report the new layer as added and
+        // keep the source id only as provenance.
+        let changes = json!([{
+            "layer_id": new_id,
+            "field": OP,
+            "from": false,
+            "to": true,
+            "source_id": source.id,
+        }]);
+        Ok(success(OP, &document_id, true, changes, version, output))
     }
 
     pub fn merge_down(
@@ -1641,6 +1643,43 @@ mod tests {
             "the preflight must reject before the raster copy: {}",
             error.message
         );
+    }
+
+    #[test]
+    fn duplicate_layer_reports_the_new_layer_as_added() {
+        // RED before fix: structural_success reported from:true/to:false for
+        // the source, implying it was removed although the duplicate keeps it.
+        // GREEN: the change names the new layer as added and retains the source
+        // id only as provenance.
+        let root = temp_root();
+        let input = root.0.join("input.ptz");
+        let output = root.0.join("copy.ptz");
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let document = one_layer_document();
+        document
+            .save_to_no_replace(&agent.files, &input, &agent.save_stream)
+            .expect("save input");
+
+        let result = agent
+            .duplicate_layer(&input, "background", "copy", &output)
+            .expect("duplicate layer");
+        assert_eq!(result["changed"], true);
+        let record = &result["changes"][0];
+        assert_eq!(record["layer_id"], "copy");
+        assert_eq!(record["from"], false);
+        assert_eq!(record["to"], true);
+        assert_eq!(record["source_id"], "background");
+
+        let after = agent.inspect(&output).expect("inspect output");
+        let ids: Vec<&str> = after["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|layer| layer["layer_id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"background"), "source survives: {ids:?}");
+        assert!(ids.contains(&"copy"), "new layer is saved: {ids:?}");
     }
 
     #[test]

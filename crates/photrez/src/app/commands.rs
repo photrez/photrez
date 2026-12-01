@@ -33,6 +33,11 @@ use crate::state::DialogId;
 
 static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Whether DirtyClose replaces a bridge-consent prompt.
+fn dirty_close_displaces_consent(current: Option<&DialogId>) -> bool {
+    current == Some(&DialogId::AgentConsent)
+}
+
 impl App {
     fn save_active_document(&mut self) -> Result<(), ServiceError> {
         let doc_id = self
@@ -76,6 +81,9 @@ impl App {
             return true;
         }
         self.pending_close = Some(super::CloseIntent::Window { doc_id });
+        if dirty_close_displaces_consent(self.state.read(cx).active_dialog.as_ref()) {
+            self.pending_bridge_consent = true;
+        }
         self.state.update(cx, |state, _| {
             state.active_dialog = Some(DialogId::DirtyClose);
         });
@@ -150,6 +158,9 @@ impl App {
             .is_some_and(|session| session.is_dirty());
         if dirty {
             self.pending_close = Some(super::CloseIntent::Document { doc_id });
+            if dirty_close_displaces_consent(self.state.read(cx).active_dialog.as_ref()) {
+                self.pending_bridge_consent = true;
+            }
             self.state.update(cx, |state, _| {
                 state.active_dialog = Some(DialogId::DirtyClose);
             });
@@ -212,6 +223,9 @@ impl App {
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
         });
+        // A consent prompt DirtyClose replaced goes back up on Cancel. A
+        // confirmed quit never reaches this path, so consent stays retired.
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
     }
 
@@ -921,5 +935,32 @@ fn printer_list_result(result: Result<Vec<String>, PrintError>) -> (Vec<String>,
     match result {
         Ok(printers) => (printers, None),
         Err(error) => (Vec::new(), Some(error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RED: after autosave restore, DirtyClose overwrote a deferred AgentConsent
+    /// prompt; Cancel cleared the dialog without restoring consent, leaving the
+    /// bridge with no control to reopen it. GREEN: the displacement is recorded
+    /// and Cancel releases the prompt again.
+    #[test]
+    fn dirty_close_preserves_a_displaced_consent_prompt() {
+        assert!(dirty_close_displaces_consent(Some(&DialogId::AgentConsent)));
+        assert!(!dirty_close_displaces_consent(None));
+        assert!(!dirty_close_displaces_consent(Some(&DialogId::Recovery)));
+        let cancel = include_str!("commands.rs")
+            .split("fn dirty_close_cancel(")
+            .nth(1)
+            .expect("cancel body")
+            .split("\n    pub(crate) fn ")
+            .next()
+            .expect("cancel fn only");
+        assert!(
+            cancel.contains("self.maybe_show_pending_bridge_consent(cx)"),
+            "Cancel must release the consent prompt DirtyClose displaced"
+        );
     }
 }
