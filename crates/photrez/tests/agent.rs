@@ -30,6 +30,17 @@ fn is_live_write(method: &str) -> bool {
     )
 }
 
+// Mirror of the challenge proof used by the agent and the editor bridge. A
+// fake bridge uses it to answer the challenge before the client sends a write.
+fn challenge_answer(token: &str, nonce: &str) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    token.hash(&mut hasher);
+    nonce.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 fn remember_document_id(key: &str, value: &Value) {
     if let Some(id) = value["result"]["document_id"].as_str() {
         LIVE_DOC_IDS.with(|ids| {
@@ -182,7 +193,10 @@ fn agent(workspace: &Workspace) -> Result<Agent, Box<dyn Error>> {
 /// expected to present a tree, so this helper waits for a usable snapshot up
 /// to a deadline and fails when none arrives.
 fn live_a11y_ready(handshake: &Value) -> Result<bool, Box<dyn Error>> {
-    if cfg!(target_os = "macos") {
+    // Headless CI runners on macOS and Linux have no assistive-technology
+    // bus for GPUI to publish a tree. The in-process tests cover the catalog
+    // logic there. Windows runners present a tree and must still pass.
+    if cfg!(target_os = "macos") || cfg!(target_os = "linux") {
         return Ok(false);
     }
     // Red: one early `ui_unavailable` reply was read as a permanent skip, and a
@@ -503,23 +517,34 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .stdout
         .take()
         .ok_or_else(|| std::io::Error::other("MCP stdout is not piped"))?;
-    let mut responses = Vec::new();
+    // Red: nine replies were read by arrival position, so a concurrent reply
+    // could shift every later assertion to the wrong request. Green: replies
+    // are keyed by JSON-RPC id and assertions read the id they belong to.
+    let mut by_id = HashMap::new();
     for line in BufReader::new(stdout).lines() {
         let line = line?;
         if line.is_empty() {
             continue;
         }
-        responses.push(serde_json::from_str::<Value>(&line)?);
-        if responses.len() == 9 {
+        let response = serde_json::from_str::<Value>(&line)?;
+        if let Some(id) = response.get("id").and_then(Value::as_u64) {
+            by_id.insert(id, response);
+        }
+        if by_id.len() == 9 {
             break;
         }
     }
     let _ = child.kill();
     let _ = child.wait();
 
-    assert_eq!(responses.len(), 9);
-    assert!(responses[0]["result"]["serverInfo"]["name"].is_string());
-    let names: Vec<&str> = responses[1]["result"]["tools"]
+    assert_eq!(by_id.len(), 9);
+    let reply = |id: u64| -> Result<&Value, Box<dyn Error>> {
+        by_id
+            .get(&id)
+            .ok_or_else(|| format!("missing reply for id {id}").into())
+    };
+    assert!(reply(1)?["result"]["serverInfo"]["name"].is_string());
+    let names: Vec<&str> = reply(2)?["result"]["tools"]
         .as_array()
         .ok_or("tools array missing")?
         .iter()
@@ -574,7 +599,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "live_call",
         ]
     );
-    let tools = responses[1]["result"]["tools"]
+    let tools = reply(2)?["result"]["tools"]
         .as_array()
         .ok_or("tools array missing")?;
     for name in ["duplicate_layers", "delete_layers"] {
@@ -703,17 +728,17 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             .as_array()
             .is_some_and(|methods| methods.len() == 24)
     );
-    assert!(responses[1]["result"]["tools"][0]["outputSchema"].is_null());
+    assert!(reply(2)?["result"]["tools"][0]["outputSchema"].is_null());
     assert_eq!(
-        responses[1]["result"]["tools"][3]["inputSchema"]["properties"]["opacity"]["type"],
+        reply(2)?["result"]["tools"][3]["inputSchema"]["properties"]["opacity"]["type"],
         "number"
     );
-    assert_eq!(responses[2]["id"], 3);
-    assert_eq!(responses[2]["result"]["isError"], false);
-    assert_eq!(responses[3]["id"], 4);
-    assert_eq!(responses[3]["error"]["code"], -32602);
+    assert_eq!(reply(3)?["id"], 3);
+    assert_eq!(reply(3)?["result"]["isError"], false);
+    assert_eq!(reply(4)?["id"], 4);
+    assert_eq!(reply(4)?["error"]["code"], -32602);
 
-    let resource_uris: Vec<&str> = responses[4]["result"]["resources"]
+    let resource_uris: Vec<&str> = reply(5)?["result"]["resources"]
         .as_array()
         .ok_or("resources array missing")?
         .iter()
@@ -728,7 +753,7 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             "photrez://roots",
         ]
     );
-    let document_text = responses[5]["result"]["contents"][0]["text"]
+    let document_text = reply(6)?["result"]["contents"][0]["text"]
         .as_str()
         .ok_or("resource text missing")?;
     let inventory: Value = serde_json::from_str(document_text)?;
@@ -740,15 +765,15 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
             .any(|entry| entry["path"].as_str().unwrap_or("").ends_with("input.ptz"))
     );
 
-    let command_text = responses[6]["result"]["contents"][0]["text"]
+    let command_text = reply(7)?["result"]["contents"][0]["text"]
         .as_str()
         .ok_or("command catalog text missing")?;
     let catalog: Value = serde_json::from_str(command_text)?;
     // The catalog counts the enabled tools plus live_call, matching tools/list.
     assert_eq!(catalog["count"], 44);
-    assert_eq!(responses[7]["id"], 8);
-    assert_eq!(responses[7]["error"]["code"], -32602);
-    let capabilities_text = responses[8]["result"]["contents"][0]["text"]
+    assert_eq!(reply(8)?["id"], 8);
+    assert_eq!(reply(8)?["error"]["code"], -32602);
+    let capabilities_text = reply(9)?["result"]["contents"][0]["text"]
         .as_str()
         .ok_or("capabilities text missing")?;
     let capabilities: Value = serde_json::from_str(capabilities_text)?;
@@ -4831,13 +4856,29 @@ fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>
     let workspace = Workspace::new()?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    // Accept the request, then stall: the editor may still apply the write.
+    // Red: the fake bridge never answered the challenge, so this test passed
+    // on a pre-send challenge timeout misreported as unknown_outcome. Green:
+    // it proves the challenge, the client sends select_all, and only the
+    // mutation reply is withheld.
+    let (method_tx, method_rx) = mpsc::channel();
     std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut line = String::new();
-            let _ = BufReader::new(&mut stream).read_line(&mut line);
-            std::thread::sleep(Duration::from_secs(7));
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream.try_clone().expect("clone test stream"));
+        let mut challenge = String::new();
+        if reader.read_line(&mut challenge).is_err() {
+            return;
         }
+        let frame: Value = serde_json::from_str(challenge.trim()).unwrap_or(Value::Null);
+        let nonce = frame["nonce"].as_str().unwrap_or("");
+        let proof = challenge_answer("timeout-token", nonce);
+        let _ = writeln!(stream, "{}", json!({"ok": true, "challenge": proof}));
+        let mut request = String::new();
+        let _ = reader.read_line(&mut request);
+        let request: Value = serde_json::from_str(request.trim()).unwrap_or(Value::Null);
+        let _ = method_tx.send(request["method"].as_str().unwrap_or("").to_owned());
+        std::thread::sleep(Duration::from_secs(7));
     });
     let handshake_path = workspace.path("handshake.json");
     fs::write(
@@ -4855,6 +4896,11 @@ fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>
         json!({"document_id": "doc-1", "expected_version": 0}),
     )?;
 
+    assert_eq!(
+        method_rx.recv_timeout(Duration::from_secs(1))?,
+        "select_all",
+        "the mutation frame follows a valid proof"
+    );
     // Red: the timeout was mapped to invalid_params (-32602), telling the
     // client its input was refused and nothing was applied. Green: the tool
     // reports that the write's outcome is unknown.
@@ -4866,6 +4912,44 @@ fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>
     let body: Value = serde_json::from_str(text)?;
     assert_eq!(body["error"]["code"], "unknown_outcome");
     assert_eq!(body["write_may_have_applied"], true);
+    Ok(())
+}
+
+#[test]
+fn mcp_pre_send_challenge_timeout_is_rejected() -> Result<(), Box<dyn Error>> {
+    let workspace = Workspace::new()?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    // Read the challenge and never answer it. No mutation may be sent.
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut line = String::new();
+            let _ = BufReader::new(&mut stream).read_line(&mut line);
+            std::thread::sleep(Duration::from_secs(7));
+        }
+    });
+    let handshake_path = workspace.path("handshake.json");
+    fs::write(
+        &handshake_path,
+        json!({"session_id": "pre-send", "token": "test-token", "port": port}).to_string(),
+    )?;
+    let binary = env!("CARGO_BIN_EXE_photrez-agent");
+    let response = mcp_call(
+        binary,
+        &workspace.root,
+        &handshake_path,
+        "select_all",
+        json!({"expected_version": 0}),
+    )?;
+
+    // Red: a pre-send challenge timeout was Unknown, so a write reported
+    // unknown_outcome although no request left the process. Green: it is a
+    // local rejection with no write_may_have_applied.
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+    let message = response["error"]["message"]
+        .as_str()
+        .ok_or("rejection message missing")?;
+    assert!(message.contains("timed out"), "{message}");
     Ok(())
 }
 

@@ -14,6 +14,63 @@ use super::error::OperationError;
 use super::input::{blend_name, layer_by_id, load, parse_blend, parse_lock};
 use super::result::change;
 
+/// Core's Rename arm turns a Background back into a normal layer: it clears the
+/// flag and both locks. Report every field core actually wrote.
+fn rename_changes(layer_id: &str, layer: &PtzLayer, name: &str) -> Vec<Value> {
+    let mut changes = vec![change("name", layer_id, json!(&layer.name), json!(name))];
+    if layer.is_background == Some(true) {
+        changes.push(change("is_background", layer_id, json!(true), json!(false)));
+        if layer.lock_position != Some(false) {
+            changes.push(change(
+                "lock_position",
+                layer_id,
+                json!(layer.lock_position),
+                json!(false),
+            ));
+        }
+        if layer.lock_rotation != Some(false) {
+            changes.push(change(
+                "lock_rotation",
+                layer_id,
+                json!(layer.lock_rotation),
+                json!(false),
+            ));
+        }
+    }
+    changes
+}
+
+/// Core's SetBackgroundFlag arm enables both locks with the flag. Report each
+/// lock that was not already enabled.
+fn background_flag_changes(layer_id: &str, layer: &PtzLayer) -> Vec<Value> {
+    let mut changes = vec![change(
+        "is_background",
+        layer_id,
+        json!(layer.is_background),
+        json!(true),
+    )];
+    for (field, current) in [
+        ("lock_position", layer.lock_position),
+        ("lock_rotation", layer.lock_rotation),
+    ] {
+        if current != Some(true) {
+            changes.push(change(field, layer_id, json!(current), json!(true)));
+        }
+    }
+    changes
+}
+
+/// Core clamps every adjustment channel to [-100, 100] on write. Normalize the
+/// request before comparing and reporting so a clamped value is never shown as
+/// a change that core will not persist.
+fn normalized_adjustment(brightness: f64, contrast: f64, saturation: f64) -> BasicAdjustment {
+    BasicAdjustment {
+        brightness: brightness.clamp(-100.0, 100.0),
+        contrast: contrast.clamp(-100.0, 100.0),
+        saturation: saturation.clamp(-100.0, 100.0),
+    }
+}
+
 /// Mirror core's Reorder arm: remove and reinsert, then pin the Background at
 /// the bottom. Returns the projected layer order, or `None` when core refuses
 /// the move because the layer is the Background.
@@ -172,7 +229,7 @@ impl Agent {
     ) -> Result<Value, OperationError> {
         const OP: &str = "rename_layer";
         let (_, document) = load(&self.files, path, OP)?;
-        let current = layer_by_id(&document, layer_id).map(|layer| layer.name.clone());
+        let current = layer_by_id(&document, layer_id).cloned();
         let Some(current) = current else {
             return Err(OperationError {
                 code: "unknown_layer",
@@ -180,9 +237,10 @@ impl Agent {
                 next_action: next_action("unknown_layer"),
             });
         };
-        if current == name {
+        if current.name == name {
             return self.unchanged(OP, path, output, json!([]));
         }
+        let changes = rename_changes(layer_id, &current, name);
         self.mutate_loaded(
             OP,
             document,
@@ -191,7 +249,7 @@ impl Agent {
                 id: layer_id.to_owned(),
                 name: name.to_owned(),
             },
-            json!([change("name", layer_id, json!(current), json!(name))]),
+            json!(changes),
         )
     }
 
@@ -351,14 +409,17 @@ impl Agent {
     ) -> Result<Value, OperationError> {
         const OP: &str = "set_background_flag";
         let (_, document) = load(&self.files, path, OP)?;
-        let layer = layer_by_id(&document, layer_id).ok_or_else(|| OperationError {
-            code: "unknown_layer",
-            message: format!("{OP}: no layer with id {layer_id}"),
-            next_action: next_action("unknown_layer"),
-        })?;
+        let layer = layer_by_id(&document, layer_id)
+            .cloned()
+            .ok_or_else(|| OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            })?;
         if layer.is_background.unwrap_or(false) {
             return self.unchanged(OP, path, output, json!([]));
         }
+        let changes = background_flag_changes(layer_id, &layer);
         self.mutate_loaded(
             OP,
             document,
@@ -366,7 +427,7 @@ impl Agent {
             Command::SetBackgroundFlag {
                 id: layer_id.to_owned(),
             },
-            json!([change("is_background", layer_id, json!(false), json!(true))]),
+            json!(changes),
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -459,11 +520,7 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
-        let adjustment = BasicAdjustment {
-            brightness,
-            contrast,
-            saturation,
-        };
+        let adjustment = normalized_adjustment(brightness, contrast, saturation);
         let (_, document) = load(&self.files, path, OP)?;
         let current = layer_by_id(&document, layer_id).map(|layer| layer.basic_adjustment.clone());
         let Some(current) = current else {
@@ -663,6 +720,76 @@ mod tests {
                 .unwrap();
         }
         document.content_snapshot().unwrap().layers.clone()
+    }
+
+    #[test]
+    fn rename_background_reports_the_cleared_flags() {
+        // RED before fix: renaming a Background reported only the name while
+        // core also cleared is_background and both locked-transform flags.
+        // GREEN: every field core writes is reported; a normal rename stays
+        // name-only.
+        let layers = three_layer_stack();
+        let background = layers
+            .iter()
+            .find(|layer| layer.is_background == Some(true))
+            .unwrap()
+            .clone();
+        let changes = rename_changes(&background.id, &background, "Renamed");
+        assert_eq!(changes.len(), 4);
+        assert_eq!(changes[0]["field"], "name");
+        assert_eq!(changes[1]["field"], "is_background");
+        assert_eq!(changes[1]["from"], true);
+        assert_eq!(changes[1]["to"], false);
+        assert_eq!(changes[2]["field"], "lock_position");
+        assert_eq!(changes[2]["to"], false);
+        assert_eq!(changes[3]["field"], "lock_rotation");
+        assert_eq!(changes[3]["to"], false);
+
+        let normal = layers[0].clone();
+        let normal_changes = rename_changes(&normal.id, &normal, "Renamed");
+        assert_eq!(normal_changes.len(), 1, "an ordinary rename is name-only");
+        assert_eq!(normal_changes[0]["field"], "name");
+    }
+
+    #[test]
+    fn background_flag_reports_each_lock_transition() {
+        // RED before fix: marking a layer as Background reported only the flag
+        // while core also enabled the position and rotation locks.
+        // GREEN: both lock transitions are reported; a lock already enabled is
+        // not reported again.
+        let layers = three_layer_stack();
+        let normal = layers[0].clone();
+        let changes = background_flag_changes(&normal.id, &normal);
+        assert_eq!(changes.len(), 3);
+        assert_eq!(changes[0]["field"], "is_background");
+        assert_eq!(changes[0]["from"], serde_json::Value::Null);
+        assert_eq!(changes[0]["to"], true);
+        assert_eq!(changes[1]["field"], "lock_position");
+        assert_eq!(changes[1]["to"], true);
+        assert_eq!(changes[2]["field"], "lock_rotation");
+        assert_eq!(changes[2]["to"], true);
+
+        let mut already_locked = normal.clone();
+        already_locked.lock_position = Some(true);
+        already_locked.lock_rotation = Some(true);
+        assert_eq!(
+            background_flag_changes(&already_locked.id, &already_locked).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn adjustment_values_are_normalized_to_the_saved_range() {
+        // RED before fix: a 150 brightness request reported 0 -> 150 although
+        // core clamps to 100 on write, so changed:true claimed a value that was
+        // never saved.
+        // GREEN: the change record carries core's clamped values.
+        let normalized = normalized_adjustment(150.0, 200.0, -300.0);
+        assert_eq!(normalized.brightness, 100.0);
+        assert_eq!(normalized.contrast, 100.0);
+        assert_eq!(normalized.saturation, -100.0);
+        let current = BasicAdjustment::default();
+        assert_ne!(Some(&current), Some(&normalized));
     }
 
     #[test]

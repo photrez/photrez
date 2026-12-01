@@ -155,7 +155,12 @@ fn error(code: &'static str, message: String) -> Value {
         }
         "confirmation_expired" => "The confirmation token expired; request a new one.",
         "copy_failed" => "The target is unchanged. Request a new confirmation token and retry.",
-        "recovery_failed" => "The file was not changed. Check the quarantine directory and retry.",
+        "recovery_failed" => {
+            "The file was not changed. Call restore_quarantine with the entry_id from the quarantine metadata."
+        }
+        "output_exists" => {
+            "Move the occupying file to a safe location, then call restore_quarantine with the entry_id from the quarantine metadata."
+        }
         _ => "Check the request and retry.",
     };
     json!({
@@ -166,6 +171,15 @@ fn error(code: &'static str, message: String) -> Value {
 
 fn ok(operation: &str, result: Value) -> Value {
     json!({"ok": true, "operation": operation, "result": result})
+}
+
+// A restore failure must name its recovery entry. There is no operation to
+// list pending entries, so the caller cannot rediscover the id on its own.
+fn with_recovery_id(mut response: Value, entry_id: &str) -> Value {
+    if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
+        object.insert("entry_id".to_owned(), Value::from(entry_id));
+    }
+    response
 }
 
 fn write_failed(
@@ -1114,7 +1128,7 @@ pub fn execute(
                     tool,
                     json!({"restored": true, "committed": true, "path": path.to_string_lossy()}),
                 ),
-                Err(value) => value,
+                Err(value) => with_recovery_id(value, entry_id),
             }
         }
         _ => error(
@@ -1182,6 +1196,12 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     }
     publish_no_replace(dir, &entry.staged, relative)
         .map_err(|cause| error("recovery_failed", format!("cannot restore file: {cause}")))?;
+    // A failed cleanup of the staged name leaves a second hard link. Keep the
+    // record so that link stays discoverable. The restored original now
+    // occupies `relative`, so a retry is refused instead of republished.
+    if dir.symlink_metadata(&entry.staged).is_ok() {
+        return Ok(original.clone());
+    }
     let _ = dir.remove_file(&entry.metadata);
     entries()
         .lock()
@@ -1819,6 +1839,40 @@ mod tests {
         publish_no_replace(&dir, from, to).expect("publication succeeds despite cleanup failure");
         assert_eq!(fs::read(base.join(to)).expect("published"), b"new bytes");
         assert!(base.join(from).exists(), "uncleaned source temp remains");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: publish_no_replace succeeded although staged-name cleanup
+    /// failed; recover dropped the metadata and index, leaving an unrecorded
+    /// extra hard link. GREEN: the record stays until the staged name is gone,
+    /// and a retry refuses to republish over the restored original.
+    #[test]
+    fn restore_keeps_the_record_when_staged_cleanup_fails() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        FAIL_PUBLISH_CLEANUP.store(true, Ordering::SeqCst);
+        let (base, _dir) = test_dir();
+        let target = base.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("target exists");
+        let roots = std::slice::from_ref(&base);
+        let id = stage(&target, "delete_file", roots).expect("stage succeeds");
+        let staged = base.join(QUARANTINE_DIR).join(format!("{id}.bin"));
+        let metadata = base.join(QUARANTINE_DIR).join(format!("{id}.json"));
+
+        let restored = recover(&id, roots).expect("restore succeeds");
+        assert_eq!(
+            fs::read(restored).expect("restored bytes"),
+            b"original bytes"
+        );
+        assert!(staged.is_file(), "uncleaned staged link remains");
+        assert!(metadata.is_file(), "recovery record is kept");
+        assert!(
+            entries().lock().expect("index").contains_key(&id),
+            "entry stays indexed"
+        );
+
+        let retry = recover(&id, roots).expect_err("retry refuses to republish");
+        assert_eq!(retry["error"]["code"], "output_exists");
+        entries().lock().expect("index").remove(&id);
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -2500,12 +2554,15 @@ mod tests {
     fn restore_stays_bound_to_the_staging_root() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
         let base = std::env::temp_dir().join(format!("photrez-bound-{}-", new_id()));
+        fs::create_dir_all(&base).expect("base exists");
+        // macOS exposes the temp directory through a symlink. Use its
+        // canonical form for every path so root containment is unambiguous.
+        let base = fs::canonicalize(&base).expect("base canonicalizes");
         let root = base.join("root");
         let parent = root.join("sub");
         fs::create_dir_all(&parent).expect("parent exists");
         let target = parent.join("target.ptz");
         fs::write(&target, b"original bytes").expect("target exists");
-        let root = fs::canonicalize(root).expect("root canonicalizes");
         let roots = std::slice::from_ref(&root);
         let id = stage(&target, "delete_file", roots).expect("stage succeeds");
 

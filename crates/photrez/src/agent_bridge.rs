@@ -70,6 +70,9 @@ pub(crate) struct Bridge {
     // Generation of that state read. A write prepared from an older read is
     // rejected even when the document id and version still match.
     pub state_generation: u64,
+    /// Identity generation for the active loaded-document instance. A tree
+    /// captured before a same-id replacement is not valid for the new instance.
+    pub document_instance_generation: u64,
 }
 
 fn error(code: &str, message: &str) -> Value {
@@ -873,6 +876,7 @@ pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
         cancel,
         state_doc_id: None,
         state_generation: 0,
+        document_instance_generation: 0,
     };
     entity.update(cx, |app, cx| {
         app.install_bridge(task, bridge, cx);
@@ -1013,6 +1017,15 @@ impl PhotrezApp {
         (cursor > 0, cursor < entries)
     }
 
+    /// Whether an undo/redo can move the core cursor in the requested direction.
+    /// A no-op `step_history` still advances the version in core, so dispatching
+    /// one would discard the pending canvas refresh as stale and leave the
+    /// display frozen at the old history position.
+    fn core_history_can_step(cursor: Option<(u64, usize)>, undo: bool) -> bool {
+        let (can_undo, can_redo) = Self::core_history_availability(cursor);
+        if undo { can_undo } else { can_redo }
+    }
+
     fn ui_snapshot(&self, cx: &Context<Self>) -> Result<Value, Value> {
         if !self.a11y_active {
             return Err(error(
@@ -1094,15 +1107,17 @@ impl PhotrezApp {
                 .filter(|id| layer_ids.contains(id));
             (doc_id, active_layer_id)
         };
-        // A tree captured before a document loads has no id and is still
-        // usable. Once it names a document it must match the open document;
-        // a closed document leaves a stale tree in the frame buffer.
-        if let Some(captured) = captured_doc.as_ref()
-            && doc_id.as_ref().is_none_or(|current| captured != current)
-        {
+        // The snapshot must match both the active id and its loaded-instance
+        // generation. A same-id replacement is not the same document instance.
+        let instance_generation = self
+            .bridge
+            .as_ref()
+            .map_or(0, |bridge| bridge.document_instance_generation);
+        let current_instance = doc_id.as_ref().map(|id| (id.clone(), instance_generation));
+        if captured_doc.as_ref() != current_instance.as_ref() {
             return Err(error(
                 "ui_unavailable",
-                "The captured accessibility tree belongs to another document",
+                "The captured accessibility tree belongs to another document instance",
             ));
         }
         let history = if doc_id.is_none() {
@@ -2035,6 +2050,19 @@ impl PhotrezApp {
                     return value;
                 }
                 let undo = method == "undo";
+                let core_cursor = self.sessions.get(&doc_id).and_then(|session| {
+                    session
+                        .loaded_document()
+                        .registry
+                        .history_query(&doc_id)
+                        .map(|query| (query.cursor, query.entries.len()))
+                });
+                if !Self::core_history_can_step(core_cursor, undo) {
+                    // The cursor cannot move, so do not call step_history: it
+                    // would bump the version without moving the cursor and drop
+                    // a pending canvas refresh, leaving a stale display.
+                    return json!({"ok": true, "result": {"changed": false}});
+                }
                 match self.step_history(undo, cx) {
                     Ok(moved) => json!({"ok": true, "result": {"changed": moved}}),
                     Err(message) => error("internal_error", message.as_str()),
@@ -2212,13 +2240,57 @@ mod tests {
         assert_eq!(availability(Some((1, 3))), (true, true));
     }
 
+    /// RED: undo/redo at a cursor boundary still called step_history, which
+    /// bumped the core version without moving the cursor and discarded the
+    /// pending canvas refresh, leaving the display stale. GREEN: the boundary
+    /// is checked first and reports changed:false without stepping.
+    #[test]
+    fn bridge_undo_redo_skips_a_no_op_cursor_step() {
+        let can_step = PhotrezApp::core_history_can_step;
+        assert!(!can_step(None, true), "no document: undo cannot move");
+        assert!(!can_step(None, false), "no document: redo cannot move");
+        assert!(
+            !can_step(Some((0, 3)), true),
+            "oldest entry: undo is a no-op"
+        );
+        assert!(can_step(Some((1, 3)), true), "undo can move back one entry");
+        assert!(
+            !can_step(Some((3, 3)), false),
+            "newest entry: redo is a no-op"
+        );
+        assert!(
+            can_step(Some((2, 3)), false),
+            "redo can move forward one entry"
+        );
+        let dispatch = include_str!("agent_bridge.rs")
+            .split("fn execute_bridge_request(")
+            .nth(1)
+            .expect("request dispatcher")
+            .split("\"undo\" | \"redo\"")
+            .nth(1)
+            .expect("undo/redo arm")
+            .split("\n            _ =>")
+            .next()
+            .expect("undo/redo arm only");
+        let guard = dispatch
+            .find("core_history_can_step")
+            .expect("undo/redo boundary guard");
+        let step = dispatch
+            .find("self.step_history")
+            .expect("undo/redo history step");
+        assert!(
+            guard < step,
+            "the boundary check must run before step_history"
+        );
+    }
+
     /// RED before fix: no proof existed, so any loopback listener could answer.
     /// GREEN: the digest depends on both the secret token and the fresh nonce.
     #[test]
     fn challenge_proof_binds_the_token_and_nonce() {
         let proof = challenge_proof("token-abc", "n1");
         assert_eq!(proof, challenge_proof("token-abc", "n1"));
-        assert_ne!(proof, challenge_proof("token-abd", "n1"));
+        assert_ne!(proof, challenge_proof("token-xyz", "n1"));
         assert_ne!(proof, challenge_proof("token-abc", "n2"));
     }
 
@@ -2376,6 +2448,7 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             state_doc_id: None,
             state_generation: 0,
+            document_instance_generation: 0,
         };
         assert!(!consent_expired(&bridge(BridgeConsent::None, None)));
         assert!(consent_expired(&bridge(BridgeConsent::Read, None)));
@@ -2407,6 +2480,7 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             state_doc_id: None,
             state_generation: 0,
+            document_instance_generation: 0,
         };
         assert_eq!(consent_redraw_deadline(None), None);
         assert_eq!(

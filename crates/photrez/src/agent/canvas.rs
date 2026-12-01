@@ -35,6 +35,43 @@ fn validate_crop_layer_count(
     Ok(())
 }
 
+fn decoded_bytes(width: f64, height: f64) -> u64 {
+    crate::services::ptz_limits::decoded_rgba_bytes(width as u64, height as u64).unwrap_or(0)
+}
+
+/// Core stores shape and text in document.json; only rasters and a minted
+/// Background fill occupy the decoded RGBA budget. A crop keeps every raster
+/// (destructive crops only shrink them) and can bake one full-canvas fill.
+fn validate_crop_decoded_bytes(
+    layers: &[PtzLayer],
+    adds_background: bool,
+    width: f64,
+    height: f64,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let total: u64 = layers
+        .iter()
+        .filter(|layer| layer.layer_type == LayerType::Raster)
+        .map(|layer| decoded_bytes(layer.width, layer.height))
+        .sum();
+    let total = if adds_background {
+        total.saturating_add(decoded_bytes(width, height))
+    } else {
+        total
+    };
+    if total > crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES {
+        return Err(OperationError {
+            code: "resource_limit",
+            message: format!(
+                "{operation}: crop projects {total} decoded bytes; the per-document limit is {}",
+                crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES
+            ),
+            next_action: next_action("resource_limit"),
+        });
+    }
+    Ok(())
+}
+
 /// Core refuses a crop whose final canvas exceeds the layer dimension. Check
 /// the effective size before loading: an explicit target overrides the crop
 /// rectangle, so validating the rectangle itself would reject valid targets.
@@ -367,6 +404,13 @@ impl Agent {
                 .iter()
                 .any(|layer| layer.is_background == Some(true));
         validate_crop_layer_count(&content.layers, adds_background, OP)?;
+        validate_crop_decoded_bytes(
+            &content.layers,
+            adds_background,
+            target_width.unwrap_or(width),
+            target_height.unwrap_or(height),
+            OP,
+        )?;
         reject_destructive_parametric_crossings(
             &content.layers,
             destructive,
@@ -600,6 +644,41 @@ mod tests {
         );
         let below: Vec<PtzLayer> = (0..199).map(|_| base.clone()).collect();
         assert!(validate_crop_layer_count(&below, true, "test").is_ok());
+    }
+
+    #[test]
+    fn crop_rejects_projected_decoded_byte_overflow() {
+        // RED before fix: only layer count and side lengths were checked. A
+        // non-destructive crop with a full-canvas fill could bake over 1 GiB
+        // before the save-time budget refused it.
+        // GREEN: the projection counts retained rasters plus the fill, and a
+        // projection exactly on the limit stays valid.
+        const LIMIT: u64 = crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut base = document.content_snapshot().unwrap().layers[0].clone();
+        base.width = 8_192.0;
+        base.height = 8_192.0; // 256 MiB each
+        let layers: Vec<PtzLayer> = (0..3).map(|_| base.clone()).collect(); // 768 MiB
+
+        // No fill keeps the retained rasters under the limit.
+        assert!(validate_crop_decoded_bytes(&layers, false, 8_192.0, 8_192.0, "test").is_ok());
+        // 768 MiB plus a 256 MiB fill is exactly 1 GiB: allowed.
+        assert!(validate_crop_decoded_bytes(&layers, true, 8_192.0, 8_192.0, "test").is_ok());
+        assert_eq!(decoded_bytes(8_192.0, 8_192.0) * 4, LIMIT);
+        // One extra row of fill pushes the projection over the limit.
+        assert_eq!(
+            validate_crop_decoded_bytes(&layers, true, 8_192.0, 8_193.0, "test")
+                .unwrap_err()
+                .code,
+            "resource_limit"
+        );
     }
 
     #[test]

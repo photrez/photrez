@@ -4,7 +4,7 @@ use std::path::Path;
 use super::error::next_action;
 use super::input::{blend_name, parse_blend};
 
-use photrez_core::document::content::{BlendMode, LayerType};
+use photrez_core::document::content::{BlendMode, LayerType, PtzLayer};
 use photrez_core::protocol::{Command, LockKind};
 use serde_json::{Value, json};
 
@@ -18,6 +18,13 @@ use super::structural::{require_valid_new_id, validate_layer_count};
 
 fn is_raster_source(document: &LoadedDocument, id: &str) -> bool {
     layer_by_id(document, id).is_some_and(|layer| layer.layer_type == LayerType::Raster)
+}
+
+/// Saved raster layers carry validated integer dimensions. A 0x0 raster holds
+/// no pixels and contributes nothing to the decoded budget.
+fn raster_decoded_bytes(layer: &PtzLayer) -> u64 {
+    crate::services::ptz_limits::decoded_rgba_bytes(layer.width as u64, layer.height as u64)
+        .unwrap_or(0)
 }
 
 fn require_unique_ids(operation: &str, ids: &[String]) -> Result<(), OperationError> {
@@ -41,10 +48,12 @@ fn require_unique_ids(operation: &str, ids: &[String]) -> Result<(), OperationEr
 }
 
 /// Check the projected size before copying pixels or applying the command.
-/// A batch that lands exactly on the limit is valid; only a larger stack is not.
+/// A batch that lands exactly on a limit is valid; only a larger stack is not.
 fn require_batch_capacity(
     current: usize,
     additions: usize,
+    current_bytes: u64,
+    added_bytes: u64,
     operation: &str,
 ) -> Result<(), OperationError> {
     let count = current + additions;
@@ -58,7 +67,30 @@ fn require_batch_capacity(
             next_action: next_action("resource_limit"),
         });
     }
+    let total_bytes = current_bytes.saturating_add(added_bytes);
+    if total_bytes > crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES {
+        return Err(OperationError {
+            code: "resource_limit",
+            message: format!(
+                "{operation}: batch decodes to {total_bytes} bytes; the per-document limit is {}",
+                crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES
+            ),
+            next_action: next_action("resource_limit"),
+        });
+    }
     Ok(())
+}
+
+/// A duplicate keeps its source. Report each new layer as added and retain the
+/// source id only as provenance.
+fn duplicate_changes(sources: &[String], new_ids: &[String], operation: &str) -> Vec<Value> {
+    sources
+        .iter()
+        .zip(new_ids)
+        .map(|(source, new_id)| {
+            json!({"layer_id": new_id, "field": operation, "from": false, "to": true, "source_id": source})
+        })
+        .collect()
 }
 
 /// Core skips a batch member only on exact equality. Build the same record set
@@ -306,13 +338,27 @@ impl Agent {
         for id in new_layer_ids {
             require_valid_new_id(&document, id, OP)?;
         }
-        require_batch_capacity(
-            document
-                .content_snapshot()
-                .map_or(0, |content| content.layers.len()),
-            layer_ids.len(),
-            OP,
-        )?;
+        let (layer_count, current_bytes) = {
+            let content = document.content_snapshot().ok_or_else(|| OperationError {
+                code: "internal",
+                message: format!("{OP}: canonical content is missing"),
+                next_action: next_action("internal"),
+            })?;
+            let bytes = content
+                .layers
+                .iter()
+                .filter(|layer| layer.layer_type == LayerType::Raster)
+                .map(raster_decoded_bytes)
+                .sum();
+            (content.layers.len(), bytes)
+        };
+        let added_bytes: u64 = layer_ids
+            .iter()
+            .filter_map(|id| layer_by_id(&document, id))
+            .filter(|layer| layer.layer_type == LayerType::Raster)
+            .map(raster_decoded_bytes)
+            .sum();
+        require_batch_capacity(layer_count, layer_ids.len(), current_bytes, added_bytes, OP)?;
         for (id, new_id) in layer_ids.iter().zip(new_layer_ids.iter()) {
             if is_raster_source(&document, id) {
                 let (width, height, pixels) = {
@@ -349,13 +395,7 @@ impl Agent {
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error(&error, OP, "write_failed"))?;
-        let changes: Vec<Value> = layer_ids
-            .iter()
-            .zip(new_layer_ids.iter())
-            .map(|(source, new_id)| {
-                json!({"layer_id": source, "field": OP, "from": true, "to": false, "result_id": new_id})
-            })
-            .collect();
+        let changes = duplicate_changes(layer_ids, new_layer_ids, OP);
         Ok(success(
             OP,
             &document_id,
@@ -456,13 +496,40 @@ mod tests {
         // GREEN: the check runs before the copy loop; a batch landing exactly on
         // the limit is allowed.
         let limit = crate::services::ptz_limits::MAX_LAYER_COUNT;
-        assert!(require_batch_capacity(limit - 1, 1, "test").is_ok());
+        assert!(require_batch_capacity(limit - 1, 1, 0, 0, "test").is_ok());
         assert_eq!(
-            require_batch_capacity(limit, 1, "test").unwrap_err().code,
+            require_batch_capacity(limit, 1, 0, 0, "test")
+                .unwrap_err()
+                .code,
             "resource_limit"
         );
         assert_eq!(
-            require_batch_capacity(limit - 1, 2, "test")
+            require_batch_capacity(limit - 1, 2, 0, 0, "test")
+                .unwrap_err()
+                .code,
+            "resource_limit"
+        );
+    }
+
+    #[test]
+    fn batch_capacity_rejects_decoded_byte_overflow() {
+        // RED before fix: only the layer count was checked. Three 8192x8192
+        // rasters (768 MiB) plus two copies (512 MiB) passed the count check and
+        // cloned both buffers before the save budget refused at 1 GiB.
+        // GREEN: the byte check runs before the copy loop; an exact-limit
+        // projection stays valid.
+        const LIMIT: u64 = crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
+        let layer_bytes = 8_192u64 * 8_192 * 4; // 256 MiB per layer
+        assert_eq!(
+            require_batch_capacity(3, 2, 3 * layer_bytes, 2 * layer_bytes, "test")
+                .unwrap_err()
+                .code,
+            "resource_limit"
+        );
+        // Exactly at the limit is allowed; one byte over is refused.
+        assert!(require_batch_capacity(1, 1, LIMIT - 4, 4, "test").is_ok());
+        assert_eq!(
+            require_batch_capacity(1, 1, LIMIT - 4, 8, "test")
                 .unwrap_err()
                 .code,
             "resource_limit"
@@ -488,6 +555,22 @@ mod tests {
         );
         assert!(require_unique_ids("test", &["a".to_owned()]).is_ok());
         assert!(require_unique_ids("test", &["a".to_owned(), "b".to_owned()]).is_ok());
+    }
+
+    #[test]
+    fn duplicate_changes_report_the_new_layer_as_added() {
+        // RED before fix: duplicate_layers reported from:true/to:false for the
+        // source, implying it was removed although the copy keeps it.
+        // GREEN: the change names the copy as added and keeps the source id as
+        // provenance.
+        let sources = vec!["source".to_owned()];
+        let new_ids = vec!["copy".to_owned()];
+        let changes = duplicate_changes(&sources, &new_ids, "duplicate_layers");
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0]["layer_id"], "copy");
+        assert_eq!(changes[0]["from"], false);
+        assert_eq!(changes[0]["to"], true);
+        assert_eq!(changes[0]["source_id"], "source");
     }
 
     #[test]

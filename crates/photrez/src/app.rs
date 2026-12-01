@@ -355,8 +355,8 @@ pub struct App {
     /// The open document lives here, not in the view state: the session owns
     /// the loaded core registry and its save/dirty lifecycle.
     pub(crate) sessions: SessionRegistry,
-    /// Last accessibility snapshot: (open document id at capture, tree JSON).
-    pub(crate) a11y_snapshot: Option<(Option<String>, String)>,
+    /// Last accessibility snapshot: (document id and instance generation at capture, tree JSON).
+    pub(crate) a11y_snapshot: Option<(Option<(String, u64)>, String)>,
     /// Whether assistive technology was active when the snapshot was captured.
     pub(crate) a11y_active: bool,
     /// Opt-in live bridge. `None` means no listener exists at all.
@@ -618,7 +618,14 @@ impl App {
         if let Some(bridge) = self.bridge.as_mut() {
             bridge.state_doc_id = None;
             bridge.state_generation = bridge.state_generation.wrapping_add(1);
+            bridge.document_instance_generation =
+                bridge.document_instance_generation.wrapping_add(1);
         }
+        // The captured accessibility tree belongs to the previous document
+        // instance. A replacement can keep the same serialized id while showing
+        // different controls, so drop the tree until a frame for this instance
+        // lands; until then the bridge reports ui_unavailable.
+        self.a11y_snapshot = None;
         if let Some(path) = recent_path.as_deref() {
             self.record_recent_file(path, cx);
         }
@@ -684,15 +691,15 @@ fn ensure_ptz_path(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Pair a captured accessibility tree with the document that rendered it.
-/// GPUI returns the last completed frame's tree, so a document switch leaves
-/// the old tree in the buffer. An empty tree marks that switch frame; the
-/// bridge reads it as unavailable until a frame with the new document lands.
+/// Pair a captured accessibility tree with the document instance that rendered it.
+/// GPUI returns the last completed frame's tree, so a document switch or
+/// replacement leaves the old tree in the buffer. An empty tree marks that
+/// transition frame until a frame for the current instance lands.
 fn a11y_frame_snapshot(
-    current_doc: Option<String>,
-    last_frame_doc: Option<String>,
+    current_doc: Option<(String, u64)>,
+    last_frame_doc: Option<(String, u64)>,
     tree: Option<String>,
-) -> Option<(Option<String>, String)> {
+) -> Option<(Option<(String, u64)>, String)> {
     if last_frame_doc != current_doc {
         return Some((current_doc, String::new()));
     }
@@ -724,7 +731,14 @@ impl Render for App {
         // Only the live bridge reads the captured tree. Drop the cached tree
         // when no bridge exists so a stale one is never served after revoke.
         if self.bridge.is_some() {
-            let current_doc = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
+            let instance_generation = self
+                .bridge
+                .as_ref()
+                .map_or(0, |bridge| bridge.document_instance_generation);
+            let current_doc = self
+                .active_document
+                .as_ref()
+                .map(|doc| (doc.doc_id.clone(), instance_generation));
             let last_frame_doc = self.a11y_snapshot.as_ref().and_then(|(doc, _)| doc.clone());
             let tree = window.debug_a11y_tree_json();
             self.a11y_snapshot = a11y_frame_snapshot(current_doc, last_frame_doc, tree);
@@ -890,8 +904,8 @@ mod a11y_capture_tests {
     /// with the new document.
     #[test]
     fn a11y_tree_is_labeled_with_the_frame_that_built_it() {
-        let old = Some("doc-a".to_owned());
-        let current = Some("doc-b".to_owned());
+        let old = Some(("doc-a".to_owned(), 0));
+        let current = Some(("doc-b".to_owned(), 0));
         assert_eq!(
             a11y_frame_snapshot(current.clone(), old, Some("tree-a".to_owned())),
             Some((current.clone(), String::new()))
@@ -899,6 +913,39 @@ mod a11y_capture_tests {
         assert_eq!(
             a11y_frame_snapshot(current.clone(), current.clone(), Some("tree-b".to_owned())),
             Some((current, "tree-b".to_owned()))
+        );
+    }
+
+    /// RED: a clean project replaced by a different `.ptz` with the same
+    /// document id kept the previous instance's tree, so the bridge served old
+    /// controls with the new active layer. GREEN: the generation distinguishes
+    /// same-id instances and the switch frame publishes no controls until a
+    /// tree for the new instance lands.
+    #[test]
+    fn a11y_tree_is_dropped_when_the_document_instance_is_replaced() {
+        assert_eq!(
+            a11y_frame_snapshot(
+                Some(("doc-a".to_owned(), 2)),
+                Some(("doc-a".to_owned(), 1)),
+                Some("stale-tree".to_owned())
+            ),
+            Some((Some(("doc-a".to_owned(), 2)), String::new())),
+            "a replacement instance publishes no controls until a fresh tree lands"
+        );
+        let install = include_str!("app.rs")
+            .split("fn install_document(")
+            .nth(1)
+            .expect("install_document body")
+            .split("\n    fn ")
+            .next()
+            .expect("install_document only");
+        assert!(
+            install.contains("self.a11y_snapshot = None"),
+            "install_document must drop the tree on same-id replacement"
+        );
+        assert!(
+            install.contains("bridge.document_instance_generation"),
+            "install_document must advance the document instance generation"
         );
     }
 

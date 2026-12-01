@@ -156,6 +156,15 @@ write root together with metadata naming its original path. A failed staging
 leaves the original untouched. Existing outputs are still refused without this
 opt-in.
 
+`delete-file` and `overwrite-file` return an `entry_id` when they commit. Keep
+that id. `restore-quarantine` needs it, and no operation lists pending
+recoveries. The staged bytes and metadata live in
+`.photrez-quarantine/<entry_id>.bin` and `.photrez-quarantine/<entry_id>.json`
+within the write root. A failed restore returns the same `entry_id` and a
+`next_action` that names this quarantine metadata. An `output_exists` refusal
+means the original path is occupied. Move the occupying file to a safe location
+before calling `restore-quarantine` again. Restore never overwrites that path.
+
 | CLI subcommand | MCP tool | Effect |
 | --- | --- | --- |
 | `create-document` | `create_document` | Create an empty .ptz with a chosen id, name, and dimensions, without an input file |
@@ -360,8 +369,9 @@ run now. `unavailable_commands` lists each blocked name with a stable reason.
 `active_document_id` and `active_layer_id` name the current targets, or `null`
 when none is open. Undo and redo use the editor's own enablement checks. Layer
 visibility needs write consent and a selected layer. With no document open,
-all three commands are unavailable with the reason `No document is open` and
-the snapshot still returns `ok: true`. It requires an assistive technology
+`available_commands` is empty and `unavailable_commands` holds 22 entries. Each
+entry has the reason `No document is open`, and the snapshot still returns
+`ok: true`. It requires an assistive technology
 client attached to the editor; otherwise it returns `ui_unavailable`. Debug
 accessibility trees do not carry rectangle bounds, so the `bounds` field is
 `null` and `bounds_available` is `false`.

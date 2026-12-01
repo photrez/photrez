@@ -233,7 +233,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime design. The arc
 
 ## Automating Photrez from an AI agent
 
-`photrez-agent` exposes the same operations as the editor through MCP over stdio. An agent can build a document, edit layers and render a PNG without starting GPUI. Add this to the MCP server block of your agent configuration:
+`photrez-agent` exposes a supported set of document operations through MCP over stdio. An agent can build a document, edit layers and render a PNG without starting GPUI. Add this to the MCP server block of your agent configuration:
 
 ```json
 {
