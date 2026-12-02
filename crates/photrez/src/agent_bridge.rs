@@ -349,6 +349,57 @@ fn visibility_is_unchanged(layer: &Value, visible: bool) -> bool {
         .is_some_and(|current| current == visible)
 }
 
+/// Selection arms change engine-local state and commit no history entry.
+/// The editor applies them through the shared command seam without a dirty
+/// marker, so the bridge uses that seam for the same arms.
+fn is_selection_only_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::SelectAll
+            | Command::ClearSelection
+            | Command::SetSelection { .. }
+            | Command::InvertSelection
+    )
+}
+
+/// Core clamps every adjustment channel to [-100, 100] on write. Normalize
+/// before comparing so a clamped request is never reported as a saved edit.
+fn normalized_adjustment(brightness: f64, contrast: f64, saturation: f64) -> BasicAdjustment {
+    BasicAdjustment {
+        brightness: brightness.clamp(-100.0, 100.0),
+        contrast: contrast.clamp(-100.0, 100.0),
+        saturation: saturation.clamp(-100.0, 100.0),
+    }
+}
+
+/// Mirror core's Reorder arm: remove and reinsert, then pin the Background at
+/// the bottom. Returns `None` when core refuses a move of the Background.
+fn projected_reorder_order<'a>(
+    layers: &'a [Value],
+    from: usize,
+    to: usize,
+    background_id: Option<&str>,
+) -> Option<Vec<&'a str>> {
+    let moved_id = layers.get(from)?["layer_id"].as_str()?;
+    if background_id == Some(moved_id) {
+        return None;
+    }
+    let mut ids: Vec<&'a str> = layers
+        .iter()
+        .map(|layer| layer["layer_id"].as_str())
+        .collect::<Option<Vec<_>>>()?;
+    let moved_id = ids.remove(from);
+    ids.insert(to.min(ids.len()), moved_id);
+    if let Some(background_id) = background_id
+        && let Some(pos) = ids.iter().position(|id| *id == background_id)
+        && pos + 1 != ids.len()
+    {
+        let id = ids.remove(pos);
+        ids.push(id);
+    }
+    Some(ids)
+}
+
 /// Read one request line under an absolute deadline and a byte ceiling.
 /// Returns `None` on timeout, oversize input, cancellation, or invalid UTF-8.
 fn read_request_line(mut stream: &TcpStream, cancel: &AtomicBool) -> Option<String> {
@@ -1307,6 +1358,18 @@ impl PhotrezApp {
         if unchanged {
             return json!({"ok": true, "result": {"changed": false, "document_version": version}});
         }
+        if is_selection_only_command(&command) {
+            // Selection is engine-local UI state. The shared seam applies it
+            // without a history marker, matching the editor's selection path.
+            if let Err(message) = self.apply_core_command(doc_id, command, false, cx) {
+                return error(
+                    "internal_error",
+                    &format!("The core refused the command: {message}"),
+                );
+            }
+            cx.notify();
+            return json!({"ok": true, "result": {"changed": true, "document_version": version + 1}});
+        }
         let envelope = CommandEnvelope {
             contract_version: CONTRACT_VERSION,
             expected_version: Some(version),
@@ -1598,7 +1661,30 @@ impl PhotrezApp {
                 else {
                     return error("unknown_layer", "No layer with that id is open");
                 };
-                let unchanged = index == to as usize;
+                let current: Vec<&str> = layers
+                    .iter()
+                    .filter_map(|layer| layer["layer_id"].as_str())
+                    .collect();
+                let background_id = self
+                    .sessions
+                    .get(&doc_id)
+                    .and_then(|session| session.loaded_document().content_snapshot())
+                    .and_then(|content| {
+                        content
+                            .layers
+                            .iter()
+                            .find(|layer| layer.is_background == Some(true))
+                            .map(|layer| layer.id.clone())
+                    });
+                let Some(projected) =
+                    projected_reorder_order(&layers, index, to as usize, background_id.as_deref())
+                else {
+                    return error(
+                        "invalid_input",
+                        "reorder_layer: the Background is pinned to the bottom and cannot be reordered",
+                    );
+                };
+                let unchanged = current == projected;
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -1634,11 +1720,7 @@ impl PhotrezApp {
                 let Some(layer) = layer_by_id(&layers, layer_id) else {
                     return error("unknown_layer", "No layer with that id is open");
                 };
-                let adjustment = BasicAdjustment {
-                    brightness,
-                    contrast,
-                    saturation,
-                };
+                let adjustment = normalized_adjustment(brightness, contrast, saturation);
                 let unchanged = layer["basic_adjustment"] == json!(adjustment);
                 self.apply_layer_command(
                     &doc_id,
@@ -2087,10 +2169,13 @@ mod tests {
         Bridge, BridgeConsent, MAX_REQUEST_BYTES, PhotrezApp, bridge_token, challenge_proof,
         consent_expired, consent_redraw_deadline, control_enabled, crop_canvas_is_unchanged,
         crop_size_error, crop_size_within_limit, delete_cropped_pixels_param,
-        document_binding_mismatch, integral_pixel_dimensions, live_angle_degrees,
-        ordered_state_binding, preview_within_budget, read_request_line, visibility_is_unchanged,
-        wants_render_bytes, write_binding_error, write_handshake,
+        document_binding_mismatch, integral_pixel_dimensions, is_selection_only_command,
+        live_angle_degrees, normalized_adjustment, ordered_state_binding, preview_within_budget,
+        projected_reorder_order, read_request_line, visibility_is_unchanged, wants_render_bytes,
+        write_binding_error, write_handshake,
     };
+    use photrez_core::document::content::SelectionState;
+    use photrez_core::protocol::Command;
     use serde_json::json;
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
@@ -2684,5 +2769,129 @@ mod tests {
             .find("\"render_bytes\": render_bytes")
             .expect("render bytes key");
         assert!(binding < pixels);
+    }
+
+    #[test]
+    fn selection_arms_take_the_no_history_seam() {
+        // RED before fix: Select All, Clear, SetSelection and Invert went
+        // through apply_layer_command, which marked history dirty even though
+        // core commits no entry for those arms. A view-only selection change
+        // made a freshly imported raster ask to be saved.
+        // GREEN: the four arms use the shared command seam with mark_dirty
+        // false; history commands stay on the marker path.
+        assert!(is_selection_only_command(&Command::SelectAll));
+        assert!(is_selection_only_command(&Command::ClearSelection));
+        assert!(is_selection_only_command(&Command::InvertSelection));
+        assert!(is_selection_only_command(&Command::SetSelection {
+            selection: SelectionState {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+                angle: 0.0,
+                shape: None,
+                inverted: None,
+            },
+        }));
+        assert!(!is_selection_only_command(&Command::Rename {
+            id: "l".to_owned(),
+            name: "n".to_owned(),
+        }));
+        let source = include_str!("agent_bridge.rs");
+        let body = source
+            .split("fn apply_layer_command(")
+            .nth(1)
+            .expect("apply_layer_command")
+            .split("pub(crate) fn handle_bridge_request")
+            .next()
+            .expect("command body");
+        let seam = body
+            .find("self.apply_core_command(doc_id, command, false, cx)")
+            .expect("selection seam");
+        let dirty = body.find("mark_history_dirty").expect("history marker");
+        assert!(
+            seam < dirty,
+            "the no-history branch must precede the marker"
+        );
+    }
+
+    #[test]
+    fn adjustment_requests_are_normalized_before_comparison() {
+        // RED before fix: a 150 brightness request was compared with the saved
+        // 100, so core clamped on write and the bridge reported a history edit
+        // that saved no new value.
+        // GREEN: compare and dispatch core's clamped value; a 90 request
+        // against 100 still counts as a change.
+        let clamped = normalized_adjustment(150.0, -200.0, 40.0);
+        assert_eq!(clamped.brightness, 100.0);
+        assert_eq!(clamped.contrast, -100.0);
+        assert_eq!(clamped.saturation, 40.0);
+        let changed = normalized_adjustment(90.0, 100.0, 40.0);
+        assert_ne!(clamped, changed);
+        let source = include_str!("agent_bridge.rs");
+        let arm = source
+            .split("\"set_layer_adjustment\" | \"set-layer-adjustment\" => {")
+            .nth(1)
+            .expect("adjustment arm")
+            .split("\"clear_layer_adjustment\" | \"clear-layer-adjustment\" => {")
+            .next()
+            .expect("arm body");
+        let normalized = arm
+            .find("let adjustment = normalized_adjustment")
+            .expect("normalization");
+        let compared = arm.find("let unchanged").expect("no-op compare");
+        let dispatch = arm.find("Command::SetAdjustment").expect("dispatch");
+        assert!(normalized < compared && compared < dispatch);
+    }
+
+    #[test]
+    fn reorder_projection_pins_background_and_reports_real_moves() {
+        // RED before fix: only index == to was a no-op, so moving a layer below
+        // the pinned Background reported changed:true although core saved the
+        // same order.
+        // GREEN: project core's order first, reject Background moves, and
+        // dispatch only when the saved order really changes.
+        let stack = json!([
+            {"layer_id": "a"},
+            {"layer_id": "bg"},
+        ]);
+        let current: Vec<&str> = stack
+            .as_array()
+            .expect("stack")
+            .iter()
+            .map(|layer| layer["layer_id"].as_str().expect("id"))
+            .collect();
+        let layers = stack.as_array().expect("stack");
+        // A is already directly above the Background; asking for its index
+        // leaves core's saved order unchanged.
+        assert_eq!(
+            projected_reorder_order(layers, 0, 1, Some("bg")),
+            Some(current.clone())
+        );
+        // A real move changes the projection and must dispatch.
+        let movable_stack = json!([
+            {"layer_id": "a"},
+            {"layer_id": "b"},
+            {"layer_id": "bg"},
+        ]);
+        assert_eq!(
+            projected_reorder_order(movable_stack.as_array().expect("stack"), 0, 1, Some("bg")),
+            Some(vec!["b", "a", "bg"])
+        );
+        // Core refuses to move the Background at all.
+        assert!(projected_reorder_order(layers, 1, 0, Some("bg")).is_none());
+        let source = include_str!("agent_bridge.rs");
+        let arm = source
+            .split("\"reorder_layer\" | \"reorder-layer\" => {")
+            .nth(1)
+            .expect("reorder arm")
+            .split("\"set_layer_adjustment\" | \"set-layer-adjustment\" => {")
+            .next()
+            .expect("arm body");
+        let projected = arm
+            .find("projected_reorder_order(&layers, index, to as usize, background_id.as_deref())")
+            .expect("order projection");
+        let compared = arm.find("let unchanged").expect("no-op compare");
+        assert!(projected < compared);
     }
 }

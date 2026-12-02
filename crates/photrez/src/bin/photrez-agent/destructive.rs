@@ -76,6 +76,11 @@ static FAIL_STAGE_BEFORE_MOVE: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static FAIL_PUBLISH_CLEANUP: AtomicBool = AtomicBool::new(false);
 
+/// Test-only injection for an occupied destination appearing after the restore
+/// pre-check. The recovery entry and its staged bytes must stay available.
+#[cfg(test)]
+static FAIL_RESTORE_PUBLISH: AtomicBool = AtomicBool::new(false);
+
 #[derive(Clone)]
 struct Entry {
     original: PathBuf,
@@ -107,12 +112,8 @@ fn trusted_root_dir(root: &Path) -> Result<Arc<Dir>, Value> {
     {
         return Ok(handle);
     }
-    let opened = Dir::open_ambient_dir(root, ambient_authority()).map_err(|cause| {
-        error(
-            "recovery_failed",
-            format!("cannot open write root: {cause}"),
-        )
-    })?;
+    let opened = Dir::open_ambient_dir(root, ambient_authority())
+        .map_err(|cause| pre_stage_failed(format!("cannot open write root: {cause}")))?;
     let handle = Arc::new(opened);
     let mut handles = root_handles()
         .lock()
@@ -167,6 +168,21 @@ fn error(code: &'static str, message: String) -> Value {
         "ok": false,
         "error": {"code": code, "message": message, "next_action": next_action},
     })
+}
+
+/// Recovery failed before an entry was recorded. No id can be restored, so
+/// the caller must clear the blocking path and obtain a new token.
+fn pre_stage_failed(message: String) -> Value {
+    let mut response = error("recovery_failed", message);
+    if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
+        object.insert(
+            "next_action".to_owned(),
+            Value::from(
+                "No recovery entry was created. Clear the blocking quarantine path or resolve the storage error, then request a new confirmation token and retry.",
+            ),
+        );
+    }
+    response
 }
 
 fn ok(operation: &str, result: Value) -> Value {
@@ -347,6 +363,13 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
 /// staging, so a file staged by `delete_file` stays restorable there.
 fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
+    if FAIL_RESTORE_PUBLISH.swap(false, Ordering::SeqCst) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "injected destination conflict after the restore pre-check",
+        ));
+    }
+    #[cfg(test)]
     let injected = FAIL_HARD_LINK.with(|flag| flag.replace(false));
     #[cfg(test)]
     if injected {
@@ -386,24 +409,35 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
 /// early refusal for volumes without hard links. Restore does not need it:
 /// `publish_no_replace` falls back to a reserve-then-rename publish so a staged
 /// file stays recoverable on those volumes.
-fn no_replace_supported(dir: &Dir) -> bool {
+/// `Ok(false)` means the volume genuinely lacks hard links. Every other
+/// failure is a pre-stage problem, such as a file occupying the quarantine
+/// path, and must not be reported as an unsupported volume.
+fn no_replace_supported(dir: &Dir) -> Result<bool, Value> {
     let quarantine = Path::new(QUARANTINE_DIR);
-    if dir.create_dir_all(quarantine).is_err() {
-        return false;
-    }
+    dir.create_dir_all(quarantine).map_err(|cause| {
+        pre_stage_failed(format!("cannot prepare quarantine for overwrite: {cause}"))
+    })?;
     let id = new_id();
     let first = quarantine.join(format!("{id}.probe-a"));
     let second = quarantine.join(format!("{id}.probe-b"));
-    let Ok(file) = create_new_file(dir, &first) else {
-        return false;
-    };
+    let file = create_new_file(dir, &first)
+        .map_err(|cause| pre_stage_failed(format!("cannot create overwrite probe: {cause}")))?;
     drop(file);
-    let supported = dir.hard_link(&first, dir, &second).is_ok();
-    if supported {
-        let _ = dir.remove_file(&second);
-    }
+    let supported = match dir.hard_link(&first, dir, &second) {
+        Ok(()) => {
+            let _ = dir.remove_file(&second);
+            true
+        }
+        Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => false,
+        Err(cause) => {
+            let _ = dir.remove_file(&first);
+            return Err(pre_stage_failed(format!(
+                "cannot probe hard-link support: {cause}"
+            )));
+        }
+    };
     let _ = dir.remove_file(&first);
-    supported
+    Ok(supported)
 }
 
 /// Move a regular file into quarantine with one rename through the root handle.
@@ -478,32 +512,28 @@ fn create_recovery_record(
             Ok(file) => file,
             Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(cause) => {
-                return Err(error(
-                    "recovery_failed",
-                    format!("cannot write recovery metadata: {cause}"),
-                ));
+                return Err(pre_stage_failed(format!(
+                    "cannot write recovery metadata: {cause}"
+                )));
             }
         };
         #[cfg(test)]
         if FAIL_RECORD_WRITE.swap(false, Ordering::SeqCst) {
             drop(file);
             let _ = dir.remove_file(&metadata);
-            return Err(error(
-                "recovery_failed",
+            return Err(pre_stage_failed(
                 "injected record write failure: original left in place".to_owned(),
             ));
         }
         if let Err(cause) = file.write_all(&metadata_bytes) {
             let _ = dir.remove_file(&metadata);
-            return Err(error(
-                "recovery_failed",
-                format!("cannot write recovery metadata: {cause}"),
-            ));
+            return Err(pre_stage_failed(format!(
+                "cannot write recovery metadata: {cause}"
+            )));
         }
         return Ok((id, staged, metadata));
     }
-    Err(error(
-        "recovery_failed",
+    Err(pre_stage_failed(
         "cannot allocate a fresh recovery id".to_owned(),
     ))
 }
@@ -633,12 +663,8 @@ fn stage_with_id(
             "destructive operations require a regular file".to_owned(),
         ));
     }
-    dir.create_dir_all(quarantine).map_err(|cause| {
-        error(
-            "recovery_failed",
-            format!("cannot stage file for recovery: {cause}"),
-        )
-    })?;
+    dir.create_dir_all(quarantine)
+        .map_err(|cause| pre_stage_failed(format!("cannot stage file for recovery: {cause}")))?;
     // Persist the record before moving the original. A failure here leaves the
     // original at its path, so no rollback is needed and no copy is orphaned.
     let (id, staged, metadata) =
@@ -646,8 +672,7 @@ fn stage_with_id(
     #[cfg(test)]
     if FAIL_STAGE_METADATA.swap(false, Ordering::SeqCst) {
         let _ = dir.remove_file(&metadata);
-        return Err(error(
-            "recovery_failed",
+        return Err(pre_stage_failed(
             "injected metadata failure: original left in place".to_owned(),
         ));
     }
@@ -664,10 +689,7 @@ fn stage_with_id(
     // belongs elsewhere and is refused by the destination check.
     stage_original(&entry.dir, &relative, &staged).map_err(|cause| {
         let _ = entry.dir.remove_file(&metadata);
-        error(
-            "recovery_failed",
-            format!("cannot stage file for recovery: {cause}"),
-        )
+        pre_stage_failed(format!("cannot stage file for recovery: {cause}"))
     })?;
     entries()
         .lock()
@@ -1056,12 +1078,16 @@ pub fn execute(
                 Ok(parts) => parts,
                 Err(value) => return value,
             };
-            if !no_replace_supported(&write_dir) {
-                return error(
-                    "unsupported_volume",
-                    "overwrite_file needs hard-link publication; the write volume does not support it"
-                        .to_owned(),
-                );
+            match no_replace_supported(&write_dir) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return error(
+                        "unsupported_volume",
+                        "overwrite_file needs hard-link publication; the write volume does not support it"
+                            .to_owned(),
+                    );
+                }
+                Err(value) => return value,
             }
             if let Err(value) = consume(token, "overwrite_file", &target, write_roots) {
                 return value;
@@ -1181,9 +1207,12 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
         ));
     }
     if dir.symlink_metadata(relative).is_ok() {
-        return Err(error(
-            "output_exists",
-            "the original path is occupied; refusing to overwrite it".to_owned(),
+        return Err(with_recovery_id(
+            error(
+                "output_exists",
+                "the original path is occupied; refusing to overwrite it".to_owned(),
+            ),
+            entry_id,
         ));
     }
     if let Some(parent) = relative.parent() {
@@ -1194,8 +1223,20 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
             )
         })?;
     }
-    publish_no_replace(dir, &entry.staged, relative)
-        .map_err(|cause| error("recovery_failed", format!("cannot restore file: {cause}")))?;
+    // A file published after the pre-check is an occupancy conflict, not a
+    // broken recovery record. Keep the entry and staged bytes so the caller
+    // can move the file and retry with the same entry_id.
+    publish_no_replace(dir, &entry.staged, relative).map_err(|cause| {
+        let value = if cause.kind() == std::io::ErrorKind::AlreadyExists {
+            error(
+                "output_exists",
+                "the original path became occupied during restore".to_owned(),
+            )
+        } else {
+            error("recovery_failed", format!("cannot restore file: {cause}"))
+        };
+        with_recovery_id(value, entry_id)
+    })?;
     // A failed cleanup of the staged name leaves a second hard link. Keep the
     // record so that link stays discoverable. The restored original now
     // occupies `relative`, so a retry is refused instead of republished.
@@ -1217,6 +1258,17 @@ mod tests {
     // The injected metadata failure is a process-wide flag, so tests that
     // call `stage` must not run at the same time.
     static STAGE_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Clear process-wide fault injections when a test ends, so a failed
+    /// assertion cannot leave a later test with an armed fault.
+    struct Faults;
+
+    impl Drop for Faults {
+        fn drop(&mut self) {
+            FAIL_SOURCE_COPY.store(false, Ordering::SeqCst);
+            FAIL_RESTORE_PUBLISH.store(false, Ordering::SeqCst);
+        }
+    }
 
     #[test]
     fn quarantine_follows_the_root_containing_the_target() {
@@ -1350,6 +1402,7 @@ mod tests {
     #[test]
     fn overwrite_copy_failure_leaves_the_original_in_place() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let _faults = Faults;
         FAIL_SOURCE_COPY.store(true, Ordering::SeqCst);
         let base = std::env::temp_dir().join(format!("photrez-copy-{}-", new_id()));
         let read_root = base.join("read");
@@ -1400,6 +1453,14 @@ mod tests {
             std::slice::from_ref(&write_root),
         );
         assert_ne!(result["ok"], true, "copy failure is reported");
+        assert_eq!(
+            result["error"]["code"], "copy_failed",
+            "the injected copy failure was reached, not an early probe refusal"
+        );
+        assert!(
+            !FAIL_SOURCE_COPY.load(Ordering::SeqCst),
+            "the copy consumed the injected fault"
+        );
         assert_eq!(
             fs::read(&target).expect("target kept"),
             b"old bytes",
@@ -1739,6 +1800,7 @@ mod tests {
     #[test]
     fn copy_failure_reports_copy_failed_and_requires_a_new_token() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let _faults = Faults;
         FAIL_SOURCE_COPY.store(true, Ordering::SeqCst);
         let base = std::env::temp_dir().join(format!("photrez-copy-code-{}-", new_id()));
         let read_root = base.join("read");
@@ -1789,6 +1851,10 @@ mod tests {
         );
         assert_ne!(result["ok"], true, "copy failure is reported");
         assert_eq!(result["error"]["code"], "copy_failed");
+        assert!(
+            !FAIL_SOURCE_COPY.load(Ordering::SeqCst),
+            "the copy consumed the injected fault"
+        );
         let message = result["error"]["message"].as_str().expect("message");
         assert!(
             message.contains("copy source to target"),
@@ -2608,6 +2674,132 @@ mod tests {
         }
         assert!(recover(&first_id, roots).is_ok(), "first entry restores");
         assert!(recover(&second_id, roots).is_ok(), "second entry restores");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: a regular file at `.photrez-quarantine` made the probe fail
+    /// and was reported as `unsupported_volume` although the volume was fine.
+    /// Green: the probe failure is a pre-stage recovery failure that asks the
+    /// caller to clear the path and get a new token, with no restore advice
+    /// for an entry that was never created.
+    #[test]
+    fn occupied_quarantine_path_is_a_pre_stage_failure() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-probe-{}-", new_id()));
+        let root = base.join("root");
+        fs::create_dir_all(&root).expect("root exists");
+        let root = fs::canonicalize(root).expect("root canonicalizes");
+        let target = root.join("target.ptz");
+        let source = root.join("source.ptz");
+        fs::write(&target, b"original bytes").expect("target exists");
+        fs::write(&source, b"new bytes").expect("source exists");
+        fs::write(root.join(QUARANTINE_DIR), b"blocking file").expect("quarantine path is a file");
+        let roots = std::slice::from_ref(&root);
+
+        let mut prepare = serde_json::Map::new();
+        prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
+        prepare.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute("prepare_destructive", &prepare, true, roots, roots);
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token is issued beside quarantine")
+            .to_owned();
+
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "source".to_owned(),
+            Value::from(source.to_string_lossy().to_string()),
+        );
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+        let result = execute("overwrite_file", &call, true, roots, roots);
+
+        assert_eq!(result["error"]["code"], "recovery_failed");
+        let action = result["error"]["next_action"]
+            .as_str()
+            .expect("next action");
+        assert!(
+            action.contains("Clear the blocking quarantine path"),
+            "{action}"
+        );
+        assert!(action.contains("new confirmation token"), "{action}");
+        assert!(!action.contains("restore_quarantine"), "{action}");
+        assert_eq!(fs::read(&target).expect("target kept"), b"original bytes");
+        assert_eq!(
+            fs::read(root.join(QUARANTINE_DIR)).expect("blocker kept"),
+            b"blocking file"
+        );
+
+        prepare.insert("operation".to_owned(), Value::from("delete_file"));
+        let prepared = execute("prepare_destructive", &prepare, true, roots, roots);
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("delete token is issued")
+            .to_owned();
+        let mut delete = serde_json::Map::new();
+        delete.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        delete.insert("confirmation_token".to_owned(), Value::from(token));
+        let failed = execute("delete_file", &delete, true, roots, roots);
+        assert_eq!(failed["error"]["code"], "recovery_failed");
+        assert!(
+            !failed["error"]["next_action"]
+                .as_str()
+                .expect("pre-stage action")
+                .contains("restore_quarantine"),
+            "a failed stage has no recovery entry"
+        );
+        assert!(failed["error"].get("entry_id").is_none());
+        assert_eq!(
+            execute("delete_file", &delete, true, roots, roots)["error"]["code"],
+            "confirmation_replay",
+            "the failed stage consumed the token"
+        );
+        assert_eq!(fs::read(&target).expect("target kept"), b"original bytes");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: a publish conflict after the restore pre-check returned
+    /// `recovery_failed`, so the caller had no id to use after moving the file.
+    /// Green: it returns `output_exists` with the entry id and keeps the staged
+    /// bytes for a retry.
+    #[test]
+    fn restore_conflict_after_the_check_keeps_the_recovery_entry() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let _faults = Faults;
+        let base = std::env::temp_dir().join(format!("photrez-restore-conflict-{}-", new_id()));
+        fs::create_dir_all(&base).expect("base exists");
+        let root = fs::canonicalize(&base).expect("root canonicalizes");
+        let target = root.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("target exists");
+        let roots = std::slice::from_ref(&root);
+        let id = stage(&target, "delete_file", roots).expect("stage succeeds");
+        let staged = root.join(QUARANTINE_DIR).join(format!("{id}.bin"));
+
+        FAIL_RESTORE_PUBLISH.store(true, Ordering::SeqCst);
+        let conflict = recover(&id, roots).expect_err("late conflict is refused");
+        assert_eq!(conflict["error"]["code"], "output_exists");
+        assert_eq!(conflict["error"]["entry_id"], id.as_str());
+        assert_eq!(
+            fs::read(&staged).expect("staged bytes kept"),
+            b"original bytes"
+        );
+        assert!(!target.exists(), "occupying file was not replaced");
+
+        let restored = recover(&id, roots).expect("retry restores the original");
+        assert_eq!(restored, target);
+        assert_eq!(
+            fs::read(&target).expect("restored bytes"),
+            b"original bytes"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 }

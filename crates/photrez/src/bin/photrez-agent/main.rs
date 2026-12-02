@@ -2232,6 +2232,13 @@ fn capabilities_resource(
         "read_roots": read_roots.len(),
         "write_roots": write_roots.len(),
         "write_policy": "no-replace",
+        // Ordinary writes never replace an output. Destructive overwrite is a
+        // separate, token-bound exception that exists only with the flag.
+        "write_policy_exception": if allow_destructive {
+            "overwrite_file replaces a target only with a token from prepare_destructive"
+        } else {
+            "none"
+        },
         "supports": ["tools", "resources"],
         "session": true,
         "live_transport": "loopback",
@@ -2793,6 +2800,15 @@ fn live_unknown_outcome(message: String) -> Value {
     })
 }
 
+fn live_failure_result(method: &str, failure: LiveFailure) -> Result<Value, LiveFailure> {
+    match failure {
+        LiveFailure::Unknown(message) if is_live_write(method) => Ok(live_unknown_outcome(
+            format!("write outcome is unknown: {message}"),
+        )),
+        failure => Err(failure),
+    }
+}
+
 fn run_live(params: &LiveParams) -> ExitCode {
     let handshake = match fs::read_to_string(&params.handshake) {
         Ok(handshake) => handshake,
@@ -2800,13 +2816,10 @@ fn run_live(params: &LiveParams) -> ExitCode {
     };
     let value = match request_live(&handshake, &params.method, &params.params) {
         Ok(value) => value,
-        Err(failure) => {
-            if is_live_write(&params.method) && matches!(failure, LiveFailure::Unknown(_)) {
-                let message = format!("write outcome is unknown: {}", failure.message());
-                return emit(&live_unknown_outcome(message), true);
-            }
-            return fail("live", failure.message());
-        }
+        Err(failure) => match live_failure_result(&params.method, failure) {
+            Ok(value) => return emit(&value, true),
+            Err(failure) => return fail("live", failure.message()),
+        },
     };
     let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
     println!(
@@ -2894,6 +2907,33 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::thread;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Exclusive temp workspace that cleans up even when an assertion fails.
+    struct TestWorkspace(PathBuf);
+
+    impl TestWorkspace {
+        fn new(label: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir()
+                .join(format!("photrez-{label}-{}-{nanos:x}", std::process::id()));
+            fs::create_dir(&path).expect("exclusive test workspace");
+            Self(fs::canonicalize(&path).expect("canonical workspace"))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestWorkspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn reply_server(bytes: Vec<u8>) -> (u16, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
@@ -2928,6 +2968,35 @@ mod tests {
             let _ = reader.read_line(&mut request);
             assert!(!request.is_empty(), "client must send the request");
             stream.write_all(&second_reply).expect("write second reply");
+        });
+        (port, handle)
+    }
+
+    /// A proof-capable bridge that accepts `count` mutations, records each
+    /// request, then closes without a reply. The client must classify the sent
+    /// writes as unknown, not as rejected input.
+    fn proving_lost_reply_server(count: usize) -> (u16, thread::JoinHandle<Vec<Value>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let port = listener.local_addr().expect("local address").port();
+        let handle = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..count {
+                let (mut stream, _) = listener.accept().expect("accept test client");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone test stream"));
+                let mut challenge = String::new();
+                reader.read_line(&mut challenge).expect("read challenge");
+                let frame: Value = serde_json::from_str(challenge.trim()).expect("challenge json");
+                assert_eq!(frame["method"], "challenge");
+                let nonce = frame["nonce"].as_str().expect("challenge nonce");
+                let proof = live_challenge_proof(TEST_LIVE_TOKEN, nonce);
+                writeln!(stream, "{}", json!({"ok": true, "challenge": proof}))
+                    .expect("write challenge reply");
+                let mut request = String::new();
+                reader.read_line(&mut request).expect("read request");
+                requests.push(serde_json::from_str(request.trim()).expect("request json"));
+                // Close with no reply so the client sees the lost write.
+            }
+            requests
         });
         (port, handle)
     }
@@ -3267,32 +3336,43 @@ mod tests {
 
     #[test]
     fn run_live_unknown_write_keeps_nonzero_exit() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("address").port();
-        let server = thread::spawn(move || {
-            let (_stream, _) = listener.accept().expect("accept");
-            thread::sleep(Duration::from_millis(300));
-        });
-        let dir = std::env::temp_dir().join(format!("photrez-live-{}-{port}", std::process::id()));
-        fs::create_dir_all(&dir).expect("temp dir");
-        let handshake = dir.join("handshake.json");
+        let (port, server) = proving_lost_reply_server(2);
+        let workspace = TestWorkspace::new("live");
+        let handshake = workspace.path().join("handshake.json");
         fs::write(
             &handshake,
-            json!({"session_id": "s", "token": "t", "port": port}).to_string(),
+            json!({"session_id": "s", "token": TEST_LIVE_TOKEN, "port": port}).to_string(),
         )
         .expect("handshake");
+        let handshake_text = fs::read_to_string(&handshake).expect("handshake text");
         let params = LiveParams {
             handshake,
             method: "select_all".to_owned(),
             params: json!({}),
         };
 
-        // The bridge accepts the write, then closes without a reply. The CLI
-        // must not return success for a write with an unknown outcome.
+        // RED proof: the listener never answered the challenge, so the client
+        // rejected the call before sending `select_all`. A nonzero exit from
+        // that input error passed the old test. GREEN: the peer proves the
+        // token, receives the mutation, then closes without a reply.
+        let failure = request_live(&handshake_text, "select_all", &json!({}))
+            .expect_err("a lost reply is not a rejection");
+        let value = live_failure_result("select_all", failure)
+            .expect("sent write loss maps to an unknown outcome");
+        assert_eq!(value["error"]["code"], "unknown_outcome");
+        assert_eq!(value["write_may_have_applied"], true);
+
         let code = run_live(&params);
+        let requests = server.join().expect("proving server");
+        assert_eq!(requests.len(), 2, "both connections were proven");
+        for request in &requests {
+            assert_eq!(
+                request["method"], "select_all",
+                "the write reached the bridge"
+            );
+            assert_eq!(request["session_id"], "s");
+        }
         assert_ne!(code, ExitCode::SUCCESS, "nonzero exit is preserved");
-        server.join().expect("stall server");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3332,6 +3412,25 @@ mod tests {
             capabilities["operations"],
             (enabled_specs(false).len() + 1) as u64
         );
+    }
+
+    /// RED proof: with `--allow-destructive` the catalog exposed
+    /// `overwrite_file`, but capabilities claimed only `no-replace`, so a
+    /// caller could not learn about the confirmed exception. Green: ordinary
+    /// writes keep `no-replace` and the exception is advertised separately.
+    #[test]
+    fn capabilities_advertises_the_confirmed_overwrite_exception() {
+        let closed = capabilities_resource(&[], &[], false);
+        assert_eq!(closed["write_policy"], "no-replace");
+        assert_eq!(closed["write_policy_exception"], "none");
+
+        let open = capabilities_resource(&[], &[], true);
+        assert_eq!(open["write_policy"], "no-replace");
+        let exception = open["write_policy_exception"]
+            .as_str()
+            .expect("exception is described");
+        assert!(exception.contains("overwrite_file"), "{exception}");
+        assert!(exception.contains("prepare_destructive"), "{exception}");
     }
 
     /// Red: the catalog listed every SPEC, so it advertised tools hidden from
@@ -3387,10 +3486,9 @@ mod tests {
     /// reads through a startup handle and keeps the extension filter.
     #[test]
     fn documents_resource_uses_the_authorized_handle() {
-        let base = std::env::temp_dir().join(format!("photrez-docs-{}", std::process::id()));
-        let configured = base.join("configured");
-        let authorized = base.join("authorized");
-        let _ = fs::remove_dir_all(&base);
+        let workspace = TestWorkspace::new("docs");
+        let configured = workspace.path().join("configured");
+        let authorized = workspace.path().join("authorized");
         fs::create_dir_all(&configured).expect("configured dir");
         fs::create_dir_all(&authorized).expect("authorized dir");
         fs::write(configured.join("decoy.ptz"), b"12345").expect("decoy document");
@@ -3405,11 +3503,11 @@ mod tests {
             std::slice::from_ref(&configured),
             std::slice::from_ref(&dir),
         );
+        drop(dir);
         let documents = value["documents"].as_array().expect("documents");
         assert_eq!(documents.len(), 1, "only the handle's .ptz is listed");
         let expected = configured.join("listed.ptz").to_string_lossy().into_owned();
         assert_eq!(documents[0]["path"], expected.as_str());
         assert_eq!(documents[0]["bytes"], 10);
-        let _ = fs::remove_dir_all(&base);
     }
 }
