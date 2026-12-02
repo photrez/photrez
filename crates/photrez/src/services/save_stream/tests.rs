@@ -76,14 +76,6 @@ fn fail_next_finalize_sync(handle: SaveHandle) {
         .fail_finalize_sync = true;
 }
 
-fn fail_next_temp_removal(handle: SaveHandle) {
-    registry()
-        .sessions
-        .get_mut(&handle)
-        .expect("save session exists")
-        .fail_remove_attempts = 1;
-}
-
 #[test]
 fn approved_target_roundtrips_document_and_layer_bytes() {
     let directory = TestDir::new("roundtrip");

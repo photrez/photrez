@@ -372,3 +372,25 @@ fn multi_layer_shape_text_save_reload_preserves_composite_and_params() {
         Some("Ag")
     );
 }
+
+/// RED: the save path replaced a post-publication failure with the temp-removal
+/// error, so a caller was told nothing had landed after the file was live.
+/// GREEN: a published result survives the cleanup attempt.
+#[test]
+fn a_cleanup_failure_keeps_the_published_result() {
+    let directory = TestDir::new();
+    let stream = SaveStream;
+    let target = file_io(directory.path())
+        .authorize_save_target(&save_path(directory.path()))
+        .expect("save target is authorized");
+    let handle = stream.begin(target, b"{}").expect("save starts");
+    crate::services::save_stream::fail_next_temp_removal(handle);
+
+    let error = super::super::cleanup_failed_save(
+        &stream,
+        handle,
+        crate::services::error::ServiceError::Published("the directory sync failed".into()),
+    );
+
+    assert_eq!(error.code(), "E_PUBLISHED");
+}
