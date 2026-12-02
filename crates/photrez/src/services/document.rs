@@ -208,6 +208,12 @@ fn cleanup_failed_save(
     handle: SaveHandle,
     save_error: ServiceError,
 ) -> ServiceError {
+    // The output is already visible. A cleanup failure must not replace that
+    // result, or the caller is told the write never landed and retries.
+    if matches!(save_error, ServiceError::Published(_)) {
+        let _ = save_stream.cancel(handle);
+        return save_error;
+    }
     match save_stream.cancel(handle) {
         Ok(()) => save_error,
         Err(ServiceError::Conflict(_)) => save_error,

@@ -464,6 +464,17 @@ fn remove_session_temp_file(session: &mut Session) -> Result<(), ServiceError> {
     remove_temp_file(&session.dir, &session.temp_name)
 }
 
+/// Inject one temp-removal failure. A caller in another module needs this to
+/// prove that a published result survives the cleanup attempt.
+#[cfg(test)]
+pub(crate) fn fail_next_temp_removal(handle: SaveHandle) {
+    registry()
+        .sessions
+        .get_mut(&handle)
+        .expect("save session exists")
+        .fail_remove_attempts = 1;
+}
+
 fn finalize_to_disk(
     writer: ZipWriter<File>,
     dir: &Dir,
