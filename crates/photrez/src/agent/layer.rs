@@ -17,7 +17,11 @@ use super::result::change;
 /// Core's Rename arm turns a Background back into a normal layer: it clears the
 /// flag and both locks. Report every field core actually wrote.
 fn rename_changes(layer_id: &str, layer: &PtzLayer, name: &str) -> Vec<Value> {
-    let mut changes = vec![change("name", layer_id, json!(&layer.name), json!(name))];
+    let mut changes = if layer.name == name {
+        Vec::new()
+    } else {
+        vec![change("name", layer_id, json!(&layer.name), json!(name))]
+    };
     if layer.is_background == Some(true) {
         changes.push(change("is_background", layer_id, json!(true), json!(false)));
         if layer.lock_position != Some(false) {
@@ -43,12 +47,16 @@ fn rename_changes(layer_id: &str, layer: &PtzLayer, name: &str) -> Vec<Value> {
 /// Core's SetBackgroundFlag arm enables both locks with the flag. Report each
 /// lock that was not already enabled.
 fn background_flag_changes(layer_id: &str, layer: &PtzLayer) -> Vec<Value> {
-    let mut changes = vec![change(
-        "is_background",
-        layer_id,
-        json!(layer.is_background),
-        json!(true),
-    )];
+    let mut changes = if layer.is_background == Some(true) {
+        Vec::new()
+    } else {
+        vec![change(
+            "is_background",
+            layer_id,
+            json!(layer.is_background),
+            json!(true),
+        )]
+    };
     for (field, current) in [
         ("lock_position", layer.lock_position),
         ("lock_rotation", layer.lock_rotation),
@@ -237,7 +245,9 @@ impl Agent {
                 next_action: next_action("unknown_layer"),
             });
         };
-        if current.name == name {
+        // Core's Rename arm also clears the Background flag and both locks.
+        // A Background with an unchanged name must still take that path.
+        if current.name == name && current.is_background != Some(true) {
             return self.unchanged(OP, path, output, json!([]));
         }
         let changes = rename_changes(layer_id, &current, name);
@@ -416,7 +426,12 @@ impl Agent {
                 message: format!("{OP}: no layer with id {layer_id}"),
                 next_action: next_action("unknown_layer"),
             })?;
-        if layer.is_background.unwrap_or(false) {
+        // Core's SetBackgroundFlag arm also enables both locks, so a layer that
+        // is already Background but unlocked still needs the command.
+        if layer.is_background == Some(true)
+            && layer.lock_position == Some(true)
+            && layer.lock_rotation == Some(true)
+        {
             return self.unchanged(OP, path, output, json!([]));
         }
         let changes = background_flag_changes(layer_id, &layer);
@@ -749,6 +764,16 @@ mod tests {
         let normal_changes = rename_changes(&normal.id, &normal, "Renamed");
         assert_eq!(normal_changes.len(), 1, "an ordinary rename is name-only");
         assert_eq!(normal_changes[0]["field"], "name");
+
+        // A Background that keeps its name still clears its flags, so the name
+        // must not be reported as a change.
+        let same_name = rename_changes(&background.id, &background, &background.name);
+        assert_eq!(same_name.len(), 3);
+        assert_eq!(same_name[0]["field"], "is_background");
+        assert!(
+            same_name.iter().all(|change| change["field"] != "name"),
+            "an unchanged name is not a change"
+        );
     }
 
     #[test]
@@ -776,6 +801,17 @@ mod tests {
             background_flag_changes(&already_locked.id, &already_locked).len(),
             1
         );
+
+        // Already Background but unlocked: only the locks are new, and the
+        // flag itself is not reported again.
+        let mut background_unlocked = already_locked.clone();
+        background_unlocked.is_background = Some(true);
+        background_unlocked.lock_position = Some(false);
+        background_unlocked.lock_rotation = Some(false);
+        let changes = background_flag_changes(&background_unlocked.id, &background_unlocked);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0]["field"], "lock_position");
+        assert_eq!(changes[1]["field"], "lock_rotation");
     }
 
     #[test]

@@ -416,7 +416,9 @@ prepared write without a document change. Read-only and view-state calls take no
 of these arguments. A stale version is refused with `version_conflict`; a
 request bound to another document or an earlier session is refused with
 `document_conflict`. Other refusals are `no_document`, `session_unknown`,
-`token_rejected`, `consent_required`, and `consent_expired`.
+`token_rejected`, `consent_required`, and `consent_expired`. The bridge waits at
+most 30 seconds for the editor to answer one request; a stalled frame returns
+`request_timeout` instead of blocking the next caller.
 Closing the editor or revoking consent stops the bridge and cancels any request
 in flight.
 

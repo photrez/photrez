@@ -310,6 +310,39 @@ fn end_atomically_commits_only_after_archive_is_finished() {
     assert_eq!(archive.len(), 1);
 }
 
+/// RED: the durability step reopened the parent by pathname after publication,
+/// so a namespace change could flush the wrong directory. GREEN: both atomic
+/// writers bind the parent directory before they publish, and the sync helper
+/// takes that handle instead of a path.
+#[test]
+fn durability_step_uses_the_pre_bound_directory() {
+    let source = include_str!("../save_stream.rs");
+    let signature = source
+        .split("fn sync_parent(")
+        .nth(1)
+        .expect("durability helper")
+        .split(')')
+        .next()
+        .expect("durability helper parameters");
+    assert_eq!(signature, "directory: Option<&File>");
+    for call in [
+        "let parent_dir = open_parent_dir(final_path)?;",
+        "let parent_dir = open_parent_dir(path)?;",
+    ] {
+        let position = source.find(call).expect("pre-publication open");
+        let publish = source[position..]
+            .find("publish_no_replace(")
+            .expect("publication follows the open");
+        let sync = source[position..]
+            .find("sync_parent(parent_dir.as_ref())")
+            .expect("sync follows publication");
+        assert!(
+            publish < sync,
+            "the directory must be bound before the file is published"
+        );
+    }
+}
+
 #[test]
 fn failed_directory_sync_reports_post_publication_failure() {
     // RED before fix: the no-replace path returned after the hard link without

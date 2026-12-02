@@ -846,8 +846,13 @@ impl App {
                     .get(&document.doc_id)
                     .and_then(|session| session.loaded_document().content_snapshot())
                     .map(|content| (content.width as u32, content.height as u32));
+                let display_pixels = u64::from(width) * u64::from(height);
+                // A resize chooses its rebuild path by the target it is moving
+                // to, so a small-to-large resize never rebuilds in the foreground.
+                let target_pixels = core_dims.map(|(w, h)| u64::from(w) * u64::from(h));
                 (
-                    u64::from(width) * u64::from(height) >= LARGE_CANVAS_PIXELS,
+                    display_pixels >= LARGE_CANVAS_PIXELS
+                        || target_pixels.is_some_and(|pixels| pixels >= LARGE_CANVAS_PIXELS),
                     core_dims == Some((width, height)),
                 )
             })
@@ -1157,7 +1162,7 @@ impl App {
         Ok(())
     }
 
-    fn finish_canvas_refresh_async(
+    pub(crate) fn finish_canvas_refresh_async(
         &mut self,
         doc_id: &str,
         version: u64,
@@ -1165,10 +1170,12 @@ impl App {
         result: Result<CanvasImage, String>,
         cx: &mut Context<Self>,
     ) {
-        self.canvas_refresh_active = false;
+        // A stale completion must not clear the flag for the refresh that
+        // replaced it; only the current generation owns it.
         if generation != self.canvas_refresh_generation {
             return;
         }
+        self.canvas_refresh_active = false;
         let active = match self.active_document.as_mut() {
             Some(active) if active.doc_id == doc_id => active,
             _ => return,

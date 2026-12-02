@@ -10,6 +10,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -26,6 +27,9 @@ use crate::app::App as PhotrezApp;
 
 const CONSENT_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+// The editor answers on its UI thread. A stalled frame must not pin the single
+// listener slot, so the reply wait is bounded like the request read.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 // A UI snapshot can serialize a large accessibility tree. A short write
 // timeout truncates that response on slower machines, so keep a separate,
 // generous ceiling for replies.
@@ -86,6 +90,7 @@ fn error(code: &str, message: &str) -> Value {
         "no_document" => "Open a document and retry.",
         "session_unknown" => "Start a new live session from the editor.",
         "token_rejected" => "Use the token from the current handshake file.",
+        "request_timeout" => "The editor did not answer in time; retry when it is idle.",
         _ => "Check the request and retry.",
     };
     json!({"ok": false, "error": {"code": code, "message": message, "next_action": next_action}})
@@ -521,9 +526,17 @@ fn handle_connection(
     if requests.send(request).is_err() {
         return;
     }
-    let response = match reply_rx.recv() {
+    // The editor answers on its UI thread; a stalled frame must not pin the
+    // listener forever, so the wait is bounded.
+    let response = match reply_rx.recv_timeout(REPLY_TIMEOUT) {
         Ok(value) => value,
-        Err(_) => error("request_cancelled", "The request was cancelled"),
+        Err(RecvTimeoutError::Timeout) => error(
+            "request_timeout",
+            "The editor did not answer the request in time",
+        ),
+        Err(RecvTimeoutError::Disconnected) => {
+            error("request_cancelled", "The request was cancelled")
+        }
     };
     let mut text = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_owned());
     text.push('\n');
@@ -1238,6 +1251,24 @@ impl PhotrezApp {
         } else {
             (true, "")
         };
+        // Request handling refuses rasterization for the layer a text edit has
+        // open, so the advertised enablement must refuse it too.
+        let text_edit_layer = self
+            .state
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .map(|session| session.layer_id.clone());
+        let rasterize = if !visibility.0 {
+            visibility
+        } else if text_edit_layer
+            .as_deref()
+            .is_some_and(|editing| active_layer_id.as_deref() == Some(editing))
+        {
+            (false, "Finish or cancel the text edit, then retry.")
+        } else {
+            (true, "")
+        };
         let viewport_state = if doc_id.is_none() {
             (false, "No document is open")
         } else if self.effective_camera().is_none() || self.viewport_size().is_none() {
@@ -1262,7 +1293,7 @@ impl PhotrezApp {
             ("transform_layer", visibility.0, visibility.1),
             ("set_layer_adjustment", visibility.0, visibility.1),
             ("clear_layer_adjustment", visibility.0, visibility.1),
-            ("rasterize_layer", visibility.0, visibility.1),
+            ("rasterize_layer", rasterize.0, rasterize.1),
             ("resize_canvas", selection.0, selection.1),
             ("crop_canvas", selection.0, selection.1),
             ("apply_crop", selection.0, selection.1),
@@ -2456,6 +2487,55 @@ mod tests {
             .expect("undo/redo history step");
         assert!(guard < step, "the edit check must run before step_history");
         assert!(refusal < step, "the refusal must precede step_history");
+    }
+
+    /// RED: the snapshot advertised rasterize_layer for the layer a text edit
+    /// held open, while the request path refused that layer. GREEN: the
+    /// advertised enablement applies the same target-layer check.
+    #[test]
+    fn ui_snapshot_hides_rasterize_for_the_open_text_layer() {
+        let source = include_str!("agent_bridge.rs");
+        let enablement = source
+            .split("let rasterize = if !visibility.0 {")
+            .nth(1)
+            .expect("rasterize enablement")
+            .split("let (enablement")
+            .next()
+            .expect("rasterize enablement only");
+        assert!(
+            enablement.contains("text_edit_layer") && enablement.contains("active_layer_id"),
+            "the enablement must refuse the layer the edit has open"
+        );
+        let table = source
+            .split("let (enablement, available, unavailable) = command_enablement(&[")
+            .nth(1)
+            .expect("enablement table")
+            .split("]);")
+            .next()
+            .expect("enablement list");
+        assert!(table.contains("(\"rasterize_layer\", rasterize.0, rasterize.1)"));
+    }
+
+    /// RED: the listener waited on the editor reply with no deadline, so one
+    /// stalled frame pinned the single connection slot. GREEN: the wait is
+    /// bounded and a timeout is reported to the caller.
+    #[test]
+    fn bridge_reply_wait_is_bounded() {
+        let source = include_str!("agent_bridge.rs");
+        let wait = source
+            .split("let response = match reply_rx")
+            .nth(1)
+            .expect("reply wait")
+            .split("let mut text")
+            .next()
+            .expect("reply wait only");
+        assert!(wait.contains("recv_timeout(REPLY_TIMEOUT)"));
+        assert!(
+            !wait.contains("recv()"),
+            "an unbounded reply wait must not come back"
+        );
+        assert!(wait.contains("request_timeout"));
+        assert!(source.contains("\"request_timeout\" =>"));
     }
 
     #[test]

@@ -78,6 +78,76 @@ fn shape_bar_kind_select_is_live(cx: &mut gpui_kit::TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn shape_kind_line_drops_a_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
+    // RED: switching a selected gradient shape to Line kept the gradient, and
+    // the layer could no longer render its stroke. GREEN: Line falls back to
+    // Solid, the same guard the fill-mode control applies.
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.1, 0.1), (0.9, 0.9), cx);
+
+        let shape = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .find(|row| row.name == "Shape")
+            .map(|row| row.id)
+            .expect("shape row");
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = shape;
+                state.selected_layers = vec![shape];
+            });
+            app.project_layers(cx);
+        });
+        window.render_frame(cx);
+
+        window.click("opt-fill-mode", cx);
+        window.render_frame(cx);
+        window.click("opt-fill-mode-option-1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selected_shape
+                .as_ref()
+                .expect("shape parameters")
+                .fill
+                .kind,
+            ShapeFillKind::Gradient
+        );
+
+        window.click("opt-shape-kind", cx);
+        window.render_frame(cx);
+        window.click("opt-shape-kind-option-2", cx);
+        window.render_frame(cx);
+        let params = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .selected_shape
+            .clone()
+            .expect("shape parameters");
+        assert_eq!(params.kind, ShapeKind::Line);
+        assert_eq!(
+            params.fill.kind,
+            ShapeFillKind::Solid,
+            "a Line keeps the shared stroke, not a gradient fill"
+        );
+        assert!(params.fill.gradient.is_none());
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn shape_fill_stroke_radius_and_arrow_are_live(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

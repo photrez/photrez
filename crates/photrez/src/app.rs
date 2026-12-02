@@ -750,7 +750,10 @@ impl Render for App {
                 .map(|doc| (doc.doc_id.clone(), instance_generation));
             let tree_owner = self.a11y_tree_owner.clone();
             let tree = window.debug_a11y_tree_json();
-            self.a11y_tree_owner = Some(current_doc.clone());
+            // An inactive frame captures no tree. Do not record it as owned by
+            // the current document, or a later frame would serve it as that
+            // document's tree.
+            self.a11y_tree_owner = self.a11y_active.then(|| current_doc.clone());
             self.a11y_snapshot = a11y_frame_snapshot(current_doc, tree_owner, tree);
             if self.a11y_active
                 && a11y_snapshot_needs_frame(
@@ -1052,7 +1055,9 @@ mod a11y_capture_tests {
         assert!(head.contains("if self.bridge.is_some()"));
         assert!(head.contains(".debug_a11y_tree_json()"));
         assert!(head.contains("a11y_frame_snapshot("));
-        assert!(head.contains("self.a11y_tree_owner = Some(current_doc.clone())"));
+        assert!(
+            head.contains("self.a11y_tree_owner = self.a11y_active.then(|| current_doc.clone())")
+        );
         assert!(
             !head.contains("self.a11y_snapshot.as_ref().map(|(doc, _)| doc.clone())"),
             "the producing identity must not be inferred from the published snapshot"
