@@ -558,6 +558,9 @@ impl App {
             self.set_status_error(Some("Export failed: no active document".into()), cx);
             return;
         }
+        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
+            self.pending_bridge_consent = true;
+        }
         self.state.update(cx, |state, _| {
             state.active_dialog = Some(DialogId::Export);
         });
@@ -571,6 +574,7 @@ impl App {
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
         });
+        self.maybe_show_pending_bridge_consent(cx);
         let Some((directory, suggested)) = self.export_prompt(cx) else {
             self.set_status_error(Some("Export failed: no active document".into()), cx);
             return;
@@ -1158,6 +1162,43 @@ mod tests {
                     app.state.read(cx).active_dialog,
                     Some(DialogId::AgentConsent),
                     "closing Print must restore the displaced consent prompt"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// RED: Export replaced AgentConsent without recording or restoring it.
+    /// GREEN: closing or confirming Export releases the pending prompt.
+    #[gpui_kit::test]
+    fn export_dialog_restores_displaced_consent(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.install_shot_document(cx);
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+
+                app.export_document_action(&ExportDocument, cx);
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::Export));
+                app.close_active_dialog(cx);
+                let restored_on_close =
+                    app.state.read(cx).active_dialog == Some(DialogId::AgentConsent);
+
+                app.export_document_action(&ExportDocument, cx);
+                app.export_now(cx);
+                let restored_on_confirm =
+                    app.state.read(cx).active_dialog == Some(DialogId::AgentConsent);
+
+                assert!(
+                    restored_on_close,
+                    "closing Export restores the displaced consent prompt"
+                );
+                assert!(
+                    restored_on_confirm,
+                    "confirming Export restores the displaced consent prompt"
                 );
             });
         })

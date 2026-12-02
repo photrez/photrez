@@ -83,6 +83,7 @@ fn error(code: &str, message: &str) -> Value {
         "version_conflict" => "Read state again and retry with the new document_version.",
         "document_conflict" => "Read state again for the active document and retry.",
         "text_edit_open" => "Finish or cancel the text edit, then retry.",
+        "no_document" => "Open a document and retry.",
         "session_unknown" => "Start a new live session from the editor.",
         "token_rejected" => "Use the token from the current handshake file.",
         _ => "Check the request and retry.",
@@ -1298,7 +1299,7 @@ impl PhotrezApp {
             .active_document
             .as_ref()
             .map(|document| document.doc_id.clone())
-            .ok_or_else(|| error("session_unknown", "No document is open"))?;
+            .ok_or_else(|| error("no_document", "No document is open"))?;
         let session = self
             .sessions
             .get(&doc_id)
@@ -2404,6 +2405,30 @@ mod tests {
         assert!(
             guard < step,
             "the boundary check must run before step_history"
+        );
+    }
+
+    #[test]
+    fn state_without_document_returns_actionable_error() {
+        // RED before fix: missing documents reused the unknown-session error.
+        // GREEN: callers get a distinct code and know to open a document.
+        let response = super::error("no_document", "No document is open");
+        assert_eq!(response["error"]["code"], "no_document");
+        assert_eq!(
+            response["error"]["next_action"],
+            "Open a document and retry."
+        );
+
+        let active_core = include_str!("agent_bridge.rs")
+            .split("fn active_core(")
+            .nth(1)
+            .expect("active_core body")
+            .split("\n    fn ")
+            .next()
+            .expect("active_core only");
+        assert!(active_core.contains("error(\"no_document\", \"No document is open\")"));
+        assert!(
+            active_core.contains("error(\"session_unknown\", \"The active session is missing\")")
         );
     }
 

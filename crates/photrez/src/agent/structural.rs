@@ -74,6 +74,29 @@ pub(super) fn validate_layer_count(
     Ok(())
 }
 
+/// Refuse a new layer that would push the document past the loader's layer
+/// budget, before any raster, decode, or render allocates pixels for it.
+fn require_new_layer_capacity(
+    document: &LoadedDocument,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let count = document
+        .content_snapshot()
+        .map_or(0, |content| content.layers.len());
+    if count + 1 > crate::services::ptz_limits::MAX_LAYER_COUNT {
+        return Err(OperationError {
+            code: "resource_limit",
+            message: format!(
+                "{operation}: adding a layer produces {} layers; the PTZ limit is {}",
+                count + 1,
+                crate::services::ptz_limits::MAX_LAYER_COUNT
+            ),
+            next_action: next_action("resource_limit"),
+        });
+    }
+    Ok(())
+}
+
 /// Check the projected stack before cloning a raster buffer or applying the
 /// duplicate command. A duplicate that lands exactly on the limit is valid.
 fn require_duplicate_capacity(
@@ -268,6 +291,9 @@ impl Agent {
             .files
             .authorize_input(image)
             .map_err(|error| map_error(&error, OP, "invalid_input"))?;
+        let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_layer_capacity(&document, OP)?;
+        require_new_id(&document, layer_id, OP)?;
         let decoded = decode_import_authorized(&self.files, &image).map_err(|error| {
             let code = match error {
                 crate::services::error::ServiceError::Validation(_) => "invalid_input",
@@ -281,8 +307,6 @@ impl Agent {
             }
         })?;
         let (decoded_width, decoded_height, rgba) = (decoded.width, decoded.height, decoded.rgba);
-        let (_, mut document) = load(&self.files, path, OP)?;
-        require_new_id(&document, layer_id, OP)?;
         seed_pixels(
             &mut document,
             layer_id,
@@ -391,6 +415,9 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
+        let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_layer_capacity(&document, OP)?;
+        require_new_id(&document, layer_id, OP)?;
         let (bitmap_width, bitmap_height, rgba) = photrez_core::render::rasterize_gradient_preview(
             width, height, &gradient,
         )
@@ -399,8 +426,6 @@ impl Agent {
             message: format!("{OP}: the gradient could not be rasterized"),
             next_action: next_action("invalid_input"),
         })?;
-        let (_, mut document) = load(&self.files, path, OP)?;
-        require_new_id(&document, layer_id, OP)?;
         seed_pixels(
             &mut document,
             layer_id,
@@ -496,6 +521,7 @@ impl Agent {
         const OP: &str = "add_layer";
         self.validated_layer_size(OP, width, height)?;
         let (_, mut document) = load(&self.files, path, OP)?;
+        require_new_layer_capacity(&document, OP)?;
         require_valid_new_id(&document, layer_id, OP)?;
         let document_id = document.document_id().to_owned();
         document
@@ -1800,6 +1826,60 @@ mod tests {
         assert_eq!(record["field"], "adjustment_baked");
         assert_eq!(record["from"], false);
         assert_eq!(record["to"], true);
+    }
+
+    #[test]
+    fn add_layer_rejects_a_layer_beyond_the_limit_before_allocating() {
+        // RED before fix: add_layer loaded the document and let the core build
+        // the 201st layer before the post-save loader guard refused it. GREEN:
+        // 199 -> 200 succeeds, and 200 -> 201 fails without writing an output.
+        let root = temp_root();
+        let input = root.0.join("full.ptz");
+        let output = root.0.join("added.ptz");
+        let rejected = root.0.join("rejected.ptz");
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let mut document = one_layer_document();
+        let document_id = document.document_id().to_owned();
+        for n in 0..198 {
+            document
+                .registry
+                .apply_command(
+                    &document_id,
+                    envelope(Command::AddLayer {
+                        id: format!("shape-{n}"),
+                        name: "Shape".to_owned(),
+                        width: 1.0,
+                        height: 1.0,
+                        index: 0,
+                        x: None,
+                        y: None,
+                        layer_type: Some(LayerType::Shape),
+                        shape_params: Some(ShapeParams {
+                            width: 1.0,
+                            height: 1.0,
+                            ..Default::default()
+                        }),
+                        text_data: None,
+                    }),
+                )
+                .unwrap();
+        }
+        assert_eq!(document.content_snapshot().unwrap().layers.len(), 199);
+        document
+            .save_to_no_replace(&agent.files, &input, &agent.save_stream)
+            .expect("save 199 layers");
+
+        agent
+            .add_layer(&input, "shape-198", "Shape", 1.0, 1.0, &output)
+            .expect("199 to 200 is allowed");
+        assert!(output.exists(), "the 200th layer is saved");
+
+        let error = agent
+            .add_layer(&output, "shape-199", "Shape", 1.0, 1.0, &rejected)
+            .expect_err("200 to 201 is refused");
+        assert_eq!(error.code, "resource_limit");
+        assert!(!rejected.exists(), "the refused layer wrote no output");
     }
 
     #[test]

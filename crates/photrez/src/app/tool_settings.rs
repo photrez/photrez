@@ -557,8 +557,7 @@ impl App {
             state.shape_fill_mode = ShapeFillMode::Solid;
         });
         self.apply_shape_edit(cx, |params| {
-            params.fill.color = hex;
-            params.fill.kind = ShapeFillKind::Solid;
+            set_shape_fill_color_params(params, hex);
         });
         cx.notify();
     }
@@ -1144,6 +1143,12 @@ impl App {
     }
 }
 
+fn set_shape_fill_color_params(params: &mut ShapeParams, hex: String) {
+    params.fill.color = hex;
+    params.fill.kind = ShapeFillKind::Solid;
+    params.fill.gradient = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1169,6 +1174,22 @@ mod tests {
                 },
             ],
         }
+    }
+
+    /// RED: a color change made a gradient Solid but kept its old stops.
+    /// GREEN: the Solid fill keeps the new color and clears the gradient.
+    #[test]
+    fn solid_fill_color_clears_stored_gradient() {
+        let mut params = ShapeParams::default();
+        params.fill.kind = ShapeFillKind::Gradient;
+        params.fill.color = "#123456".to_owned();
+        params.fill.gradient = Some(stored_gradient());
+
+        set_shape_fill_color_params(&mut params, "#ABCDEF".to_owned());
+
+        assert_eq!(params.fill.color, "#ABCDEF");
+        assert_eq!(params.fill.kind, ShapeFillKind::Solid);
+        assert!(params.fill.gradient.is_none());
     }
 
     /// RED: the old type-change path rebuilt stops from paint defaults, so a

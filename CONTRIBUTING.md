@@ -309,6 +309,11 @@ document version.
 Allow Read and Allow Write close the consent dialog. To revoke a live grant,
 use Revoke in the canvas workspace.
 Live edits never write a `.ptz` file and never overwrite an existing file.
+The loopback listener accepts one connection at a time, before and after
+authentication. Frame ceilings and read deadlines bound each read, so a local
+process that holds the connection delays other local callers but does not gain
+document access. `state` also composites eligible canvases for its render
+response, even when the caller only needs identity and version.
 
 ```bash
 photrez-agent live --handshake <file> --method state
@@ -396,8 +401,8 @@ generation last read from `state`. Read `state` again after a successful edit or
 a conflict to refresh all three values. Read-only and view-state calls take none
 of these arguments. A stale version is refused with `version_conflict`; a
 request bound to another document or an earlier session is refused with
-`document_conflict`. Other refusals are `session_unknown`, `token_rejected`,
-`consent_required`, and `consent_expired`.
+`document_conflict`. Other refusals are `no_document`, `session_unknown`,
+`token_rejected`, `consent_required`, and `consent_expired`.
 Closing the editor or revoking consent stops the bridge and cancels any request
 in flight.
 

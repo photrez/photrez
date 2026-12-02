@@ -49,7 +49,7 @@ pub(super) fn next_action(code: &'static str) -> &'static str {
         "save_in_progress" => "Wait for the active save to finish, then retry.",
         "resource_limit" => "Use a smaller document or raise the documented archive limit.",
         "write_failed" => "Check that the write root exists and is writable, then retry.",
-        "invalid_input" => "Check the input path and document format, then retry.",
+        "invalid_input" => "Correct the input named in the message, then retry.",
         _ => "Report this failure with the operation and input path.",
     }
 }

@@ -89,7 +89,9 @@ fn catalog_matches_reference_plus_named_deltas() {
         "dialogs.agentConsent.allowRead",
         "dialogs.agentConsent.allowWrite",
         "dialogs.agentConsent.deny",
+        "dialogs.agentConsent.expired",
         "dialogs.agentConsent.granted",
+        "dialogs.agentConsent.renewAccess",
         "dialogs.agentConsent.request",
         "dialogs.agentConsent.revoke",
         "dialogs.agentConsent.scope",
@@ -433,7 +435,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            487,
+            489,
             "{} leaf count",
             locale.code()
         );
