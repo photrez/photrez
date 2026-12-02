@@ -111,11 +111,22 @@ pub(crate) fn decode_import_authorized(
     file_io: &dyn FileIo,
     path: &Path,
 ) -> Result<DecodedImport, ServiceError> {
+    decode_import_authorized_with_budget(file_io, path, |_| Ok(()))
+}
+
+/// Same decode, with a caller budget checked after the header probe and before
+/// the pixel buffer is allocated. The closure receives the decoded byte count.
+pub(crate) fn decode_import_authorized_with_budget(
+    file_io: &dyn FileIo,
+    path: &Path,
+    budget: impl FnOnce(u64) -> Result<(), ServiceError>,
+) -> Result<DecodedImport, ServiceError> {
     let format = ImageFormat::from_import_path(path)?;
     let bytes = file_io.read_approved(path, MAX_IMAGE_FILE_BYTES)?;
     let meta = image_dimensions(&bytes, format.image_format())
         .map_err(|error| ServiceError::Validation(format!("image probe failed: {error}")))?;
     let dimensions = check_dimensions(&meta)?;
+    budget(dimensions as u64)?;
     let mut rgba = vec![0; dimensions];
     let decoded = decode_image_into(&bytes, format.image_format(), &mut rgba)
         .map_err(|error| ServiceError::Validation(format!("image decode failed: {error}")))?;
