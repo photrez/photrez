@@ -632,7 +632,7 @@ fn open_parent_dir(path: &Path) -> Result<Option<File>, ServiceError> {
         let parent = path.parent().ok_or_else(|| {
             ServiceError::Io(std::io::Error::other("its directory has no parent"))
         })?;
-        Some(File::open(parent).map_err(ServiceError::Io)?)
+        File::open(parent).map(Some).map_err(ServiceError::Io)
     }
     #[cfg(not(unix))]
     {
