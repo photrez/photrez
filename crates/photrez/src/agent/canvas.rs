@@ -323,7 +323,18 @@ impl Agent {
         {
             return self.unchanged(OP, path, output, json!([]));
         }
-        let changes = json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height}}]);
+        let mut changes = vec![
+            json!({"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height}}),
+        ];
+        // Core clears the selection on crop; report it from the pre-crop state.
+        if let Some(selection) = &content.selection {
+            changes.push(json!({
+                "layer_id": null,
+                "field": "selection",
+                "from": selection,
+                "to": null
+            }));
+        }
         self.mutate_loaded(
             OP,
             document,
@@ -334,7 +345,7 @@ impl Agent {
                 width,
                 height,
             },
-            changes,
+            json!(changes),
         )
     }
 
@@ -424,7 +435,17 @@ impl Agent {
             target_height,
             OP,
         )?;
-        let changes = json!([{"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height, "canvas_width": target_width.unwrap_or(width), "canvas_height": target_height.unwrap_or(height)}}]);
+        let mut changes = vec![
+            json!({"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height, "canvas_width": target_width.unwrap_or(width), "canvas_height": target_height.unwrap_or(height)}}),
+        ];
+        if let Some(selection) = &content.selection {
+            changes.push(json!({
+                "layer_id": null,
+                "field": "selection",
+                "from": selection,
+                "to": null
+            }));
+        }
         self.mutate_loaded(
             OP,
             document,
@@ -440,7 +461,7 @@ impl Agent {
                 delete_cropped_pixels: destructive,
                 fill_background: fill,
             },
-            changes,
+            json!(changes),
         )
     }
 }

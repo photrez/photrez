@@ -99,6 +99,9 @@ pub(crate) fn decode_import(
     file_io: &dyn FileIo,
     path: &Path,
 ) -> Result<DecodedImport, ServiceError> {
+    // Reject an unsupported extension before the path becomes a persisted
+    // approval, so a bad pick leaves no lasting grant behind.
+    ImageFormat::from_import_path(path)?;
     file_io.approve_path(path)?;
     decode_import_authorized(file_io, path)
 }
@@ -198,7 +201,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use crate::services::file_io::LocalFileIo;
+    use crate::services::file_io::{FileIo, LocalFileIo};
     use crate::services::image_files::{ImageFormat, decode_import, encode_export, write_export};
     use crate::services::ptz_limits::MAX_LAYER_DIMENSION;
 
@@ -292,6 +295,11 @@ mod tests {
         let gif = directory.write("source.gif", b"GIF89a");
         let error = decode_import(&files, &gif).expect_err("GIF is not an import format");
         assert_eq!(error.code(), "E_VALIDATION");
+        // A rejected format must not leave a persisted approval behind.
+        assert!(
+            files.read_approved(&gif, 64).is_err(),
+            "the rejected path was never approved"
+        );
 
         let wide = encode_export(
             MAX_LAYER_DIMENSION as u32 + 1,

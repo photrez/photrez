@@ -2497,7 +2497,9 @@ fn transform_and_adjustment_operations_round_trip() -> Result<(), Box<dyn Error>
         flip_v: false,
         output: out("transform.ptz"),
     })?;
-    agent.run(Operation::SetLayerAdjustment {
+    let before = agent.inspect(&out("transform.ptz"))?;
+    let prior_flag = layer(&before, "raster-1")?["has_adjustments"].clone();
+    let adjusted = agent.run(Operation::SetLayerAdjustment {
         path: out("transform.ptz"),
         layer_id: "raster-1".into(),
         brightness: 0.1,
@@ -2505,6 +2507,14 @@ fn transform_and_adjustment_operations_round_trip() -> Result<(), Box<dyn Error>
         saturation: 0.3,
         output: out("adjust.ptz"),
     })?;
+    assert_eq!(
+        adjusted["changes"].as_array().map(Vec::len),
+        Some(2),
+        "{adjusted}"
+    );
+    assert_eq!(adjusted["changes"][1]["field"], "has_adjustments");
+    assert_eq!(adjusted["changes"][1]["from"], prior_flag);
+    assert_eq!(adjusted["changes"][1]["to"], true);
     let document = agent.inspect(&out("adjust.ptz"))?;
     assert_eq!(layer(&document, "raster-1")?["transform"]["x"], 3.0);
     assert_eq!(
@@ -2512,11 +2522,19 @@ fn transform_and_adjustment_operations_round_trip() -> Result<(), Box<dyn Error>
         0.1
     );
 
-    agent.run(Operation::ClearLayerAdjustment {
+    let cleared = agent.run(Operation::ClearLayerAdjustment {
         path: out("adjust.ptz"),
         layer_id: "raster-1".into(),
         output: out("clear-adjust.ptz"),
     })?;
+    assert_eq!(
+        cleared["changes"].as_array().map(Vec::len),
+        Some(2),
+        "{cleared}"
+    );
+    assert_eq!(cleared["changes"][1]["field"], "has_adjustments");
+    assert_eq!(cleared["changes"][1]["from"], true);
+    assert_eq!(cleared["changes"][1]["to"], false);
     let cleared = agent.inspect(&out("clear-adjust.ptz"))?;
     assert!(layer(&cleared, "raster-1")?["basic_adjustment"].is_null());
     Ok(())
@@ -2568,6 +2586,41 @@ fn canvas_and_selection_operations_round_trip() -> Result<(), Box<dyn Error>> {
     })?;
     let selection = agent.inspect(&out("selection.ptz"))?;
     assert_eq!(selection["selection"]["width"], 1.0);
+
+    let crop = agent.run(Operation::CropCanvas {
+        path: out("selection.ptz"),
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        output: out("selection-crop.ptz"),
+    })?;
+    let changes = crop["changes"].as_array().ok_or("crop changes missing")?;
+    assert_eq!(changes.len(), 2, "{crop}");
+    assert_eq!(changes[1]["field"], "selection");
+    assert_eq!(changes[1]["from"]["width"], 1.0);
+    assert!(changes[1]["to"].is_null());
+    assert!(agent.inspect(&out("selection-crop.ptz"))?["selection"].is_null());
+
+    let applied = agent.run(Operation::ApplyCrop {
+        path: out("select-all.ptz"),
+        x: 0.0,
+        y: 0.0,
+        width: 2.0,
+        height: 1.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: None,
+        fill_background: None,
+        output: out("selection-apply-crop.ptz"),
+    })?;
+    let changes = applied["changes"]
+        .as_array()
+        .ok_or("apply-crop changes missing")?;
+    assert_eq!(changes.len(), 2, "{applied}");
+    assert_eq!(changes[1]["field"], "selection");
+    assert!(changes[1]["to"].is_null());
 
     agent.run(Operation::ClearSelection {
         path: out("selection.ptz"),
@@ -3469,6 +3522,14 @@ fn destructive_operations_require_a_confirmation_token() -> Result<(), Box<dyn E
 
     let call = session.tool("overwrite_file", json!({"path": target_path}))?;
     assert_eq!(destructive_code(call)?, "invalid_input");
+
+    let source = workspace.fixture("source.ptz")?;
+    let source_path = source.to_string_lossy().into_owned();
+    let call = session.tool(
+        "overwrite_file",
+        json!({"source": source_path, "path": target_path}),
+    )?;
+    assert_eq!(destructive_code(call)?, "confirmation_required");
 
     let call = session.tool("restore_quarantine", json!({}))?;
     assert_eq!(destructive_code(call)?, "invalid_input");

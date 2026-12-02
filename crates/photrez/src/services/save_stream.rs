@@ -22,6 +22,8 @@ thread_local! {
     // macro span, so the allow sits on the declared static.
     #[allow(clippy::missing_const_for_thread_local)]
     static FAIL_PARENT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    #[allow(clippy::missing_const_for_thread_local)]
+    static FAIL_TEMP_REMOVAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[derive(Default)]
@@ -455,6 +457,12 @@ fn abort_session(registry: &mut Registry, handle: SaveHandle) -> Result<(), Serv
 
 fn remove_session_temp_file(session: &mut Session) -> Result<(), ServiceError> {
     #[cfg(test)]
+    if FAIL_TEMP_REMOVAL.with(|flag| flag.replace(false)) {
+        return Err(ServiceError::Io(std::io::Error::other(
+            "injected temp file removal failure",
+        )));
+    }
+    #[cfg(test)]
     if session.fail_remove_attempts > 0 {
         session.fail_remove_attempts -= 1;
         return Err(ServiceError::Io(std::io::Error::other(
@@ -475,6 +483,19 @@ pub(crate) fn fail_next_temp_removal(handle: SaveHandle) {
         .fail_remove_attempts = 1;
 }
 
+/// Inject one temp-removal failure for the next session that cleans up. The
+/// save path owns its handle, so a caller outside this module cannot name it.
+#[cfg(test)]
+pub(crate) fn fail_next_temp_removal_on_any_session() {
+    FAIL_TEMP_REMOVAL.with(|flag| flag.set(true));
+}
+
+/// Inject one post-publication directory-sync failure.
+#[cfg(test)]
+pub(crate) fn fail_next_parent_sync() {
+    FAIL_PARENT_SYNC.with(|flag| flag.set(true));
+}
+
 fn finalize_to_disk(
     writer: ZipWriter<File>,
     dir: &Dir,
@@ -493,8 +514,8 @@ fn finalize_to_disk(
     }
     file.sync_all().map_err(ServiceError::Io)?;
     drop(file);
-    // Bind the durability target before the name can change under us.
-    let parent_dir = open_parent_dir(final_path)?;
+    // Derive the durability target from the bound directory handle.
+    let parent_dir = durability_handle(dir)?;
     match mode {
         PublishMode::Replace => {
             ensure_target_replaceable(final_path)?;
@@ -574,8 +595,8 @@ fn write_file_atomic_inner(
         let _ = dir.remove_file(&temp_name);
         return Err(ServiceError::Io(error));
     }
-    // Bind the durability target before publication rebinds the name.
-    let parent_dir = open_parent_dir(path)?;
+    // Derive the durability target from the handle that owns the temp file.
+    let parent_dir = durability_handle(&dir)?;
     let publish = if no_replace {
         publish_no_replace(&dir, &temp_name, &final_name)
     } else {
@@ -633,21 +654,21 @@ fn sync_parent(directory: Option<&File>) -> Result<(), ServiceError> {
     Ok(())
 }
 
-/// Opens the destination directory before publication. The durability step then
-/// flushes the directory the file landed in, not a pathname that a later rename
-/// can rebind. A failure here happens before anything is live, so it stays a
-/// retryable write error.
-fn open_parent_dir(path: &Path) -> Result<Option<File>, ServiceError> {
+/// Derive the durability handle from the retained directory handle. The flush
+/// then follows the directory that owns the new entry, not a pathname that a
+/// swap can retarget, and no extra open can fail before publication.
+fn durability_handle(dir: &Dir) -> Result<Option<File>, ServiceError> {
     #[cfg(unix)]
     {
-        let parent = path.parent().ok_or_else(|| {
-            ServiceError::Io(std::io::Error::other("its directory has no parent"))
-        })?;
-        File::open(parent).map(Some).map_err(ServiceError::Io)
+        // Reopen through the retained handle: cap-std directory handles use
+        // `O_PATH` on Linux, and `fsync` on that descriptor returns `EBADF`.
+        dir.open(Path::new("."))
+            .map(|file| Some(file.into_std()))
+            .map_err(ServiceError::Io)
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = dir;
         Ok(None)
     }
 }

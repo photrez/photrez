@@ -79,6 +79,11 @@ static FAIL_SOURCE_COPY: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static FAIL_STAGE_BEFORE_MOVE: AtomicBool = AtomicBool::new(false);
 
+/// Test-only injection for a directory sync failure after the original has
+/// moved into quarantine. The response must still name the recovery id.
+#[cfg(test)]
+static FAIL_STAGE_SYNC: AtomicBool = AtomicBool::new(false);
+
 /// Test-only injection for a temp cleanup failure after publication. The
 /// destination is already live and must not be reported as a write failure.
 #[cfg(test)]
@@ -379,6 +384,25 @@ fn root_dir_for(path: &Path, roots: &[PathBuf]) -> Result<(Arc<Dir>, PathBuf, Pa
 #[cfg(unix)]
 fn sync_directory(path: &Path) -> std::io::Result<()> {
     std::fs::File::open(path)?.sync_all()
+}
+
+/// Flush the two directory entries a completed stage changes. The rename has
+/// already happened, so a failure is reported with the id the caller needs.
+fn sync_staged_directories(source_parent: &Path, quarantine: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_STAGE_SYNC.swap(false, Ordering::SeqCst) {
+        return Err(std::io::Error::other("injected stage sync failure"));
+    }
+    #[cfg(unix)]
+    {
+        sync_directory(source_parent)?;
+        sync_directory(quarantine)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (source_parent, quarantine);
+        Ok(())
+    }
 }
 
 /// Create a file exclusively under `dir`. A second call at the same path fails
@@ -689,6 +713,14 @@ fn stage_with_id(
     }
     dir.create_dir_all(quarantine)
         .map_err(|cause| pre_stage_failed(format!("cannot stage file for recovery: {cause}")))?;
+    // The quarantine directory is a new entry under the root. Persist it before
+    // a record can name it, so a crash cannot leave an unreachable sidecar.
+    #[cfg(unix)]
+    if let Err(cause) = sync_directory(&root) {
+        return Err(pre_stage_failed(format!(
+            "cannot sync the write root: {cause}"
+        )));
+    }
     // Persist the record before moving the original. A failure here leaves the
     // original at its path, so no rollback is needed and no copy is orphaned.
     let (id, staged, metadata) =
@@ -710,6 +742,10 @@ fn stage_with_id(
             "injected metadata failure: original left in place".to_owned(),
         ));
     }
+    // The rename changes both directories. Resolve them before `entry` takes
+    // `root`, so a post-move sync failure can still name both.
+    let source_parent = root.join(relative.parent().unwrap_or_else(|| Path::new("")));
+    let staged_directory = root.join(quarantine);
     let entry = Entry {
         original: path.to_owned(),
         root,
@@ -725,10 +761,30 @@ fn stage_with_id(
         let _ = entry.dir.remove_file(&metadata);
         pre_stage_failed(format!("cannot stage file for recovery: {cause}"))
     })?;
+    // Register the entry before the durability step, so an id reported after a
+    // sync failure still resolves through restore_quarantine.
     entries()
         .lock()
         .map_err(|_| error("internal", "recovery index lock was poisoned".to_owned()))?
         .insert(id.clone(), entry);
+    // The rename changed both directories: the source lost an entry and
+    // quarantine gained one. Sync both before the id leaves this process. A
+    // failure is post-move, so the response still carries the id to restore.
+    if let Err(cause) = sync_staged_directories(&source_parent, &staged_directory) {
+        let mut response = error(
+            "recovery_failed",
+            format!("the file moved into quarantine but its metadata is not durable: {cause}"),
+        );
+        if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
+            object.insert(
+                "next_action".to_owned(),
+                Value::from(format!(
+                    "The bytes are staged. Call restore_quarantine with entry_id {id} after resolving the storage error."
+                )),
+            );
+        }
+        return Err(with_recovery_id(response, &id));
+    }
     Ok(id)
 }
 
@@ -1297,10 +1353,13 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::TestWorkspace;
+    use std::sync::atomic::AtomicU64;
 
     // The injected metadata failure is a process-wide flag, so tests that
     // call `stage` must not run at the same time.
     static STAGE_LOCK: Mutex<()> = Mutex::new(());
+    static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(1);
 
     /// Clear process-wide fault injections when a test ends, so a failed
     /// assertion cannot leave a later test with an armed fault.
@@ -1311,6 +1370,7 @@ mod tests {
             FAIL_SOURCE_COPY.store(false, Ordering::SeqCst);
             FAIL_RESTORE_PUBLISH.store(false, Ordering::SeqCst);
             FAIL_STAGE_BEFORE_MOVE.store(false, Ordering::SeqCst);
+            FAIL_STAGE_SYNC.store(false, Ordering::SeqCst);
         }
     }
 
@@ -1734,12 +1794,17 @@ mod tests {
         assert!(action.contains("restore_quarantine"));
     }
 
-    fn test_dir() -> (PathBuf, Dir) {
-        let base = std::env::temp_dir().join(format!("photrez-fixer-{}", new_id()));
-        fs::create_dir_all(&base).expect("create test root");
-        let base = fs::canonicalize(&base).expect("canonicalize test root");
+    fn test_workspace() -> (TestWorkspace, PathBuf) {
+        let id = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
+        let workspace = TestWorkspace::new(&format!("fixer-{id}"));
+        let base = workspace.path().to_path_buf();
+        (workspace, base)
+    }
+
+    fn test_dir() -> (TestWorkspace, PathBuf, Dir) {
+        let (workspace, base) = test_workspace();
         let dir = Dir::open_ambient_dir(&base, ambient_authority()).expect("open test root");
-        (base, dir)
+        (workspace, base, dir)
     }
 
     /// RED proof: the fixed-sibling `fs::write` replaced or followed a file
@@ -1748,7 +1813,7 @@ mod tests {
     /// `create_new` refuses the occupied path and keeps the original bytes.
     #[test]
     fn create_new_file_refuses_to_replace_a_sibling() {
-        let (base, dir) = test_dir();
+        let (_workspace, base, dir) = test_dir();
         let temp = Path::new("temp.bin");
         create_new_file(&dir, temp)
             .and_then(|mut file| file.write_all(b"first bytes"))
@@ -1771,7 +1836,7 @@ mod tests {
     #[test]
     fn publish_no_replace_preserves_a_file_published_after_staging() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
-        let (base, dir) = test_dir();
+        let (_workspace, base, dir) = test_dir();
         let from = Path::new("new.bin");
         let to = Path::new("target.bin");
         create_new_file(&dir, from)
@@ -1884,7 +1949,7 @@ mod tests {
     /// check and the move itself refuse a directory.
     #[test]
     fn stage_original_refuses_a_substituted_directory() {
-        let (base, dir) = test_dir();
+        let (_workspace, base, dir) = test_dir();
         let quarantine = Path::new(QUARANTINE_DIR);
         let source = Path::new("source");
         let staged = quarantine.join("staged.bin");
@@ -1912,7 +1977,7 @@ mod tests {
     #[test]
     fn stage_original_preserves_an_ordinary_file() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
-        let (base, dir) = test_dir();
+        let (_workspace, base, dir) = test_dir();
         let quarantine = Path::new(QUARANTINE_DIR);
         let source = Path::new("source.ptz");
         let staged = quarantine.join("staged.bin");
@@ -1936,7 +2001,7 @@ mod tests {
     fn interrupted_stage_leaves_no_empty_staged_file() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
         FAIL_STAGE_BEFORE_MOVE.store(true, Ordering::SeqCst);
-        let (base, _dir) = test_dir();
+        let (_workspace, base, _dir) = test_dir();
         let target = base.join("target.ptz");
         fs::write(&target, b"original bytes").expect("original file");
         let roots = std::slice::from_ref(&base);
@@ -1966,12 +2031,41 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// RED: a directory sync failure after the move returned a plain error
+    /// without the id, so the staged bytes could not be restored. GREEN: the
+    /// error names the entry and restore_quarantine still finds it.
+    #[test]
+    fn a_sync_failure_after_staging_names_the_recovery_entry() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        FAIL_STAGE_SYNC.store(true, Ordering::SeqCst);
+        let (_workspace, base, _dir) = test_dir();
+        let target = base.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("original file");
+        let roots = std::slice::from_ref(&base);
+        let id = "sync-failure";
+
+        let mut ids = std::iter::once(id.to_owned());
+        let rejected = stage_with_id(&target, "delete_file", roots, || {
+            ids.next().expect("next id")
+        })
+        .expect_err("the injected sync failure rejects the stage");
+        assert_eq!(rejected["error"]["code"], "recovery_failed");
+        assert_eq!(rejected["error"]["entry_id"], id);
+        assert!(!target.exists(), "the original moved into quarantine");
+
+        recover(id, roots).expect("the reported entry restores");
+        assert_eq!(
+            fs::read(&target).expect("restored bytes"),
+            b"original bytes"
+        );
+    }
+
     /// A truly empty source is still a regular file. Staging must not add a
     /// size gate, so zero bytes survive a quarantine round trip.
     #[test]
     fn an_empty_original_stages_and_restores() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
-        let (base, _dir) = test_dir();
+        let (_workspace, base, _dir) = test_dir();
         let target = base.join("empty.ptz");
         fs::write(&target, b"").expect("empty original");
         let roots = std::slice::from_ref(&base);
@@ -2095,7 +2189,7 @@ mod tests {
     fn publish_cleanup_failure_still_reports_success() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
         FAIL_PUBLISH_CLEANUP.store(true, Ordering::SeqCst);
-        let (base, dir) = test_dir();
+        let (_workspace, base, dir) = test_dir();
         let from = Path::new("new.bin");
         let to = Path::new("target.bin");
         create_new_file(&dir, from)
@@ -2116,7 +2210,7 @@ mod tests {
     fn restore_keeps_the_record_when_staged_cleanup_fails() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
         FAIL_PUBLISH_CLEANUP.store(true, Ordering::SeqCst);
-        let (base, _dir) = test_dir();
+        let (_workspace, base, _dir) = test_dir();
         let target = base.join("target.ptz");
         fs::write(&target, b"original bytes").expect("target exists");
         let roots = std::slice::from_ref(&base);
@@ -2214,7 +2308,7 @@ mod tests {
     /// collision, and both entries survive.
     #[test]
     fn stage_original_refuses_an_occupied_staging_destination() {
-        let (base, dir) = test_dir();
+        let (_workspace, base, dir) = test_dir();
         let quarantine = Path::new(QUARANTINE_DIR);
         let source = Path::new("source.ptz");
         let staged = quarantine.join("staged.bin");
@@ -2292,7 +2386,7 @@ mod tests {
         // The process-wide FAIL_TOKEN_WRITE flag must not be consumed by a
         // parallel `prepare_destructive` call. Serialize with those tests.
         let _guard = STAGE_LOCK.lock().expect("stage lock");
-        let (base, dir) = test_dir();
+        let (_workspace, base, dir) = test_dir();
         let token = "test-token";
         let name = PathBuf::from(token_name(token).expect("token name"));
         let path = base.join("target.ptz");
@@ -2385,7 +2479,7 @@ mod tests {
     #[test]
     fn recovery_record_write_failure_removes_only_its_own_sidecar() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
-        let (base, dir) = test_dir();
+        let (_workspace, base, dir) = test_dir();
         let quarantine = Path::new(QUARANTINE_DIR);
         dir.create_dir_all(quarantine).expect("quarantine dir");
         let kept = "kept-entry";
@@ -2451,7 +2545,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn source_open_is_non_blocking() {
-        let (base, dir) = test_dir();
+        let (_workspace, base, dir) = test_dir();
         let pipe = Path::new("pipe.ptz");
         let status = std::process::Command::new("mkfifo")
             .arg(base.join(pipe))

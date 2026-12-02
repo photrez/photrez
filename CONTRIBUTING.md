@@ -386,10 +386,12 @@ photrez-agent live --handshake <file> --method set-selection \
   --document-id <id> --expected-version <n> --session-generation <g>
 photrez-agent live --handshake <file> --method invert-selection \
   --document-id <id> --expected-version <n> --session-generation <g>
+photrez-agent live --handshake <file> --method set-zoom --zoom <n> \
+  --document-id <id> --expected-version <n> --session-generation <g>
+photrez-agent live --handshake <file> --method fit-to-screen \
+  --document-id <id> --expected-version <n> --session-generation <g>
 # Read-only and view-state calls take none of these binding arguments.
 photrez-agent live --handshake <file> --method viewport-state
-photrez-agent live --handshake <file> --method set-zoom --zoom <n>
-photrez-agent live --handshake <file> --method fit-to-screen
 photrez-agent live --handshake <file> --method ui-snapshot
 ```
 

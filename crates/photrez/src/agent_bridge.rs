@@ -1090,6 +1090,17 @@ impl PhotrezApp {
         open_layer_id == Some(layer_id)
     }
 
+    /// Undo and redo stay unavailable while an inline text edit is open: the
+    /// edit owns the visible state, and a history step would move it underneath.
+    fn history_text_edit_error(text_edit_open: bool) -> Option<Value> {
+        text_edit_open.then(|| {
+            error(
+                "text_edit_open",
+                "undo and redo are unavailable while a text edit is open",
+            )
+        })
+    }
+
     fn core_history_availability(cursor: Option<(u64, usize)>) -> (bool, bool) {
         let Some((cursor, entries)) = cursor else {
             return (false, false);
@@ -1837,9 +1848,16 @@ impl PhotrezApp {
                     let content = session.loaded_document().content_snapshot()?;
                     let source = content.layers.iter().find(|l| l.id == layer_id)?;
                     match source.layer_type {
-                        LayerType::Text => source.text_data.as_ref().and_then(|data| {
-                            photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
-                        }),
+                        // Core's compositor paints an empty text layer as a
+                        // transparent 1x1 bitmap; rasterizing must match it.
+                        LayerType::Text => match source.text_data.as_ref() {
+                            Some(data) if data.content.is_empty() => Some((1, 1, vec![0, 0, 0, 0])),
+                            Some(data) => photrez_core::render::rasterize_text_preview(
+                                data,
+                                Some(crate::INTER),
+                            ),
+                            None => None,
+                        },
                         LayerType::Shape => source
                             .shape_params
                             .as_ref()
@@ -2192,11 +2210,10 @@ impl PhotrezApp {
                 self.apply_layer_command(&doc_id, version, false, Command::InvertSelection, cx)
             }
             "undo" | "redo" => {
-                if self.state.read(cx).text_edit.is_some() {
-                    return error(
-                        "text_edit_open",
-                        "undo and redo are unavailable while a text edit is open",
-                    );
+                if let Some(refusal) =
+                    Self::history_text_edit_error(self.state.read(cx).text_edit.is_some())
+                {
+                    return refusal;
                 }
                 if let Err(value) = self.check_version(expected, version) {
                     return value;
@@ -2465,28 +2482,16 @@ mod tests {
 
     /// RED before fix: undo and redo stepped core history while an inline text
     /// edit was open, moving history under an edit the caller had not finished.
-    /// GREEN: the dispatcher refuses both commands with finish-edit guidance.
+    /// GREEN: the guard refuses both commands before any history step.
     #[test]
     fn bridge_undo_redo_refuses_an_open_text_edit() {
-        let dispatch = include_str!("agent_bridge.rs")
-            .split("fn execute_bridge_request(")
-            .nth(1)
-            .expect("request dispatcher")
-            .split("\"undo\" | \"redo\"")
-            .nth(1)
-            .expect("undo/redo arm")
-            .split("\n            _ =>")
-            .next()
-            .expect("undo/redo arm only");
-        let guard = dispatch
-            .find("text_edit.is_some()")
-            .expect("open text edit guard");
-        let refusal = dispatch.find("text_edit_open").expect("refusal code");
-        let step = dispatch
-            .find("self.step_history")
-            .expect("undo/redo history step");
-        assert!(guard < step, "the edit check must run before step_history");
-        assert!(refusal < step, "the refusal must precede step_history");
+        let refusal =
+            PhotrezApp::history_text_edit_error(true).expect("an open edit refuses the command");
+        assert_eq!(refusal["error"]["code"], "text_edit_open");
+        assert!(
+            PhotrezApp::history_text_edit_error(false).is_none(),
+            "a closed editor does not block undo"
+        );
     }
 
     /// RED: the snapshot advertised rasterize_layer for the layer a text edit

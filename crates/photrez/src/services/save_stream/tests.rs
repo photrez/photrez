@@ -303,36 +303,50 @@ fn end_atomically_commits_only_after_archive_is_finished() {
 }
 
 /// RED: the durability step reopened the parent by pathname after publication,
-/// so a namespace change could flush the wrong directory. GREEN: both atomic
-/// writers bind the parent directory before they publish, and the sync helper
-/// takes that handle instead of a path.
+/// so it failed once the bound directory moved. GREEN: the flush uses the
+/// retained handle, so the save still publishes inside the moved directory.
+#[cfg(unix)]
 #[test]
-fn durability_step_uses_the_pre_bound_directory() {
-    let source = include_str!("../save_stream.rs");
-    let signature = source
-        .split("fn sync_parent(")
-        .nth(1)
-        .expect("durability helper")
-        .split(')')
-        .next()
-        .expect("durability helper parameters");
-    assert_eq!(signature, "directory: Option<&File>");
-    for call in [
-        "let parent_dir = open_parent_dir(final_path)?;",
-        "let parent_dir = open_parent_dir(path)?;",
-    ] {
-        let position = source.find(call).expect("pre-publication open");
-        let publish = source[position..]
-            .find("publish_no_replace(")
-            .expect("publication follows the open");
-        let sync = source[position..]
-            .find("sync_parent(parent_dir.as_ref())")
-            .expect("sync follows publication");
-        assert!(
-            publish < sync,
-            "the directory must be bound before the file is published"
-        );
+fn durability_flush_follows_the_bound_directory_not_the_pathname() {
+    struct MoveBack {
+        from: PathBuf,
+        to: PathBuf,
     }
+
+    impl Drop for MoveBack {
+        fn drop(&mut self) {
+            let _ = fs::rename(&self.from, &self.to);
+        }
+    }
+
+    let directory = TestDir::new("bound-durability");
+    let moved = directory.path().with_file_name(format!(
+        "{}-moved",
+        directory
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("bound")
+    ));
+    let stream = SaveStream;
+    let handle = stream
+        .begin(target(directory.path(), "bound.ptz"), b"{}")
+        .expect("save starts");
+
+    fs::rename(directory.path(), &moved).expect("bound directory moves");
+    let renamed = MoveBack {
+        from: moved.clone(),
+        to: directory.path().to_path_buf(),
+    };
+
+    stream
+        .end(handle)
+        .expect("the retained directory handle still publishes");
+    assert!(
+        moved.join("bound.ptz").is_file(),
+        "the archive lands in the directory the handle owns"
+    );
+    drop(renamed);
 }
 
 #[test]

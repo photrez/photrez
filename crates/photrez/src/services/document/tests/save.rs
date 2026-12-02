@@ -375,22 +375,32 @@ fn multi_layer_shape_text_save_reload_preserves_composite_and_params() {
 
 /// RED: the save path replaced a post-publication failure with the temp-removal
 /// error, so a caller was told nothing had landed after the file was live.
-/// GREEN: a published result survives the cleanup attempt.
+/// GREEN: the real save path keeps `E_PUBLISHED` and the archive stays at the
+/// destination even when the cleanup attempt also fails.
 #[test]
-fn a_cleanup_failure_keeps_the_published_result() {
-    let directory = TestDir::new();
-    let stream = SaveStream;
-    let target = file_io(directory.path())
-        .authorize_save_target(&save_path(directory.path()))
-        .expect("save target is authorized");
-    let handle = stream.begin(target, b"{}").expect("save starts");
-    crate::services::save_stream::fail_next_temp_removal(handle);
+fn a_published_save_keeps_its_result_when_cleanup_fails() {
+    use crate::services::save_stream::{
+        fail_next_parent_sync, fail_next_temp_removal_on_any_session,
+    };
 
-    let error = super::super::cleanup_failed_save(
-        &stream,
-        handle,
-        crate::services::error::ServiceError::Published("the directory sync failed".into()),
-    );
+    let loaded = load(single_raster_archive("layer-1", 1, 1, &PNG_1X1)).expect("fixture loads");
+    let directory = TestDir::new();
+    let destination = save_path(directory.path());
+    let files = file_io(directory.path());
+    let stream = SaveStream;
+
+    fail_next_parent_sync();
+    fail_next_temp_removal_on_any_session();
+    let error = loaded
+        .save_to_no_replace(&files, &destination, &stream)
+        .expect_err("the injected directory sync fails after publication");
 
     assert_eq!(error.code(), "E_PUBLISHED");
+    let mut archive =
+        zip::ZipArchive::new(File::open(&destination).expect("the published archive opens"))
+            .expect("the published archive parses");
+    assert!(
+        archive.by_name("document.json").is_ok(),
+        "the published bytes stay at the destination"
+    );
 }
