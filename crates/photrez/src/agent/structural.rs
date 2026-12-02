@@ -473,14 +473,14 @@ impl Agent {
                 next_action: next_action("unknown_layer"),
             });
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::DeleteLayer {
                 id: layer_id.to_owned(),
             },
-            json!([{"layer_id": layer_id, "field": "deleted", "from": true, "to": false}]),
+            json!([{"layer_id": layer_id, "field": "deleted", "from": false, "to": true}]),
         )
     }
 
@@ -1762,6 +1762,54 @@ mod tests {
             .collect();
         assert!(ids.contains(&"background"), "source survives: {ids:?}");
         assert!(ids.contains(&"copy"), "new layer is saved: {ids:?}");
+    }
+
+    #[test]
+    fn delete_layer_reports_the_removed_layer_as_deleted() {
+        // RED before fix: the record said from:true/to:false, so a deleted
+        // layer was reported as still present, and the checked snapshot was
+        // discarded by a second load. GREEN: the record shows deletion and
+        // the checked document goes straight to mutate_loaded.
+        let root = temp_root();
+        let input = root.0.join("input.ptz");
+        let output = root.0.join("deleted.ptz");
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        one_layer_document()
+            .save_to_no_replace(&agent.files, &input, &agent.save_stream)
+            .expect("save input");
+
+        let result = agent
+            .delete_layer(&input, "background", &output)
+            .expect("delete layer");
+        assert_eq!(result["changed"], true);
+        let record = &result["changes"][0];
+        assert_eq!(record["layer_id"], "background");
+        assert_eq!(record["field"], "deleted");
+        assert_eq!(record["from"], false);
+        assert_eq!(record["to"], true);
+
+        let after = agent.inspect(&output).expect("inspect output");
+        let ids: Vec<&str> = after["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|layer| layer["layer_id"].as_str().unwrap())
+            .collect();
+        assert!(!ids.contains(&"background"), "layer was removed: {ids:?}");
+
+        let body = include_str!("structural.rs")
+            .split("pub fn delete_layer(")
+            .nth(1)
+            .expect("delete_layer")
+            .split("pub fn add_layer(")
+            .next()
+            .expect("delete_layer body only");
+        assert!(
+            body.contains("mutate_loaded("),
+            "reuses the checked document"
+        );
+        assert!(!body.contains("self.mutate("), "no second load by path");
     }
 
     #[test]

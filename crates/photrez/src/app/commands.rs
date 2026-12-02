@@ -167,6 +167,11 @@ impl App {
             cx.notify();
             return;
         }
+        // A clean close also replaces the consent prompt. Record it before
+        // the document state clears the dialog.
+        if dirty_close_displaces_consent(self.state.read(cx).active_dialog.as_ref()) {
+            self.pending_bridge_consent = true;
+        }
         self.close_active_document(cx);
     }
 
@@ -210,6 +215,7 @@ impl App {
             state.layer_flags.clear();
             state.history.clear();
         });
+        self.maybe_show_pending_bridge_consent(cx);
         self.document_tabs.retain(|open| open != doc_id);
         self.tab_cameras.remove(doc_id);
         self.project_tabs(cx);
@@ -1015,5 +1021,50 @@ mod tests {
         assert!(finish.contains("CloseIntent::Document"));
         assert!(finish.contains("self.maybe_show_pending_bridge_consent(cx)"));
         assert!(finish.contains("self.pending_bridge_consent = false"));
+    }
+
+    /// RED: Ctrl+W on a clean document cleared AgentConsent without recording
+    /// the displacement, so the bridge kept asking for consent with no way to
+    /// grant it. GREEN: the clean path records the displacement, releasing the
+    /// document state restores the prompt, and a confirmed quit retires it.
+    #[test]
+    fn clean_close_restores_a_displaced_consent_prompt() {
+        let source = include_str!("commands.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let clean_close = source
+            .split("pub(crate) fn close_document_action(")
+            .nth(1)
+            .expect("close action")
+            .split("\n    fn close_active_document(")
+            .next()
+            .expect("close action body");
+        assert!(
+            clean_close.contains("dirty_close_displaces_consent("),
+            "a clean close must record a displaced consent prompt"
+        );
+        let by_id = source
+            .split("fn close_document_by_id(")
+            .nth(1)
+            .expect("close by id")
+            .split("\n    /// Cancel the dirty-close prompt")
+            .next()
+            .expect("close by id body");
+        assert!(
+            by_id.contains("self.maybe_show_pending_bridge_consent(cx)"),
+            "releasing the document must restore the consent prompt"
+        );
+        let quit = source
+            .split("super::CloseIntent::Window { doc_id } => {")
+            .nth(1)
+            .expect("window intent")
+            .split("\n        }")
+            .next()
+            .expect("window intent body");
+        assert!(
+            quit.contains("self.pending_bridge_consent = false"),
+            "a confirmed quit must retire the deferred prompt"
+        );
     }
 }

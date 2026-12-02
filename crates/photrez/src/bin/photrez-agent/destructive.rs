@@ -8,7 +8,9 @@
 //! root, so a symlink cannot redirect them outside it. Before any mutation, a
 //! recovery record naming the original path is written under the write root;
 //! then the file moves into quarantine. If writing the record fails, the
-//! original stays untouched.
+//! original stays untouched. Only this opt-in path can replace a destination:
+//! with `--allow-destructive` and a valid token `overwrite_file` quarantines
+//! the original before publishing replacement bytes at the same path.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -179,6 +181,21 @@ fn pre_stage_failed(message: String) -> Value {
             "next_action".to_owned(),
             Value::from(
                 "No recovery entry was created. Clear the blocking quarantine path or resolve the storage error, then request a new confirmation token and retry.",
+            ),
+        );
+    }
+    response
+}
+
+/// The overwrite probe runs before `consume`, so an unused token is still
+/// valid. Tell the caller it may retry with the same unexpired token.
+fn pre_consume_failed(message: String) -> Value {
+    let mut response = pre_stage_failed(message);
+    if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
+        object.insert(
+            "next_action".to_owned(),
+            Value::from(
+                "No recovery entry was created. Clear the blocking quarantine path or resolve the storage error, then retry with the same unexpired confirmation token.",
             ),
         );
     }
@@ -357,10 +374,11 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
     dir.open_with(path, &options)
 }
 
-/// Publish `from` at `to` only while `to` is absent. A hard link cannot replace
-/// an existing directory entry, and removing `from` leaves one published file.
-/// Volumes without hard links use the same reserve-then-rename primitive as
-/// staging, so a file staged by `delete_file` stays restorable there.
+/// Publish `from` at `to` without replacement when hard links are supported.
+/// Removing the link source leaves one published file. Otherwise, refuse an
+/// observed destination and move in one rename. That fallback does not provide
+/// an atomic no-replace guarantee against unrelated writers, but it never
+/// reserves an empty destination that could block recovery after interruption.
 fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_RESTORE_PUBLISH.swap(false, Ordering::SeqCst) {
@@ -398,30 +416,31 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
             let _ = cleanup;
             Ok(())
         }
-        // A hard link refuses an occupied destination atomically. The reserve
-        // in `stage_move` gives the same no-replace guarantee where hard links
-        // are unavailable; a collision still returns an error and keeps `from`.
-        Err(_) => stage_move(dir, from, to),
+        // A hard link refuses an occupied destination atomically. Without hard
+        // links, `stage_original` checks the destination and moves in one step.
+        // It never leaves an empty reservation at the destination, so a retry
+        // cannot mistake an interrupted restore for another writer's file.
+        Err(_) => stage_original(dir, from, to),
     }
 }
 
 /// Check the write root before a confirmation is spent. Overwrite keeps this
-/// early refusal for volumes without hard links. Restore does not need it:
-/// `publish_no_replace` falls back to a reserve-then-rename publish so a staged
-/// file stays recoverable on those volumes.
+/// early refusal for volumes without hard links. Restore can use a fallback on
+/// those volumes: it checks the destination, then moves the staged file in one
+/// rename without leaving an empty reservation behind.
 /// `Ok(false)` means the volume genuinely lacks hard links. Every other
 /// failure is a pre-stage problem, such as a file occupying the quarantine
 /// path, and must not be reported as an unsupported volume.
 fn no_replace_supported(dir: &Dir) -> Result<bool, Value> {
     let quarantine = Path::new(QUARANTINE_DIR);
     dir.create_dir_all(quarantine).map_err(|cause| {
-        pre_stage_failed(format!("cannot prepare quarantine for overwrite: {cause}"))
+        pre_consume_failed(format!("cannot prepare quarantine for overwrite: {cause}"))
     })?;
     let id = new_id();
     let first = quarantine.join(format!("{id}.probe-a"));
     let second = quarantine.join(format!("{id}.probe-b"));
     let file = create_new_file(dir, &first)
-        .map_err(|cause| pre_stage_failed(format!("cannot create overwrite probe: {cause}")))?;
+        .map_err(|cause| pre_consume_failed(format!("cannot create overwrite probe: {cause}")))?;
     drop(file);
     let supported = match dir.hard_link(&first, dir, &second) {
         Ok(()) => {
@@ -431,35 +450,13 @@ fn no_replace_supported(dir: &Dir) -> Result<bool, Value> {
         Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => false,
         Err(cause) => {
             let _ = dir.remove_file(&first);
-            return Err(pre_stage_failed(format!(
+            return Err(pre_consume_failed(format!(
                 "cannot probe hard-link support: {cause}"
             )));
         }
     };
     let _ = dir.remove_file(&first);
     Ok(supported)
-}
-
-/// Move a regular file into quarantine with one rename through the root handle.
-/// Rename works on volumes that do not support hard links. The destination is
-/// reserved exclusively first, so the move cannot replace another writer's
-/// entry. A directory substituted at the source is refused at move time.
-fn stage_move(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
-    if !dir.symlink_metadata(from)?.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "destructive operations require a regular file",
-        ));
-    }
-    // ponytail: reserve, then replace only our own empty reservation. A rename
-    // onto a fresh path is enough if the id is guaranteed unique; reserving also
-    // removes the race with a concurrent publisher at that staging path.
-    drop(create_new_file(dir, to)?);
-    if let Err(cause) = dir.rename(from, dir, to) {
-        let _ = dir.remove_file(to);
-        return Err(cause);
-    }
-    Ok(())
 }
 
 /// Move an original straight to its final quarantine name without reserving
@@ -490,7 +487,9 @@ fn stage_original(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Write a recovery record under a fresh id. An exclusive-create collision
 /// means another record owns that id; retry instead of deleting its sidecar.
-/// A write failure removes only the sidecar created by this call.
+/// An orphaned `.bin` also reserves the id: a new sidecar must never pair with
+/// bytes staged by an earlier record. A write failure removes only the sidecar
+/// created by this call.
 fn create_recovery_record(
     dir: &Dir,
     quarantine: &Path,
@@ -502,6 +501,11 @@ fn create_recovery_record(
         let id = next_id();
         let staged = quarantine.join(format!("{id}.bin"));
         let metadata = quarantine.join(format!("{id}.json"));
+        // Skip before creating the sidecar. An orphaned staged file belongs to
+        // an older record and must not become this call's original bytes.
+        if dir.symlink_metadata(&staged).is_ok() {
+            continue;
+        }
         let metadata_bytes = serde_json::to_vec(&json!({
             "entry_id": id,
             "original": original,
@@ -1081,11 +1085,20 @@ pub fn execute(
             match no_replace_supported(&write_dir) {
                 Ok(true) => {}
                 Ok(false) => {
-                    return error(
+                    let mut response = error(
                         "unsupported_volume",
                         "overwrite_file needs hard-link publication; the write volume does not support it"
                             .to_owned(),
                     );
+                    if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
+                        object.insert(
+                            "next_action".to_owned(),
+                            Value::from(
+                                "The confirmation token was not consumed. Retry with the same unexpired token if this write volume supports hard-link publication.",
+                            ),
+                        );
+                    }
+                    return response;
                 }
                 Err(value) => return value,
             }
@@ -1267,6 +1280,7 @@ mod tests {
         fn drop(&mut self) {
             FAIL_SOURCE_COPY.store(false, Ordering::SeqCst);
             FAIL_RESTORE_PUBLISH.store(false, Ordering::SeqCst);
+            FAIL_STAGE_BEFORE_MOVE.store(false, Ordering::SeqCst);
         }
     }
 
@@ -1684,7 +1698,7 @@ mod tests {
     /// substituted after the pre-check was swept away. Green: the regular-file
     /// check and the move itself refuse a directory.
     #[test]
-    fn stage_move_refuses_a_substituted_directory() {
+    fn stage_original_refuses_a_substituted_directory() {
         let (base, dir) = test_dir();
         let quarantine = Path::new(QUARANTINE_DIR);
         let source = Path::new("source");
@@ -1694,7 +1708,7 @@ mod tests {
         fs::write(base.join(source).join("child.ptz"), b"child bytes").expect("child");
 
         assert!(
-            stage_move(&dir, source, &staged).is_err(),
+            stage_original(&dir, source, &staged).is_err(),
             "a directory is refused at move time"
         );
         assert!(base.join(source).is_dir(), "source directory is untouched");
@@ -1711,7 +1725,7 @@ mod tests {
 
     /// An ordinary regular file must still stage through the single rename.
     #[test]
-    fn stage_move_preserves_an_ordinary_file() {
+    fn stage_original_preserves_an_ordinary_file() {
         let (base, dir) = test_dir();
         let quarantine = Path::new(QUARANTINE_DIR);
         let source = Path::new("source.ptz");
@@ -1719,7 +1733,7 @@ mod tests {
         dir.create_dir_all(quarantine).expect("quarantine dir");
         fs::write(base.join(source), b"original bytes").expect("source file");
 
-        stage_move(&dir, source, &staged).expect("regular file stages");
+        stage_original(&dir, source, &staged).expect("regular file stages");
         assert_eq!(
             fs::read(base.join(&staged)).expect("staged bytes"),
             b"original bytes"
@@ -2010,10 +2024,10 @@ mod tests {
     }
 
     /// RED proof: a plain `dir.rename` replaced an occupied staging path and
-    /// destroyed the bytes published there. Green: the destination is reserved
-    /// exclusively, the collision is reported, and both entries survive.
+    /// destroyed the bytes published there. Green: the pre-check reports the
+    /// collision, and both entries survive.
     #[test]
-    fn stage_move_refuses_an_occupied_staging_destination() {
+    fn stage_original_refuses_an_occupied_staging_destination() {
         let (base, dir) = test_dir();
         let quarantine = Path::new(QUARANTINE_DIR);
         let source = Path::new("source.ptz");
@@ -2023,7 +2037,7 @@ mod tests {
         fs::write(base.join(&staged), b"other writer").expect("occupied destination");
 
         assert!(
-            stage_move(&dir, source, &staged).is_err(),
+            stage_original(&dir, source, &staged).is_err(),
             "occupied staging destination is refused"
         );
         assert_eq!(
@@ -2037,12 +2051,12 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// RED proof: the `stage_move` error handler removed the staged `.bin`
-    /// path unconditionally, so a file published at that path by another
-    /// writer was destroyed. Green: only the sidecar created by this stage is
-    /// removed; the pre-existing `.bin` and the original both survive.
+    /// RED proof: `create_recovery_record` created a new sidecar beside an
+    /// orphaned `.bin`, so the record named one original while restore would
+    /// publish bytes staged by another call. Green: the id with orphaned bytes
+    /// is refused, a fresh id is used, and the orphan keeps its bytes.
     #[test]
-    fn stage_failure_keeps_a_pre_existing_staged_file() {
+    fn recovery_record_skips_an_id_with_orphaned_staged_bytes() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
         let base = std::env::temp_dir().join(format!("photrez-bin-{}-", new_id()));
         fs::create_dir_all(&base).expect("test root");
@@ -2053,23 +2067,32 @@ mod tests {
         let quarantine = Path::new(QUARANTINE_DIR);
         fs::create_dir_all(base.join(quarantine)).expect("quarantine dir");
         let id = "occupied-bin";
+        let fresh = "fresh-bin";
         let staged = quarantine.join(format!("{id}.bin"));
-        fs::write(base.join(&staged), b"pre-existing").expect("occupied staging path");
+        fs::write(base.join(&staged), b"pre-existing").expect("orphaned staged bytes");
 
-        let mut ids = std::iter::once(id.to_owned());
-        let result = stage_with_id(&target, "delete_file", roots, || {
-            ids.next().expect("next id")
-        });
-        assert!(result.is_err(), "staging is refused");
+        let ids = [id.to_owned(), fresh.to_owned()];
+        let mut generator = ids.into_iter();
+        let used = stage_with_id(&target, "delete_file", roots, || {
+            generator.next().expect("next id")
+        })
+        .expect("staging retries with a fresh id");
+        assert_eq!(used, fresh);
         assert_eq!(
-            fs::read(base.join(&staged)).expect("pre-existing file kept"),
+            fs::read(base.join(&staged)).expect("orphan kept"),
             b"pre-existing"
         );
         assert!(
             !base.join(quarantine.join(format!("{id}.json"))).exists(),
-            "this call's sidecar was removed"
+            "no sidecar was paired with the orphan"
         );
-        assert_eq!(fs::read(&target).expect("original kept"), b"original bytes");
+        assert_eq!(
+            fs::read(base.join(quarantine.join(format!("{fresh}.bin"))))
+                .expect("fresh staged bytes"),
+            b"original bytes"
+        );
+        assert!(!target.exists(), "the original moved under the fresh id");
+        entries().lock().expect("index").remove(&used);
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -2680,8 +2703,8 @@ mod tests {
     /// RED proof: a regular file at `.photrez-quarantine` made the probe fail
     /// and was reported as `unsupported_volume` although the volume was fine.
     /// Green: the probe failure is a pre-stage recovery failure that asks the
-    /// caller to clear the path and get a new token, with no restore advice
-    /// for an entry that was never created.
+    /// caller to clear the path and reuse the same unexpired token. The later
+    /// stage failure still requires a fresh token because it consumed one.
     #[test]
     fn occupied_quarantine_path_is_a_pre_stage_failure() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
@@ -2728,13 +2751,27 @@ mod tests {
             action.contains("Clear the blocking quarantine path"),
             "{action}"
         );
-        assert!(action.contains("new confirmation token"), "{action}");
+        assert!(
+            action.contains("same unexpired confirmation token"),
+            "{action}"
+        );
+        assert!(!action.contains("new confirmation token"), "{action}");
         assert!(!action.contains("restore_quarantine"), "{action}");
         assert_eq!(fs::read(&target).expect("target kept"), b"original bytes");
         assert_eq!(
             fs::read(root.join(QUARANTINE_DIR)).expect("blocker kept"),
             b"blocking file"
         );
+
+        // The probe ran before `consume`, so the untouched token still works.
+        fs::remove_file(root.join(QUARANTINE_DIR)).expect("blocker removed");
+        let retried = execute("overwrite_file", &call, true, roots, roots);
+        assert_eq!(retried["ok"], true, "the same token authorizes the retry");
+        let entry_id = retried["result"]["entry_id"]
+            .as_str()
+            .expect("retry recovery id");
+        fs::remove_file(&target).expect("destination freed for restore");
+        recover(entry_id, roots).expect("retry can be restored");
 
         prepare.insert("operation".to_owned(), Value::from("delete_file"));
         let prepared = execute("prepare_destructive", &prepare, true, roots, roots);
@@ -2748,8 +2785,17 @@ mod tests {
             Value::from(target.to_string_lossy().to_string()),
         );
         delete.insert("confirmation_token".to_owned(), Value::from(token));
+        // Unlike the earlier probe refusal, this stage failure follows consume.
+        FAIL_STAGE_METADATA.store(true, Ordering::SeqCst);
         let failed = execute("delete_file", &delete, true, roots, roots);
         assert_eq!(failed["error"]["code"], "recovery_failed");
+        assert!(
+            failed["error"]["next_action"]
+                .as_str()
+                .expect("pre-stage action")
+                .contains("new confirmation token"),
+            "a consumed token is not offered for reuse"
+        );
         assert!(
             !failed["error"]["next_action"]
                 .as_str()
@@ -2800,6 +2846,79 @@ mod tests {
             fs::read(&target).expect("restored bytes"),
             b"original bytes"
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: the no-hard-link fallback reserved an empty file at the
+    /// original path before moving staged bytes. A stop between those steps
+    /// left the destination occupied, so a retry reported `output_exists` while
+    /// the real bytes stayed in quarantine. Green: the fallback moves in one
+    /// step, leaves no reservation, and a retry restores the full bytes.
+    #[test]
+    fn interrupted_restore_fallback_leaves_no_empty_destination() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let _faults = Faults;
+        FAIL_HARD_LINK.with(|flag| flag.set(false));
+        HARD_LINK_FALLBACK_USED.with(|flag| flag.set(false));
+        let base = std::env::temp_dir().join(format!("photrez-restore-stop-{}-", new_id()));
+        fs::create_dir_all(&base).expect("test root");
+        let base = fs::canonicalize(&base).expect("root canonicalizes");
+        let target = base.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("original file");
+        let roots = std::slice::from_ref(&base);
+        let id = stage(&target, "delete_file", roots).expect("stage succeeds");
+        let staged = base.join(QUARANTINE_DIR).join(format!("{id}.bin"));
+
+        FAIL_HARD_LINK.with(|flag| flag.set(true));
+        FAIL_STAGE_BEFORE_MOVE.store(true, Ordering::SeqCst);
+        let interrupted = recover(&id, roots).expect_err("interruption is reported");
+        assert_eq!(interrupted["error"]["code"], "recovery_failed");
+        assert!(
+            !target.exists(),
+            "no empty reservation at the original path"
+        );
+        assert_eq!(
+            fs::read(&staged).expect("staged bytes kept"),
+            b"original bytes"
+        );
+        assert!(
+            base.join(QUARANTINE_DIR)
+                .join(format!("{id}.json"))
+                .is_file()
+        );
+
+        FAIL_HARD_LINK.with(|flag| flag.set(true));
+        let restored = recover(&id, roots).expect("retry restores the original");
+        assert!(HARD_LINK_FALLBACK_USED.with(|flag| flag.get()));
+        assert_eq!(restored, target);
+        assert_eq!(
+            fs::read(&target).expect("restored bytes"),
+            b"original bytes"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A zero-byte original is still a regular file. The fallback must move it
+    /// without a size gate, so an empty source survives the quarantine round
+    /// trip instead of being rejected as an empty reservation.
+    #[test]
+    fn restore_fallback_preserves_an_empty_source() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        FAIL_HARD_LINK.with(|flag| flag.set(false));
+        HARD_LINK_FALLBACK_USED.with(|flag| flag.set(false));
+        let base = std::env::temp_dir().join(format!("photrez-empty-restore-{}-", new_id()));
+        fs::create_dir_all(&base).expect("test root");
+        let base = fs::canonicalize(&base).expect("root canonicalizes");
+        let target = base.join("empty.ptz");
+        fs::write(&target, b"").expect("empty original");
+        let roots = std::slice::from_ref(&base);
+        let id = stage(&target, "delete_file", roots).expect("empty file stages");
+
+        FAIL_HARD_LINK.with(|flag| flag.set(true));
+        let restored = recover(&id, roots).expect("empty file restores");
+        assert!(HARD_LINK_FALLBACK_USED.with(|flag| flag.get()));
+        assert_eq!(restored, target);
+        assert_eq!(fs::read(&target).expect("empty file kept"), b"");
         let _ = fs::remove_dir_all(&base);
     }
 }

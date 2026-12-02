@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 /// Canonical Windows paths carry a `\\?\` prefix. Keep it for file access but
 /// show the ordinary path in results.
+#[cfg(windows)]
 pub(super) fn display_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
@@ -20,6 +21,13 @@ pub(super) fn display_path(path: &Path) -> String {
     } else {
         text.into_owned()
     }
+}
+
+/// Outside Windows the canonical-prefix rule does not apply, so display the
+/// path exactly as the caller supplied it.
+#[cfg(not(windows))]
+pub(super) fn display_path(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }
 
 pub(super) fn success(
@@ -187,5 +195,39 @@ impl Agent {
             version,
             output,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_path;
+    use std::path::Path;
+
+    #[cfg(windows)]
+    #[test]
+    fn display_path_strips_windows_canonical_prefixes() {
+        // RED before fix: the same prefix stripping also ran on non-Windows
+        // hosts, where the prefix is ordinary text. GREEN: Windows keeps the
+        // existing conversion and shows the usable path.
+        assert_eq!(
+            display_path(Path::new(r"\\?\C:\work\a.ptz")),
+            r"C:\work\a.ptz"
+        );
+        assert_eq!(
+            display_path(Path::new(r"\\?\UNC\host\share\a.ptz")),
+            r"\\host\share\a.ptz"
+        );
+        assert_eq!(display_path(Path::new(r"C:\work\a.ptz")), r"C:\work\a.ptz");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn display_path_keeps_unix_paths_unchanged() {
+        // RED before fix: drive and UNC stripping rewrote a Unix path that
+        // happened to begin with the same characters. GREEN: the path is
+        // returned unchanged off Windows.
+        let prefixed = r"\\?\UNC\host\share\a.ptz";
+        assert_eq!(display_path(Path::new(prefixed)), prefixed);
+        assert_eq!(display_path(Path::new("/tmp/a.ptz")), "/tmp/a.ptz");
     }
 }
