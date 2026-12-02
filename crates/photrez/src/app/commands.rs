@@ -1247,4 +1247,32 @@ mod tests {
         })
         .expect("test window remains open");
     }
+
+    /// RED: Ctrl+N replaced the startup Recovery prompt, so the user lost the
+    /// recovery choice. Green: Recovery keeps the window until the user picks.
+    #[gpui_kit::test]
+    fn new_document_does_not_replace_the_recovery_prompt(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::Recovery);
+                    cx.notify();
+                });
+
+                app.new_document_action(&NewDocumentAction, cx);
+
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::Recovery),
+                    "Ctrl+N must not cover the recovery choice"
+                );
+                assert!(
+                    app.state.read(cx).new_document.is_none(),
+                    "no New Document session starts while Recovery is open"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
 }

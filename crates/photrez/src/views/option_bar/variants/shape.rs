@@ -57,9 +57,14 @@ fn gradient_option_labels(
     (types, presets)
 }
 
+/// The preset a selected shape's stored stops represent. The bar rebuilds a
+/// preset from the drawing foreground/background, so classification must use
+/// those colours, not the layer's stored solid `fill.color`.
 fn selected_gradient_preset(
     selected: Option<&ShapeParams>,
     default_transparent: bool,
+    fg: [u8; 4],
+    bg: [u8; 4],
 ) -> GradientPresetSelection {
     let Some(params) = selected else {
         return if default_transparent {
@@ -86,18 +91,12 @@ fn selected_gradient_preset(
     ) else {
         return GradientPresetSelection::Custom;
     };
-    let Some(fill_color) = crate::palette::parse_hex(&params.fill.color) else {
-        return GradientPresetSelection::Custom;
-    };
-    if first[..3] == last[..3]
-        && first[..3] == fill_color[..3]
-        && matches!((first[3], last[3]), (0, 255) | (255, 0))
-    {
+    let mut fade = fg;
+    fade[3] = 0;
+    // Reverse swaps the stops, so either order names the same preset.
+    if (first == fg && last == fade) || (last == fg && first == fade) {
         GradientPresetSelection::FgTransparent
-    } else if first[3] == 255
-        && last[3] == 255
-        && (first[..3] == fill_color[..3] || last[..3] == fill_color[..3])
-    {
+    } else if (first == fg && last == bg) || (last == fg && first == bg) {
         GradientPresetSelection::FgBg
     } else {
         GradientPresetSelection::Custom
@@ -296,7 +295,7 @@ pub(super) fn shape_items(
             s.bg_color,
             selected_gradient_radial(layer, s.gradient_radial),
             s.gradient_fg_transparent,
-            selected_gradient_preset(layer, s.gradient_fg_transparent),
+            selected_gradient_preset(layer, s.gradient_fg_transparent, s.fg_color, s.bg_color),
             s.gradient_reverse,
             layer.map_or(s.shape_stroke, |params| params.stroke.enabled),
             layer.map_or(s.shape_stroke_width, |params| params.stroke.width),
@@ -607,6 +606,8 @@ mod shape_preview_tests {
     /// were transparent or custom. GREEN: only absent selection uses defaults.
     #[test]
     fn selected_shape_preset_comes_from_its_stops() {
+        const FG: [u8; 4] = [0x12, 0x34, 0x56, 255];
+        const BG: [u8; 4] = [0xab, 0xcd, 0xef, 255];
         let fg_bg = selected(
             ShapeFillKind::Gradient,
             Some(ShapeGradient {
@@ -624,8 +625,19 @@ mod shape_preview_tests {
             }),
         );
         assert_eq!(
-            selected_gradient_preset(Some(&fg_bg), true),
+            selected_gradient_preset(Some(&fg_bg), true, FG, BG),
             GradientPresetSelection::FgBg
+        );
+
+        // RED: the layer's stale solid fill colour decided the preset, so a
+        // foreground change showed Custom for the still-selected preset.
+        // GREEN: the stops are compared with the drawing colours.
+        let mut drifted = fg_bg.clone();
+        drifted.fill.color = "#ff0000".into();
+        assert_eq!(
+            selected_gradient_preset(Some(&drifted), false, FG, BG),
+            GradientPresetSelection::FgBg,
+            "a stale solid fill colour must not hide the preset"
         );
 
         let transparent = selected(
@@ -645,7 +657,7 @@ mod shape_preview_tests {
             }),
         );
         assert_eq!(
-            selected_gradient_preset(Some(&transparent), false),
+            selected_gradient_preset(Some(&transparent), false, FG, BG),
             GradientPresetSelection::FgTransparent
         );
 
@@ -670,7 +682,7 @@ mod shape_preview_tests {
             }),
         );
         assert_eq!(
-            selected_gradient_preset(Some(&custom), false),
+            selected_gradient_preset(Some(&custom), false, FG, BG),
             GradientPresetSelection::Custom
         );
         let custom_pair = selected(
@@ -690,15 +702,15 @@ mod shape_preview_tests {
             }),
         );
         assert_eq!(
-            selected_gradient_preset(Some(&custom_pair), true),
+            selected_gradient_preset(Some(&custom_pair), true, FG, BG),
             GradientPresetSelection::Custom
         );
         assert_eq!(
-            selected_gradient_preset(None, true),
+            selected_gradient_preset(None, true, FG, BG),
             GradientPresetSelection::FgTransparent
         );
         assert_eq!(
-            selected_gradient_preset(None, false),
+            selected_gradient_preset(None, false, FG, BG),
             GradientPresetSelection::FgBg
         );
     }

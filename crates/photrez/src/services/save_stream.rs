@@ -482,6 +482,8 @@ fn finalize_to_disk(
     }
     file.sync_all().map_err(ServiceError::Io)?;
     drop(file);
+    // Bind the durability target before the name can change under us.
+    let parent_dir = open_parent_dir(final_path)?;
     match mode {
         PublishMode::Replace => {
             ensure_target_replaceable(final_path)?;
@@ -493,7 +495,7 @@ fn finalize_to_disk(
     // The published name is live; flush it after the link or rename so a crash
     // keeps the directory entry. A failure here is post-publication, not a
     // write that never happened.
-    sync_parent(final_path)
+    sync_parent(parent_dir.as_ref())
 }
 
 /// Publish a completed temp file without replacing anything at the destination.
@@ -561,6 +563,8 @@ fn write_file_atomic_inner(
         let _ = dir.remove_file(&temp_name);
         return Err(ServiceError::Io(error));
     }
+    // Bind the durability target before publication rebinds the name.
+    let parent_dir = open_parent_dir(path)?;
     let publish = if no_replace {
         publish_no_replace(&dir, &temp_name, &final_name)
     } else {
@@ -573,7 +577,7 @@ fn write_file_atomic_inner(
     }
     // Durability follows publication: a crash here must keep the destination
     // entry, and a sync failure is reported as post-publication.
-    sync_parent(path)
+    sync_parent(parent_dir.as_ref())
 }
 
 fn release_path_lock(path: &Path) {
@@ -598,7 +602,7 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn sync_parent(path: &Path) -> Result<(), ServiceError> {
+fn sync_parent(directory: Option<&File>) -> Result<(), ServiceError> {
     // The published name is already live, so a sync failure is reported as
     // post-publication instead of a write that never landed.
     #[cfg(test)]
@@ -608,20 +612,33 @@ fn sync_parent(path: &Path) -> Result<(), ServiceError> {
         ));
     }
     #[cfg(unix)]
-    {
-        let parent = path.parent().ok_or_else(|| {
-            ServiceError::Published("its directory has no parent to sync".to_owned())
-        })?;
-        let directory = File::open(parent).map_err(|error| {
-            ServiceError::Published(format!("could not reopen its directory: {error}"))
-        })?;
+    if let Some(directory) = directory {
         directory.sync_all().map_err(|error| {
             ServiceError::Published(format!("could not sync its directory: {error}"))
         })?;
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = directory;
     Ok(())
+}
+
+/// Opens the destination directory before publication. The durability step then
+/// flushes the directory the file landed in, not a pathname that a later rename
+/// can rebind. A failure here happens before anything is live, so it stays a
+/// retryable write error.
+fn open_parent_dir(path: &Path) -> Result<Option<File>, ServiceError> {
+    #[cfg(unix)]
+    {
+        let parent = path.parent().ok_or_else(|| {
+            ServiceError::Io(std::io::Error::other("its directory has no parent"))
+        })?;
+        Some(File::open(parent).map_err(ServiceError::Io)?)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(None)
+    }
 }
 
 fn map_zip_error(error: zip::result::ZipError) -> ServiceError {

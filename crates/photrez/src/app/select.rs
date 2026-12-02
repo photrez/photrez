@@ -166,9 +166,16 @@ impl App {
         if id == "opt-shape-kind" && self.state.read(cx).selected_shape.is_some() {
             let kind =
                 crate::app::tool_settings::shape_kind_for_tool(self.state.read(cx).shape_kind);
+            let line = kind == photrez_core::document::layer_params::ShapeKind::Line;
             if let Err(error) = self.edit_selected_shape(cx, |params| {
                 params.kind = kind.clone();
                 params.arrow_head = false;
+                if line {
+                    // A Line renders its stroke, never a gradient fill. Keep
+                    // the same Solid fallback the fill-mode control uses.
+                    params.fill.kind = ShapeFillKind::Solid;
+                    params.fill.gradient = None;
+                }
             }) {
                 self.set_status_error(Some(format!("Shape: {error}")), cx);
             }

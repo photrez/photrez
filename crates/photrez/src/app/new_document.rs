@@ -65,6 +65,12 @@ impl App {
     }
 
     pub(crate) fn open_new_document(&mut self, cx: &mut Context<Self>) {
+        // The startup Recovery prompt owns the window until the user chooses.
+        // Opening New Document over it would drop that choice, and any bridge
+        // consent stays deferred until the prompt closes.
+        if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
+            return;
+        }
         // Any route that opens New Document must not lose the consent prompt.
         if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
             self.pending_bridge_consent = true;

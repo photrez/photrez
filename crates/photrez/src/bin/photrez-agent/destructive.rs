@@ -372,6 +372,15 @@ fn root_dir_for(path: &Path, roots: &[PathBuf]) -> Result<(Arc<Dir>, PathBuf, Pa
     Ok((dir, root, relative.to_owned()))
 }
 
+/// Make a directory entry durable. cap-std opens directories with `O_PATH` on
+/// Linux, and `fsync` on that descriptor fails with EBADF, so reopen the path
+/// for reading before syncing. The path comes from this process's own
+/// canonical write root, never from caller text.
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
 /// Create a file exclusively under `dir`. A second call at the same path fails
 /// instead of replacing a file another writer published there.
 fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File> {
@@ -546,16 +555,6 @@ fn create_recovery_record(
                 "cannot write recovery metadata: {cause}"
             )));
         }
-        #[cfg(unix)]
-        if let Err(cause) = dir
-            .open_dir(quarantine)
-            .and_then(|handle| handle.into_std_file().sync_all())
-        {
-            let _ = dir.remove_file(&metadata);
-            return Err(pre_stage_failed(format!(
-                "cannot sync the quarantine directory: {cause}"
-            )));
-        }
         return Ok((id, staged, metadata));
     }
     Err(pre_stage_failed(
@@ -694,6 +693,16 @@ fn stage_with_id(
     // original at its path, so no rollback is needed and no copy is orphaned.
     let (id, staged, metadata) =
         create_recovery_record(&dir, quarantine, original, operation, next_id)?;
+    // The sidecar must be durable before the caller returns its id. Sync the
+    // entry here because `root` is the only absolute path in scope; see
+    // `sync_directory` for why the capability handle cannot do it.
+    #[cfg(unix)]
+    if let Err(cause) = sync_directory(&root.join(quarantine)) {
+        let _ = dir.remove_file(&metadata);
+        return Err(pre_stage_failed(format!(
+            "cannot sync the quarantine directory: {cause}"
+        )));
+    }
     #[cfg(test)]
     if FAIL_STAGE_METADATA.swap(false, Ordering::SeqCst) {
         let _ = dir.remove_file(&metadata);
