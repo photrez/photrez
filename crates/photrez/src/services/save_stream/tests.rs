@@ -311,6 +311,26 @@ fn end_atomically_commits_only_after_archive_is_finished() {
 }
 
 #[test]
+fn failed_directory_sync_reports_post_publication_failure() {
+    // RED before fix: the no-replace path returned after the hard link without
+    // flushing the directory, so a crash could drop the published entry.
+    // GREEN: the sync runs after publication, and its failure names a
+    // published file instead of a write that never happened.
+    let directory = TestDir::new("parent-sync");
+    let final_path = directory.path().join("synced.ptz");
+    FAIL_PARENT_SYNC.with(|flag| flag.set(true));
+
+    let error = write_file_atomic_path(&final_path, b"published bytes", true)
+        .expect_err("injected directory sync fails");
+
+    assert!(error.to_string().contains("published file"), "{error}");
+    assert_eq!(
+        fs::read(&final_path).expect("published bytes remain"),
+        b"published bytes"
+    );
+}
+
+#[test]
 fn existing_target_is_replaced_only_at_successful_finalize() {
     let directory = TestDir::new("replace-existing");
     let final_path = directory.path().join("existing.ptz");

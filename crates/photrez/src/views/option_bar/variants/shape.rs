@@ -15,6 +15,94 @@ const FILL_MODE_OPTIONS: [&str; 3] = [
     "tools.options.fillGradient",
     "tools.options.fillNone",
 ];
+const GRADIENT_TYPE_OPTION_KEYS: [&str; 2] = ["tools.options.linear", "tools.options.radial"];
+const GRADIENT_PRESET_OPTION_KEYS: [&str; 2] =
+    ["tools.options.fgBg", "tools.options.fgTransparent"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GradientPresetSelection {
+    FgBg,
+    FgTransparent,
+    Custom,
+}
+
+fn translated_gradient_label(locale: crate::i18n::Locale, key: &str) -> &'static str {
+    // live_select takes 'static labels; the per-locale cache below bounds the
+    // leak to four strings for each of the three shipped locales.
+    Box::leak(crate::i18n::t_in(locale, key).into_boxed_str()) as &'static str
+}
+
+fn gradient_option_labels(
+    locale: crate::i18n::Locale,
+) -> (&'static [&'static str; 2], &'static [&'static str; 2]) {
+    static EN: std::sync::OnceLock<([&'static str; 2], [&'static str; 2])> =
+        std::sync::OnceLock::new();
+    static ID: std::sync::OnceLock<([&'static str; 2], [&'static str; 2])> =
+        std::sync::OnceLock::new();
+    static BJN: std::sync::OnceLock<([&'static str; 2], [&'static str; 2])> =
+        std::sync::OnceLock::new();
+
+    let (cache, locale) = match locale {
+        crate::i18n::Locale::En => (&EN, crate::i18n::Locale::En),
+        crate::i18n::Locale::Id => (&ID, crate::i18n::Locale::Id),
+        crate::i18n::Locale::Bjn => (&BJN, crate::i18n::Locale::Bjn),
+        crate::i18n::Locale::Catalog(_) => (&EN, crate::i18n::Locale::En),
+    };
+    let (types, presets) = cache.get_or_init(|| {
+        (
+            GRADIENT_TYPE_OPTION_KEYS.map(|key| translated_gradient_label(locale, key)),
+            GRADIENT_PRESET_OPTION_KEYS.map(|key| translated_gradient_label(locale, key)),
+        )
+    });
+    (types, presets)
+}
+
+fn selected_gradient_preset(
+    selected: Option<&ShapeParams>,
+    default_transparent: bool,
+) -> GradientPresetSelection {
+    let Some(params) = selected else {
+        return if default_transparent {
+            GradientPresetSelection::FgTransparent
+        } else {
+            GradientPresetSelection::FgBg
+        };
+    };
+    if params.fill.kind != photrez_core::document::layer_params::ShapeFillKind::Gradient {
+        return GradientPresetSelection::Custom;
+    }
+    let Some(gradient) = params.fill.gradient.as_ref() else {
+        return GradientPresetSelection::Custom;
+    };
+    let [first, last] = gradient.stops.as_slice() else {
+        return GradientPresetSelection::Custom;
+    };
+    if first.position != 0.0 || last.position != 1.0 {
+        return GradientPresetSelection::Custom;
+    }
+    let (Some(first), Some(last)) = (
+        preview_stop_color(&first.color),
+        preview_stop_color(&last.color),
+    ) else {
+        return GradientPresetSelection::Custom;
+    };
+    let Some(fill_color) = crate::palette::parse_hex(&params.fill.color) else {
+        return GradientPresetSelection::Custom;
+    };
+    if first[..3] == last[..3]
+        && first[..3] == fill_color[..3]
+        && matches!((first[3], last[3]), (0, 255) | (255, 0))
+    {
+        GradientPresetSelection::FgTransparent
+    } else if first[3] == 255
+        && last[3] == 255
+        && (first[..3] == fill_color[..3] || last[..3] == fill_color[..3])
+    {
+        GradientPresetSelection::FgBg
+    } else {
+        GradientPresetSelection::Custom
+    }
+}
 
 fn fill_mode_option_labels(locale: crate::i18n::Locale) -> &'static [&'static str] {
     static EN: std::sync::OnceLock<[&'static str; 3]> = std::sync::OnceLock::new();
@@ -176,6 +264,7 @@ pub(super) fn shape_items(
         bg_color,
         radial,
         fg_transparent,
+        gradient_preset,
         reverse,
         stroke,
         stroke_width,
@@ -207,6 +296,7 @@ pub(super) fn shape_items(
             s.bg_color,
             selected_gradient_radial(layer, s.gradient_radial),
             s.gradient_fg_transparent,
+            selected_gradient_preset(layer, s.gradient_fg_transparent),
             s.gradient_reverse,
             layer.map_or(s.shape_stroke, |params| params.stroke.enabled),
             layer.map_or(s.shape_stroke_width, |params| params.stroke.width),
@@ -236,6 +326,15 @@ pub(super) fn shape_items(
     );
     let gradient_type_prefix = format!("{}: ", t!("tools.options.gradientType"));
     let gradient_preset_prefix = format!("{}: ", t!("tools.options.gradientPreset"));
+    let (gradient_type_options, gradient_preset_options) =
+        gradient_option_labels(crate::i18n::locale());
+    let (gradient_preset_label, gradient_preset_index) = match gradient_preset {
+        GradientPresetSelection::FgBg => (String::from(t!("tools.options.fgBg")), 0),
+        GradientPresetSelection::FgTransparent => {
+            (String::from(t!("tools.options.fgTransparent")), 1)
+        }
+        GradientPresetSelection::Custom => (String::from(t!("crop.custom")), 2),
+    };
     let row = row
         .child(tool_pill(
             icons::with_stroke(icons::RECTANGLE, STROKE_PILL),
@@ -312,7 +411,7 @@ pub(super) fn shape_items(
                     } else {
                         String::from(t!("tools.options.linear"))
                     },
-                    &["Linear", "Radial"],
+                    gradient_type_options,
                     if open == Some("opt-gradient-type") {
                         cursor
                     } else if radial {
@@ -328,18 +427,12 @@ pub(super) fn shape_items(
                     "opt-gradient-preset",
                     None,
                     Some(gradient_preset_prefix.as_str()),
-                    if fg_transparent {
-                        String::from(t!("tools.options.fgTransparent"))
-                    } else {
-                        String::from(t!("tools.options.fgBg"))
-                    },
-                    &["FG to BG", "FG to transparent"],
+                    gradient_preset_label,
+                    gradient_preset_options,
                     if open == Some("opt-gradient-preset") {
                         cursor
-                    } else if fg_transparent {
-                        1
                     } else {
-                        0
+                        gradient_preset_index
                     },
                     open == Some("opt-gradient-preset"),
                     state.read(cx).select_panel_bounds.clone(),
@@ -433,6 +526,36 @@ mod shape_preview_tests {
         }
     }
 
+    /// RED: the gradient menus used fixed English labels in every locale.
+    /// GREEN: their localized catalog keys keep the same indices.
+    #[test]
+    fn gradient_option_labels_are_localized_in_index_order() {
+        assert_eq!(
+            GRADIENT_TYPE_OPTION_KEYS,
+            ["tools.options.linear", "tools.options.radial"]
+        );
+        assert_eq!(
+            GRADIENT_PRESET_OPTION_KEYS,
+            ["tools.options.fgBg", "tools.options.fgTransparent"]
+        );
+        for locale in crate::i18n::locales().iter().copied() {
+            let (types, presets) = gradient_option_labels(locale);
+            for (labels, keys) in [
+                (types, &GRADIENT_TYPE_OPTION_KEYS),
+                (presets, &GRADIENT_PRESET_OPTION_KEYS),
+            ] {
+                for (label, key) in labels.iter().zip(keys) {
+                    assert_eq!(
+                        *label,
+                        crate::i18n::t_in(locale, key),
+                        "{}: gradient option label for {key}",
+                        locale.code()
+                    );
+                }
+            }
+        }
+    }
+
     fn close(a: Hsla, b: Hsla) -> bool {
         (a.h - b.h).abs() < 1e-4
             && (a.s - b.s).abs() < 1e-4
@@ -478,6 +601,106 @@ mod shape_preview_tests {
         assert!(selected_gradient_radial(None, true));
         let no_stored = selected(ShapeFillKind::Gradient, None);
         assert!(!selected_gradient_radial(Some(&no_stored), false));
+    }
+
+    /// RED: a selected shape showed the drawing preset, even when its stops
+    /// were transparent or custom. GREEN: only absent selection uses defaults.
+    #[test]
+    fn selected_shape_preset_comes_from_its_stops() {
+        let fg_bg = selected(
+            ShapeFillKind::Gradient,
+            Some(ShapeGradient {
+                stops: vec![
+                    ShapeGradientStop {
+                        position: 0.0,
+                        color: "#123456".into(),
+                    },
+                    ShapeGradientStop {
+                        position: 1.0,
+                        color: "#abcdef".into(),
+                    },
+                ],
+                ..ShapeGradient::default()
+            }),
+        );
+        assert_eq!(
+            selected_gradient_preset(Some(&fg_bg), true),
+            GradientPresetSelection::FgBg
+        );
+
+        let transparent = selected(
+            ShapeFillKind::Gradient,
+            Some(ShapeGradient {
+                stops: vec![
+                    ShapeGradientStop {
+                        position: 0.0,
+                        color: "#123456".into(),
+                    },
+                    ShapeGradientStop {
+                        position: 1.0,
+                        color: "#12345600".into(),
+                    },
+                ],
+                ..ShapeGradient::default()
+            }),
+        );
+        assert_eq!(
+            selected_gradient_preset(Some(&transparent), false),
+            GradientPresetSelection::FgTransparent
+        );
+
+        let custom = selected(
+            ShapeFillKind::Gradient,
+            Some(ShapeGradient {
+                stops: vec![
+                    ShapeGradientStop {
+                        position: 0.0,
+                        color: "#123456".into(),
+                    },
+                    ShapeGradientStop {
+                        position: 0.5,
+                        color: "#abcdef".into(),
+                    },
+                    ShapeGradientStop {
+                        position: 1.0,
+                        color: "#fedcba".into(),
+                    },
+                ],
+                ..ShapeGradient::default()
+            }),
+        );
+        assert_eq!(
+            selected_gradient_preset(Some(&custom), false),
+            GradientPresetSelection::Custom
+        );
+        let custom_pair = selected(
+            ShapeFillKind::Gradient,
+            Some(ShapeGradient {
+                stops: vec![
+                    ShapeGradientStop {
+                        position: 0.0,
+                        color: "#ff0000".into(),
+                    },
+                    ShapeGradientStop {
+                        position: 1.0,
+                        color: "#0000ff".into(),
+                    },
+                ],
+                ..ShapeGradient::default()
+            }),
+        );
+        assert_eq!(
+            selected_gradient_preset(Some(&custom_pair), true),
+            GradientPresetSelection::Custom
+        );
+        assert_eq!(
+            selected_gradient_preset(None, true),
+            GradientPresetSelection::FgTransparent
+        );
+        assert_eq!(
+            selected_gradient_preset(None, false),
+            GradientPresetSelection::FgBg
+        );
     }
 
     #[test]

@@ -13,6 +13,10 @@
 //! the original before publishing replacement bytes at the same path.
 //! A crash after writing the recovery record but before returning a result can
 //! leave a record whose id the caller did not receive.
+//! A restore that races an in-flight overwrite can publish first; the
+//! overwrite then fails closed and its rollback cannot tell recovery ran. A
+//! restore whose staged link survives cleanup keeps its entry, so a retry
+//! reports the restored path as occupied.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -403,6 +407,11 @@ fn publish_hard_link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::R
 }
 
 /// Restore can rename in one step when hard-link publication fails.
+///
+/// The rename fallback is the only path without an atomic no-replace
+/// guarantee: a writer that publishes between the occupancy check and the
+/// rename can be displaced. It runs only after a hard-link failure, which
+/// limits it to volumes that do not support hard links.
 fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_RESTORE_PUBLISH.swap(false, Ordering::SeqCst) {
@@ -1101,9 +1110,6 @@ pub fn execute(
                 }
                 Err(value) => return value,
             }
-            if let Err(value) = consume(token, "overwrite_file", &target, write_roots) {
-                return value;
-            }
             let (source_dir, _, source_relative) = match root_dir_for(&source, read_roots) {
                 Ok(parts) => parts,
                 Err(value) => return value,
@@ -1112,6 +1118,9 @@ pub fn execute(
                 Ok(file) => file,
                 Err(value) => return value,
             };
+            if let Err(value) = consume(token, "overwrite_file", &target, write_roots) {
+                return value;
+            }
             let (dir, _, relative) = match root_dir_for(&target, write_roots) {
                 Ok(parts) => parts,
                 Err(value) => return value,
@@ -1332,6 +1341,80 @@ mod tests {
         assert_ne!(deleted["ok"], true, "quarantine path cannot be deleted");
         assert_eq!(fs::read(&inside).expect("quarantine file kept"), b"keep me");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED: an invalid source spent the token before validation returned.
+    /// GREEN: a corrected source can retry with the same confirmation.
+    #[test]
+    fn overwrite_invalid_source_does_not_consume_confirmation() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-source-{}-", new_id()));
+        let read_root = base.join("read");
+        let write_root = base.join("write");
+        fs::create_dir_all(&read_root).expect("read root");
+        fs::create_dir_all(&write_root).expect("write root");
+        let read_root = fs::canonicalize(read_root).expect("canonical read root");
+        let write_root = fs::canonicalize(write_root).expect("canonical write root");
+        let target = write_root.join("target.ptz");
+        let source = read_root.join("source.ptz");
+        fs::write(&target, b"old bytes").expect("target exists");
+        fs::create_dir(&source).expect("invalid source directory");
+
+        let mut prepare = serde_json::Map::new();
+        prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
+        prepare.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute(
+            "prepare_destructive",
+            &prepare,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        assert_eq!(prepared["ok"], true, "prepare succeeds");
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "source".to_owned(),
+            Value::from(source.to_string_lossy().to_string()),
+        );
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+
+        let invalid = execute(
+            "overwrite_file",
+            &call,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let invalid_rejected = invalid["ok"] != true;
+        let original_kept = fs::read(&target).expect("target kept");
+
+        fs::remove_dir(&source).expect("remove invalid source");
+        fs::write(&source, b"new bytes").expect("replace source with a file");
+        let retried = execute(
+            "overwrite_file",
+            &call,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let retried_ok = retried["ok"] == true;
+        let overwritten = fs::read(&target).expect("overwritten target");
+        let _ = fs::remove_dir_all(&base);
+        assert!(invalid_rejected, "a directory is not a source file");
+        assert_eq!(original_kept, b"old bytes");
+        assert!(retried_ok, "the same token remains usable");
+        assert_eq!(overwritten, b"new bytes");
     }
 
     /// RED proof: overwrite consumed the token and staged the original before

@@ -67,10 +67,10 @@ fn bridge_expired_bar(cx: &mut Context<crate::app::App>) -> impl IntoElement {
             h_flex()
                 .items_center()
                 .gap(px(12.0))
-                .child(div().child("Agent live access expired. Grant access again."))
+                .child(div().child(rust_i18n::t!("dialogs.agentConsent.expired")))
                 .child(
                     Button::new("bridge-renew")
-                        .label("Renew access")
+                        .label(rust_i18n::t!("dialogs.agentConsent.renewAccess"))
                         .h(px(26.0))
                         .px(px(10.0))
                         .rounded(px(6.0))
@@ -812,9 +812,10 @@ fn canvas_hitbox(
 mod tests {
     #[test]
     fn bridge_renew_is_a_keyboard_accessible_button() {
-        // Red: the renew control was a clickable div, so keyboard users could
-        // not focus or activate it. Green: a GPUI Kit Button carries the label
-        // and the same consent-dialog listener, and grants nothing by itself.
+        // RED before fix: the expired-bar strings were hardcoded in English.
+        // GREEN: both strings resolve from the active locale's consent catalog.
+        // The button stays keyboard accessible and only opens the consent dialog.
+        // It does not renew the grant on its own.
         let source = include_str!("workspace.rs");
         let bar = source
             .split("fn bridge_expired_bar")
@@ -824,7 +825,8 @@ mod tests {
             .next()
             .expect("expired bar body");
         assert!(bar.contains("Button::new(\"bridge-renew\")"));
-        assert!(bar.contains(".label(\"Renew access\")"));
+        assert!(bar.contains("rust_i18n::t!(\"dialogs.agentConsent.expired\")"));
+        assert!(bar.contains(".label(rust_i18n::t!(\"dialogs.agentConsent.renewAccess\"))"));
         assert!(bar.contains("DialogId::AgentConsent"));
     }
 }

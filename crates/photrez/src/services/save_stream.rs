@@ -16,6 +16,13 @@ static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
 // In-process path exclusion only; cross-process locking is intentionally out of scope.
 static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    // The initializer is already a const block; clippy still reports this
+    // macro span, so the allow sits on the declared static.
+    #[allow(clippy::missing_const_for_thread_local)]
+    static FAIL_PARENT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 #[derive(Default)]
 struct Registry {
@@ -475,15 +482,18 @@ fn finalize_to_disk(
     }
     file.sync_all().map_err(ServiceError::Io)?;
     drop(file);
-    sync_parent(final_path);
     match mode {
         PublishMode::Replace => {
             ensure_target_replaceable(final_path)?;
             dir.rename(temp_name, dir, final_name)
-                .map_err(ServiceError::Io)
+                .map_err(ServiceError::Io)?;
         }
-        PublishMode::NoReplace => publish_no_replace(dir, temp_name, final_name),
+        PublishMode::NoReplace => publish_no_replace(dir, temp_name, final_name)?,
     }
+    // The published name is live; flush it after the link or rename so a crash
+    // keeps the directory entry. A failure here is post-publication, not a
+    // write that never happened.
+    sync_parent(final_path)
 }
 
 /// Publish a completed temp file without replacing anything at the destination.
@@ -561,7 +571,9 @@ fn write_file_atomic_inner(
         let _ = dir.remove_file(&temp_name);
         return Err(error);
     }
-    Ok(())
+    // Durability follows publication: a crash here must keep the destination
+    // entry, and a sync failure is reported as post-publication.
+    sync_parent(path)
 }
 
 fn release_path_lock(path: &Path) {
@@ -586,12 +598,36 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn sync_parent(path: &Path) {
-    if let Some(parent) = path.parent()
-        && let Ok(directory) = File::open(parent)
-    {
-        let _ = directory.sync_all();
+fn sync_parent(path: &Path) -> Result<(), ServiceError> {
+    // The published name is already live, so a sync failure is reported as
+    // post-publication instead of a write that never landed.
+    #[cfg(test)]
+    if FAIL_PARENT_SYNC.with(|flag| flag.replace(false)) {
+        return Err(ServiceError::Internal(
+            "published file but the directory sync was injected to fail".to_owned(),
+        ));
     }
+    #[cfg(unix)]
+    {
+        let parent = path.parent().ok_or_else(|| {
+            ServiceError::Internal(
+                "published file but its directory has no parent to sync".to_owned(),
+            )
+        })?;
+        let directory = File::open(parent).map_err(|error| {
+            ServiceError::Internal(format!(
+                "published file but could not reopen its directory: {error}"
+            ))
+        })?;
+        directory.sync_all().map_err(|error| {
+            ServiceError::Internal(format!(
+                "published file but could not sync its directory: {error}"
+            ))
+        })?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 fn map_zip_error(error: zip::result::ZipError) -> ServiceError {
