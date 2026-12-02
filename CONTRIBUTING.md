@@ -220,14 +220,24 @@ Without `--json`, a successful command writes a short line to stdout. A failed
 operation exits nonzero, writes diagnostics to stderr, and writes no JSON to
 stdout. Invalid input is different: the parser's `fail` writes an `invalid_input`
 JSON object to stdout even without `--json`. With `--json`, stdout holds one
-JSON object with `operation`, `ok`, `changed`, `document_id`, `changes`,
-`document_version`, `output_path`, and `error`; a failed operation exits
-nonzero and still writes that object. `inspect` and `live` use JSON mode by
-default, without `--json`. Error codes are `invalid_input`, `unknown_layer`,
-`path_outside_root`, `output_exists`, `resource_limit`, `write_failed`, and
-`internal`. Each error carries a `next_action`.
-`document_version` is the process-local engine counter, not the PTZ format
-version.
+JSON object, and a failed operation exits nonzero and still writes that object.
+The envelope depends on the command family:
+
+- Headless document edits and `inspect` use a flat object with `operation`,
+  `ok`, `changed`, `document_id`, `changes`, `document_version`, `output_path`,
+  and `error`.
+- A successful `live` command wraps the bridge result in a nested object,
+  `{"ok": true, "result": {...}}`. The nested `result` carries the operation
+  fields, including `document_version` and `session_generation`.
+- A successful destructive command also uses a nested `result`. For
+  `delete-file --json`, `result.entry_id` is the quarantine recovery id that
+  `restore_quarantine` needs.
+
+`inspect` and `live` use JSON mode by default, without `--json`. Error codes
+are `invalid_input`, `unknown_layer`, `path_outside_root`, `output_exists`,
+`resource_limit`, `write_failed`, and `internal`. Each error carries a
+`next_action`. `document_version` is the process-local engine counter, not the
+PTZ format version.
 
 The same binary is an MCP stdio server. Register it with your client as a
 command plus arguments:

@@ -357,6 +357,9 @@ pub struct App {
     pub(crate) sessions: SessionRegistry,
     /// Last accessibility snapshot: (document id and instance generation at capture, tree JSON).
     pub(crate) a11y_snapshot: Option<(Option<(String, u64)>, String)>,
+    /// The document identity of the previous render. GPUI reports the last
+    /// completed frame's tree, so that identity produced the tree read now.
+    a11y_tree_owner: Option<Option<(String, u64)>>,
     /// Whether assistive technology was active when the snapshot was captured.
     pub(crate) a11y_active: bool,
     /// Opt-in live bridge. `None` means no listener exists at all.
@@ -626,6 +629,7 @@ impl App {
         // different controls, so drop the tree until a frame for this instance
         // lands; until then the bridge reports ui_unavailable.
         self.a11y_snapshot = None;
+        self.a11y_tree_owner = None;
         if let Some(path) = recent_path.as_deref() {
             self.record_recent_file(path, cx);
         }
@@ -693,14 +697,15 @@ fn ensure_ptz_path(path: &Path) -> Result<PathBuf, String> {
 
 /// Pair a captured accessibility tree with the document instance that rendered it.
 /// GPUI returns the last completed frame's tree, so a document switch or
-/// replacement leaves the old tree in the buffer. An empty tree marks that
-/// transition frame until a frame for the current instance lands.
+/// replacement leaves the old tree in the buffer. An unknown or mismatched
+/// owner publishes no tree; the bridge stays unavailable until a frame for the
+/// current instance lands.
 fn a11y_frame_snapshot(
     current_doc: Option<(String, u64)>,
-    last_frame_doc: Option<Option<(String, u64)>>,
+    tree_owner: Option<Option<(String, u64)>>,
     tree: Option<String>,
 ) -> Option<(Option<(String, u64)>, String)> {
-    if last_frame_doc.is_some_and(|last_frame_doc| last_frame_doc != current_doc) {
+    if tree_owner != Some(current_doc.clone()) {
         return Some((current_doc, String::new()));
     }
     tree.map(|tree| (current_doc, tree))
@@ -743,9 +748,10 @@ impl Render for App {
                 .active_document
                 .as_ref()
                 .map(|doc| (doc.doc_id.clone(), instance_generation));
-            let last_frame_doc = self.a11y_snapshot.as_ref().map(|(doc, _)| doc.clone());
+            let tree_owner = self.a11y_tree_owner.clone();
             let tree = window.debug_a11y_tree_json();
-            self.a11y_snapshot = a11y_frame_snapshot(current_doc, last_frame_doc, tree);
+            self.a11y_tree_owner = Some(current_doc.clone());
+            self.a11y_snapshot = a11y_frame_snapshot(current_doc, tree_owner, tree);
             if self.a11y_active
                 && a11y_snapshot_needs_frame(
                     self.a11y_snapshot.as_ref().map(|(_, tree)| tree.as_str()),
@@ -755,6 +761,7 @@ impl Render for App {
             }
         } else {
             self.a11y_snapshot = None;
+            self.a11y_tree_owner = None;
         }
         self.maybe_schedule_viewport_projection(cx);
         self.maybe_schedule_crop_preview(cx);
@@ -982,6 +989,36 @@ mod a11y_capture_tests {
         );
     }
 
+    /// RED: an unknown tree owner was treated as a match, so a tree captured
+    /// before the bridge was enabled was served as the active instance's tree.
+    /// GREEN: unknown and stale owners publish no controls; only a tree from a
+    /// frame rendered for the active instance is published.
+    #[test]
+    fn a11y_tree_waits_for_a_tree_from_the_active_instance() {
+        let current = Some(("doc-a".to_owned(), 3));
+        let stale = Some(("doc-a".to_owned(), 2));
+        for owner in [None, Some(stale)] {
+            assert_eq!(
+                a11y_frame_snapshot(current.clone(), owner, Some("old-tree".to_owned())),
+                Some((current.clone(), String::new())),
+                "a tree from an unknown or previous instance must not be published"
+            );
+        }
+        assert_eq!(
+            a11y_frame_snapshot(current.clone(), Some(current.clone()), None),
+            None,
+            "no tree yet means ui_unavailable, not an empty published tree"
+        );
+        assert_eq!(
+            a11y_frame_snapshot(
+                current.clone(),
+                Some(current.clone()),
+                Some("fresh-tree".to_owned())
+            ),
+            Some((current, "fresh-tree".to_owned()))
+        );
+    }
+
     /// RED: a missing capture and a transition marker did not request another
     /// draw, leaving the bridge unavailable while the window idled. GREEN:
     /// both states request the next frame; a captured tree stops the requests.
@@ -1015,6 +1052,11 @@ mod a11y_capture_tests {
         assert!(head.contains("if self.bridge.is_some()"));
         assert!(head.contains(".debug_a11y_tree_json()"));
         assert!(head.contains("a11y_frame_snapshot("));
+        assert!(head.contains("self.a11y_tree_owner = Some(current_doc.clone())"));
+        assert!(
+            !head.contains("self.a11y_snapshot.as_ref().map(|(doc, _)| doc.clone())"),
+            "the producing identity must not be inferred from the published snapshot"
+        );
         assert!(head.contains("self.a11y_snapshot = None"));
     }
 }

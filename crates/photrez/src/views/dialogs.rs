@@ -949,10 +949,15 @@ mod drag;
 mod consent_button_tests {
     /// RED: consent labels were fixed English strings, so id and bjn users saw
     /// untranslated actions. GREEN: every action and prompt reads the locale
-    /// catalog, and each Button uses the same translated visible and a11y label.
+    /// catalog, each Button uses the same translated visible and a11y label,
+    /// and every catalog carries the consent entries without a fallback. The
+    /// production slice keeps this test from matching its own assertions.
     #[test]
     fn consent_prompt_and_actions_use_locale_labels() {
-        let source = include_str!("dialogs.rs");
+        let source = include_str!("dialogs.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
         for (id, key) in [
             ("bridge-revoke", "dialogs.agentConsent.revoke"),
             ("bridge-deny", "dialogs.agentConsent.deny"),
@@ -976,24 +981,39 @@ mod consent_button_tests {
         assert!(source.contains("app.allow_bridge_read(cx)"));
         assert!(source.contains("app.allow_bridge_write(cx)"));
 
+        let keys = [
+            "dialogs.agentConsent.title",
+            "dialogs.agentConsent.request",
+            "dialogs.agentConsent.scope",
+            "dialogs.agentConsent.granted",
+            "dialogs.agentConsent.allowRead",
+            "dialogs.agentConsent.allowWrite",
+            "dialogs.agentConsent.deny",
+            "dialogs.agentConsent.revoke",
+        ];
+        let en = crate::i18n::catalog_snapshot::load(crate::i18n::Locale::En).entries;
         for locale in [
             crate::i18n::Locale::En,
             crate::i18n::Locale::Id,
             crate::i18n::Locale::Bjn,
         ] {
-            for key in [
-                "dialogs.agentConsent.title",
-                "dialogs.agentConsent.scope",
-                "dialogs.agentConsent.allowRead",
-                "dialogs.agentConsent.allowWrite",
-                "dialogs.agentConsent.deny",
-                "dialogs.agentConsent.revoke",
-            ] {
-                let label = crate::i18n::t_in(locale, key);
+            // The snapshot loader reads this locale only: a missing entry
+            // stays missing instead of resolving through the English fallback.
+            let entries = crate::i18n::catalog_snapshot::load(locale).entries;
+            for key in keys {
+                let label = entries
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{key} is absent from the {locale:?} catalog"));
                 assert!(
-                    !label.is_empty() && label != key,
+                    !label.trim().is_empty() && *label != key,
                     "missing {key} for {locale:?}"
                 );
+                if locale != crate::i18n::Locale::En {
+                    assert_ne!(
+                        label, &en[key],
+                        "{key} is still English in the {locale:?} catalog"
+                    );
+                }
             }
         }
     }

@@ -407,6 +407,7 @@ impl App {
             settings,
             sessions: SessionRegistry::default(),
             a11y_snapshot: None,
+            a11y_tree_owner: None,
             a11y_active: false,
             bridge: None,
             bridge_task: None,

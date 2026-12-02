@@ -82,6 +82,7 @@ fn error(code: &str, message: &str) -> Value {
         "consent_expired" => "Grant access again in the editor consent dialog.",
         "version_conflict" => "Read state again and retry with the new document_version.",
         "document_conflict" => "Read state again for the active document and retry.",
+        "text_edit_open" => "Finish or cancel the text edit, then retry.",
         "session_unknown" => "Start a new live session from the editor.",
         "token_rejected" => "Use the token from the current handshake file.",
         _ => "Check the request and retry.",
@@ -2128,6 +2129,12 @@ impl PhotrezApp {
                 self.apply_layer_command(&doc_id, version, false, Command::InvertSelection, cx)
             }
             "undo" | "redo" => {
+                if self.state.read(cx).text_edit.is_some() {
+                    return error(
+                        "text_edit_open",
+                        "undo and redo are unavailable while a text edit is open",
+                    );
+                }
                 if let Err(value) = self.check_version(expected, version) {
                     return value;
                 }
@@ -2367,6 +2374,32 @@ mod tests {
             guard < step,
             "the boundary check must run before step_history"
         );
+    }
+
+    /// RED before fix: undo and redo stepped core history while an inline text
+    /// edit was open, moving history under an edit the caller had not finished.
+    /// GREEN: the dispatcher refuses both commands with finish-edit guidance.
+    #[test]
+    fn bridge_undo_redo_refuses_an_open_text_edit() {
+        let dispatch = include_str!("agent_bridge.rs")
+            .split("fn execute_bridge_request(")
+            .nth(1)
+            .expect("request dispatcher")
+            .split("\"undo\" | \"redo\"")
+            .nth(1)
+            .expect("undo/redo arm")
+            .split("\n            _ =>")
+            .next()
+            .expect("undo/redo arm only");
+        let guard = dispatch
+            .find("text_edit.is_some()")
+            .expect("open text edit guard");
+        let refusal = dispatch.find("text_edit_open").expect("refusal code");
+        let step = dispatch
+            .find("self.step_history")
+            .expect("undo/redo history step");
+        assert!(guard < step, "the edit check must run before step_history");
+        assert!(refusal < step, "the refusal must precede step_history");
     }
 
     /// RED before fix: no proof existed, so any loopback listener could answer.

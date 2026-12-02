@@ -260,11 +260,11 @@ Replace the binary path and the two directories. The read root is where input do
 
 A typical thumbnail job uses these tools in order:
 
-1. `create_document` with `document_id`, `name`, `width: 1280`, `height: 720`, and `output_path: "thumbnail-1.ptz"`.
-2. `add_text_layer` with `path: "thumbnail-1.ptz"` and a fresh `output_path: "thumbnail-2.ptz"`.
-3. `add_shape_layer` with `path: "thumbnail-2.ptz"` and a fresh `output_path: "thumbnail-3.ptz"`.
+1. `create_document` with `document_id`, `name`, `width: 1280`, `height: 720`, and `output_path: "D:/photrez/work/thumbnail-1.ptz"`.
+2. `add_text_layer` with `path: "D:/photrez/work/thumbnail-1.ptz"` and a fresh `output_path: "D:/photrez/work/thumbnail-2.ptz"`.
+3. `add_shape_layer` with `path: "D:/photrez/work/thumbnail-2.ptz"` and a fresh `output_path: "D:/photrez/work/thumbnail-3.ptz"`.
 4. `resize_canvas` or `crop_canvas` if the composition needs a different frame.
-5. `render_document` with the final `.ptz` and an `output_path` ending in `.png`.
+5. `render_document` with the final `.ptz` under `D:/photrez/work` and an `output_path` ending in `.png` under the same write root.
 
 Ordinary writes refuse an existing destination, so give each step a new filename.
 `inspect_document` reports the dimensions, layer list and selection so an agent

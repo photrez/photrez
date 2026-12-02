@@ -2024,6 +2024,17 @@ fn is_mcp_invocation(args: &[String]) -> bool {
     args.get(1).is_some_and(|value| value == "mcp")
 }
 
+/// Collect the process arguments without panicking on a non-Unicode value.
+/// Both MCP and CLI paths need plain strings, so reject that input here.
+fn collect_args(raw: Vec<std::ffi::OsString>) -> Result<Vec<String>, String> {
+    raw.into_iter()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "arguments must be valid Unicode".to_owned())
+        })
+        .collect()
+}
+
 fn schema_for(spec: &Spec) -> Map<String, Value> {
     let mut schema = Map::new();
     schema.insert("type".to_owned(), json!("object"));
@@ -2767,10 +2778,11 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
     // blocking transport off the runtime thread.
     let deadline = Instant::now() + LIVE_RESPONSE_TIMEOUT;
     let reply = read_live_response(&mut stream, method, deadline, MAX_LIVE_RESPONSE_BYTES)?;
-    // Red: a JSON reply such as `null` or `{}` was returned as a normal reply,
-    // so a write that may have applied looked accepted. Green: an unrecognised
-    // reply after a write reports an unknown outcome; callers then add
-    // write_may_have_applied. Bridge refusals keep their current shape.
+    // Red: a JSON reply such as `null`, `{}`, or `{"ok":true}` was returned as
+    // a normal reply, so a write that may have applied looked accepted. Green:
+    // a success must carry the bridge's result and, for a mutation, a boolean
+    // `changed`; anything else after a write reports an unknown outcome. Bridge
+    // refusals keep their current shape.
     let ok = reply.get("ok").and_then(Value::as_bool);
     let refusal = reply
         .get("error")
@@ -2780,6 +2792,19 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
         return Err(LiveFailure::Unknown(
             "the editor bridge reply was neither a success nor a refusal".to_owned(),
         ));
+    }
+    if ok == Some(true) {
+        let result = reply.get("result");
+        let confirmed = result.is_some_and(Value::is_object)
+            && (!is_live_write(method)
+                || result
+                    .and_then(|value| value.get("changed"))
+                    .is_some_and(Value::is_boolean));
+        if !confirmed {
+            return Err(LiveFailure::Unknown(
+                "the editor bridge success reply did not confirm the edit".to_owned(),
+            ));
+        }
     }
     Ok(reply)
 }
@@ -2834,7 +2859,21 @@ fn run_live(params: &LiveParams) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    let raw: Vec<_> = std::env::args_os().collect();
+    let mcp = raw
+        .get(1)
+        .is_some_and(|value| value.to_str() == Some("mcp"));
+    let args = match collect_args(raw) {
+        Ok(args) => args,
+        Err(message) => {
+            // MCP stdout carries only protocol messages, like other arg errors.
+            if mcp {
+                eprintln!("{message}");
+                return ExitCode::FAILURE;
+            }
+            return fail("operation", &message);
+        }
+    };
     let parsed = match parse_args(&args) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -3065,6 +3104,75 @@ mod tests {
             .expect("a bridge refusal is a normal reply");
         assert_eq!(value["error"]["code"], "version_conflict");
         server.join().expect("test server");
+    }
+
+    /// RED before fix: `{"ok":true}` after a write was returned as a normal
+    /// reply although it carried no result confirming the edit. GREEN: an
+    /// incomplete success becomes Unknown, so callers report unknown_outcome.
+    #[test]
+    fn live_write_success_without_a_result_is_unknown() {
+        let (port, server) = proving_reply_server(b"{\"ok\":true}\n".to_vec());
+        let handshake =
+            json!({"session_id": "s", "token": TEST_LIVE_TOKEN, "port": port}).to_string();
+        let failure = request_live(&handshake, "select_all", &json!({}))
+            .expect_err("a success without a result is not confirmed");
+        assert!(matches!(failure, LiveFailure::Unknown(_)), "{failure:?}");
+        server.join().expect("test server");
+    }
+
+    /// RED before fix: a result object without `changed` was accepted for a
+    /// mutation. GREEN: the bridge's edit result must include the boolean.
+    #[test]
+    fn live_write_success_without_changed_is_unknown() {
+        let (port, server) = proving_reply_server(b"{\"ok\":true,\"result\":{}}\n".to_vec());
+        let handshake =
+            json!({"session_id": "s", "token": TEST_LIVE_TOKEN, "port": port}).to_string();
+        let failure = request_live(&handshake, "select_all", &json!({}))
+            .expect_err("a mutation without changed is not confirmed");
+        assert!(matches!(failure, LiveFailure::Unknown(_)), "{failure:?}");
+        server.join().expect("test server");
+    }
+
+    /// A complete success still passes; the stricter check must not reject the
+    /// reply shape the bridge actually publishes for a mutation.
+    #[test]
+    fn live_write_with_a_complete_result_is_a_reply() {
+        let reply = b"{\"ok\":true,\"result\":{\"changed\":true,\"document_version\":1}}\n";
+        let (port, server) = proving_reply_server(reply.to_vec());
+        let handshake =
+            json!({"session_id": "s", "token": TEST_LIVE_TOKEN, "port": port}).to_string();
+        let value = request_live(&handshake, "select_all", &json!({}))
+            .expect("a confirmed mutation is a normal reply");
+        assert_eq!(value["result"]["changed"], true);
+        server.join().expect("test server");
+    }
+
+    /// RED before fix: `std::env::args()` panicked on a non-Unicode argument.
+    /// GREEN: collection returns an error that `main` reports normally.
+    #[test]
+    fn non_unicode_argument_is_an_error_not_a_panic() {
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![0xff])
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0xd800])
+        };
+        assert!(
+            collect_args(vec![invalid]).is_err(),
+            "a non-Unicode argument must not panic"
+        );
+        let valid: Vec<_> = ["photrez-agent", "--help"]
+            .into_iter()
+            .map(std::ffi::OsString::from)
+            .collect();
+        assert_eq!(
+            collect_args(valid).expect("Unicode arguments pass"),
+            vec!["photrez-agent", "--help"]
+        );
     }
 
     /// RED before fix: a failure while reading the proof was Unknown, so a

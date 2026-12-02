@@ -313,19 +313,9 @@ pub(crate) fn rasterize_text(
             .iter()
             .map(|pixel| 255 - pixel[3])
             .collect();
-        stroke_buffer(
-            &mut buffer,
-            &mut *font_system,
-            &mut cache,
-            draw_x,
-            draw_y,
-            width,
-            height,
-            stroke.line_width(),
-            stroke.color,
-            Some(outside_mask.as_slice()),
-            &mut pixels,
-        );
+        // The two layers cover complementary areas, so a source-over composite
+        // would multiply the second layer's alpha by the first layer's
+        // transparency. Draw each layer alone and add their coverage instead.
         draw_buffer(
             &mut buffer,
             &mut *font_system,
@@ -337,6 +327,21 @@ pub(crate) fn rasterize_text(
             &mut pixels,
             color,
         );
+        let mut stroke_pixels = vec![0u8; pixels.len()];
+        stroke_buffer(
+            &mut buffer,
+            &mut *font_system,
+            &mut cache,
+            draw_x,
+            draw_y,
+            width,
+            height,
+            stroke.line_width(),
+            stroke.color,
+            Some(outside_mask.as_slice()),
+            &mut stroke_pixels,
+        );
+        add_disjoint_coverage(&mut pixels, &stroke_pixels);
     } else {
         draw_buffer(
             &mut buffer,
@@ -576,6 +581,31 @@ fn stroke_buffer(
             None => alpha,
         } as u8;
         source_over(pixel, color[0], color[1], color[2], alpha, color[3]);
+    }
+}
+
+/// Combine two layers whose coverage is complementary. Adding the premultiplied
+/// contributions keeps edge alpha continuous: `fill + stroke` at a boundary,
+/// with no `1 - alpha` attenuation from a source-over composite.
+fn add_disjoint_coverage(dst: &mut [u8], stroke: &[u8]) {
+    for (dst, stroke) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(stroke.as_chunks::<4>().0)
+    {
+        let dst_alpha = u32::from(dst[3]);
+        let stroke_alpha = u32::from(stroke[3]);
+        if stroke_alpha == 0 {
+            continue;
+        }
+        let out_alpha = (dst_alpha + stroke_alpha).min(255);
+        for channel in 0..3 {
+            let sum =
+                u32::from(dst[channel]) * dst_alpha + u32::from(stroke[channel]) * stroke_alpha;
+            dst[channel] = ((sum + out_alpha / 2) / out_alpha).min(255) as u8;
+        }
+        dst[3] = out_alpha as u8;
     }
 }
 
@@ -1113,6 +1143,28 @@ mod tests {
             "a transparent fill with an outside stroke must leave the glyph interior clear"
         );
         assert!(alpha_sum(&stroked) > 0, "the outer stroke must still paint");
+    }
+
+    /// RED before fix: source-over compositing of the outside stroke multiplied
+    /// its alpha by the fill's transparency, so two complementary half-coverage
+    /// layers produced three-quarter alpha at the glyph edge. GREEN: the
+    /// contributions add, so the edge reaches full coverage.
+    #[test]
+    fn disjoint_fill_and_stroke_coverage_adds_to_full_alpha() {
+        let mut fill = vec![0u8, 0, 0, 128];
+        let stroke = vec![255u8, 0, 255, 127];
+        add_disjoint_coverage(&mut fill, &stroke);
+        assert_eq!(fill[3], 255, "complementary halves cover the pixel");
+        assert_eq!(fill[0], 127, "colours are weighted by their coverage");
+        assert_eq!(fill[2], 127);
+
+        let mut opaque = vec![10u8, 20, 30, 200];
+        add_disjoint_coverage(&mut opaque, &[0, 0, 0, 0]);
+        assert_eq!(
+            opaque,
+            vec![10, 20, 30, 200],
+            "an empty stroke changes nothing"
+        );
     }
 
     /// RED before fix: the outside mask existed only below fill alpha 255, so

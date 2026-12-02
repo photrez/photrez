@@ -4958,13 +4958,29 @@ fn live_write_with_lost_reply_reports_an_unknown_outcome() -> Result<(), Box<dyn
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let (sends_tx, sends_rx) = mpsc::channel();
-    // Accept the first request, then close without a reply. The write may
-    // still have committed, so no retry may reuse its expected_version.
-    std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut line = String::new();
-            let _ = BufReader::new(&mut stream).read_line(&mut line);
-            let _ = sends_tx.send(1);
+    let (stop_tx, stop_rx) = mpsc::channel();
+    // Accept every request, close each without a reply, and report what the
+    // listener actually saw. The write may have committed, so a retry would
+    // resend its expected_version.
+    let server = std::thread::spawn(move || {
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut line = String::new();
+                    let _ = BufReader::new(&mut stream).read_line(&mut line);
+                    let _ = sends_tx.send(line);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if stop_rx.try_recv().is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
         }
     });
     let handshake = json!({"session_id": "lost-reply", "token": "t", "port": port});
@@ -4975,11 +4991,21 @@ fn live_write_with_lost_reply_reports_an_unknown_outcome() -> Result<(), Box<dyn
         std::time::Instant::now() + Duration::from_secs(2),
     )?;
 
-    // Red: the lost reply made the helper resend the same body until the
-    // deadline. Green: one send and an indeterminate outcome are reported.
+    // Red: the listener sent a literal 1 after one accept, so the assertion
+    // could not see a second connection made after the lost reply. Green: the
+    // listener stays open and reports each request, so a retry is observable
+    // and fails the assertion.
     assert_eq!(response["error"]["code"], "unknown_outcome");
     assert_eq!(response["write_may_have_applied"], true);
-    assert_eq!(sends_rx.recv_timeout(Duration::from_secs(1))?, 1);
+    let first = sends_rx.recv_timeout(Duration::from_secs(1))?;
+    assert!(!first.is_empty(), "the first write reached the bridge");
+    let retry_arrived = sends_rx.recv_timeout(Duration::from_millis(300)).is_ok();
+    stop_tx.send(())?;
+    server.join().expect("fake bridge exits");
+    assert!(
+        !retry_arrived,
+        "no second request arrived after the lost reply"
+    );
     Ok(())
 }
 
