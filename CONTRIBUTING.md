@@ -142,9 +142,11 @@ cargo run -p photrez --bin photrez-agent -- render \
   --read-root <dir> --write-root <dir> --json <input.ptz> <new-output.png>
 ```
 
-The same boundary exposes 42 operations. Ordinary write operations take an
-input `.ptz` and a new output path; `create-document` takes no input. CLI names
-are kebab-case; MCP tool names are the same names in snake_case.
+Use MCP `tools/list` to discover the enabled operations. It also includes
+`live_call`; destructive tools are omitted unless the server starts with
+`--allow-destructive`. Ordinary write operations take an input `.ptz` and a new
+output path; `create-document` takes no input. CLI names are kebab-case; MCP
+tool names use the same names in snake_case.
 
 Four operations are destructive and disabled by default. Start the process with
 `--allow-destructive` to expose them. `prepare-destructive` previews the
@@ -241,14 +243,14 @@ command plus arguments:
 }
 ```
 
-The server exposes every tool in the table above, in the listed order, except
-destructive tools without `--allow-destructive`. It advertises support for MCP
-`2026-07-28`. stdout carries protocol messages only, so diagnostics go to
-stderr. Two failure shapes exist. Missing or invalid arguments are rejected
-before dispatch: `operation_from_fields` fails and the server returns a JSON-RPC
-`invalid_params` error, not a tool result. A dispatched operation that fails
-returns a tool result with `isError: true` and the same JSON body as text.
-Clients must handle both shapes.
+Use `tools/list` to discover the enabled MCP tools. It includes `live_call` and
+omits destructive tools unless the server starts with `--allow-destructive`.
+The server advertises support for MCP `2026-07-28`. stdout carries protocol
+messages only, so diagnostics go to stderr. Two failure shapes exist. Missing
+or invalid arguments are rejected before dispatch: `operation_from_fields`
+fails and the server returns a JSON-RPC `invalid_params` error, not a tool
+result. A dispatched operation that fails returns a tool result with
+`isError: true` and the same JSON body as text. Clients must handle both shapes.
 
 Each tool carries discovery annotations. `inspect_document` is read-only;
 operations that discard or overwrite pixels are marked destructive; `set_*`
@@ -267,12 +269,14 @@ live`. It adds no listener, transport, or file write. A refusal from the bridge
 returns `isError: true` with the same JSON body, and a missing or malformed
 handshake is an MCP invalid-params error.
 
-The server also exposes four read-only resources: `photrez://documents` lists
-`.ptz` files under the read roots, `photrez://commands` is the command catalog
-with field types, `photrez://capabilities` reports the supported MCP protocol version, write policy, live session support, and the live method list,
-and `photrez://roots` lists the configured roots. Each read returns JSON text.
-An unknown URI returns JSON-RPC `-32602`; an empty `contents` list is never used
-to signal a missing resource.
+The server also exposes four read-only resources. `photrez://documents` lists
+`.ptz` files under the read roots. `photrez://commands` is the command catalog
+with field types. `photrez://capabilities` reports the supported MCP protocol
+version, the base write policy, and the token-bound `overwrite-file` exception
+when `--allow-destructive` is enabled. It also reports live session support and
+the live method list. `photrez://roots` lists the configured roots. Each read
+returns JSON text. An unknown URI returns JSON-RPC `-32602`; an empty `contents`
+list is never used to signal a missing resource.
 
 ### Live access
 

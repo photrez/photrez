@@ -445,19 +445,19 @@ fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
         let (w, h, _) = pixels(&content, cx);
         drag_doc(window, (w, h), (0.1, 0.1), (0.9, 0.9), cx);
 
+        let first_shape = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .find(|row| row.name == "Shape")
+            .map(|row| row.id)
+            .expect("shape row");
         content.update(cx, |app, cx| {
-            let row = {
-                let state = app.state_for_test().read(cx);
-                state
-                    .layers
-                    .iter()
-                    .find(|row| row.name == "Shape")
-                    .map(|row| row.id)
-                    .expect("shape row")
-            };
             app.state_for_test().update(cx, |state, _| {
-                state.selected_layer = row;
-                state.selected_layers = vec![row];
+                state.selected_layer = first_shape;
+                state.selected_layers = vec![first_shape];
             });
             app.project_layers(cx);
         });
@@ -578,15 +578,20 @@ fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         let (w, h, _) = pixels(&content, cx);
         drag_doc(window, (w, h), (0.2, 0.2), (0.6, 0.6), cx);
+        // New shapes are inserted at index 0, so the second draw is the first
+        // "Shape" row. RED: rfind selected the original shape and checked its
+        // fill. GREEN: find checks the shape this drag just created.
         let drawn = content
             .read(cx)
             .state_for_test()
             .read(cx)
             .layers
             .iter()
-            .rfind(|row| row.name == "Shape")
+            .find(|row| row.name == "Shape")
             .expect("a second shape")
             .id;
+        // The first Shape row is the newly inserted shape; its fill is what
+        // the drag should inherit from the shared paint flags.
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
                 state.selected_layer = drawn;

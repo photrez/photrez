@@ -697,13 +697,17 @@ fn ensure_ptz_path(path: &Path) -> Result<PathBuf, String> {
 /// transition frame until a frame for the current instance lands.
 fn a11y_frame_snapshot(
     current_doc: Option<(String, u64)>,
-    last_frame_doc: Option<(String, u64)>,
+    last_frame_doc: Option<Option<(String, u64)>>,
     tree: Option<String>,
 ) -> Option<(Option<(String, u64)>, String)> {
-    if last_frame_doc != current_doc {
+    if last_frame_doc.is_some_and(|last_frame_doc| last_frame_doc != current_doc) {
         return Some((current_doc, String::new()));
     }
     tree.map(|tree| (current_doc, tree))
+}
+
+fn a11y_snapshot_needs_frame(tree: Option<&str>) -> bool {
+    tree.is_none_or(str::is_empty)
 }
 
 /// The window's restorable geometry: a normal window's bounds, or a maximized
@@ -739,11 +743,15 @@ impl Render for App {
                 .active_document
                 .as_ref()
                 .map(|doc| (doc.doc_id.clone(), instance_generation));
-            let last_frame_doc = self.a11y_snapshot.as_ref().and_then(|(doc, _)| doc.clone());
+            let last_frame_doc = self.a11y_snapshot.as_ref().map(|(doc, _)| doc.clone());
             let tree = window.debug_a11y_tree_json();
             self.a11y_snapshot = a11y_frame_snapshot(current_doc, last_frame_doc, tree);
-            if self.a11y_active && self.a11y_snapshot.is_none() {
-                window.refresh();
+            if self.a11y_active
+                && a11y_snapshot_needs_frame(
+                    self.a11y_snapshot.as_ref().map(|(_, tree)| tree.as_str()),
+                )
+            {
+                window.request_animation_frame();
             }
         } else {
             self.a11y_snapshot = None;
@@ -896,7 +904,7 @@ mod tests;
 
 #[cfg(test)]
 mod a11y_capture_tests {
-    use super::a11y_frame_snapshot;
+    use super::{a11y_frame_snapshot, a11y_snapshot_needs_frame};
 
     /// RED: the tree from the old frame was labeled with the document opening
     /// now, so its controls were served under the new document id. GREEN: the
@@ -907,11 +915,15 @@ mod a11y_capture_tests {
         let old = Some(("doc-a".to_owned(), 0));
         let current = Some(("doc-b".to_owned(), 0));
         assert_eq!(
-            a11y_frame_snapshot(current.clone(), old, Some("tree-a".to_owned())),
+            a11y_frame_snapshot(current.clone(), Some(old), Some("tree-a".to_owned())),
             Some((current.clone(), String::new()))
         );
         assert_eq!(
-            a11y_frame_snapshot(current.clone(), current.clone(), Some("tree-b".to_owned())),
+            a11y_frame_snapshot(
+                current.clone(),
+                Some(current.clone()),
+                Some("tree-b".to_owned())
+            ),
             Some((current, "tree-b".to_owned()))
         );
     }
@@ -926,7 +938,7 @@ mod a11y_capture_tests {
         assert_eq!(
             a11y_frame_snapshot(
                 Some(("doc-a".to_owned(), 2)),
-                Some(("doc-a".to_owned(), 1)),
+                Some(Some(("doc-a".to_owned(), 1))),
                 Some("stale-tree".to_owned())
             ),
             Some((Some(("doc-a".to_owned(), 2)), String::new())),
@@ -947,6 +959,45 @@ mod a11y_capture_tests {
             install.contains("bridge.document_instance_generation"),
             "install_document must advance the document instance generation"
         );
+    }
+
+    /// RED: a cached empty-workspace frame looked like a missing cache, so the
+    /// prior document tree could be accepted as a no-document snapshot. GREEN:
+    /// the identity change publishes an empty transition frame, then captures
+    /// the next empty-workspace tree.
+    #[test]
+    fn a11y_tree_is_cleared_when_the_last_document_closes() {
+        let previous_doc = Some(("doc-a".to_owned(), 0));
+        assert_eq!(
+            a11y_frame_snapshot(
+                None,
+                Some(previous_doc),
+                Some("old-document-tree".to_owned())
+            ),
+            Some((None, String::new()))
+        );
+        assert_eq!(
+            a11y_frame_snapshot(None, Some(None), Some("empty-workspace-tree".to_owned())),
+            Some((None, "empty-workspace-tree".to_owned()))
+        );
+    }
+
+    /// RED: a missing capture and a transition marker did not request another
+    /// draw, leaving the bridge unavailable while the window idled. GREEN:
+    /// both states request the next frame; a captured tree stops the requests.
+    #[test]
+    fn a11y_capture_requests_frames_until_a_tree_is_cached() {
+        assert!(a11y_snapshot_needs_frame(None));
+        assert!(a11y_snapshot_needs_frame(Some("")));
+        assert!(!a11y_snapshot_needs_frame(Some("{\"nodes\":{}}")));
+        let render = include_str!("app.rs")
+            .split("fn render(")
+            .nth(1)
+            .expect("render body")
+            .split("self.maybe_schedule_viewport_projection")
+            .next()
+            .expect("render head");
+        assert!(render.contains("window.request_animation_frame()"));
     }
 
     /// RED: render captured the accessibility tree on every frame, even with

@@ -260,12 +260,25 @@ Replace the binary path and the two directories. The read root is where input do
 
 A typical thumbnail job uses these tools in order:
 
-1. `create_document` with `document_id`, `name`, `width: 1280`, `height: 720`, and an `output_path` ending in `.ptz`.
-2. `add_text_layer` and `add_shape_layer`. Pass the previous step's `output_path` as this step's `path`, and choose a fresh `output_path` so both layers accumulate in one document.
-3. `resize_canvas` or `crop_canvas` if the composition needs a different frame.
-4. `render_document` with the final `.ptz` and an `output_path` ending in `.png`.
+1. `create_document` with `document_id`, `name`, `width: 1280`, `height: 720`, and `output_path: "thumbnail-1.ptz"`.
+2. `add_text_layer` with `path: "thumbnail-1.ptz"` and a fresh `output_path: "thumbnail-2.ptz"`.
+3. `add_shape_layer` with `path: "thumbnail-2.ptz"` and a fresh `output_path: "thumbnail-3.ptz"`.
+4. `resize_canvas` or `crop_canvas` if the composition needs a different frame.
+5. `render_document` with the final `.ptz` and an `output_path` ending in `.png`.
 
-Every write refuses an existing destination, so give each step a new filename. `inspect_document` reports the dimensions, layer list and selection so an agent can verify a result before rendering it. Each MCP tool returns operation JSON in its response content, not as standalone stdout. The CLI writes JSON to stdout only with `--json`; `photrez-agent inspect` and `photrez-agent live` emit JSON by default. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full operation list, resource URIs and refusal codes.
+Ordinary writes refuse an existing destination, so give each step a new filename.
+`inspect_document` reports the dimensions, layer list and selection so an agent
+can verify a result before rendering it. Each MCP tool returns operation JSON in
+its response content, not as standalone stdout.
+
+For CLI operations, `--json` writes the result as JSON to stdout;
+`photrez-agent inspect` and `photrez-agent live` emit JSON by default. Malformed
+arguments on a non-MCP CLI invocation that fail parsing before dispatch go
+through `fail` and print an `invalid_input` JSON object to stdout even without
+`--json`. This pre-dispatch path is separate from a dispatched operation
+failure, which writes diagnostics to stderr in plain mode. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the full operation list, resource URIs
+and refusal codes.
 
 For control of the document currently open in the editor, launch Photrez with `PHOTREZ_AGENT_BRIDGE_FILE` set to a handshake path. The editor writes a session id, token and loopback port there. Pass that path to the `live_call` MCP tool with a `method` and `params`; it uses the same consent rules as `photrez-agent live` and adds no listener or file write. See [CONTRIBUTING.md](CONTRIBUTING.md) for the live method list.
 

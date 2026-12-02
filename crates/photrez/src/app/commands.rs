@@ -253,11 +253,15 @@ impl App {
             state.clear_dialog_transient_selectors();
         });
         match intent {
-            super::CloseIntent::Document { doc_id } => self.close_document_by_id(&doc_id, cx),
+            super::CloseIntent::Document { doc_id } => {
+                self.close_document_by_id(&doc_id, cx);
+                self.maybe_show_pending_bridge_consent(cx);
+            }
             super::CloseIntent::Tab { doc_id } => {
                 self.close_document_tab_unchecked(&doc_id, cx);
             }
             super::CloseIntent::Window { doc_id } => {
+                self.pending_bridge_consent = false;
                 self.close_document_by_id(&doc_id, cx);
                 self.pending_window_close = true;
             }
@@ -280,6 +284,8 @@ impl App {
                     .map(|document| document.doc_id.clone())
             })
         else {
+            self.pending_close = None;
+            self.maybe_show_pending_bridge_consent(cx);
             self.set_status_error(Some("Save failed: no document to close".into()), cx);
             return;
         };
@@ -301,6 +307,7 @@ impl App {
                 && let Err(error) = self.activate_document(&doc_id, cx)
             {
                 self.pending_close = None;
+                self.maybe_show_pending_bridge_consent(cx);
                 self.set_status_error(Some(format!("Save As failed: {error}")), cx);
                 return;
             }
@@ -311,6 +318,7 @@ impl App {
             Ok(()) => self.finish_pending_close(cx),
             Err(error) => {
                 self.pending_close = None;
+                self.maybe_show_pending_bridge_consent(cx);
                 let status = format!("Save failed ({}): {error}", error.code());
                 self.set_status_error(Some(status), cx);
             }
@@ -346,10 +354,14 @@ impl App {
             .as_ref()
             .map(|document| document.doc_id.clone())
         else {
+            self.pending_close = None;
+            self.maybe_show_pending_bridge_consent(cx);
             self.set_status_error(Some("Save As failed: no active document".into()), cx);
             return;
         };
         let Some((directory, suggested)) = self.save_as_prompt() else {
+            self.pending_close = None;
+            self.maybe_show_pending_bridge_consent(cx);
             self.set_status_error(Some("Save As failed: no active document".into()), cx);
             return;
         };
@@ -362,14 +374,16 @@ impl App {
             let selected = match receiver.await {
                 Ok(Ok(Some(path))) => path,
                 Ok(Ok(None)) => {
-                    this.update(cx, |app, _| app.clear_close_intent(close_intent.as_ref()))
-                        .ok();
+                    this.update(cx, |app, cx| {
+                        app.clear_close_intent(close_intent.as_ref(), cx)
+                    })
+                    .ok();
                     return;
                 }
                 Ok(Err(error)) => {
                     let status = format!("Save As failed: {error:?}");
                     this.update(cx, |app, cx| {
-                        app.clear_close_intent(close_intent.as_ref());
+                        app.clear_close_intent(close_intent.as_ref(), cx);
                         app.set_status_error(Some(status), cx);
                     })
                     .ok();
@@ -378,7 +392,7 @@ impl App {
                 Err(error) => {
                     let status = format!("Save As dialog failed: {error:?}");
                     this.update(cx, |app, cx| {
-                        app.clear_close_intent(close_intent.as_ref());
+                        app.clear_close_intent(close_intent.as_ref(), cx);
                         app.set_status_error(Some(status), cx);
                     })
                     .ok();
@@ -404,9 +418,10 @@ impl App {
         ))
     }
 
-    fn clear_close_intent(&mut self, intent: Option<&super::CloseIntent>) {
+    fn clear_close_intent(&mut self, intent: Option<&super::CloseIntent>, cx: &mut Context<Self>) {
         if intent.is_some_and(|intent| self.pending_close.as_ref() == Some(intent)) {
             self.pending_close = None;
+            self.maybe_show_pending_bridge_consent(cx);
         }
     }
 
@@ -429,7 +444,7 @@ impl App {
             Ok(())
         })();
         if let Err(error) = result {
-            self.clear_close_intent(close_intent);
+            self.clear_close_intent(close_intent, cx);
             return Err(error);
         }
         self.state.update(cx, |state, _| state.status_error = None);
@@ -439,6 +454,8 @@ impl App {
         {
             self.pending_close = None;
             self.finish_close_intent(intent.clone(), cx);
+        } else if close_intent.is_some() {
+            self.maybe_show_pending_bridge_consent(cx);
         }
         Ok(())
     }
@@ -962,5 +979,41 @@ mod tests {
             cancel.contains("self.maybe_show_pending_bridge_consent(cx)"),
             "Cancel must release the consent prompt DirtyClose displaced"
         );
+    }
+
+    /// RED: Save As cancel or failure cleared `pending_close` but left consent
+    /// pending with no open dialog. GREEN: every failed close releases consent,
+    /// document-only close restores it, and confirmed window quit retires it.
+    #[test]
+    fn close_attempts_release_or_retire_deferred_consent() {
+        let source = include_str!("commands.rs");
+        let clear = source
+            .split("fn clear_close_intent(")
+            .nth(1)
+            .expect("clear close intent")
+            .split("\n    fn save_document_to")
+            .next()
+            .expect("clear close intent body");
+        assert!(clear.contains("self.maybe_show_pending_bridge_consent(cx)"));
+
+        let dirty_save = source
+            .split("pub(crate) fn dirty_close_save(")
+            .nth(1)
+            .expect("dirty close save")
+            .split("\n    pub(crate) fn save_document_action")
+            .next()
+            .expect("dirty close save body");
+        assert!(dirty_save.contains("self.maybe_show_pending_bridge_consent(cx)"));
+
+        let finish = source
+            .split("fn finish_close_intent(")
+            .nth(1)
+            .expect("finish close intent")
+            .split("\n    /// Save then close.")
+            .next()
+            .expect("finish close intent body");
+        assert!(finish.contains("CloseIntent::Document"));
+        assert!(finish.contains("self.maybe_show_pending_bridge_consent(cx)"));
+        assert!(finish.contains("self.pending_bridge_consent = false"));
     }
 }

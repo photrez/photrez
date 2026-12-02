@@ -463,9 +463,9 @@ pub fn bridge_granted_bar(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoE
             h_flex()
                 .items_center()
                 .gap(px(12.0))
-                .child(div().child("Agent live access is granted."))
+                .child(div().child(t("dialogs.agentConsent.granted")))
                 .child(
-                    consent_button("bridge-revoke", "Revoke", false)
+                    consent_button("bridge-revoke", &t("dialogs.agentConsent.revoke"), false)
                         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
                             app.revoke_bridge(cx);
@@ -625,19 +625,27 @@ pub fn render_dialog(
             if consent_controls(bridge_granted) == ConsentControls::Revoke {
                 bridge_granted_bar(cx).into_any_element()
             } else {
-                let read = consent_button("bridge-allow-read", "Allow read", false)
-                    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                        cx.stop_propagation();
-                        app.allow_bridge_read(cx);
-                    }))
-                    .into_any_element();
-                let write = consent_button("bridge-allow-write", "Allow write", true)
-                    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                        cx.stop_propagation();
-                        app.allow_bridge_write(cx);
-                    }))
-                    .into_any_element();
-                let deny = consent_button("bridge-deny", "Deny", false)
+                let read = consent_button(
+                    "bridge-allow-read",
+                    &t("dialogs.agentConsent.allowRead"),
+                    false,
+                )
+                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.allow_bridge_read(cx);
+                }))
+                .into_any_element();
+                let write = consent_button(
+                    "bridge-allow-write",
+                    &t("dialogs.agentConsent.allowWrite"),
+                    true,
+                )
+                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.allow_bridge_write(cx);
+                }))
+                .into_any_element();
+                let deny = consent_button("bridge-deny", &t("dialogs.agentConsent.deny"), false)
                     .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
                         app.deny_bridge(cx);
@@ -647,11 +655,11 @@ pub fn render_dialog(
                     .id("dialog-agent-consent")
                     .test_support()
                     .child(chrome::dialog_shell_auto_actions(
-                        "Agent live access",
+                        &t("dialogs.agentConsent.title"),
                         420.0,
                         div()
-                            .child("An agent requested live access.")
-                            .child(div().child("Read allows state inspection. Write allows broad edits to the active document, including changes that discard pixels. The grant applies to whichever document is active, not only the one open when you grant access. It stays in force until the grant expires or you revoke it. The bridge does not write files.")),
+                            .child(t("dialogs.agentConsent.request"))
+                            .child(div().child(t("dialogs.agentConsent.scope"))),
                         vec![deny, read, write],
                         chrome::dialog_close_button(cx.listener(
                             |app, _: &gpui_kit::ClickEvent, _window, cx| {
@@ -939,26 +947,55 @@ mod content;
 mod drag;
 #[cfg(test)]
 mod consent_button_tests {
-    /// RED: the consent actions were clickable divs from `dialog_action_button`,
-    /// so keyboard users could not focus or activate them. GREEN: each action
-    /// is a GPUI Kit Button with an accessible label and its original listener.
+    /// RED: consent labels were fixed English strings, so id and bjn users saw
+    /// untranslated actions. GREEN: every action and prompt reads the locale
+    /// catalog, and each Button uses the same translated visible and a11y label.
     #[test]
-    fn consent_actions_are_keyboard_accessible_buttons() {
+    fn consent_prompt_and_actions_use_locale_labels() {
         let source = include_str!("dialogs.rs");
-        for (id, label) in [
-            ("bridge-revoke", "Revoke"),
-            ("bridge-deny", "Deny"),
-            ("bridge-allow-read", "Allow read"),
-            ("bridge-allow-write", "Allow write"),
+        for (id, key) in [
+            ("bridge-revoke", "dialogs.agentConsent.revoke"),
+            ("bridge-deny", "dialogs.agentConsent.deny"),
+            ("bridge-allow-read", "dialogs.agentConsent.allowRead"),
+            ("bridge-allow-write", "dialogs.agentConsent.allowWrite"),
         ] {
-            let needle = format!("consent_button(\"{id}\", \"{label}\"");
-            assert!(source.contains(&needle), "missing {needle}");
+            assert!(source.contains(id), "missing consent action {id}");
+            assert!(source.contains(key), "missing locale key {key}");
         }
         assert!(source.contains(".accessibility_label(label.to_owned())"));
+        for key in [
+            "dialogs.agentConsent.title",
+            "dialogs.agentConsent.request",
+            "dialogs.agentConsent.scope",
+            "dialogs.agentConsent.granted",
+        ] {
+            assert!(source.contains(key), "missing locale key {key}");
+        }
         assert!(source.contains("app.revoke_bridge(cx)"));
         assert!(source.contains("app.deny_bridge(cx)"));
         assert!(source.contains("app.allow_bridge_read(cx)"));
         assert!(source.contains("app.allow_bridge_write(cx)"));
+
+        for locale in [
+            crate::i18n::Locale::En,
+            crate::i18n::Locale::Id,
+            crate::i18n::Locale::Bjn,
+        ] {
+            for key in [
+                "dialogs.agentConsent.title",
+                "dialogs.agentConsent.scope",
+                "dialogs.agentConsent.allowRead",
+                "dialogs.agentConsent.allowWrite",
+                "dialogs.agentConsent.deny",
+                "dialogs.agentConsent.revoke",
+            ] {
+                let label = crate::i18n::t_in(locale, key);
+                assert!(
+                    !label.is_empty() && label != key,
+                    "missing {key} for {locale:?}"
+                );
+            }
+        }
     }
 }
 

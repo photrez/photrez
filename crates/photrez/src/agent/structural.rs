@@ -95,6 +95,34 @@ fn require_duplicate_capacity(
     Ok(())
 }
 
+/// Saved raster layers carry validated integer dimensions. A 0x0 raster holds
+/// no pixels and contributes nothing to the decoded budget.
+fn raster_decoded_bytes(layer: &PtzLayer) -> u64 {
+    crate::services::ptz_limits::decoded_rgba_bytes(layer.width as u64, layer.height as u64)
+        .unwrap_or(0)
+}
+
+/// Check the decoded budget before cloning a raster buffer. A duplicate that
+/// lands exactly on the limit is valid; only a larger projection is not.
+fn require_duplicate_decoded_bytes(
+    current_bytes: u64,
+    added_bytes: u64,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let total = current_bytes.saturating_add(added_bytes);
+    if total > crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES {
+        return Err(OperationError {
+            code: "resource_limit",
+            message: format!(
+                "{operation}: duplicate decodes to {total} bytes; the per-document limit is {}",
+                crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES
+            ),
+            next_action: next_action("resource_limit"),
+        });
+    }
+    Ok(())
+}
+
 /// `require_new_id` checks emptiness and uniqueness only. The loader also
 /// checks PTZ id syntax on every layer, including metadata-only layers.
 pub(super) fn require_valid_new_id(
@@ -1010,6 +1038,26 @@ impl Agent {
                 message: format!("{OP}: no layer with id {layer_id}"),
                 next_action: next_action("unknown_layer"),
             })?;
+        let (current_bytes, added_bytes) = {
+            let content = document.content_snapshot().ok_or_else(|| OperationError {
+                code: "internal",
+                message: format!("{OP}: canonical content is missing"),
+                next_action: next_action("internal"),
+            })?;
+            let current = content
+                .layers
+                .iter()
+                .filter(|layer| layer.layer_type == LayerType::Raster)
+                .map(raster_decoded_bytes)
+                .sum();
+            let added = if source.layer_type == LayerType::Raster {
+                raster_decoded_bytes(&source)
+            } else {
+                0
+            };
+            (current, added)
+        };
+        require_duplicate_decoded_bytes(current_bytes, added_bytes, OP)?;
         if source.layer_type == LayerType::Raster {
             let canonical = document
                 .registry
@@ -1562,6 +1610,40 @@ mod tests {
                 .unwrap_err()
                 .code,
             "resource_limit"
+        );
+    }
+
+    #[test]
+    fn duplicate_decoded_budget_rejects_before_raster_copy() {
+        // RED before fix: duplicate_layer cloned raster pixels before the
+        // save-time archive budget refused a stack over 1 GiB.
+        // GREEN: reject a projected over-budget duplicate before the pixel copy;
+        // an exact-limit projection remains valid.
+        const LIMIT: u64 = crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
+        assert!(require_duplicate_decoded_bytes(LIMIT - 4, 4, "test").is_ok());
+        assert_eq!(
+            require_duplicate_decoded_bytes(LIMIT - 4, 8, "test")
+                .unwrap_err()
+                .code,
+            "resource_limit"
+        );
+        let source = include_str!("structural.rs");
+        let duplicate = source
+            .split("pub fn duplicate_layer(")
+            .nth(1)
+            .expect("duplicate_layer")
+            .split("pub fn merge_down(")
+            .next()
+            .expect("duplicate body");
+        let preflight = duplicate
+            .find("require_duplicate_decoded_bytes(current_bytes, added_bytes, OP)?")
+            .expect("decoded-size preflight");
+        let clone = duplicate
+            .find("pixels.clone()")
+            .expect("raster pixel clone");
+        assert!(
+            preflight < clone,
+            "preflight must run before the pixel copy"
         );
     }
 
