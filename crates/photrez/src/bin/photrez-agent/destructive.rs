@@ -377,13 +377,22 @@ fn root_dir_for(path: &Path, roots: &[PathBuf]) -> Result<(Arc<Dir>, PathBuf, Pa
     Ok((dir, root, relative.to_owned()))
 }
 
-/// Make a directory entry durable. cap-std opens directories with `O_PATH` on
-/// Linux, and `fsync` on that descriptor fails with EBADF, so reopen the path
-/// for reading before syncing. The path comes from this process's own
+/// Open a directory as a handle that `sync_all` accepts. The open itself
+/// enforces the entry type, so a substituted file or FIFO is refused instead
+/// of being opened and waited on. cap-std opens directories with `O_PATH` on
+/// Linux, and `fsync` on that descriptor fails with `EBADF`, so reopen the
+/// directory through the handle before syncing.
+#[cfg(unix)]
+fn open_directory_for_sync(path: &Path) -> std::io::Result<std::fs::File> {
+    let dir = Dir::open_ambient_dir(path, ambient_authority())?;
+    dir.open(Path::new(".")).map(|file| file.into_std())
+}
+
+/// Make a directory entry durable. The path comes from this process's own
 /// canonical write root, never from caller text.
 #[cfg(unix)]
 fn sync_directory(path: &Path) -> std::io::Result<()> {
-    std::fs::File::open(path)?.sync_all()
+    open_directory_for_sync(path)?.sync_all()
 }
 
 /// Flush the two directory entries a completed stage changes. The rename has
@@ -2057,6 +2066,26 @@ mod tests {
         assert_eq!(
             fs::read(&target).expect("restored bytes"),
             b"original bytes"
+        );
+    }
+
+    /// RED proof: the old sync opened the pathname directly. On Unix that
+    /// accepts a substituted FIFO and blocks until a writer appears, after the
+    /// confirmation token is already spent. Green: the directory-only open
+    /// rejects a non-directory instead of waiting on it.
+    #[cfg(unix)]
+    #[test]
+    fn directory_sync_refuses_a_substituted_regular_file() {
+        let (_workspace, base, _dir) = test_dir();
+        let substitute = base.join("not-a-directory");
+        fs::write(&substitute, b"not a directory").expect("substitute file");
+        assert!(
+            std::fs::File::open(&substitute).is_ok(),
+            "the old pathname open accepted this entry"
+        );
+        assert!(
+            open_directory_for_sync(&substitute).is_err(),
+            "a regular file is not a directory to sync"
         );
     }
 

@@ -420,7 +420,9 @@ request bound to another document or an earlier session is refused with
 `document_conflict`. Other refusals are `no_document`, `session_unknown`,
 `token_rejected`, `consent_required`, and `consent_expired`. The bridge waits at
 most 30 seconds for the editor to answer one request; a stalled frame returns
-`request_timeout` instead of blocking the next caller.
+`request_timeout` instead of blocking the next caller. For a write, a timeout
+still has an unknown outcome: the editor can apply the queued edit after the
+wait ends, so read `state` before retrying.
 Closing the editor or revoking consent stops the bridge and cancels any request
 in flight.
 
