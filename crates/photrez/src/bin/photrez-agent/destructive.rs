@@ -415,10 +415,10 @@ fn publish_hard_link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::R
 fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_RESTORE_PUBLISH.swap(false, Ordering::SeqCst) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "injected destination conflict after the restore pre-check",
-        ));
+        // Simulate a writer that publishes after the caller's pre-check, then
+        // let the real publisher refuse the now occupied destination.
+        dir.write(to, b"other writer")
+            .expect("test hook publishes a sentinel");
     }
     match publish_hard_link_no_replace(dir, from, to) {
         Ok(()) => Ok(()),
@@ -537,10 +537,23 @@ fn create_recovery_record(
                 "injected record write failure: original left in place".to_owned(),
             ));
         }
-        if let Err(cause) = file.write_all(&metadata_bytes) {
+        if let Err(cause) = file
+            .write_all(&metadata_bytes)
+            .and_then(|()| file.sync_all())
+        {
             let _ = dir.remove_file(&metadata);
             return Err(pre_stage_failed(format!(
                 "cannot write recovery metadata: {cause}"
+            )));
+        }
+        #[cfg(unix)]
+        if let Err(cause) = dir
+            .open_dir(quarantine)
+            .and_then(|handle| handle.into_std_file().sync_all())
+        {
+            let _ = dir.remove_file(&metadata);
+            return Err(pre_stage_failed(format!(
+                "cannot sync the quarantine directory: {cause}"
             )));
         }
         return Ok((id, staged, metadata));
@@ -2979,8 +2992,8 @@ mod tests {
 
     /// RED proof: a publish conflict after the restore pre-check returned
     /// `recovery_failed`, so the caller had no id to use after moving the file.
-    /// Green: it returns `output_exists` with the entry id and keeps the staged
-    /// bytes for a retry.
+    /// Green: a real publisher refuses the sentinel that appears after the
+    /// pre-check, and the id plus staged bytes survive for a retry.
     #[test]
     fn restore_conflict_after_the_check_keeps_the_recovery_entry() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
@@ -3002,8 +3015,13 @@ mod tests {
             fs::read(&staged).expect("staged bytes kept"),
             b"original bytes"
         );
-        assert!(!target.exists(), "occupying file was not replaced");
+        assert_eq!(
+            fs::read(&target).expect("sentinel kept"),
+            b"other writer",
+            "the occupying file was not replaced"
+        );
 
+        fs::remove_file(&target).expect("free the destination before retry");
         let restored = recover(&id, roots).expect("retry restores the original");
         assert_eq!(restored, target);
         assert_eq!(

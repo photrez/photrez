@@ -3709,6 +3709,12 @@ fn live_request(
                     continue;
                 }
                 if writeln!(stream, "{}", body).is_err() {
+                    // A send error cannot prove the request never reached the
+                    // bridge, so a write must report the unknown outcome
+                    // instead of resending with its original expected_version.
+                    if is_live_write(method) {
+                        return Ok(indeterminate_live_write());
+                    }
                     last_error = Some("write failed".to_owned());
                     std::thread::sleep(Duration::from_millis(100));
                     continue;

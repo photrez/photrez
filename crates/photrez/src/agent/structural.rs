@@ -1,5 +1,5 @@
-use super::error::map_error;
 use super::error::next_action;
+use super::error::{map_error, map_error_with_output};
 use super::input::composite_subset;
 use super::input::{blend_name, envelope, require_new_id, seed_pixels};
 use photrez_core::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
@@ -18,7 +18,7 @@ use super::input::{layer_by_id, load};
 use super::result::{change, structural_success, success};
 use crate::services::document::LoadedDocument;
 use crate::services::file_io::FileIo;
-use crate::services::image_files::decode_import_authorized;
+use crate::services::image_files::decode_import_authorized_with_budget;
 use photrez_core::ptz::file::PtzDocument;
 
 /// Mirror the shape rasterizer color rule: a leading `#`, then 3, 4, 6, or 8
@@ -123,6 +123,40 @@ fn require_duplicate_capacity(
 fn raster_decoded_bytes(layer: &PtzLayer) -> u64 {
     crate::services::ptz_limits::decoded_rgba_bytes(layer.width as u64, layer.height as u64)
         .unwrap_or(0)
+}
+
+/// Raster bytes the document already holds. Shape and text layers carry no
+/// decoded PNG entry, so they do not count toward the loader's decoded budget.
+fn document_raster_decoded_bytes(document: &LoadedDocument) -> u64 {
+    document.content_snapshot().map_or(0, |content| {
+        content
+            .layers
+            .iter()
+            .filter(|layer| layer.layer_type == LayerType::Raster)
+            .map(raster_decoded_bytes)
+            .sum()
+    })
+}
+
+/// Refuse a new raster whose decoded bytes would push the document past the
+/// loader's budget. A projection that lands exactly on the limit is valid.
+fn require_new_decoded_capacity(
+    document: &LoadedDocument,
+    added_bytes: u64,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let total = document_raster_decoded_bytes(document).saturating_add(added_bytes);
+    if total > crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES {
+        return Err(OperationError {
+            code: "resource_limit",
+            message: format!(
+                "{operation}: adding a layer decodes to {total} bytes; the per-document limit is {}",
+                crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES
+            ),
+            next_action: next_action("resource_limit"),
+        });
+    }
+    Ok(())
 }
 
 /// Check the decoded budget before cloning a raster buffer. A duplicate that
@@ -249,7 +283,7 @@ impl Agent {
             // A failed finalization leaves the session in CleanupOnly. Cancel
             // it so the target reservation and temp file are released.
             let _ = self.save_stream.cancel(handle);
-            return Err(map_error(&error, OP, "write_failed"));
+            return Err(map_error_with_output(&error, OP, "write_failed", output));
         }
         Ok(success(
             OP,
@@ -294,7 +328,13 @@ impl Agent {
         let (_, mut document) = load(&self.files, path, OP)?;
         require_new_layer_capacity(&document, OP)?;
         require_new_id(&document, layer_id, OP)?;
-        let decoded = decode_import_authorized(&self.files, &image).map_err(|error| {
+        // The image probe runs before the decode allocates; the closure refuses
+        // a projected total over the per-document decoded budget.
+        let decoded = decode_import_authorized_with_budget(&self.files, &image, |added_bytes| {
+            require_new_decoded_capacity(&document, added_bytes, OP)
+                .map_err(|error| crate::services::error::ServiceError::ResourceLimit(error.message))
+        })
+        .map_err(|error| {
             let code = match error {
                 crate::services::error::ServiceError::Validation(_) => "invalid_input",
                 crate::services::error::ServiceError::ResourceLimit(_) => "resource_limit",
@@ -418,6 +458,10 @@ impl Agent {
         let (_, mut document) = load(&self.files, path, OP)?;
         require_new_layer_capacity(&document, OP)?;
         require_new_id(&document, layer_id, OP)?;
+        let projected =
+            crate::services::ptz_limits::decoded_rgba_bytes(width as u64, height as u64)
+                .map_err(|error| map_error(&error, OP, "resource_limit"))?;
+        require_new_decoded_capacity(&document, projected, OP)?;
         let (bitmap_width, bitmap_height, rgba) = photrez_core::render::rasterize_gradient_preview(
             width, height, &gradient,
         )
@@ -523,6 +567,11 @@ impl Agent {
         let (_, mut document) = load(&self.files, path, OP)?;
         require_new_layer_capacity(&document, OP)?;
         require_valid_new_id(&document, layer_id, OP)?;
+        let (w, h) = (width as u32, height as u32);
+        // Budget the new raster before the command or the pixel buffer exists.
+        let bytes = crate::services::ptz_limits::decoded_rgba_bytes(u64::from(w), u64::from(h))
+            .map_err(|error| map_error(&error, OP, "resource_limit"))?;
+        require_new_decoded_capacity(&document, bytes, OP)?;
         let document_id = document.document_id().to_owned();
         document
             .registry
@@ -546,15 +595,11 @@ impl Agent {
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let (w, h) = (width as u32, height as u32);
-        let bytes = (w as usize)
-            .checked_mul(h as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or_else(|| OperationError {
-                code: "resource_limit",
-                message: format!("{OP}: new layer is too large"),
-                next_action: next_action("resource_limit"),
-            })?;
+        let bytes = usize::try_from(bytes).map_err(|_| OperationError {
+            code: "resource_limit",
+            message: format!("{OP}: new layer is too large"),
+            next_action: next_action("resource_limit"),
+        })?;
         document
             .registry
             .add_layer(&document_id, layer_id, w, h, vec![0; bytes])
@@ -1670,6 +1715,81 @@ mod tests {
         assert!(
             preflight < clone,
             "preflight must run before the pixel copy"
+        );
+    }
+
+    #[test]
+    fn new_raster_budget_is_checked_before_allocation() {
+        // RED before fix: add_layer, paint_gradient and add_image_layer checked
+        // only the layer count, so a stack over the decoded budget was built
+        // and the loader refused the saved file afterwards.
+        // GREEN: the projected total is refused before the raster exists, and a
+        // total exactly on the limit stays valid.
+        const LIMIT: u64 = crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
+        let document = one_layer_document();
+        let held = document_raster_decoded_bytes(&document);
+        assert!(held <= LIMIT, "test fixture already over budget");
+        assert!(
+            require_new_decoded_capacity(&document, LIMIT - held, "test").is_ok(),
+            "a total exactly on the limit is valid"
+        );
+        assert_eq!(
+            require_new_decoded_capacity(&document, LIMIT - held + 4, "test")
+                .unwrap_err()
+                .code,
+            "resource_limit"
+        );
+
+        let source = include_str!("structural.rs");
+        let add_layer = source
+            .split("pub fn add_layer(")
+            .nth(1)
+            .expect("add_layer")
+            .split("pub fn ")
+            .next()
+            .expect("add_layer body");
+        let checked = add_layer
+            .find("require_new_decoded_capacity(&document, bytes, OP)?")
+            .expect("add_layer projected check");
+        let applied = add_layer
+            .find("Command::AddLayer {")
+            .expect("add_layer command");
+        assert!(
+            checked < applied,
+            "add_layer must budget before the command allocates pixels"
+        );
+
+        let gradient = source
+            .split("pub fn paint_gradient(")
+            .nth(1)
+            .expect("paint_gradient")
+            .split("pub fn ")
+            .next()
+            .expect("paint_gradient body");
+        let budgeted = gradient
+            .find("require_new_decoded_capacity(&document, projected, OP)?")
+            .expect("paint_gradient projected check");
+        let rasterize = gradient
+            .find("rasterize_gradient_preview(")
+            .expect("gradient rasterizer");
+        assert!(
+            budgeted < rasterize,
+            "paint_gradient must budget before rendering the raster"
+        );
+
+        // The image path has no in-source preflight: the budget closure runs
+        // inside the probe-first decoder, so the unbounded decoder must not be
+        // reachable from it.
+        let image = source
+            .split("pub fn add_image_layer(")
+            .nth(1)
+            .expect("add_image_layer")
+            .split("pub fn ")
+            .next()
+            .expect("add_image_layer body");
+        assert!(
+            image.contains("decode_import_authorized_with_budget(&self.files, &image,"),
+            "add_image_layer must budget between the probe and the decode"
         );
     }
 

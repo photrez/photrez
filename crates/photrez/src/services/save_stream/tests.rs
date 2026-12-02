@@ -323,7 +323,8 @@ fn failed_directory_sync_reports_post_publication_failure() {
     let error = write_file_atomic_path(&final_path, b"published bytes", true)
         .expect_err("injected directory sync fails");
 
-    assert!(error.to_string().contains("published file"), "{error}");
+    assert!(matches!(error, ServiceError::Published(_)), "{error}");
+    assert_eq!(error.code(), "E_PUBLISHED");
     assert_eq!(
         fs::read(&final_path).expect("published bytes remain"),
         b"published bytes"

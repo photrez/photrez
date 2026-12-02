@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::services::image_files::write_export_new_target;
 
 use super::Agent;
-use super::error::{OperationError, map_error};
+use super::error::{OperationError, map_error, map_error_with_output};
 use super::input::{load, parse_rgba_hex};
 use super::result::display_path;
 
@@ -220,8 +220,9 @@ impl Agent {
                 message: format!("render_document: PNG encode failed: {error}"),
                 next_action: next_action("internal"),
             })?;
-        write_export_new_target(&target, &png)
-            .map_err(|error| map_error(&error, "render_document", "write_failed"))?;
+        write_export_new_target(&target, &png).map_err(|error| {
+            map_error_with_output(&error, "render_document", "write_failed", output_path)
+        })?;
         let version = document
             .registry
             .get_history_version(document.document_id());

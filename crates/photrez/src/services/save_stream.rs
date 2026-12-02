@@ -603,26 +603,20 @@ fn sync_parent(path: &Path) -> Result<(), ServiceError> {
     // post-publication instead of a write that never landed.
     #[cfg(test)]
     if FAIL_PARENT_SYNC.with(|flag| flag.replace(false)) {
-        return Err(ServiceError::Internal(
-            "published file but the directory sync was injected to fail".to_owned(),
+        return Err(ServiceError::Published(
+            "the directory sync was injected to fail".to_owned(),
         ));
     }
     #[cfg(unix)]
     {
         let parent = path.parent().ok_or_else(|| {
-            ServiceError::Internal(
-                "published file but its directory has no parent to sync".to_owned(),
-            )
+            ServiceError::Published("its directory has no parent to sync".to_owned())
         })?;
         let directory = File::open(parent).map_err(|error| {
-            ServiceError::Internal(format!(
-                "published file but could not reopen its directory: {error}"
-            ))
+            ServiceError::Published(format!("could not reopen its directory: {error}"))
         })?;
         directory.sync_all().map_err(|error| {
-            ServiceError::Internal(format!(
-                "published file but could not sync its directory: {error}"
-            ))
+            ServiceError::Published(format!("could not sync its directory: {error}"))
         })?;
     }
     #[cfg(not(unix))]

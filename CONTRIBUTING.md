@@ -167,6 +167,15 @@ within the write root. A failed restore returns the same `entry_id` and a
 means the original path is occupied. Move the occupying file to a safe location
 before calling `restore-quarantine` again. Restore never overwrites that path.
 
+Known limits of quarantine recovery: the primary publication uses an atomic
+no-replace hard link, but its fallback renames after a separate occupancy check,
+so a concurrent writer can still lose a file at the destination. The recovery id
+is returned only after the move, so an interrupted overwrite can leave the
+target absent, and a lost reply can hide whether the overwrite published. A
+restore can also report success while a staged link survives a cleanup failure,
+and a retry then reports the same occupancy conflict as for another writer's
+file.
+
 | CLI subcommand | MCP tool | Effect |
 | --- | --- | --- |
 | `create-document` | `create_document` | Create an empty .ptz with a chosen id, name, and dimensions, without an input file |
@@ -235,9 +244,11 @@ The envelope depends on the command family:
 
 `inspect` and `live` use JSON mode by default, without `--json`. Error codes
 are `invalid_input`, `unknown_layer`, `path_outside_root`, `output_exists`,
-`resource_limit`, `write_failed`, and `internal`. Each error carries a
-`next_action`. `document_version` is the process-local engine counter, not the
-PTZ format version.
+`resource_limit`, `write_failed`, `published`, and `internal`. Each error carries
+a `next_action`. `published` means the destination is already visible and only
+the durability step failed; the message names the output path, so do not retry
+as if nothing was written. `document_version` is the process-local engine
+counter, not the PTZ format version.
 
 The same binary is an MCP stdio server. Register it with your client as a
 command plus arguments:
@@ -319,8 +330,9 @@ response, even when the caller only needs identity and version.
 photrez-agent live --handshake <file> --method state
 # Read document_id, document_version and session_generation from the state
 # result. Use them as <id>, <n> and <g> in every write or history command below.
-# After each successful edit or a conflict, read state again and refresh all
-# three values before the next write.
+# state is the authoritative source for all three: a mutation reply may omit
+# session_generation. After each successful edit or a conflict, read state again
+# and refresh all three values before the next write.
 photrez-agent live --handshake <file> --method set-layer-visibility \
   --layer <layer-id> --visible false --document-id <id> --expected-version <n> \
   --session-generation <g>
@@ -398,7 +410,9 @@ accessibility trees do not carry rectangle bounds, so the `bounds` field is
 
 Every write or history step requires the document id, version, and session
 generation last read from `state`. Read `state` again after a successful edit or
-a conflict to refresh all three values. Read-only and view-state calls take none
+a conflict to refresh all three values. Every `state` read advances the
+bridge-wide generation, so another authorized inspection can invalidate a
+prepared write without a document change. Read-only and view-state calls take none
 of these arguments. A stale version is refused with `version_conflict`; a
 request bound to another document or an earlier session is refused with
 `document_conflict`. Other refusals are `no_document`, `session_unknown`,

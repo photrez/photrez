@@ -34,7 +34,7 @@ use crate::state::DialogId;
 static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Whether a new dialog replaces a bridge-consent prompt.
-fn bridge_consent_is_displaced(current: Option<&DialogId>) -> bool {
+pub(super) fn bridge_consent_is_displaced(current: Option<&DialogId>) -> bool {
     current == Some(&DialogId::AgentConsent)
 }
 
@@ -1199,6 +1199,49 @@ mod tests {
                 assert!(
                     restored_on_confirm,
                     "confirming Export restores the displaced consent prompt"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// RED: Ctrl+N replaced AgentConsent, and Cancel cleared the dialog without
+    /// restoring it. Green: Cancel and Create both release the deferred prompt.
+    #[gpui_kit::test]
+    fn new_document_restores_displaced_consent(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+
+                app.new_document_action(&NewDocumentAction, cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::NewDocument)
+                );
+                app.close_new_document(cx);
+                let restored_on_cancel =
+                    app.state.read(cx).active_dialog == Some(DialogId::AgentConsent);
+
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+                app.new_document_action(&NewDocumentAction, cx);
+                app.create_new_document(cx);
+                let restored_on_create =
+                    app.state.read(cx).active_dialog == Some(DialogId::AgentConsent);
+
+                assert!(
+                    restored_on_cancel,
+                    "cancelling New Document restores the displaced consent prompt"
+                );
+                assert!(
+                    restored_on_create,
+                    "creating a document restores the displaced consent prompt"
                 );
             });
         })

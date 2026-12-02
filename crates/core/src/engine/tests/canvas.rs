@@ -67,7 +67,7 @@ fn ref_apply_crop(
 ) -> (f64, f64, f64, f64, f64) {
     let crop_center_x = x + width / 2.0;
     let crop_center_y = y + height / 2.0;
-    let rad = (-rotation * std::f64::consts::PI) / 180.0;
+    let rad = (-rotation / 180.0) * std::f64::consts::PI;
     let cos = rad.cos();
     let sin = rad.sin();
     let export_scale_x = target_w / width;
@@ -329,6 +329,38 @@ fn apply_crop_rotation_turns_the_layer_the_other_way() {
     // way, so a crop rotation of 30 degrees leaves the layer at -30.
     let a = layer_by(&e, "A");
     assert!(close(a.rotation, -30.0), "rot {}", a.rotation);
+}
+
+#[test]
+fn huge_finite_crop_rotation_keeps_layer_transforms_finite() {
+    // RED before fix: (-rot * PI) overflowed to infinity near f64::MAX, so
+    // cos/sin produced NaN and every layer transform became NaN. Green: divide
+    // before multiplying, so a finite degree input stays finite.
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![mk("A", 10.0, 20.0, 40.0, 30.0)], 0);
+
+    e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        rotation: Some(f64::MAX),
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }))
+    .unwrap();
+
+    let a = layer_by(&e, "A");
+    assert!(
+        a.x.is_finite()
+            && a.y.is_finite()
+            && a.scale_x.is_finite()
+            && a.scale_y.is_finite()
+            && a.rotation.is_finite(),
+        "layer transform must stay finite: {a:?}"
+    );
 }
 
 #[test]

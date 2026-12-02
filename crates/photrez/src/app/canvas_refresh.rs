@@ -98,6 +98,16 @@ const LARGE_CANVAS_PIXELS: u64 = 2_500_000;
 /// copy; a larger edit takes the projection path instead.
 const MAX_REGION_REFRESH_PIXELS: u64 = 2_000_000;
 
+/// A selection-only command advances the document version without changing
+/// pixels, so it must replace an in-flight refresh instead of discarding it.
+fn selection_replaces_pending_refresh(
+    mark_dirty: bool,
+    selection_only: bool,
+    active: bool,
+) -> bool {
+    !mark_dirty && selection_only && active
+}
+
 fn region_refresh_fits(region_area: u64) -> bool {
     region_area <= MAX_REGION_REFRESH_PIXELS
 }
@@ -612,6 +622,13 @@ impl App {
             Command::AddLayer { id, .. } => Some(id.clone()),
             _ => None,
         };
+        let selection_only = matches!(
+            command,
+            Command::SelectAll
+                | Command::ClearSelection
+                | Command::SetSelection { .. }
+                | Command::InvertSelection
+        );
         let edit_refresh = self.command_edit_refresh(doc_id, &command);
         let envelope = CommandEnvelope {
             contract_version: CONTRACT_VERSION,
@@ -628,6 +645,16 @@ impl App {
                 .registry
                 .apply_command(doc_id, envelope)
                 .map_err(|error| format!("{}: {}", error.code, error.message))?;
+        }
+        if selection_replaces_pending_refresh(
+            mark_dirty,
+            selection_only,
+            self.canvas_refresh_active,
+        ) {
+            // A selection bump advances document_version without changing
+            // pixels, so replace the in-flight composite at the new version
+            // instead of letting the completion discard itself as stale.
+            let _ = self.refresh_active_canvas_async(cx);
         }
         if mark_dirty {
             self.sessions
@@ -1243,6 +1270,18 @@ mod tests {
             region_refresh_fits(120_000),
             "a small document stays inline"
         );
+    }
+
+    #[test]
+    fn a_selection_bump_replaces_an_in_flight_refresh() {
+        // RED before fix: a selection-only command advanced document_version,
+        // so the pending composite discarded itself as stale and the canvas
+        // stayed behind. Green: the pending refresh is replaced at the new
+        // version, while a pixel edit or an idle refresh leaves the path alone.
+        assert!(selection_replaces_pending_refresh(false, true, true));
+        assert!(!selection_replaces_pending_refresh(true, true, true));
+        assert!(!selection_replaces_pending_refresh(false, false, true));
+        assert!(!selection_replaces_pending_refresh(false, true, false));
     }
 
     #[test]

@@ -172,7 +172,8 @@ impl DocumentCore {
         }
         let crop_center_x = x + width / 2.0;
         let crop_center_y = y + height / 2.0;
-        let rad = (-rot * std::f64::consts::PI) / 180.0;
+        // Divide before multiplying so |rot| up to f64::MAX stays finite.
+        let rad = (-rot / 180.0) * std::f64::consts::PI;
         let cos = rad.cos();
         let sin = rad.sin();
         let export_scale_x = final_w / width;
