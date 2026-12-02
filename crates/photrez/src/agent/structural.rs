@@ -1400,9 +1400,15 @@ impl Agent {
             return self.unchanged(OP, path, output, json!([]));
         }
         let rendered = match layer.layer_type {
-            LayerType::Text => layer.text_data.as_ref().and_then(|data| {
-                photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
-            }),
+            LayerType::Text => match layer.text_data.as_ref() {
+                // Core's text rasterizer rejects empty ink. An empty text layer
+                // still materializes as the compositor's transparent 1x1 bitmap.
+                Some(data) if data.content.is_empty() => Some((1, 1, vec![0, 0, 0, 0])),
+                Some(data) => {
+                    photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
+                }
+                None => None,
+            },
             LayerType::Shape => layer
                 .shape_params
                 .as_ref()
@@ -2000,6 +2006,49 @@ mod tests {
             .expect_err("200 to 201 is refused");
         assert_eq!(error.code, "resource_limit");
         assert!(!rejected.exists(), "the refused layer wrote no output");
+    }
+
+    #[test]
+    fn rasterize_layer_materializes_an_empty_text_layer() {
+        // RED before fix: an empty text layer has no glyphs, so the preview
+        // rasterizer returned None and the operation was refused. GREEN: it
+        // materializes the compositor's transparent 1x1 bitmap.
+        let root = temp_root();
+        let input = root.0.join("empty-text.ptz");
+        let output = root.0.join("rasterized.ptz");
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let mut document = one_layer_document();
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::AddLayer {
+                    id: "empty-text".to_owned(),
+                    name: "Text".to_owned(),
+                    width: 1.0,
+                    height: 1.0,
+                    index: 0,
+                    x: None,
+                    y: None,
+                    layer_type: Some(LayerType::Text),
+                    shape_params: None,
+                    text_data: Some(TextData::default()),
+                }),
+            )
+            .expect("core adds an empty text layer");
+        document
+            .save_to_no_replace(&agent.files, &input, &agent.save_stream)
+            .expect("save input");
+
+        agent
+            .rasterize_layer(&input, "empty-text", &output)
+            .expect("an empty text layer rasterizes to a transparent bitmap");
+        let (_, rasterized) = load(&agent.files, &output, "test").expect("output loads");
+        let layer = layer_by_id(&rasterized, "empty-text").expect("the layer survives");
+        assert!(matches!(layer.layer_type, LayerType::Raster));
+        assert_eq!((layer.width, layer.height), (1.0, 1.0));
     }
 
     #[test]

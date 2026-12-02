@@ -537,16 +537,36 @@ impl Agent {
         }
         let adjustment = normalized_adjustment(brightness, contrast, saturation);
         let (_, document) = load(&self.files, path, OP)?;
-        let current = layer_by_id(&document, layer_id).map(|layer| layer.basic_adjustment.clone());
-        let Some(current) = current else {
+        let Some(layer) = layer_by_id(&document, layer_id) else {
             return Err(OperationError {
                 code: "unknown_layer",
                 message: format!("{OP}: no layer with id {layer_id}"),
                 next_action: next_action("unknown_layer"),
             });
         };
+        let current = layer.basic_adjustment.clone();
+        let current_flag = layer.has_adjustments;
         if current.as_ref() == Some(&adjustment) {
             return self.unchanged(OP, path, output, json!([]));
+        }
+        // Core derives the flag from the clamped adjustment, so report the same
+        // transition the saved document will carry.
+        let adjusted = adjustment.brightness != 0.0
+            || adjustment.contrast != 0.0
+            || adjustment.saturation != 0.0;
+        let mut changes = vec![change(
+            "basic_adjustment",
+            layer_id,
+            json!(current),
+            json!(adjustment),
+        )];
+        if current_flag != Some(adjusted) {
+            changes.push(change(
+                "has_adjustments",
+                layer_id,
+                json!(current_flag),
+                json!(adjusted),
+            ));
         }
         self.mutate_loaded(
             OP,
@@ -554,14 +574,9 @@ impl Agent {
             output,
             Command::SetAdjustment {
                 id: layer_id.to_owned(),
-                adjustment: Some(adjustment.clone()),
+                adjustment: Some(adjustment),
             },
-            json!([change(
-                "basic_adjustment",
-                layer_id,
-                json!(current),
-                json!(adjustment)
-            )]),
+            json!(changes),
         )
     }
 
@@ -573,16 +588,31 @@ impl Agent {
     ) -> Result<Value, OperationError> {
         const OP: &str = "clear_layer_adjustment";
         let (_, document) = load(&self.files, path, OP)?;
-        let current = layer_by_id(&document, layer_id).map(|layer| layer.basic_adjustment.clone());
-        let Some(current) = current else {
+        let Some(layer) = layer_by_id(&document, layer_id) else {
             return Err(OperationError {
                 code: "unknown_layer",
                 message: format!("{OP}: no layer with id {layer_id}"),
                 next_action: next_action("unknown_layer"),
             });
         };
+        let current = layer.basic_adjustment.clone();
+        let current_flag = layer.has_adjustments;
         if current.is_none() {
             return self.unchanged(OP, path, output, json!([]));
+        }
+        let mut changes = vec![change(
+            "basic_adjustment",
+            layer_id,
+            json!(current),
+            json!(null),
+        )];
+        if current_flag != Some(false) {
+            changes.push(change(
+                "has_adjustments",
+                layer_id,
+                json!(current_flag),
+                json!(false),
+            ));
         }
         self.mutate_loaded(
             OP,
@@ -592,12 +622,7 @@ impl Agent {
                 id: layer_id.to_owned(),
                 adjustment: None,
             },
-            json!([change(
-                "basic_adjustment",
-                layer_id,
-                json!(current),
-                json!(null)
-            )]),
+            json!(changes),
         )
     }
 }

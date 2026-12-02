@@ -1313,6 +1313,11 @@ fn cli() -> Command {
                     .value_name("N")
                     .num_args(1)
                     .help("Requested viewport zoom"),
+            )
+            .after_help(
+                "set-zoom and fit-to-screen write the live viewport, so read state first and \
+                 pass --document-id, --session-generation, and --expected-version with them. \
+                 viewport-state is read-only and takes no binding flags.",
             ),
     )
 }
@@ -2949,10 +2954,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     /// Exclusive temp workspace that cleans up even when an assertion fails.
-    struct TestWorkspace(PathBuf);
+    pub(crate) struct TestWorkspace(PathBuf);
 
     impl TestWorkspace {
-        fn new(label: &str) -> Self {
+        pub(crate) fn new(label: &str) -> Self {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -2963,7 +2968,7 @@ mod tests {
             Self(fs::canonicalize(&path).expect("canonical workspace"))
         }
 
-        fn path(&self) -> &Path {
+        pub(crate) fn path(&self) -> &Path {
             &self.0
         }
     }
