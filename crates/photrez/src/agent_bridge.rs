@@ -90,7 +90,9 @@ fn error(code: &str, message: &str) -> Value {
         "no_document" => "Open a document and retry.",
         "session_unknown" => "Start a new live session from the editor.",
         "token_rejected" => "Use the token from the current handshake file.",
-        "request_timeout" => "The editor did not answer in time; retry when it is idle.",
+        "request_timeout" => {
+            "The outcome is unknown: the editor may still apply this write. Read the document state before retrying."
+        }
         _ => "Check the request and retry.",
     };
     json!({"ok": false, "error": {"code": code, "message": message, "next_action": next_action}})
@@ -2256,7 +2258,7 @@ mod tests {
         Bridge, BridgeConsent, MAX_REQUEST_BYTES, PhotrezApp, bridge_token, challenge_proof,
         consent_expired, consent_redraw_deadline, control_enabled, crop_canvas_is_unchanged,
         crop_size_error, crop_size_within_limit, delete_cropped_pixels_param,
-        document_binding_mismatch, integral_pixel_dimensions, is_selection_only_command,
+        document_binding_mismatch, error, integral_pixel_dimensions, is_selection_only_command,
         live_angle_degrees, normalized_adjustment, ordered_state_binding, preview_within_budget,
         projected_reorder_order, read_request_line, visibility_is_unchanged, wants_render_bytes,
         write_binding_error, write_handshake,
@@ -2541,6 +2543,13 @@ mod tests {
         );
         assert!(wait.contains("request_timeout"));
         assert!(source.contains("\"request_timeout\" =>"));
+        // A write that timed out may still be applied by the editor. The
+        // guidance must not tell the caller to retry blindly.
+        let timed_out = error("request_timeout", "late reply");
+        let guidance = timed_out["error"]["next_action"]
+            .as_str()
+            .expect("timeout guidance");
+        assert!(guidance.contains("unknown"));
     }
 
     #[test]
