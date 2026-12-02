@@ -1422,8 +1422,8 @@ impl Agent {
             json!([change(
                 "adjustment_baked",
                 layer_id,
-                json!(true),
-                json!(false)
+                json!(false),
+                json!(true)
             )]),
         )
     }
@@ -1762,6 +1762,44 @@ mod tests {
             .collect();
         assert!(ids.contains(&"background"), "source survives: {ids:?}");
         assert!(ids.contains(&"copy"), "new layer is saved: {ids:?}");
+    }
+
+    #[test]
+    fn apply_basic_adjustment_reports_the_baked_transition() {
+        // RED before fix: clients saw a baked adjustment move from true to false.
+        // GREEN: baking reports false to true.
+        let root = temp_root();
+        let input = root.0.join("input.ptz");
+        let output = root.0.join("baked.ptz");
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let mut document = one_layer_document();
+        let document_id = document.document_id().to_owned();
+        document
+            .registry
+            .apply_command(
+                &document_id,
+                envelope(Command::SetAdjustment {
+                    id: "background".to_owned(),
+                    adjustment: Some(photrez_core::document::content::BasicAdjustment {
+                        brightness: 20.0,
+                        contrast: 0.0,
+                        saturation: 0.0,
+                    }),
+                }),
+            )
+            .expect("set adjustment");
+        document
+            .save_to_no_replace(&agent.files, &input, &agent.save_stream)
+            .expect("save input");
+
+        let result = agent
+            .apply_basic_adjustment(&input, "background", &output)
+            .expect("apply adjustment");
+        let record = &result["changes"][0];
+        assert_eq!(record["field"], "adjustment_baked");
+        assert_eq!(record["from"], false);
+        assert_eq!(record["to"], true);
     }
 
     #[test]

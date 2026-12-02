@@ -262,6 +262,18 @@ pub(crate) fn rasterize_text(
     let allowed_right = width as i64 - stroke_pad as i64 - PADDING as i64;
     let overhang = (i64::from(max_x) + 1 - allowed_right).max(0) as u32;
     width = width.saturating_add(overhang);
+    // The final fill is drawn one pad in, and an outside stroke adds another
+    // pad beyond it. The bitmap must hold that full extent, else the outline
+    // clips at the right edge.
+    if stroke
+        .as_ref()
+        .is_some_and(|stroke| stroke.align == TextStrokeAlign::Outside)
+    {
+        let needed = (max_x + 1)
+            .saturating_add(2 * stroke_pad.ceil() as u32)
+            .saturating_add(2 * PADDING as u32);
+        width = width.max(needed);
+    }
     let mut height = ((line_count as f32 - 1.0) * line_height_px
         + ink_per_line
         + PADDING * 2.0
@@ -892,10 +904,25 @@ mod tests {
             ("inside", &inside),
             ("default", &default),
         ] {
+            // An outside stroke also needs room for its outer pad and the right
+            // padding, so it may exceed the plain-plus-one-pad width when the
+            // fill ink already reaches the reserve edge.
+            if name == "outside" || name == "default" {
+                assert!(
+                    stroked.width >= plain.width + 8,
+                    "{name} pads the bitmap by at least one stroke pad per side"
+                );
+            } else {
+                assert_eq!(
+                    (stroked.width, stroked.height),
+                    (plain.width + 8, plain.height + 8),
+                    "{name} pads the bitmap by one stroke pad per side"
+                );
+            }
             assert_eq!(
-                (stroked.width, stroked.height),
-                (plain.width + 8, plain.height + 8),
-                "{name} pads the bitmap by one stroke pad per side"
+                stroked.height,
+                plain.height + 8,
+                "{name} pads the bitmap vertically by one stroke pad per side"
             );
             assert_eq!(
                 (stroked.document_width, stroked.document_height),
@@ -1433,6 +1460,34 @@ mod tests {
         assert!(
             right_slack(&upright) >= PADDING as i64,
             "upright ink keeps its right padding"
+        );
+    }
+
+    /// RED before fix: the overhang reserve ignored the second `stroke_pad` of
+    /// an outside stroke, so italic ink and its outline ran into the right edge.
+    /// GREEN: the outside stroke reserves the full extent plus padding, and
+    /// upright outside-stroke dimensions stay unchanged.
+    #[test]
+    fn italic_outside_stroke_keeps_its_right_extent_inside_the_bitmap() {
+        let mut data = base_text();
+        data.content = "f".to_owned();
+        data.font_style = TextFontStyle::Italic;
+        data.stroke.width = 4.0;
+        data.stroke.color = "#ff0000".to_owned();
+        data.stroke.align = Some(TextStrokeAlign::Outside);
+        let stroked =
+            rasterize_text(&data, Some(TEST_FONT), 1.0).expect("italic outside stroke rasterizes");
+        assert!(
+            right_slack(&stroked) >= PADDING as i64,
+            "outside stroke ate the right padding: slack {}",
+            right_slack(&stroked)
+        );
+
+        data.font_style = TextFontStyle::Normal;
+        let upright = rasterize_text(&data, Some(TEST_FONT), 1.0).expect("upright rasterizes");
+        assert!(
+            right_slack(&upright) >= PADDING as i64,
+            "upright outside stroke keeps its right padding"
         );
     }
 

@@ -306,7 +306,8 @@ Write access is a separate grant and allows layer visibility, opacity, name,
 lock, blend mode, stack order, transform and adjustment changes, selection changes, pixel baking, canvas resize and crop, viewport zoom and fit, and history steps. Viewport
 operations are view state: they need read consent and never change the
 document version.
-The dialog stays open so access can be revoked at any time.
+Allow Read and Allow Write close the consent dialog. To revoke a live grant,
+use Revoke in the canvas workspace.
 Live edits never write a `.ptz` file and never overwrite an existing file.
 
 ```bash

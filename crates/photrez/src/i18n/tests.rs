@@ -112,6 +112,9 @@ fn catalog_matches_reference_plus_named_deltas() {
         "properties.alignCenter",
         "properties.alignLeft",
         "properties.alignRight",
+        "tools.options.fillGradient",
+        "tools.options.fillNone",
+        "tools.options.fillSolid",
         // In the fixture `tools.text` is an object, so it has no leaf for the
         // tool's own name; the two action strings move to `tools.textActions`.
         "tools.text",
@@ -430,7 +433,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            484,
+            487,
             "{} leaf count",
             locale.code()
         );

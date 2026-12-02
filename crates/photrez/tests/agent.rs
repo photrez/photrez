@@ -4974,10 +4974,12 @@ fn live_write_with_lost_reply_reports_an_unknown_outcome() -> Result<(), Box<dyn
                     let _ = sends_tx.send(line);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if stop_rx.try_recv().is_ok() {
-                        break;
+                    match stop_rx.try_recv() {
+                        Ok(()) | Err(mpsc::TryRecvError::Disconnected) => break,
+                        Err(mpsc::TryRecvError::Empty) => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
                     }
-                    std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(_) => break,
             }

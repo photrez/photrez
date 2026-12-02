@@ -280,7 +280,13 @@ failure, which writes diagnostics to stderr in plain mode. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the full operation list, resource URIs
 and refusal codes.
 
-For control of the document currently open in the editor, launch Photrez with `PHOTREZ_AGENT_BRIDGE_FILE` set to a handshake path. The editor writes a session id, token and loopback port there. Pass that path to the `live_call` MCP tool with a `method` and `params`; it uses the same consent rules as `photrez-agent live` and adds no listener or file write. See [CONTRIBUTING.md](CONTRIBUTING.md) for the live method list.
+For control of the document currently open in the editor, launch Photrez with
+`PHOTREZ_AGENT_BRIDGE_FILE` set to a handshake path. The editor writes a session
+id, token and loopback port there. Pass that path to the `live_call` MCP tool
+with a `method` and `params`; it uses the same consent rules as
+`photrez-agent live` and adds no listener or file write. Allow Read and Allow
+Write close the consent dialog. To revoke a live grant, use Revoke in the canvas
+workspace. See [CONTRIBUTING.md](CONTRIBUTING.md) for the live method list.
 
 ## Documentation
 

@@ -1061,6 +1061,21 @@ impl PhotrezApp {
     /// the core cursor only. Editor-only sources (a live transform drag, the
     /// crop tool's mini history) are unreachable from the bridge, so a snapshot
     /// must not advertise them as available commands.
+    fn ui_history_availability(
+        history_enabled: bool,
+        text_edit_open: bool,
+        cursor: Option<(u64, usize)>,
+    ) -> (bool, bool) {
+        if !history_enabled || text_edit_open {
+            return (false, false);
+        }
+        Self::core_history_availability(cursor)
+    }
+
+    fn text_edit_layer_matches(open_layer_id: Option<&str>, layer_id: &str) -> bool {
+        open_layer_id == Some(layer_id)
+    }
+
     fn core_history_availability(cursor: Option<(u64, usize)>) -> (bool, bool) {
         let Some((cursor, entries)) = cursor else {
             return (false, false);
@@ -1172,6 +1187,7 @@ impl PhotrezApp {
                 "The captured accessibility tree belongs to another document instance",
             ));
         }
+        let text_edit_open = self.state.read(cx).text_edit.is_some();
         let history = if doc_id.is_none() {
             (false, "No document is open")
         } else if self.bridge_consent() != BridgeConsent::ReadWrite {
@@ -1185,9 +1201,8 @@ impl PhotrezApp {
                 .and_then(|session| session.loaded_document().registry.history_query(id))
                 .map(|query| (query.cursor, query.entries.len()))
         });
-        let (core_undo, core_redo) = Self::core_history_availability(core_cursor);
-        let can_undo = history.0 && core_undo;
-        let can_redo = history.0 && core_redo;
+        let (can_undo, can_redo) =
+            Self::ui_history_availability(history.0, text_edit_open, core_cursor);
         let visibility = if doc_id.is_none() {
             (false, "No document is open")
         } else if self.bridge_consent() != BridgeConsent::ReadWrite {
@@ -1199,6 +1214,8 @@ impl PhotrezApp {
         };
         let undo_reason = if !history.0 {
             history.1
+        } else if text_edit_open {
+            "Undo and redo are unavailable while a text edit is open"
         } else if can_undo {
             ""
         } else {
@@ -1206,6 +1223,8 @@ impl PhotrezApp {
         };
         let redo_reason = if !history.0 {
             history.1
+        } else if text_edit_open {
+            "Undo and redo are unavailable while a text edit is open"
         } else if can_redo {
             ""
         } else {
@@ -1766,6 +1785,18 @@ impl PhotrezApp {
                 let Some(layer) = layer_by_id(&layers, layer_id) else {
                     return error("unknown_layer", "No layer with that id is open");
                 };
+                let open_layer_id = self
+                    .state
+                    .read(cx)
+                    .text_edit
+                    .as_ref()
+                    .map(|session| session.layer_id.as_str());
+                if Self::text_edit_layer_matches(open_layer_id, layer_id) {
+                    return error(
+                        "text_edit_open",
+                        "Finish or cancel the text edit, then retry.",
+                    );
+                }
                 let layer_type = layer["layer_type"].as_str().unwrap_or("");
                 if layer_type != "shape" && layer_type != "text" {
                     return json!({"ok": true, "result": {"changed": false, "document_version": version}});
@@ -2400,6 +2431,101 @@ mod tests {
             .expect("undo/redo history step");
         assert!(guard < step, "the edit check must run before step_history");
         assert!(refusal < step, "the refusal must precede step_history");
+    }
+
+    #[test]
+    fn rasterize_layer_refuses_the_open_text_layer_and_keeps_its_version() {
+        // RED before fix: rasterization read an open text layer and applied it.
+        // GREEN: it refuses that layer and applies against the captured version.
+        let source = include_str!("agent_bridge.rs");
+        let rasterize = source
+            .split("\"rasterize_layer\" | \"rasterize-layer\" => {")
+            .nth(1)
+            .expect("rasterize layer arm")
+            .split("\n            \"resize_canvas\"")
+            .next()
+            .expect("rasterize layer arm only");
+        let edit_guard = rasterize
+            .find("text_edit_layer_matches")
+            .expect("open edit layer guard");
+        let version_check = rasterize
+            .find("self.check_version(expected, version)")
+            .expect("captured version check");
+        let render = rasterize.find("let rendered =").expect("layer render");
+        let apply = rasterize
+            .find("self.apply_layer_command(")
+            .expect("layer command");
+        assert!(
+            edit_guard < render,
+            "the editor guard must run before rendering"
+        );
+        assert!(
+            version_check < render && render < apply,
+            "the command must use the checked version after rendering"
+        );
+
+        let apply_layer_command = source
+            .split("fn apply_layer_command(")
+            .nth(1)
+            .expect("layer command implementation")
+            .split("pub(crate) fn handle_bridge_request")
+            .next()
+            .expect("layer command body only");
+        assert!(
+            apply_layer_command.contains("expected_version: Some(version)"),
+            "the command must reject a newer document state"
+        );
+        assert!(PhotrezApp::text_edit_layer_matches(
+            Some("editing"),
+            "editing"
+        ));
+        assert!(!PhotrezApp::text_edit_layer_matches(
+            Some("editing"),
+            "other"
+        ));
+        assert!(!PhotrezApp::text_edit_layer_matches(None, "editing"));
+    }
+
+    #[test]
+    fn ui_snapshot_disables_history_while_text_edit_is_open() {
+        // RED before fix: the snapshot enabled history from the cursor alone.
+        // GREEN: an open editor disables both actions without bypassing the cursor.
+        let snapshot = include_str!("agent_bridge.rs")
+            .split("fn ui_snapshot(")
+            .nth(1)
+            .expect("ui snapshot")
+            .split("fn apply_layer_command(")
+            .next()
+            .expect("ui snapshot body only");
+        assert!(
+            snapshot.contains("ui_history_availability"),
+            "snapshot history must account for text editing"
+        );
+        assert!(
+            snapshot.contains("let text_edit_open = self.state.read(cx).text_edit.is_some()"),
+            "snapshot must use the open editor state"
+        );
+        assert!(snapshot.contains("else if text_edit_open"));
+        assert_eq!(
+            PhotrezApp::ui_history_availability(true, true, Some((1, 3))),
+            (false, false)
+        );
+        assert_eq!(
+            PhotrezApp::ui_history_availability(true, false, Some((1, 3))),
+            (true, true)
+        );
+        assert_eq!(
+            PhotrezApp::ui_history_availability(false, false, Some((1, 3))),
+            (false, false)
+        );
+        assert_eq!(
+            PhotrezApp::ui_history_availability(true, false, Some((0, 3))),
+            (false, true)
+        );
+        assert_eq!(
+            PhotrezApp::ui_history_availability(true, false, Some((3, 3))),
+            (true, false)
+        );
     }
 
     /// RED before fix: no proof existed, so any loopback listener could answer.
