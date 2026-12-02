@@ -11,6 +11,8 @@
 //! original stays untouched. Only this opt-in path can replace a destination:
 //! with `--allow-destructive` and a valid token `overwrite_file` quarantines
 //! the original before publishing replacement bytes at the same path.
+//! A crash after writing the recovery record but before returning a result can
+//! leave a record whose id the caller did not receive.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -374,11 +376,33 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
     dir.open_with(path, &options)
 }
 
-/// Publish `from` at `to` without replacement when hard links are supported.
-/// Removing the link source leaves one published file. Otherwise, refuse an
-/// observed destination and move in one rename. That fallback does not provide
-/// an atomic no-replace guarantee against unrelated writers, but it never
-/// reserves an empty destination that could block recovery after interruption.
+/// Publish `from` at `to` with a hard link and no replacement.
+fn publish_hard_link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    let injected = FAIL_HARD_LINK.with(|flag| flag.replace(false));
+    #[cfg(not(test))]
+    let injected = false;
+    let linked = if injected {
+        Err(std::io::Error::other("injected hard-link failure"))
+    } else {
+        dir.hard_link(from, dir, to)
+    };
+    linked?;
+    // The destination is live once the link exists. A failed cleanup of the
+    // source temp must not be reported as a publication failure.
+    #[cfg(test)]
+    let cleanup = if FAIL_PUBLISH_CLEANUP.swap(false, Ordering::SeqCst) {
+        Err(std::io::Error::other("injected publish cleanup failure"))
+    } else {
+        dir.remove_file(from)
+    };
+    #[cfg(not(test))]
+    let cleanup = dir.remove_file(from);
+    let _ = cleanup;
+    Ok(())
+}
+
+/// Restore can rename in one step when hard-link publication fails.
 fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_RESTORE_PUBLISH.swap(false, Ordering::SeqCst) {
@@ -387,40 +411,15 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
             "injected destination conflict after the restore pre-check",
         ));
     }
-    #[cfg(test)]
-    let injected = FAIL_HARD_LINK.with(|flag| flag.replace(false));
-    #[cfg(test)]
-    if injected {
-        HARD_LINK_FALLBACK_USED.with(|flag| flag.set(true));
-    }
-    #[cfg(not(test))]
-    let injected = false;
-    let linked = if injected {
-        Err(std::io::Error::other("injected hard-link failure"))
-    } else {
-        dir.hard_link(from, dir, to)
-    };
-    match linked {
-        Ok(()) => {
-            // The destination is live once the link exists. A failed cleanup
-            // of the source temp must not be reported as a publication
-            // failure that rollback cannot undo at an occupied destination.
+    match publish_hard_link_no_replace(dir, from, to) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // The rename fallback does not provide an atomic no-replace
+            // guarantee against unrelated writers.
             #[cfg(test)]
-            let cleanup = if FAIL_PUBLISH_CLEANUP.swap(false, Ordering::SeqCst) {
-                Err(std::io::Error::other("injected publish cleanup failure"))
-            } else {
-                dir.remove_file(from)
-            };
-            #[cfg(not(test))]
-            let cleanup = dir.remove_file(from);
-            let _ = cleanup;
-            Ok(())
+            HARD_LINK_FALLBACK_USED.with(|flag| flag.set(true));
+            stage_original(dir, from, to)
         }
-        // A hard link refuses an occupied destination atomically. Without hard
-        // links, `stage_original` checks the destination and moves in one step.
-        // It never leaves an empty reservation at the destination, so a retry
-        // cannot mistake an interrupted restore for another writer's file.
-        Err(_) => stage_original(dir, from, to),
     }
 }
 
@@ -1149,7 +1148,7 @@ pub fn execute(
                     return value;
                 }
             };
-            if let Err(write_error) = publish_no_replace(&dir, &temp, &relative) {
+            if let Err(write_error) = publish_hard_link_no_replace(&dir, &temp, &relative) {
                 let _ = dir.remove_file(&temp);
                 return write_failed(&write_error, recover(&entry_id, write_roots), &entry_id);
             }
@@ -1494,6 +1493,87 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// RED proof: overwrite hid a hard-link error with the restore rename
+    /// fallback. Green: it reports the error and restores the staged original.
+    #[test]
+    fn overwrite_hard_link_failure_restores_the_original() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let _faults = Faults;
+        FAIL_HARD_LINK.with(|flag| flag.set(false));
+        HARD_LINK_FALLBACK_USED.with(|flag| flag.set(false));
+        let base = std::env::temp_dir().join(format!("photrez-overwrite-link-{}", new_id()));
+        let read_root = base.join("read");
+        let write_root = base.join("write");
+        fs::create_dir_all(&read_root).expect("read root");
+        fs::create_dir_all(&write_root).expect("write root");
+        let read_root = fs::canonicalize(read_root).expect("canonical read root");
+        let write_root = fs::canonicalize(write_root).expect("canonical write root");
+        let source = read_root.join("source.ptz");
+        let target = write_root.join("target.ptz");
+        fs::write(&source, b"new bytes").expect("source exists");
+        fs::write(&target, b"old bytes").expect("target exists");
+
+        let mut prepare = serde_json::Map::new();
+        prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
+        prepare.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute(
+            "prepare_destructive",
+            &prepare,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "source".to_owned(),
+            Value::from(source.to_string_lossy().to_string()),
+        );
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+
+        FAIL_HARD_LINK.with(|flag| flag.set(true));
+        let result = execute(
+            "overwrite_file",
+            &call,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let succeeded = result["ok"] == true;
+        let error_code = result["error"]["code"].clone();
+        let rolled_back = result["error"]["rolled_back"].clone();
+        let target_bytes = fs::read(&target).expect("target remains");
+        let used_restore_fallback = HARD_LINK_FALLBACK_USED.with(Cell::get);
+        let leftovers: Vec<_> = fs::read_dir(write_root.join(QUARANTINE_DIR))
+            .expect("quarantine exists")
+            .filter_map(|entry| entry.ok())
+            .collect();
+        let _ = fs::remove_dir_all(&base);
+
+        assert!(!succeeded, "hard-link failure is reported");
+        assert_eq!(error_code, "write_failed");
+        assert_eq!(rolled_back, true);
+        assert_eq!(target_bytes, b"old bytes");
+        assert!(
+            !used_restore_fallback,
+            "overwrite does not use restore fallback"
+        );
+        assert!(
+            leftovers.is_empty(),
+            "rollback removes staged and temporary files"
+        );
+    }
+
     /// RED proof: the old path moved the original into quarantine before
     /// writing metadata, then deleted the staged file when that write failed,
     /// destroying the only copy. Green: the record is written first, so a
@@ -1726,6 +1806,7 @@ mod tests {
     /// An ordinary regular file must still stage through the single rename.
     #[test]
     fn stage_original_preserves_an_ordinary_file() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
         let (base, dir) = test_dir();
         let quarantine = Path::new(QUARANTINE_DIR);
         let source = Path::new("source.ptz");

@@ -10,7 +10,30 @@ pub(super) const SHAPE_KIND_OPTIONS: [&str; 10] = [
     "Rect", "Ellipse", "Line", "Triangle", "Star", "Arrow", "Heart", "Diamond", "Bubble", "Hexagon",
 ]; // i18n-exempt: not in catalog
 
-const FILL_MODE_OPTIONS: [&str; 3] = ["Solid", "Gradient", "None"]; // i18n-exempt: option-bar choices
+const FILL_MODE_OPTIONS: [&str; 3] = [
+    "tools.options.fillSolid",
+    "tools.options.fillGradient",
+    "tools.options.fillNone",
+];
+
+fn fill_mode_option_labels(locale: crate::i18n::Locale) -> &'static [&'static str] {
+    static EN: std::sync::OnceLock<[&'static str; 3]> = std::sync::OnceLock::new();
+    static ID: std::sync::OnceLock<[&'static str; 3]> = std::sync::OnceLock::new();
+    static BJN: std::sync::OnceLock<[&'static str; 3]> = std::sync::OnceLock::new();
+
+    let (cache, locale) = match locale {
+        crate::i18n::Locale::En => (&EN, crate::i18n::Locale::En),
+        crate::i18n::Locale::Id => (&ID, crate::i18n::Locale::Id),
+        crate::i18n::Locale::Bjn => (&BJN, crate::i18n::Locale::Bjn),
+        crate::i18n::Locale::Catalog(_) => (&EN, crate::i18n::Locale::En),
+    };
+    // ponytail: live_select requires static labels, so cache at most nine
+    // translated strings for the three embedded locales.
+    cache.get_or_init(|| {
+        FILL_MODE_OPTIONS
+            .map(|key| Box::leak(crate::i18n::t_in(locale, key).into_boxed_str()) as &'static str)
+    })
+}
 
 fn fill_mode_index(mode: ShapeFillMode) -> usize {
     match mode {
@@ -257,7 +280,7 @@ pub(super) fn shape_items(
                 None,
                 None,
                 fill_mode_label(fill_mode),
-                &FILL_MODE_OPTIONS,
+                fill_mode_option_labels(crate::i18n::locale()),
                 if open == Some("opt-fill-mode") {
                     cursor
                 } else {
@@ -386,6 +409,29 @@ mod shape_preview_tests {
     use photrez_core::document::layer_params::{
         ShapeFill, ShapeFillKind, ShapeGradient, ShapeGradientKind, ShapeGradientStop, ShapeParams,
     };
+
+    #[test]
+    fn fill_mode_options_are_localized_in_index_order() {
+        assert_eq!(
+            FILL_MODE_OPTIONS,
+            [
+                "tools.options.fillSolid",
+                "tools.options.fillGradient",
+                "tools.options.fillNone",
+            ]
+        );
+        for locale in crate::i18n::locales().iter().copied() {
+            let labels = fill_mode_option_labels(locale);
+            for (label, key) in labels.iter().zip(FILL_MODE_OPTIONS) {
+                assert_eq!(
+                    *label,
+                    crate::i18n::t_in(locale, key),
+                    "{}: option label for {key}",
+                    locale.code()
+                );
+            }
+        }
+    }
 
     fn close(a: Hsla, b: Hsla) -> bool {
         (a.h - b.h).abs() < 1e-4
