@@ -240,6 +240,33 @@ fn crop_canvas_non_finite_rejects_before_mutation() {
 }
 
 #[test]
+fn apply_crop_reduces_a_huge_finite_rotation_before_placing_layers() {
+    let apply = |rotation: f64| {
+        let mut e = DocumentCore::new();
+        e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
+        e.apply(env(Command::ApplyCrop {
+            x: 10.0,
+            y: 10.0,
+            width: 50.0,
+            height: 50.0,
+            rotation: Some(rotation),
+            target_width: Some(100.0),
+            target_height: Some(200.0),
+            delete_cropped_pixels: false,
+            fill_background: None,
+        }))
+        .unwrap();
+        let a = layer_by(&e, "A");
+        (a.x, a.y, a.scale_x, a.scale_y, a.rotation)
+    };
+    // Red: `f64::MAX` reached the radian conversion unreduced, so its placement
+    // differed from the equivalent reduced angle.
+    let huge = apply(f64::MAX);
+    let reduced = apply(f64::MAX % 360.0);
+    assert_eq!(huge, reduced);
+}
+
+#[test]
 fn apply_crop_plain_rect_recenters_layer() {
     let mut e = DocumentCore::new();
     e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);

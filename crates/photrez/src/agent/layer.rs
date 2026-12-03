@@ -174,7 +174,7 @@ impl Agent {
         let version = document
             .registry
             .get_history_version(document.document_id());
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| {
                 map_error_with_output(&error, "set_layer_visibility", "write_failed", output)
@@ -197,7 +197,7 @@ impl Agent {
             "document_id": document.document_id(),
             "changes": changes,
             "document_version": version,
-            "output_path": display_path(output),
+            "output_path": display_path(&saved),
             "error": null,
         }))
     }

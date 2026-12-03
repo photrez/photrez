@@ -134,7 +134,10 @@ impl DocumentCore {
         delete_cropped_pixels: bool,
         fill_background: Option<[u8; 4]>,
     ) -> Result<Vec<LayerChange>, ProtocolError> {
-        let rot = rotation.unwrap_or(0.0);
+        // Reduce modulo 360 so an equivalent rotation places every layer the
+        // same way; a huge finite angle would otherwise lose its meaning in the
+        // radian conversion. Non-finite input stays non-finite and is rejected.
+        let rot = rotation.unwrap_or(0.0) % 360.0;
         if ![x, y, width, height, rot].iter().all(|v| v.is_finite()) {
             return Err(e_invalid(
                 "applyCrop requires finite x/y/width/height/rotation",

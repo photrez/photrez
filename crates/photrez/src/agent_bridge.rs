@@ -119,6 +119,19 @@ fn error(code: &str, message: &str) -> Value {
     json!({"ok": false, "error": {"code": code, "message": message, "next_action": next_action}})
 }
 
+/// The crop budgets are shared with the headless adapter, which reports a
+/// `OperationError`. The bridge returns that refusal without rebuilding it.
+fn operation_error(error: crate::agent::OperationError) -> Value {
+    json!({
+        "ok": false,
+        "error": {
+            "code": error.code,
+            "message": error.message,
+            "next_action": error.next_action,
+        },
+    })
+}
+
 fn respond(reply: Sender<Value>, value: Value) {
     let _ = reply.send(value);
 }
@@ -364,20 +377,6 @@ fn write_binding_error(
         ));
     }
     None
-}
-
-/// Apply the same dimension guard as the headless loader before a command is
-/// built. Core rejects oversized crops, but that refusal must be an input
-/// error, not an internal error after dispatch.
-fn crop_size_error(width: f64, height: f64) -> Option<Value> {
-    if crop_size_within_limit(width, height) {
-        None
-    } else {
-        Some(error(
-            "invalid_input",
-            "crop size must be within the layer limit",
-        ))
-    }
 }
 
 /// Live tool specs document rotation and selection angles in radians. Core
@@ -984,9 +983,36 @@ fn create_handshake_file(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 fn write_handshake(path: &Path, handshake: &Value) -> std::io::Result<String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
     let json = serde_json::to_string(handshake).unwrap_or_default();
-    let mut file = create_handshake_file(path)?;
-    file.write_all(json.as_bytes())?;
+    let file_name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "handshake path has no file name",
+        )
+    })?;
+    // Write beside the destination so the final publication is a same-volume
+    // hard link. Readers only ever see the complete file under `path`.
+    let temp = path.with_file_name(format!(
+        ".{}.{}.{}.tmp",
+        file_name.to_string_lossy(),
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let publish = (|| {
+        let mut file = create_handshake_file(&temp)?;
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        // A hard link publishes the complete file and fails without replacing
+        // an occupant, unlike a rename on Unix.
+        std::fs::hard_link(&temp, path)
+    })();
+    let _ = std::fs::remove_file(&temp);
+    publish?;
     Ok(json)
 }
 
@@ -2133,9 +2159,6 @@ impl PhotrezApp {
                         "crop needs finite values and a positive size",
                     );
                 };
-                if let Some(value) = crop_size_error(width, height) {
-                    return value;
-                }
                 if !integral_pixel_dimensions(width, height) {
                     return error("invalid_input", "crop size must be whole pixels");
                 }
@@ -2150,6 +2173,52 @@ impl PhotrezApp {
                     Ok(value) => value,
                     Err(value) => return value,
                 };
+                // Same budgets as the headless adapter: the loader would refuse
+                // an over-limit stack, so refuse it before core mutates.
+                if let Err(value) = crate::agent::validate_crop_output_size(
+                    width,
+                    height,
+                    crop.target_width,
+                    crop.target_height,
+                    "apply_crop",
+                )
+                .map_err(operation_error)
+                {
+                    return value;
+                }
+                let Some(content) = self
+                    .sessions
+                    .get(&doc_id)
+                    .and_then(|session| session.loaded_document().content_snapshot())
+                else {
+                    return error(
+                        "internal_error",
+                        "The canonical document content is missing",
+                    );
+                };
+                let adds_background = crop.fill_background.is_some()
+                    && !content
+                        .layers
+                        .iter()
+                        .any(|layer| layer.is_background == Some(true));
+                if let Err(value) = crate::agent::validate_crop_layer_count(
+                    &content.layers,
+                    adds_background,
+                    "apply_crop",
+                )
+                .and_then(|()| {
+                    crate::agent::validate_crop_decoded_bytes(
+                        &content.layers,
+                        adds_background,
+                        crop.target_width.unwrap_or(width),
+                        crop.target_height.unwrap_or(height),
+                        "apply_crop",
+                    )
+                })
+                .map_err(operation_error)
+                {
+                    return value;
+                }
                 // A full-frame destructive crop can still discard pixels
                 // outside the canvas. Let core decide whether it changes data.
                 self.apply_layer_command(
@@ -2434,12 +2503,11 @@ mod tests {
     use super::{
         Bridge, BridgeConsent, HandshakeFile, MAX_REQUEST_BYTES, PhotrezApp, bridge_token,
         challenge_proof, consent_expired, consent_redraw_deadline, control_enabled,
-        crop_canvas_is_unchanged, crop_size_error, crop_size_within_limit,
-        delete_cropped_pixels_param, document_binding_mismatch, error, integral_pixel_dimensions,
-        is_selection_only_command, live_angle_degrees, live_crop_options, normalized_adjustment,
-        ordered_state_binding, preview_within_budget, projected_reorder_order, read_request_line,
-        rename_is_unchanged, visibility_is_unchanged, wants_render_bytes, write_binding_error,
-        write_handshake,
+        crop_canvas_is_unchanged, crop_size_within_limit, delete_cropped_pixels_param,
+        document_binding_mismatch, error, integral_pixel_dimensions, is_selection_only_command,
+        live_angle_degrees, live_crop_options, normalized_adjustment, ordered_state_binding,
+        preview_within_budget, projected_reorder_order, read_request_line, rename_is_unchanged,
+        visibility_is_unchanged, wants_render_bytes, write_binding_error, write_handshake,
     };
     use photrez_core::document::content::SelectionState;
     use photrez_core::protocol::Command;
@@ -3057,22 +3125,6 @@ mod tests {
         )
         .expect("a tab switch must fail");
         assert_eq!(switched["error"]["code"], "document_conflict");
-    }
-
-    #[test]
-    fn apply_crop_rejects_dimensions_above_the_layer_limit() {
-        // Red: apply_crop built Command::ApplyCrop for any finite positive size.
-        // Core refused dimensions above 16384 and the bridge reported
-        // internal_error although no command reached the document.
-        let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
-        assert_eq!(crop_size_error(limit, limit), None);
-        assert_eq!(crop_size_error(1.0, limit), None);
-        let wide = crop_size_error(limit + 1.0, 1.0)
-            .expect("a width above the limit must fail before dispatch");
-        assert_eq!(wide["error"]["code"], "invalid_input");
-        let tall = crop_size_error(1.0, limit + 1.0)
-            .expect("a height above the limit must fail before dispatch");
-        assert_eq!(tall["error"]["code"], "invalid_input");
     }
 
     #[test]

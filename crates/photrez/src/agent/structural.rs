@@ -364,6 +364,7 @@ impl Agent {
             .files
             .authorize_save_target(output)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
+        let saved = target.as_path().to_path_buf();
         let handle = self
             .save_stream
             .begin_no_replace(target, document_json.as_bytes())
@@ -380,7 +381,7 @@ impl Agent {
             true,
             json!([{"layer_id": null, "field": "document", "from": null, "to": {"width": width, "height": height}}]),
             Some(0),
-            output,
+            &saved,
         ))
     }
 
@@ -480,7 +481,7 @@ impl Agent {
             })?;
         let version = document.registry.get_history_version(&document_id);
         validate_layer_count(&document, OP)?;
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
@@ -489,7 +490,7 @@ impl Agent {
             true,
             json!([{"layer_id": layer_id, "field": OP, "from": false, "to": true}]),
             version,
-            output,
+            &saved,
         ))
     }
 
@@ -603,7 +604,7 @@ impl Agent {
             })?;
         let version = document.registry.get_history_version(&document_id);
         validate_layer_count(&document, OP)?;
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
@@ -612,7 +613,7 @@ impl Agent {
             true,
             json!([{"layer_id": layer_id, "field": OP, "from": false, "to": true}]),
             version,
-            output,
+            &saved,
         ))
     }
 
@@ -699,7 +700,7 @@ impl Agent {
             })?;
         let version = document.registry.get_history_version(&document_id);
         validate_layer_count(&document, OP)?;
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
@@ -708,7 +709,7 @@ impl Agent {
             true,
             json!([{"layer_id": layer_id, "field": "added", "from": false, "to": true}]),
             version,
-            output,
+            &saved,
         ))
     }
 
@@ -962,7 +963,7 @@ impl Agent {
             })?;
         let version = document.registry.get_history_version(&document_id);
         validate_layer_count(&document, OP)?;
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
@@ -971,7 +972,7 @@ impl Agent {
             true,
             json!([{"layer_id": layer_id, "field": OP, "from": false, "to": true}]),
             version,
-            output,
+            &saved,
         ))
     }
 
@@ -1167,7 +1168,7 @@ impl Agent {
             })?;
         let version = document.registry.get_history_version(&document_id);
         validate_layer_count(&document, OP)?;
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
@@ -1176,7 +1177,7 @@ impl Agent {
             true,
             json!([{"layer_id": layer_id, "field": OP, "from": false, "to": true}]),
             version,
-            output,
+            &saved,
         ))
     }
 
@@ -1256,7 +1257,7 @@ impl Agent {
             })?;
         let version = document.registry.get_history_version(&document_id);
         validate_layer_count(&document, OP)?;
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         // The source survives a duplicate. Report the new layer as added and
@@ -1268,7 +1269,7 @@ impl Agent {
             "to": true,
             "source_id": source.id,
         }]);
-        Ok(success(OP, &document_id, true, changes, version, output))
+        Ok(success(OP, &document_id, true, changes, version, &saved))
     }
 
     pub fn merge_down(
@@ -1353,7 +1354,7 @@ impl Agent {
             })?;
         let version = document.registry.get_history_version(&document_id);
         validate_layer_count(&document, OP)?;
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(structural_success(
@@ -1362,7 +1363,7 @@ impl Agent {
             &[layer_id.to_owned(), bottom_id],
             new_id,
             version,
-            output,
+            &saved,
         ))
     }
 
@@ -1423,7 +1424,7 @@ impl Agent {
             })?;
         let version = document.registry.get_history_version(&document_id);
         validate_layer_count(&document, OP)?;
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(structural_success(
@@ -1432,7 +1433,7 @@ impl Agent {
             &sources,
             new_id,
             version,
-            output,
+            &saved,
         ))
     }
 
@@ -1480,7 +1481,7 @@ impl Agent {
             })?;
         let version = document.registry.get_history_version(&document_id);
         validate_layer_count(&document, OP)?;
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(structural_success(
@@ -1489,7 +1490,7 @@ impl Agent {
             &sources,
             new_id,
             version,
-            output,
+            &saved,
         ))
     }
 

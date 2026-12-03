@@ -248,8 +248,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime design. The arc
           "D:/photrez/work",
           "--write-root",
           "D:/photrez/work"
-        ],
-        "enabled": true
+        ]
       }
     }
   }

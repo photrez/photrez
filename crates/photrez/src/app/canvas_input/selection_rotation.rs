@@ -128,7 +128,7 @@ impl App {
         cx.notify();
     }
 
-    pub(super) fn cancel_selection_rotation(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_selection_rotation(&mut self, cx: &mut Context<Self>) {
         if self.selection_rotation_drag.take().is_some() {
             cx.notify();
         }

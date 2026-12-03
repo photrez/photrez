@@ -392,7 +392,7 @@ impl Agent {
             })?;
         let version = document.registry.get_history_version(&document_id);
         validate_layer_count(&document, OP)?;
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         let changes = duplicate_changes(layer_ids, new_layer_ids, OP);
@@ -402,7 +402,7 @@ impl Agent {
             true,
             json!(changes),
             version,
-            output,
+            &saved,
         ))
     }
 

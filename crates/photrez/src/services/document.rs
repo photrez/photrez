@@ -8,7 +8,7 @@
 //! Must not own: rendering (`display/`), UI state (`state.rs`), or direct file
 //! access. Project bytes enter only through the approved `FileIo` boundary.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use photrez_core::document::content::{LayerType, PtzDocumentContent, PtzLayer};
 use photrez_core::pixel::export::encode_image;
@@ -55,7 +55,7 @@ impl LoadedDocument {
         files: &dyn FileIo,
         path: &Path,
         save_stream: &SaveStream,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<PathBuf, ServiceError> {
         self.save_to_with_mode(files, path, save_stream, PublishMode::Replace)
     }
 
@@ -64,7 +64,7 @@ impl LoadedDocument {
         files: &dyn FileIo,
         path: &Path,
         save_stream: &SaveStream,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<PathBuf, ServiceError> {
         // The agent reply names the saved file as JSON text. A lossy conversion
         // would point the caller at a different name, so refuse before
         // publishing instead of returning a path that does not open.
@@ -82,7 +82,7 @@ impl LoadedDocument {
         path: &Path,
         save_stream: &SaveStream,
         mode: PublishMode,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<PathBuf, ServiceError> {
         let content = self
             .registry
             .document_content(&self.document_id)
@@ -94,6 +94,9 @@ impl LoadedDocument {
         let layers = self.raster_pngs(content)?;
 
         let target = files.authorize_save_target(path)?;
+        // The authorizer normalizes `..` segments; the caller must receive the
+        // path its file actually landed at, not the raw spelling.
+        let authorized_path = target.as_path().to_path_buf();
         let handle = match mode {
             PublishMode::Replace => save_stream.begin(target, document_json.as_bytes())?,
             PublishMode::NoReplace => {
@@ -108,7 +111,7 @@ impl LoadedDocument {
         if let Err(error) = save_stream.end(handle) {
             return Err(cleanup_failed_save(save_stream, handle, error));
         }
-        Ok(())
+        Ok(authorized_path)
     }
 
     /// The file envelope for the live canonical content.

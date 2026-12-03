@@ -35,6 +35,19 @@ impl Drop for TestDir {
     }
 }
 
+/// Windows keeps a directory alive while the retained capability handle is
+/// open, so removal fails with a sharing violation or an access denial. Any
+/// other error means the fixture is broken and must fail the test.
+fn retained_handle_keeps_dir(error: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5) | Some(32))
+}
+
+/// Windows needs a privilege for directory symlinks; without it the redirect
+/// cannot be staged. On other hosts a creation failure is a fixture failure.
+fn host_lacks_dir_symlink() -> bool {
+    cfg!(windows)
+}
+
 fn target(directory: &Path, name: &str) -> SaveTarget {
     LocalFileIo::new(directory, directory.join("approvals.json"))
         .expect("save target authorizer opens")
@@ -608,9 +621,12 @@ fn a_parent_swapped_for_a_symlink_cannot_redirect_the_write() {
         .authorize_save_target(&sub.join("out.ptz"))
         .expect("target is authorized before the swap");
 
-    if fs::remove_dir(&sub).is_err() {
-        eprintln!("SKIP parent removal: the retained handle keeps it alive");
-        return;
+    if let Err(error) = fs::remove_dir(&sub) {
+        if retained_handle_keeps_dir(&error) {
+            eprintln!("SKIP parent removal: the retained handle keeps it alive");
+            return;
+        }
+        panic!("parent removal failed unexpectedly: {error}");
     }
     let linked = {
         #[cfg(unix)]
@@ -626,9 +642,12 @@ fn a_parent_swapped_for_a_symlink_cannot_redirect_the_write() {
             Ok(())
         }
     };
-    if linked.is_err() {
-        eprintln!("SKIP parent symlink: host cannot create a directory symlink");
-        return;
+    if let Err(error) = linked {
+        if host_lacks_dir_symlink() {
+            eprintln!("SKIP parent symlink: host cannot create a directory symlink");
+            return;
+        }
+        panic!("parent symlink failed unexpectedly: {error}");
     }
 
     let result = SaveStream.begin(authorized, br#"{"format":1}"#);
@@ -666,9 +685,12 @@ fn an_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
         .authorize_save_target(&ancestor.join("b/out.ptz"))
         .expect("target is authorized before the swap");
 
-    if fs::remove_dir_all(&ancestor).is_err() {
-        eprintln!("SKIP ancestor removal: the retained handle keeps it alive");
-        return;
+    if let Err(error) = fs::remove_dir_all(&ancestor) {
+        if retained_handle_keeps_dir(&error) {
+            eprintln!("SKIP ancestor removal: the retained handle keeps it alive");
+            return;
+        }
+        panic!("ancestor removal failed unexpectedly: {error}");
     }
     let linked = {
         #[cfg(unix)]
@@ -684,9 +706,12 @@ fn an_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
             Ok(())
         }
     };
-    if linked.is_err() {
-        eprintln!("SKIP ancestor symlink: host cannot create a directory symlink");
-        return;
+    if let Err(error) = linked {
+        if host_lacks_dir_symlink() {
+            eprintln!("SKIP ancestor symlink: host cannot create a directory symlink");
+            return;
+        }
+        panic!("ancestor symlink failed unexpectedly: {error}");
     }
 
     let result = SaveStream.begin(authorized, br#"{"format":1}"#);
@@ -716,9 +741,12 @@ fn an_approved_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
         .authorize_save_target(&ancestor.join("b/out.ptz"))
         .expect("target is authorized before the swap");
 
-    if fs::remove_dir_all(&ancestor).is_err() {
-        eprintln!("SKIP ancestor removal: the retained handle keeps it alive");
-        return;
+    if let Err(error) = fs::remove_dir_all(&ancestor) {
+        if retained_handle_keeps_dir(&error) {
+            eprintln!("SKIP ancestor removal: the retained handle keeps it alive");
+            return;
+        }
+        panic!("ancestor removal failed unexpectedly: {error}");
     }
     let linked = {
         #[cfg(unix)]
@@ -734,9 +762,12 @@ fn an_approved_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
             Ok(())
         }
     };
-    if linked.is_err() {
-        eprintln!("SKIP ancestor symlink: host cannot create a directory symlink");
-        return;
+    if let Err(error) = linked {
+        if host_lacks_dir_symlink() {
+            eprintln!("SKIP ancestor symlink: host cannot create a directory symlink");
+            return;
+        }
+        panic!("ancestor symlink failed unexpectedly: {error}");
     }
 
     let result = SaveStream.begin(authorized, br#"{"format":1}"#);

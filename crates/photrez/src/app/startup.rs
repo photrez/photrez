@@ -447,6 +447,7 @@ impl App {
             pointer_alt: false,
             pan: None,
             slider_dragging: false,
+            slider_drag_opacity: false,
             crop_straighten_document_id: None,
             #[cfg(feature = "input-measurement")]
             measurement: measurement::InputMeasurement::default(),
