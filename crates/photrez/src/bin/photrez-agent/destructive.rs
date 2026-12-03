@@ -69,6 +69,8 @@ thread_local! {
     #[allow(clippy::missing_const_for_thread_local)]
     static FAIL_HARD_LINK: Cell<bool> = const { Cell::new(false) };
     #[allow(clippy::missing_const_for_thread_local)]
+    static FAIL_HARD_LINK_TRANSIENT: Cell<bool> = const { Cell::new(false) };
+    #[allow(clippy::missing_const_for_thread_local)]
     static HARD_LINK_FALLBACK_USED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -619,7 +621,16 @@ fn link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(not(test))]
     let injected = false;
     if injected {
-        return Err(std::io::Error::other("injected hard-link failure"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "injected hard-link failure",
+        ));
+    }
+    #[cfg(test)]
+    if FAIL_HARD_LINK_TRANSIENT.with(|flag| flag.replace(false)) {
+        return Err(std::io::Error::other(
+            "injected transient hard-link failure",
+        ));
     }
     dir.hard_link(from, dir, to)
 }
@@ -653,12 +664,13 @@ fn publish_hard_link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::R
     finish_publication(dir, from, to)
 }
 
-/// Restore can rename in one step when hard-link publication fails.
+/// Restore can rename in one step when the volume has no hard links.
 ///
 /// The rename fallback is the only path without an atomic no-replace
 /// guarantee: a writer that publishes between the occupancy check and the
-/// rename can be displaced. It runs only after a hard-link failure, which
-/// limits it to volumes that do not support hard links.
+/// rename can be displaced. Only an unsupported hard link selects it, so a
+/// transient link failure keeps the staged bytes instead of losing the
+/// no-replace guarantee.
 fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_RESTORE_PUBLISH.swap(false, Ordering::SeqCst) {
@@ -669,13 +681,14 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
     }
     match link_no_replace(dir, from, to) {
         Ok(()) => finish_publication(dir, from, to),
-        Err(_) => {
+        Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => {
             // The rename fallback does not provide an atomic no-replace
             // guarantee against unrelated writers.
             #[cfg(test)]
             HARD_LINK_FALLBACK_USED.with(|flag| flag.set(true));
             stage_original(dir, from, to)
         }
+        Err(cause) => Err(cause),
     }
 }
 
@@ -2221,6 +2234,34 @@ mod tests {
             fs::metadata(base.join(from)).is_err(),
             "temp was consumed by the publish"
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED: every hard-link failure selected the rename fallback, so a
+    /// transient error moved the staged bytes and the no-replace guarantee was
+    /// lost. GREEN: only an unsupported hard link selects the fallback; any
+    /// other error leaves the staged file and the destination untouched.
+    #[test]
+    fn publish_no_replace_keeps_the_stage_on_a_transient_link_failure() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (_workspace, base, dir) = test_dir();
+        let from = Path::new("new.bin");
+        let to = Path::new("target.bin");
+        create_new_file(&dir, from)
+            .and_then(|mut file| file.write_all(b"new bytes"))
+            .expect("temp is created");
+        FAIL_HARD_LINK_TRANSIENT.with(|flag| flag.set(true));
+
+        let error =
+            publish_no_replace(&dir, from, to).expect_err("a transient failure is reported");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert!(
+            fs::metadata(base.join(to)).is_err(),
+            "no fallback publication happens"
+        );
+        assert_eq!(fs::read(base.join(from)).expect("temp kept"), b"new bytes");
+        assert!(!HARD_LINK_FALLBACK_USED.with(Cell::get));
         let _ = fs::remove_dir_all(&base);
     }
 
