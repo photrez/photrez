@@ -7,7 +7,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -57,6 +57,22 @@ pub(crate) struct BridgeRequest {
     pub reply: Sender<Value>,
 }
 
+/// The handshake file this session published, with the exact text it wrote.
+/// Dropping it removes the file, so a later launch can reuse the same path.
+struct HandshakeFile {
+    path: PathBuf,
+    written: String,
+}
+
+impl Drop for HandshakeFile {
+    fn drop(&mut self) {
+        // Remove only our own bytes: another session may already own the path.
+        if std::fs::read_to_string(&self.path).is_ok_and(|text| text == self.written) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 pub(crate) struct Bridge {
     pub session_id: String,
     pub token: String,
@@ -68,6 +84,8 @@ pub(crate) struct Bridge {
     /// revoke so it cannot repaint a later grant.
     pub consent_redraw: Option<gpui_kit::Task<()>>,
     pub cancel: Arc<AtomicBool>,
+    /// Handshake file created by this session, removed when the bridge stops.
+    handshake: Option<HandshakeFile>,
     // Document reported by the last state read. Writes must target it so a
     // tab switch cannot redirect an edit to a different document.
     pub state_doc_id: Option<String>,
@@ -870,10 +888,11 @@ fn create_handshake_file(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-fn write_handshake(path: &Path, handshake: &Value) -> std::io::Result<()> {
+fn write_handshake(path: &Path, handshake: &Value) -> std::io::Result<String> {
     let json = serde_json::to_string(handshake).unwrap_or_default();
     let mut file = create_handshake_file(path)?;
-    file.write_all(json.as_bytes())
+    file.write_all(json.as_bytes())?;
+    Ok(json)
 }
 
 /// Start the bridge only when the process was launched with an explicit live
@@ -896,9 +915,13 @@ pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
         return;
     };
     let handshake = json!({"session_id": session_id, "token": token, "port": port});
-    if write_handshake(Path::new(&file), &handshake).is_err() {
-        return;
-    }
+    let written = match write_handshake(Path::new(&file), &handshake) {
+        Ok(written) => written,
+        Err(error) => {
+            eprintln!("photrez: the agent bridge handshake was not published: {error}");
+            return;
+        }
+    };
 
     let (requests_tx, requests_rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -942,6 +965,10 @@ pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
         consent_generation: 0,
         consent_redraw: None,
         cancel,
+        handshake: Some(HandshakeFile {
+            path: PathBuf::from(&file),
+            written,
+        }),
         state_doc_id: None,
         state_generation: 0,
         document_instance_generation: 0,
@@ -2246,8 +2273,11 @@ impl PhotrezApp {
 
 impl Drop for PhotrezApp {
     fn drop(&mut self) {
-        if let Some(bridge) = self.bridge.as_ref() {
+        if let Some(bridge) = self.bridge.as_mut() {
             bridge.cancel.store(true, Ordering::Relaxed);
+            // Remove the handshake file this session published so a later
+            // launch can reuse the path.
+            drop(bridge.handshake.take());
         }
     }
 }
@@ -2255,13 +2285,13 @@ impl Drop for PhotrezApp {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bridge, BridgeConsent, MAX_REQUEST_BYTES, PhotrezApp, bridge_token, challenge_proof,
-        consent_expired, consent_redraw_deadline, control_enabled, crop_canvas_is_unchanged,
-        crop_size_error, crop_size_within_limit, delete_cropped_pixels_param,
-        document_binding_mismatch, error, integral_pixel_dimensions, is_selection_only_command,
-        live_angle_degrees, normalized_adjustment, ordered_state_binding, preview_within_budget,
-        projected_reorder_order, read_request_line, visibility_is_unchanged, wants_render_bytes,
-        write_binding_error, write_handshake,
+        Bridge, BridgeConsent, HandshakeFile, MAX_REQUEST_BYTES, PhotrezApp, bridge_token,
+        challenge_proof, consent_expired, consent_redraw_deadline, control_enabled,
+        crop_canvas_is_unchanged, crop_size_error, crop_size_within_limit,
+        delete_cropped_pixels_param, document_binding_mismatch, error, integral_pixel_dimensions,
+        is_selection_only_command, live_angle_degrees, normalized_adjustment,
+        ordered_state_binding, preview_within_budget, projected_reorder_order, read_request_line,
+        visibility_is_unchanged, wants_render_bytes, write_binding_error, write_handshake,
     };
     use photrez_core::document::content::SelectionState;
     use photrez_core::protocol::Command;
@@ -2349,6 +2379,42 @@ mod tests {
         assert!(
             super::handshake_acl::only_current_user_has_access(&path),
             "the token file must not be readable by other users"
+        );
+    }
+
+    #[test]
+    fn stopped_bridge_removes_its_own_handshake_file() {
+        // Red: `start` never tracked the handshake it wrote, so the file
+        // survived the session and a later launch at the same path failed with
+        // AlreadyExists and disabled live control without a diagnostic.
+        // Green: the file is removed when the bridge stops, and a file another
+        // session wrote is left alone.
+        let temp = TempDir::new("handshake-drop");
+        let path = temp.path().join("handshake.json");
+        let payload = json!({"session_id": "session-a", "token": "token", "port": 1});
+        let written = write_handshake(&path, &payload).expect("handshake is written");
+
+        let handshake = HandshakeFile {
+            path: path.clone(),
+            written: written.clone(),
+        };
+        assert!(path.exists(), "the session published the handshake");
+        drop(handshake);
+        assert!(!path.exists(), "a stopped session removes its handshake");
+
+        write_handshake(
+            &path,
+            &json!({"session_id": "session-b", "token": "t2", "port": 2}),
+        )
+        .expect("a later launch reuses the path");
+        let stale = HandshakeFile {
+            path: path.clone(),
+            written,
+        };
+        drop(stale);
+        assert!(
+            path.exists(),
+            "a stale guard must not delete another session's handshake"
         );
     }
 
@@ -2809,6 +2875,7 @@ mod tests {
             consent_generation: 1,
             consent_redraw: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            handshake: None,
             state_doc_id: None,
             state_generation: 0,
             document_instance_generation: 0,
@@ -2841,6 +2908,7 @@ mod tests {
             consent_generation: 7,
             consent_redraw: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            handshake: None,
             state_doc_id: None,
             state_generation: 0,
             document_instance_generation: 0,
