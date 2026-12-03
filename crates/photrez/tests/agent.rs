@@ -4067,7 +4067,11 @@ fn run_live_cli(handshake_path: &std::path::Path, args: &[&str]) -> Result<Value
 
 #[test]
 fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
-    let app = launch_live_inner("viewport", Some("write"), false, true)?;
+    // See `live_selection_operations`: a small fixture avoids depending on the
+    // demo document's oversized preview frame on macOS.
+    let workspace = Workspace::new()?;
+    let doc = workspace.fixture("input.ptz")?;
+    let app = launch_live_with_shot("viewport", Some("write"), false, true, None, Some(&doc))?;
     // Snapshot assertions need an accessibility tree. Bridge checks run on
     // every platform, including the headless Linux and macOS runners.
     let a11y = live_a11y_ready(&app.handshake)?;
@@ -4109,7 +4113,9 @@ fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
     let zoom_after = req("viewport_state", json!({}))?["result"]["camera"]["zoom"]
         .as_f64()
         .ok_or("camera zoom missing")?;
-    assert!(zoom_after > zoom_before);
+    // The small fixture can start at the zoom ceiling, so compare with the
+    // requested value instead of assuming the camera started further out.
+    assert!((zoom_after - 1.25).abs() < 1e-6, "{zoom_after}");
 
     let repeat = req("set_zoom", zoom_params(1.25))?;
     assert_eq!(repeat["result"]["changed"], false);
@@ -4336,7 +4342,12 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn live_selection_operations() -> Result<(), Box<dyn Error>> {
-    let app = launch_live_inner("selection", Some("write"), false, true)?;
+    // These tests read `state` to get the version, and the demo document's
+    // preview frame is large enough to be cut on macOS. A small fixture keeps
+    // the bridge checks running there without depending on that frame.
+    let workspace = Workspace::new()?;
+    let doc = workspace.fixture("input.ptz")?;
+    let app = launch_live_with_shot("selection", Some("write"), false, true, None, Some(&doc))?;
     // Snapshot assertions need an accessibility tree. Bridge checks run on
     // every platform, including the headless Linux and macOS runners.
     let a11y = live_a11y_ready(&app.handshake)?;
@@ -5048,7 +5059,10 @@ fn mcp_call(
 #[test]
 fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
-    let app = launch_live_inner("mcp-live", Some("write"), false, true)?;
+    // See `live_selection_operations`: the live `state` reply for the demo
+    // document is large enough to be cut on macOS.
+    let doc = workspace.fixture("input.ptz")?;
+    let app = launch_live_with_shot("mcp-live", Some("write"), false, true, None, Some(&doc))?;
     // The MCP live_call path does not need an accessibility tree. Only the
     // ui-snapshot assertion is gated, so the handshake read-root check still
     // runs on the headless Linux and macOS runners.
