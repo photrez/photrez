@@ -439,6 +439,9 @@ pub struct App {
     pan: Option<viewport::PanDrag>,
     /// An option-bar slider drag is in flight.
     slider_dragging: bool,
+    /// The drag targets layer opacity. A live write only supersedes this
+    /// property; a pending brightness drag must still commit on release.
+    slider_drag_opacity: bool,
     crop_straighten_document_id: Option<String>,
     #[cfg(feature = "input-measurement")]
     measurement: measurement::InputMeasurement,

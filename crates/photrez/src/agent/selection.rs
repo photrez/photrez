@@ -73,7 +73,11 @@ impl Agent {
     ) -> Result<Value, OperationError> {
         const OP: &str = "set_selection";
         let values = [x, y, width, height, angle];
-        if values.iter().any(|value| !value.is_finite()) || width <= 0.0 || height <= 0.0 {
+        if values.iter().any(|value| !value.is_finite())
+            || width <= 0.0
+            || height <= 0.0
+            || !selection_corners_are_finite(x, y, width, height, angle)
+        {
             return Err(OperationError {
                 code: "invalid_input",
                 message: format!("{OP}: selection needs finite values and positive size"),
@@ -155,7 +159,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
@@ -164,14 +168,35 @@ impl Agent {
             true,
             json!([{"layer_id": null, "field": "selection", "from": current, "to": to}]),
             version,
-            output,
+            &saved,
         ))
     }
 }
 
+/// Each field can be finite while `x + width` or a rotated corner overflows.
+/// Core rejects that geometry, so the agent check must say the same thing
+/// before the command is built.
+fn selection_corners_are_finite(x: f64, y: f64, width: f64, height: f64, angle: f64) -> bool {
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let center_x = x + width / 2.0;
+    let center_y = y + height / 2.0;
+    let half_width = width / 2.0;
+    let half_height = height / 2.0;
+    [
+        (-half_width, -half_height),
+        (half_width, -half_height),
+        (half_width, half_height),
+        (-half_width, half_height),
+    ]
+    .iter()
+    .all(|(dx, dy)| {
+        (center_x + dx * cos - dy * sin).is_finite() && (center_y + dx * sin + dy * cos).is_finite()
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_full_rect_selection;
+    use super::{is_full_rect_selection, selection_corners_are_finite};
     use photrez_core::document::content::{SelectionShape, SelectionState};
 
     fn full() -> SelectionState {
@@ -184,6 +209,20 @@ mod tests {
             shape: None,
             inverted: None,
         }
+    }
+
+    #[test]
+    fn overflowing_selection_corners_are_refused() {
+        assert!(selection_corners_are_finite(0.0, 0.0, 8.0, 8.0, 45.0));
+        // Red: every field is finite, but the rotated corners overflow.
+        assert!(!selection_corners_are_finite(
+            f64::MAX,
+            0.0,
+            f64::MAX,
+            1.0,
+            0.0
+        ));
+        assert!(!selection_corners_are_finite(0.0, 0.0, 1.0, 1.0, f64::NAN));
     }
 
     // Red/green proof: the old bounds-only check accepted every mask below, so

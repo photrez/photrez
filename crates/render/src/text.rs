@@ -302,10 +302,22 @@ pub(crate) fn rasterize_text(
     // Top-baseline mode places the ink top at the padding. cosmic-text's line
     // box has a different top offset, so the measured ink top shifts back to
     // the same padding and the bitmap origin lands there.
-    // Area mode keeps the capped box size. Right and centred lines shift left
-    // by the measured overhang so synthetic italic ink stays inside the box.
+    // The area cap can drop the extra stroke room added above. Derive the
+    // shift from the full stroke-inclusive right extent against the capped
+    // bitmap, so an outside outline and the right padding stay inside it.
+    let stroke_right = i64::from(max_x)
+        + 1
+        + if stroke
+            .as_ref()
+            .is_some_and(|stroke| stroke.align == TextStrokeAlign::Outside)
+        {
+            2 * stroke_pad.ceil() as i64
+        } else {
+            0
+        }
+        + PADDING as i64;
     let area_shift = if area && data.align != TextAlign::Left {
-        overhang as f32
+        (stroke_right - i64::from(width)).max(0) as f32
     } else {
         0.0
     };
@@ -1517,6 +1529,31 @@ mod tests {
         assert!(
             right_slack(&upright) >= PADDING as i64,
             "upright outside stroke keeps its right padding"
+        );
+    }
+
+    /// RED before fix: the area cap dropped the extra outside-stroke room, and
+    /// the shift used only the fill overhang, so the outline reached the right
+    /// edge. GREEN: the shift uses the stroke-inclusive extent after the cap.
+    #[test]
+    fn right_aligned_area_italic_outside_stroke_keeps_its_right_extent() {
+        let mut data = base_text();
+        data.content = "f".to_owned();
+        data.font_style = TextFontStyle::Italic;
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 40.0;
+        data.box_height = 40.0;
+        data.align = TextAlign::Right;
+        data.stroke.width = 4.0;
+        data.stroke.color = "#ff0000".to_owned();
+        data.stroke.align = Some(TextStrokeAlign::Outside);
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("right-aligned area outside stroke rasterizes");
+        assert_eq!(result.width, 40, "area bitmap must stay at the box width");
+        assert!(
+            right_slack(&result) >= PADDING as i64,
+            "area outside stroke was clipped: slack {}",
+            right_slack(&result)
         );
     }
 

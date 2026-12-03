@@ -161,7 +161,7 @@ impl Agent {
                 next_action: next_action("internal"),
             })?;
         let version = document.registry.get_history_version(&document_id);
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, operation, "write_failed", output))?;
         Ok(success(
@@ -170,7 +170,7 @@ impl Agent {
             true,
             changes,
             version,
-            output,
+            &saved,
         ))
     }
 
@@ -184,7 +184,7 @@ impl Agent {
         let (_, document) = load(&self.files, path, operation)?;
         let document_id = document.document_id().to_owned();
         let version = document.registry.get_history_version(&document_id);
-        document
+        let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, operation, "write_failed", output))?;
         Ok(success(
@@ -193,7 +193,7 @@ impl Agent {
             false,
             changes,
             version,
-            output,
+            &saved,
         ))
     }
 }

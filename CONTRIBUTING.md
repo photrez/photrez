@@ -168,7 +168,8 @@ recoveries. The staged bytes and metadata live in
 within the write root. A failed restore returns the same `entry_id` and a
 `next_action` that names this quarantine metadata. An `output_exists` refusal
 means the original path is occupied. Move the occupying file to a safe location
-before calling `restore-quarantine` again. Restore never overwrites that path.
+before calling `restore-quarantine` again. The primary restore path never
+overwrites that path; the fallback needs exclusive access (see below).
 
 Known limits of quarantine recovery: the primary publication uses an atomic
 no-replace hard link, but on volumes without hard links the fallback renames

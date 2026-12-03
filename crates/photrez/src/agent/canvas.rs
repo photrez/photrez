@@ -16,7 +16,7 @@ use super::result::display_path;
 
 /// Core mints one Background when a fill is requested and none exists. Count it
 /// before publication, because the loader rejects a saved stack above the limit.
-fn validate_crop_layer_count(
+pub(crate) fn validate_crop_layer_count(
     layers: &[PtzLayer],
     adds_background: bool,
     operation: &str,
@@ -42,7 +42,7 @@ fn decoded_bytes(width: f64, height: f64) -> u64 {
 /// Core stores shape and text in document.json; only rasters and a minted
 /// Background fill occupy the decoded RGBA budget. A crop keeps every raster
 /// (destructive crops only shrink them) and can bake one full-canvas fill.
-fn validate_crop_decoded_bytes(
+pub(crate) fn validate_crop_decoded_bytes(
     layers: &[PtzLayer],
     adds_background: bool,
     width: f64,
@@ -75,7 +75,7 @@ fn validate_crop_decoded_bytes(
 /// Core refuses a crop whose final canvas exceeds the layer dimension. Check
 /// the effective size before loading: an explicit target overrides the crop
 /// rectangle, so validating the rectangle itself would reject valid targets.
-fn validate_crop_output_size(
+pub(crate) fn validate_crop_output_size(
     width: f64,
     height: f64,
     target_width: Option<f64>,

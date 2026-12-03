@@ -15,6 +15,11 @@ mod input;
 // The live bridge maps raw JSON into the same command fields, so it shares the
 // crop fill parser instead of keeping a second colour grammar.
 pub(crate) use input::parse_rgba_hex;
+// The live crop path runs the same budgets as the headless adapter, so both
+// refuse a stack the PTZ loader would reject.
+pub(crate) use canvas::{
+    validate_crop_decoded_bytes, validate_crop_layer_count, validate_crop_output_size,
+};
 mod layer;
 mod operation;
 mod result;
