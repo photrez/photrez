@@ -5036,6 +5036,10 @@ fn live_write_with_lost_reply_reports_an_unknown_outcome() -> Result<(), Box<dyn
         loop {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // macOS inherits O_NONBLOCK from the nonblocking listener,
+                    // so an accepted socket can read an empty line before the
+                    // client's request arrives. Read this socket as blocking.
+                    let _ = stream.set_nonblocking(false);
                     let mut line = String::new();
                     let _ = BufReader::new(&mut stream).read_line(&mut line);
                     let _ = sends_tx.send(line);
