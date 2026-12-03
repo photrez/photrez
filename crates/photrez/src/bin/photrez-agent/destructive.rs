@@ -33,6 +33,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
+#[cfg(unix)]
+use cap_std::fs::{MetadataExt, OpenOptionsExt};
 use serde_json::{Value, json};
 
 const TOKEN_TTL: Duration = Duration::from_secs(120);
@@ -420,6 +422,29 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     dir.open_with(path, &options)
+}
+
+/// Create the replacement temp with the replaced file's mode bits, so the
+/// published file never grants more access than the one it replaces. A umask
+/// can only clear bits, so the created mode never exceeds the original.
+#[cfg(unix)]
+fn create_replacement_file(
+    dir: &Dir,
+    path: &Path,
+    mode: u32,
+) -> std::io::Result<cap_std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(mode & 0o7777);
+    dir.open_with(path, &options)
+}
+
+#[cfg(not(unix))]
+fn create_replacement_file(
+    dir: &Dir,
+    path: &Path,
+    _mode: u32,
+) -> std::io::Result<cap_std::fs::File> {
+    create_new_file(dir, path)
 }
 
 /// Publish `from` at `to` with a hard link and no replacement.
@@ -1212,12 +1237,26 @@ pub fn execute(
                 Ok(parts) => parts,
                 Err(value) => return value,
             };
+            // Read the mode before staging moves the original, so the
+            // replacement can keep the same access.
+            #[cfg(unix)]
+            let target_mode = match dir.symlink_metadata(&relative) {
+                Ok(metadata) => metadata.mode(),
+                Err(cause) => {
+                    return error(
+                        "write_failed",
+                        format!("cannot read target permissions: {cause}"),
+                    );
+                }
+            };
+            #[cfg(not(unix))]
+            let target_mode = 0;
             // Fill an exclusive temporary file before staging the original. A
             // failed copy removes only that file, so the source stays in place.
             let temp = Path::new(QUARANTINE_DIR).join(format!("{}.tmp", new_id()));
             let temp_file = dir
                 .create_dir_all(QUARANTINE_DIR)
-                .and_then(|()| create_new_file(&dir, &temp));
+                .and_then(|()| create_replacement_file(&dir, &temp, target_mode));
             let mut temp_file = match temp_file {
                 Ok(file) => file,
                 Err(write_error) => {
@@ -1669,6 +1708,74 @@ mod tests {
 
     /// RED proof: overwrite hid a hard-link error with the restore rename
     /// fallback. Green: it reports the error and restores the staged original.
+    /// RED proof: the replacement temp used the process default creation mode,
+    /// so an overwrite of a 0600 file could publish 0644 under a 022 umask.
+    /// Green: the temp carries the replaced file's mode bits.
+    #[cfg(unix)]
+    #[test]
+    fn overwrite_keeps_the_target_permission_bits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let base = std::env::temp_dir().join(format!("photrez-overwrite-mode-{}", new_id()));
+        let read_root = base.join("read");
+        let write_root = base.join("write");
+        fs::create_dir_all(&read_root).expect("read root");
+        fs::create_dir_all(&write_root).expect("write root");
+        let read_root = fs::canonicalize(read_root).expect("canonical read root");
+        let write_root = fs::canonicalize(write_root).expect("canonical write root");
+        let source = read_root.join("source.ptz");
+        let target = write_root.join("target.ptz");
+        fs::write(&source, b"new bytes").expect("source exists");
+        fs::write(&target, b"old bytes").expect("target exists");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).expect("target mode");
+
+        let mut prepare = serde_json::Map::new();
+        prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
+        prepare.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute(
+            "prepare_destructive",
+            &prepare,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "source".to_owned(),
+            Value::from(source.to_string_lossy().to_string()),
+        );
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+
+        let result = execute(
+            "overwrite_file",
+            &call,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let mode = fs::metadata(&target)
+            .expect("replacement exists")
+            .permissions()
+            .mode()
+            & 0o777;
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(result["ok"], true);
+        assert_eq!(mode, 0o600, "the replacement must not widen read access");
+    }
+
     #[test]
     fn overwrite_hard_link_failure_restores_the_original() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
