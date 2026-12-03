@@ -12,6 +12,9 @@ mod batch;
 mod canvas;
 mod error;
 mod input;
+// The live bridge maps raw JSON into the same command fields, so it shares the
+// crop fill parser instead of keeping a second colour grammar.
+pub(crate) use input::parse_rgba_hex;
 mod layer;
 mod operation;
 mod result;

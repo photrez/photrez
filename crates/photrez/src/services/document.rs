@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use photrez_core::document::content::{LayerType, PtzDocumentContent};
+use photrez_core::document::content::{LayerType, PtzDocumentContent, PtzLayer};
 use photrez_core::pixel::export::encode_image;
 use photrez_core::ptz::file::PtzDocument;
 use photrez_core::raster::PixelLayer;
@@ -137,6 +137,12 @@ impl LoadedDocument {
                     "canonical layer ids must be non-empty and unique",
                 ));
             }
+            // JSON writes a non-finite number as `null`, and the loader reads
+            // `x`/`y` as f64. Publishing one would produce a file that cannot
+            // be reopened, so refuse it before the write.
+            if !layer_placement_is_finite(layer) {
+                return Err(validation("canonical layer placement must be finite"));
+            }
         }
         let original = self.document_snapshot();
         let mut layers = content.layers.clone();
@@ -214,6 +220,18 @@ impl LoadedDocument {
         }
         Ok(layers)
     }
+}
+
+/// A saved placement must round-trip through JSON, which cannot represent a
+/// non-finite number and writes it as `null`.
+fn layer_placement_is_finite(layer: &PtzLayer) -> bool {
+    layer.transform.x.is_finite()
+        && layer.transform.y.is_finite()
+        && layer.transform.scale_x.is_finite()
+        && layer.transform.scale_y.is_finite()
+        && layer.transform.rotation.is_finite()
+        && layer.width.is_finite()
+        && layer.height.is_finite()
 }
 
 fn cleanup_failed_save(

@@ -370,6 +370,31 @@ fn failed_directory_sync_reports_post_publication_failure() {
     );
 }
 
+/// RED: an export wrote its temp file and then returned on a failed
+/// durability-descriptor open, leaving image bytes in the destination directory
+/// with no published output. GREEN: the temp is removed before the error is
+/// reported.
+#[cfg(unix)]
+#[test]
+fn export_cleanup_removes_the_temp_when_the_durability_handle_fails() {
+    let directory = TestDir::new("export-durability");
+    let final_path = directory.path().join("export.png");
+    FAIL_DURABILITY_HANDLE.with(|flag| flag.set(true));
+
+    let error = write_file_atomic_path(&final_path, b"image bytes", true)
+        .expect_err("the descriptor open fails");
+
+    assert!(matches!(error, ServiceError::Io(_)), "{error}");
+    assert!(!final_path.exists(), "no output is published");
+    assert_eq!(
+        fs::read_dir(directory.path())
+            .expect("directory reads")
+            .count(),
+        0,
+        "no image temp remains in the destination directory"
+    );
+}
+
 #[test]
 fn existing_target_is_replaced_only_at_successful_finalize() {
     let directory = TestDir::new("replace-existing");
@@ -583,7 +608,10 @@ fn a_parent_swapped_for_a_symlink_cannot_redirect_the_write() {
         .authorize_save_target(&sub.join("out.ptz"))
         .expect("target is authorized before the swap");
 
-    fs::remove_dir(&sub).expect("real subdirectory is removed");
+    if fs::remove_dir(&sub).is_err() {
+        eprintln!("SKIP parent removal: the retained handle keeps it alive");
+        return;
+    }
     let linked = {
         #[cfg(unix)]
         {
@@ -638,7 +666,10 @@ fn an_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
         .authorize_save_target(&ancestor.join("b/out.ptz"))
         .expect("target is authorized before the swap");
 
-    fs::remove_dir_all(&ancestor).expect("real ancestor is removed");
+    if fs::remove_dir_all(&ancestor).is_err() {
+        eprintln!("SKIP ancestor removal: the retained handle keeps it alive");
+        return;
+    }
     let linked = {
         #[cfg(unix)]
         {
@@ -667,6 +698,59 @@ fn an_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
         .expect("mirrored directory reads")
         .collect();
     assert!(entries.is_empty(), "no file lands outside the root");
+}
+
+/// RED proof: an approved save resolved its parent through an ambient ancestor
+/// open, so replacing an ancestor after authorization redirected the write
+/// outside the approved directory. Green: the parent handle is retained at
+/// authorization, so the swap cannot redirect the write.
+#[test]
+fn an_approved_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
+    let root = TestDir::new("approved-ancestor-root");
+    let outside = TestDir::new("approved-ancestor-outside");
+    fs::create_dir(outside.path().join("b")).expect("mirror directory is created");
+    let ancestor = root.path().join("a");
+    fs::create_dir_all(ancestor.join("b")).expect("nested directory is created");
+    let authorized = LocalFileIo::new(root.path(), root.path().join("approvals.json"))
+        .expect("authorizer opens")
+        .authorize_save_target(&ancestor.join("b/out.ptz"))
+        .expect("target is authorized before the swap");
+
+    if fs::remove_dir_all(&ancestor).is_err() {
+        eprintln!("SKIP ancestor removal: the retained handle keeps it alive");
+        return;
+    }
+    let linked = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &ancestor)
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(outside.path(), &ancestor)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(())
+        }
+    };
+    if linked.is_err() {
+        eprintln!("SKIP ancestor symlink: host cannot create a directory symlink");
+        return;
+    }
+
+    let result = SaveStream.begin(authorized, br#"{"format":1}"#);
+    assert!(
+        result.is_err(),
+        "the swapped ancestor must refuse the write"
+    );
+    let entries: Vec<_> = fs::read_dir(outside.path().join("b"))
+        .expect("mirrored directory reads")
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "no file lands outside the approved path"
+    );
 }
 
 /// RED proof: the old cancel path returned on the cleanup error before

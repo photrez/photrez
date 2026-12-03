@@ -231,10 +231,22 @@ impl FileIo for LocalFileIo {
                 "Save path has not been explicitly approved".to_owned(),
             ));
         }
+        drop(approved);
+        // Keep the resolved parent handle from authorization. The writer then
+        // resolves only the file name beneath it, so swapping an ancestor for a
+        // symlink after approval cannot redirect a later save.
+        let (root_dir, relative) = match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                let dir = Dir::open_ambient_dir(parent, cap_std::ambient_authority())
+                    .map_err(ServiceError::Io)?;
+                (Some(dir), Some(PathBuf::from(name)))
+            }
+            _ => (None, None),
+        };
         Ok(SaveTarget {
             path,
-            root_dir: None,
-            relative: None,
+            root_dir,
+            relative,
         })
     }
 }

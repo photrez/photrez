@@ -76,6 +76,31 @@ fn live_deadline() -> std::time::Instant {
 }
 type ResponseLines = mpsc::Receiver<Result<Value, String>>;
 
+/// Kills and reaps the MCP child on every exit path, including an early `?`
+/// after a bad reply. Dropping `std::process::Child` alone does not reap it.
+struct ReapChild(std::process::Child);
+
+impl std::ops::Deref for ReapChild {
+    type Target = std::process::Child;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ReapChild {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for ReapChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn spawn_response_reader(stdout: std::process::ChildStdout) -> ResponseLines {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -127,6 +152,52 @@ fn next_response(
         }
         Err(mpsc::RecvTimeoutError::Timeout) => Err(mcp_response_timeout(pending_id, child)),
     }
+}
+
+/// Wait for one reply under a deadline. Replies for other ids are dropped;
+/// callers that expect several ids use `collect_replies`.
+fn await_reply(
+    lines: &ResponseLines,
+    child: &mut ReapChild,
+    id: u64,
+    timeout: Duration,
+) -> Result<Value, Box<dyn Error>> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(mcp_response_timeout(id, child));
+        }
+        let value = next_response(lines, child, id, remaining)?;
+        if value["id"].as_u64() == Some(id) {
+            return Ok(value);
+        }
+    }
+}
+
+/// Collect the expected replies by id under one deadline. Unmatched replies
+/// are dropped because no caller needs them.
+fn collect_replies(
+    lines: &ResponseLines,
+    child: &mut ReapChild,
+    expected: &[u64],
+    timeout: Duration,
+) -> Result<HashMap<u64, Value>, Box<dyn Error>> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut by_id = HashMap::new();
+    while let Some(pending) = expected.iter().copied().find(|id| !by_id.contains_key(id)) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(mcp_response_timeout(pending, child));
+        }
+        let value = next_response(lines, child, pending, remaining)?;
+        if let Some(id) = value["id"].as_u64()
+            && expected.contains(&id)
+        {
+            by_id.insert(id, value);
+        }
+    }
+    Ok(by_id)
 }
 
 /// macOS keeps the temp directory behind a symbolic link. The agent rejects
@@ -224,6 +295,20 @@ fn live_a11y_ready(handshake: &Value) -> Result<bool, Box<dyn Error>> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// `ui-snapshot` only carries a tree when the platform publishes one. Callers
+/// gate only the snapshot assertions on this, so bridge checks still run on
+/// the headless Linux and macOS runners.
+fn optional_ui_snapshot(handshake: &Value, a11y: bool) -> Result<Option<Value>, Box<dyn Error>> {
+    if !a11y {
+        return Ok(None);
+    }
+    Ok(Some(live_request(
+        handshake,
+        raw_body(handshake, "ui-snapshot", json!({})),
+        live_deadline(),
+    )?))
 }
 
 fn layer<'a>(document: &'a Value, id: &str) -> Result<&'a Value, Box<dyn Error>> {
@@ -489,19 +574,21 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
     let input = workspace.fixture("input.ptz")?;
     let root = workspace.root_arg();
     let input_value = input.to_string_lossy().into_owned();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_photrez-agent"))
-        .args([
-            "mcp",
-            "--read-root",
-            &root,
-            "--write-root",
-            &root,
-            "--allow-destructive",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = ReapChild(
+        Command::new(env!("CARGO_BIN_EXE_photrez-agent"))
+            .args([
+                "mcp",
+                "--read-root",
+                &root,
+                "--write-root",
+                &root,
+                "--allow-destructive",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?,
+    );
 
     let requests = [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}),
@@ -530,24 +617,16 @@ fn mcp_client_discovers_tools_and_runs_a_scenario() -> Result<(), Box<dyn Error>
         .take()
         .ok_or_else(|| std::io::Error::other("MCP stdout is not piped"))?;
     // Red: nine replies were read by arrival position, so a concurrent reply
-    // could shift every later assertion to the wrong request. Green: replies
-    // are keyed by JSON-RPC id and assertions read the id they belong to.
-    let mut by_id = HashMap::new();
-    for line in BufReader::new(stdout).lines() {
-        let line = line?;
-        if line.is_empty() {
-            continue;
-        }
-        let response = serde_json::from_str::<Value>(&line)?;
-        if let Some(id) = response.get("id").and_then(Value::as_u64) {
-            by_id.insert(id, response);
-        }
-        if by_id.len() == 9 {
-            break;
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
+    // could shift every later assertion to the wrong request, and a stalled
+    // child blocked the test forever. Green: replies are keyed by JSON-RPC id
+    // and read under one deadline; the guard reaps the child on every exit.
+    let lines = spawn_response_reader(stdout);
+    let by_id = collect_replies(
+        &lines,
+        &mut child,
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        MCP_RESPONSE_TIMEOUT,
+    )?;
 
     assert_eq!(by_id.len(), 9);
     let reply = |id: u64| -> Result<&Value, Box<dyn Error>> {
@@ -1921,12 +2000,14 @@ fn mcp_thumbnail_pipeline_starts_from_an_empty_document() -> Result<(), Box<dyn 
     let workspace = Workspace::new()?;
     let binary = env!("CARGO_BIN_EXE_photrez-agent");
     let root = workspace.root_arg();
-    let mut child = Command::new(binary)
-        .args(["mcp", "--read-root", &root, "--write-root", &root])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut child = ReapChild(
+        Command::new(binary)
+            .args(["mcp", "--read-root", &root, "--write-root", &root])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
     let mut stdin = child.stdin.take().ok_or("MCP stdin missing")?;
     writeln!(
         stdin,
@@ -1954,26 +2035,22 @@ fn mcp_thumbnail_pipeline_starts_from_an_empty_document() -> Result<(), Box<dyn 
         json!({"name":"render_document","arguments":{"path":workspace.path("with-shape.ptz").to_string_lossy(),"output_path":title_png.to_string_lossy()}}),
         json!({"name":"render_document","arguments":{"path":blank_doc.to_string_lossy(),"output_path":final_png.to_string_lossy()}}),
     ];
+    let stdout = child.stdout.take().ok_or("MCP stdout missing")?;
+    let lines = spawn_response_reader(stdout);
+    // Send each call only after its prerequisite reply arrives. rmcp handles
+    // requests on separate tasks, so pipelining dependent calls lets a later
+    // call read an input file the earlier call has not written yet.
+    let mut responses = Vec::with_capacity(calls.len());
     for (index, call) in calls.iter().enumerate() {
+        let id = (index + 2) as u64;
         writeln!(
             stdin,
             "{}",
-            json!({"jsonrpc":"2.0","id":index+2,"method":"tools/call","params":call})
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":call})
         )?;
+        responses.push(await_reply(&lines, &mut child, id, MCP_RESPONSE_TIMEOUT)?);
     }
     child.stdin = Some(stdin);
-    let stdout = child.stdout.take().ok_or("MCP stdout missing")?;
-    let lines = spawn_response_reader(stdout);
-    let mut responses = Vec::new();
-    while responses.len() < calls.len() {
-        let pending_id = (responses.len() + 2) as u64;
-        let response = next_response(&lines, &mut child, pending_id, MCP_RESPONSE_TIMEOUT)?;
-        if response["id"].as_u64().is_some_and(|id| id >= 2) {
-            responses.push(response);
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
     assert_eq!(responses.len(), calls.len());
     for response in &responses {
         assert_eq!(response["result"]["isError"], false, "{response}");
@@ -2889,6 +2966,43 @@ fn merge_selected_bake_and_rasterize_noop() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn merge_down_refuses_a_top_blend_layer() -> Result<(), Box<dyn Error>> {
+    // Red: the guard checked only the lower layer, so a Multiply top layer was
+    // baked as Normal against a backdrop the pair composite omitted.
+    // Green: the merge is refused before the bake and no output is written.
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    agent.run(Operation::AddLayer {
+        path: input.clone(),
+        layer_id: "top".into(),
+        name: "Top".into(),
+        width: 2.0,
+        height: 1.0,
+        output: out("two.ptz"),
+    })?;
+    agent.run(Operation::SetLayerBlendMode {
+        path: out("two.ptz"),
+        layer_id: "top".into(),
+        mode: "multiply".into(),
+        output: out("blend.ptz"),
+    })?;
+    let error = agent
+        .run(Operation::MergeDown {
+            path: out("blend.ptz"),
+            layer_id: "top".into(),
+            new_id: "merged".into(),
+            output: out("merged.ptz"),
+        })
+        .expect_err("a top blend layer must not merge");
+    assert_eq!(error.code, "invalid_input");
+    assert!(!out("merged.ptz").exists());
+    Ok(())
+}
+
+#[test]
 fn apply_crop_discards_outside_pixels() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let input = workspace.fixture("input.ptz")?;
@@ -3237,7 +3351,18 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     assert!(available.iter().any(|name| name == "set_layer_visibility"));
     assert!(!available.iter().any(|name| name == "undo"));
     assert!(!available.iter().any(|name| name == "redo"));
-    assert_eq!(unavailable.len(), 2);
+    // The shot document's active layer is the seeded background raster, so
+    // rasterize is unavailable as well as undo and redo.
+    let unavailable_names: Vec<_> = unavailable
+        .iter()
+        .filter_map(|entry| entry["name"].as_str())
+        .collect();
+    for name in ["undo", "redo", "rasterize_layer"] {
+        assert!(
+            unavailable_names.contains(&name),
+            "unavailable_commands must name {name}: {result}"
+        );
+    }
     assert!(unavailable.iter().all(|entry| {
         entry["name"].as_str().is_some()
             && entry["reason"]
@@ -3943,10 +4068,9 @@ fn run_live_cli(handshake_path: &std::path::Path, args: &[&str]) -> Result<Value
 #[test]
 fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
     let app = launch_live_inner("viewport", Some("write"), false, true)?;
-    if !live_a11y_ready(&app.handshake)? {
-        eprintln!("SKIP live viewport snapshot: no accessibility tree on this platform");
-        return Ok(());
-    }
+    // Snapshot assertions need an accessibility tree. Bridge checks run on
+    // every platform, including the headless Linux and macOS runners.
+    let a11y = live_a11y_ready(&app.handshake)?;
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(
             &app.handshake,
@@ -3959,13 +4083,14 @@ fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
         .as_u64()
         .ok_or("version missing")?;
 
-    let before = req("ui-snapshot", json!({}))?;
-    for name in ["viewport_state", "set_zoom", "fit_to_screen"] {
-        assert!(
-            before["result"]["available_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| entry == name))
-        );
+    if let Some(before) = optional_ui_snapshot(&app.handshake, a11y)? {
+        for name in ["viewport_state", "set_zoom", "fit_to_screen"] {
+            assert!(
+                before["result"]["available_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| entry == name))
+            );
+        }
     }
 
     let initial = req("viewport_state", json!({}))?;
@@ -4047,10 +4172,9 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
         output: multi.clone(),
     })?;
     let app = launch_live_with_shot("metadata", Some("write"), false, true, None, Some(&multi))?;
-    if !live_a11y_ready(&app.handshake)? {
-        eprintln!("SKIP live metadata snapshot: no accessibility tree on this platform");
-        return Ok(());
-    }
+    // Snapshot assertions need an accessibility tree. Bridge checks run on
+    // every platform, including the headless Linux and macOS runners.
+    let a11y = live_a11y_ready(&app.handshake)?;
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(
             &app.handshake,
@@ -4069,7 +4193,6 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
         .as_u64()
         .ok_or("version missing")?;
 
-    let before = req("ui-snapshot", json!({}))?;
     let names = [
         "set_layer_opacity",
         "rename_layer",
@@ -4077,12 +4200,14 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
         "set_layer_blend_mode",
         "reorder_layer",
     ];
-    for name in names {
-        assert!(
-            before["result"]["available_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| entry == name))
-        );
+    if let Some(before) = optional_ui_snapshot(&app.handshake, a11y)? {
+        for name in names {
+            assert!(
+                before["result"]["available_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| entry == name))
+            );
+        }
     }
 
     let mut mutate = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
@@ -4147,13 +4272,14 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
     )?;
     assert_eq!(invalid["error"]["code"], "invalid_input");
 
-    let after = req("ui-snapshot", json!({}))?;
-    for name in names {
-        assert!(
-            after["result"]["available_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| entry == name))
-        );
+    if let Some(after) = optional_ui_snapshot(&app.handshake, a11y)? {
+        for name in names {
+            assert!(
+                after["result"]["available_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| entry == name))
+            );
+        }
     }
 
     let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
@@ -4211,10 +4337,9 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
 #[test]
 fn live_selection_operations() -> Result<(), Box<dyn Error>> {
     let app = launch_live_inner("selection", Some("write"), false, true)?;
-    if !live_a11y_ready(&app.handshake)? {
-        eprintln!("SKIP live selection snapshot: no accessibility tree on this platform");
-        return Ok(());
-    }
+    // Snapshot assertions need an accessibility tree. Bridge checks run on
+    // every platform, including the headless Linux and macOS runners.
+    let a11y = live_a11y_ready(&app.handshake)?;
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(
             &app.handshake,
@@ -4227,18 +4352,20 @@ fn live_selection_operations() -> Result<(), Box<dyn Error>> {
         .as_u64()
         .ok_or("version missing")?;
 
-    let before = req("ui-snapshot", json!({}))?;
-    for name in [
+    let names = [
         "select_all",
         "clear_selection",
         "set_selection",
         "invert_selection",
-    ] {
-        assert!(
-            before["result"]["available_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| entry == name))
-        );
+    ];
+    if let Some(before) = optional_ui_snapshot(&app.handshake, a11y)? {
+        for name in names {
+            assert!(
+                before["result"]["available_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| entry == name))
+            );
+        }
     }
 
     version = live_mutate(&app.handshake, "select_all", json!({}), version)?.1;
@@ -4288,18 +4415,14 @@ fn live_selection_operations() -> Result<(), Box<dyn Error>> {
     )?;
     assert_eq!(invalid["error"]["code"], "invalid_input");
 
-    let after = req("ui-snapshot", json!({}))?;
-    for name in [
-        "select_all",
-        "clear_selection",
-        "set_selection",
-        "invert_selection",
-    ] {
-        assert!(
-            after["result"]["available_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| entry == name))
-        );
+    if let Some(after) = optional_ui_snapshot(&app.handshake, a11y)? {
+        for name in names {
+            assert!(
+                after["result"]["available_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| entry == name))
+            );
+        }
     }
 
     let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
@@ -4361,10 +4484,9 @@ fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let doc = workspace.fixture("input.ptz")?;
     let app = launch_live_with_shot("transform", Some("write"), false, true, None, Some(&doc))?;
-    if !live_a11y_ready(&app.handshake)? {
-        eprintln!("SKIP live transform snapshot: no accessibility tree on this platform");
-        return Ok(());
-    }
+    // Snapshot assertions need an accessibility tree. Bridge checks run on
+    // every platform, including the headless Linux and macOS runners.
+    let a11y = live_a11y_ready(&app.handshake)?;
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(
             &app.handshake,
@@ -4377,12 +4499,13 @@ fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
         .as_u64()
         .ok_or("version missing")?;
 
-    let before = req("ui-snapshot", json!({}))?;
-    assert!(
-        before["result"]["available_commands"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|entry| entry == "transform_layer"))
-    );
+    if let Some(before) = optional_ui_snapshot(&app.handshake, a11y)? {
+        assert!(
+            before["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == "transform_layer"))
+        );
+    }
 
     let tx = json!({
         "layer_id": "raster-1",
@@ -4436,12 +4559,13 @@ fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
         "unknown_layer"
     );
 
-    let after = req("ui-snapshot", json!({}))?;
-    assert!(
-        after["result"]["available_commands"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(|entry| entry == "transform_layer"))
-    );
+    if let Some(after) = optional_ui_snapshot(&app.handshake, a11y)? {
+        assert!(
+            after["result"]["available_commands"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == "transform_layer"))
+        );
+    }
 
     let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
     wrong_session["session_id"] = json!("other");
@@ -4498,10 +4622,9 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
     let doc = workspace.path("shape.ptz");
     shape_document(&doc)?;
     let app = launch_live_with_shot("baking", Some("write"), false, true, None, Some(&doc))?;
-    if !live_a11y_ready(&app.handshake)? {
-        eprintln!("SKIP live baking snapshot: no accessibility tree on this platform");
-        return Ok(());
-    }
+    // Snapshot assertions need an accessibility tree. Bridge checks run on
+    // every platform, including the headless Linux and macOS runners.
+    let a11y = live_a11y_ready(&app.handshake)?;
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(
             &app.handshake,
@@ -4515,17 +4638,18 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
         .ok_or("version missing")?;
     assert_eq!(live_layer(&state()?, "shape-1")?["layer_type"], "shape");
 
-    let before = req("ui-snapshot", json!({}))?;
-    for name in [
-        "set_layer_adjustment",
-        "clear_layer_adjustment",
-        "rasterize_layer",
-    ] {
-        assert!(
-            before["result"]["available_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| entry == name))
-        );
+    if let Some(before) = optional_ui_snapshot(&app.handshake, a11y)? {
+        for name in [
+            "set_layer_adjustment",
+            "clear_layer_adjustment",
+            "rasterize_layer",
+        ] {
+            assert!(
+                before["result"]["available_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| entry == name))
+            );
+        }
     }
 
     let adjust =
@@ -4601,16 +4725,21 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
         "unknown_layer"
     );
 
-    let after = req("ui-snapshot", json!({}))?;
-    for name in [
-        "set_layer_adjustment",
-        "clear_layer_adjustment",
-        "rasterize_layer",
-    ] {
+    if let Some(after) = optional_ui_snapshot(&app.handshake, a11y)? {
+        for name in ["set_layer_adjustment", "clear_layer_adjustment"] {
+            assert!(
+                after["result"]["available_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| entry == name))
+            );
+        }
+        // `shape-1` is a raster layer now, so the snapshot must stop advertising
+        // rasterize instead of promising a request that reports no change.
         assert!(
-            after["result"]["available_commands"]
+            after["result"]["unavailable_commands"]
                 .as_array()
-                .is_some_and(|list| list.iter().any(|entry| entry == name))
+                .is_some_and(|list| list.iter().any(|entry| entry["name"] == "rasterize_layer")),
+            "rasterize_layer must be unavailable for the rasterized layer: {after}"
         );
     }
 
@@ -4674,10 +4803,9 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let doc = workspace.fixture("canvas.ptz")?;
     let app = launch_live_with_shot("canvas", Some("write"), false, true, None, Some(&doc))?;
-    if !live_a11y_ready(&app.handshake)? {
-        eprintln!("SKIP live canvas snapshot: no accessibility tree on this platform");
-        return Ok(());
-    }
+    // Snapshot assertions need an accessibility tree. Bridge checks run on
+    // every platform, including the headless Linux and macOS runners.
+    let a11y = live_a11y_ready(&app.handshake)?;
     let req = |method: &str, params: Value| -> Result<Value, Box<dyn Error>> {
         live_request(
             &app.handshake,
@@ -4691,13 +4819,14 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
         .ok_or("version missing")?;
     assert_eq!(state()?["result"]["dimensions"]["width"], 2.0);
 
-    let before = req("ui-snapshot", json!({}))?;
-    for name in ["resize_canvas", "crop_canvas", "apply_crop"] {
-        assert!(
-            before["result"]["available_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| entry == name))
-        );
+    if let Some(before) = optional_ui_snapshot(&app.handshake, a11y)? {
+        for name in ["resize_canvas", "crop_canvas", "apply_crop"] {
+            assert!(
+                before["result"]["available_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| entry == name))
+            );
+        }
     }
 
     let mut resize = json!({"width": 6.0, "height": 3.0});
@@ -4784,13 +4913,14 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
         "version_conflict"
     );
 
-    let after = req("ui-snapshot", json!({}))?;
-    for name in ["resize_canvas", "crop_canvas", "apply_crop"] {
-        assert!(
-            after["result"]["available_commands"]
-                .as_array()
-                .is_some_and(|list| list.iter().any(|entry| entry == name))
-        );
+    if let Some(after) = optional_ui_snapshot(&app.handshake, a11y)? {
+        for name in ["resize_canvas", "crop_canvas", "apply_crop"] {
+            assert!(
+                after["result"]["available_commands"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|entry| entry == name))
+            );
+        }
     }
 
     let mut wrong_session = raw_body(&app.handshake, "state", json!({}));
@@ -4853,12 +4983,14 @@ fn mcp_call(
 ) -> Result<Value, Box<dyn Error>> {
     let read_root_arg = read_root.to_string_lossy().into_owned();
     let handshake_arg = handshake.to_string_lossy().into_owned();
-    let mut child = Command::new(binary)
-        .args(["mcp", "--read-root", &read_root_arg])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut child = ReapChild(
+        Command::new(binary)
+            .args(["mcp", "--read-root", &read_root_arg])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
     let mut params = params;
     if is_live_write(method) {
         let key = handshake.to_string_lossy();
@@ -4901,34 +5033,26 @@ fn mcp_call(
         .stdout
         .take()
         .ok_or_else(|| std::io::Error::other("MCP stdout is not piped"))?;
-    let mut value = None;
-    for line in BufReader::new(stdout).lines() {
-        let response: Value = serde_json::from_str(&line?)?;
-        if response["id"] == 2 {
-            if method == "state"
-                && let Some(text) = response["result"]["content"][0]["text"].as_str()
-                && let Ok(inner) = serde_json::from_str::<Value>(text)
-            {
-                let key = handshake.to_string_lossy();
-                remember_document_id(&key, &inner);
-            }
-            value = Some(response);
-            break;
-        }
+    let lines = spawn_response_reader(stdout);
+    let response = await_reply(&lines, &mut child, 2, MCP_RESPONSE_TIMEOUT)?;
+    if method == "state"
+        && let Some(text) = response["result"]["content"][0]["text"].as_str()
+        && let Ok(inner) = serde_json::from_str::<Value>(text)
+    {
+        let key = handshake.to_string_lossy();
+        remember_document_id(&key, &inner);
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    value.ok_or_else(|| "no MCP response".into())
+    Ok(response)
 }
 
 #[test]
 fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let app = launch_live_inner("mcp-live", Some("write"), false, true)?;
-    if !live_a11y_ready(&app.handshake)? {
-        eprintln!("SKIP live MCP snapshot: no accessibility tree on this platform");
-        return Ok(());
-    }
+    // The MCP live_call path does not need an accessibility tree. Only the
+    // ui-snapshot assertion is gated, so the handshake read-root check still
+    // runs on the headless Linux and macOS runners.
+    let a11y = live_a11y_ready(&app.handshake)?;
     let binary = env!("CARGO_BIN_EXE_photrez-agent");
     // The launcher's workspace root is already resolved. Use the handshake path
     // it exposes instead of rebuilding a path from the process id.
@@ -4949,7 +5073,9 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
         .ok_or("version missing")?;
 
     let snapshot = mcp_call(binary, read_root, &handshake, "ui-snapshot", json!({}))?;
-    assert_eq!(snapshot["result"]["isError"], false);
+    if a11y {
+        assert_eq!(snapshot["result"]["isError"], false);
+    }
 
     let changed = mcp_call(
         binary,

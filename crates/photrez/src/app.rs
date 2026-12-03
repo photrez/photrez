@@ -33,7 +33,7 @@ use crate::services::print::{PrintDispatch, PrintService};
 use crate::services::session::SessionRegistry;
 use crate::services::settings::{FileSettings, SettingsStore};
 use crate::services::window_state::{self, WindowGeometry};
-use crate::state::{AppState, ToolId};
+use crate::state::{AppState, DialogId, ToolId};
 use crate::views::workspace;
 
 mod apply_adjustment;
@@ -254,7 +254,9 @@ pub struct App {
     /// `active_dialog` to none and none is a choke point, so the transition is
     /// watched in render rather than in each of them.
     shell_focus_before_dialog: Option<gpui_kit::FocusHandle>,
-    dialog_was_open: bool,
+    /// The active dialog on the previous frame. The identity is tracked, not
+    /// only presence, because one dialog can replace another without closing.
+    dialog_was: Option<DialogId>,
     /// Focus targets for the Layers and History tabs. Both are
     /// tab stops with the `LayersPanel` key context, so Arrow keys cycle
     /// between them from either strip.
@@ -779,21 +781,24 @@ impl Render for App {
         // A dialog that has just closed gives focus back to whatever held it
         // before. The saved handle is refreshed only while no dialog is up, so
         // on the frame a dialog disappears it still names the pre-dialog element.
-        let dialog_open = self.state.read(cx).active_dialog.is_some();
+        let dialog_id = self.state.read(cx).active_dialog;
+        let dialog_open = dialog_id.is_some();
         if dialog_open
             || self.state.read(cx).loading.is_some()
             || self.state.read(cx).color_picker.is_none()
         {
             self.release_color_picker_pointer(window);
         }
-        if self.dialog_was_open
+        if self.dialog_was.is_some()
             && !dialog_open
             && let Some(handle) = self.shell_focus_before_dialog.take()
         {
             handle.focus(window, cx);
         }
-        let dialog_changed = dialog_open != self.dialog_was_open;
-        self.dialog_was_open = dialog_open;
+        // An open-to-open replacement also needs another frame: the tree from
+        // this frame still shows the previous dialog.
+        let dialog_changed = dialog_id != self.dialog_was;
+        self.dialog_was = dialog_id;
         // The tree captured at the top of this frame still shows the dialog
         // that is closing, or predates one that is opening. Request one more
         // frame so the cache reflects what this frame paints.
@@ -1045,16 +1050,17 @@ mod a11y_capture_tests {
             .next()
             .expect("render head");
         assert!(render.contains("window.request_animation_frame()"));
-        // A dialog open or close repaints after this frame's capture, so the
-        // cached tree must be refreshed once more.
+        // An open or close repaints after this frame's capture, so the cached
+        // tree must be refreshed once more. The identity is compared, not just
+        // presence, because Print can replace Export while a dialog is open.
         let dialog = include_str!("app.rs")
-            .split("let dialog_open = self.state.read(cx).active_dialog.is_some();")
+            .split("let dialog_id = self.state.read(cx).active_dialog;")
             .nth(1)
             .expect("dialog block")
             .split("if !dialog_open")
             .next()
             .expect("dialog state update");
-        assert!(dialog.contains("let dialog_changed = dialog_open != self.dialog_was_open;"));
+        assert!(dialog.contains("let dialog_changed = dialog_id != self.dialog_was;"));
         assert!(dialog.contains("if dialog_changed {"));
         assert!(dialog.contains("window.request_animation_frame();"));
     }

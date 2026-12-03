@@ -8,11 +8,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cap_std::fs::{Dir, OpenOptions};
+use cap_std::fs::Dir;
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use photrez::agent::{Agent, Operation, OperationError};
-use photrez::services::file_io::RootFileIo;
+use photrez::services::file_io::{FileIo, RootFileIo};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListResourcesResult,
     ListToolsResult, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
@@ -1314,6 +1314,14 @@ fn cli() -> Command {
                     .num_args(1)
                     .help("Requested viewport zoom"),
             )
+            .arg(
+                Arg::new("delete-cropped-pixels")
+                    .long("delete-cropped-pixels")
+                    .value_name("BOOL")
+                    .num_args(1)
+                    .value_parser(["true", "false"])
+                    .help("Discard pixels outside the crop; on by default when omitted"),
+            )
             .after_help(
                 "set-zoom and fit-to-screen write the live viewport, so read state first and \
                  pass --document-id, --session-generation, and --expected-version with them. \
@@ -1395,8 +1403,16 @@ fn f_opt_num(fields: &Map<String, Value>, key: &str) -> Result<Option<f64>, Stri
     }
 }
 
-fn f_opt_str(fields: &Map<String, Value>, key: &str) -> Option<String> {
-    fields.get(key).and_then(Value::as_str).map(str::to_owned)
+// Only an absent key defaults. A supplied non-string value is a bad payload and
+// must not silently fall back to the operation default.
+fn f_opt_str(fields: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    match fields.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(|text| Some(text.to_owned()))
+            .ok_or_else(|| format!("field {key} must be a string")),
+    }
 }
 
 // Red: a misspelled boolean value parsed as absent, so the agent applied the
@@ -1664,7 +1680,7 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             target_width: f_opt_num(fields, "target_width")?,
             target_height: f_opt_num(fields, "target_height")?,
             delete_cropped_pixels: f_opt_bool(fields, "delete_cropped_pixels")?,
-            fill_background: f_opt_str(fields, "fill_background"),
+            fill_background: f_opt_str(fields, "fill_background")?,
             output,
         },
         "render_document" => Operation::Render { path, output },
@@ -1693,16 +1709,16 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             font_size: f_num(fields, "font_size")?,
             color: f_str(fields, "color")?,
             font_weight: f_opt_num(fields, "font_weight")?,
-            font_style: f_opt_str(fields, "font_style"),
-            align: f_opt_str(fields, "align"),
+            font_style: f_opt_str(fields, "font_style")?,
+            align: f_opt_str(fields, "align")?,
             line_height: f_opt_num(fields, "line_height")?,
             letter_spacing: f_opt_num(fields, "letter_spacing")?,
-            box_mode: f_opt_str(fields, "box_mode"),
+            box_mode: f_opt_str(fields, "box_mode")?,
             box_width: f_opt_num(fields, "box_width")?,
             box_height: f_opt_num(fields, "box_height")?,
             stroke_width: f_opt_num(fields, "stroke_width")?,
-            stroke_color: f_opt_str(fields, "stroke_color"),
-            stroke_align: f_opt_str(fields, "stroke_align"),
+            stroke_color: f_opt_str(fields, "stroke_color")?,
+            stroke_align: f_opt_str(fields, "stroke_align")?,
             underline: f_opt_bool(fields, "underline")?,
             strikethrough: f_opt_bool(fields, "strikethrough")?,
             uppercase: f_opt_bool(fields, "uppercase")?,
@@ -1718,9 +1734,9 @@ fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Oper
             y: f_num(fields, "y")?,
             kind: f_str(fields, "kind")?,
             radius: f_opt_num(fields, "radius")?,
-            fill_color: f_opt_str(fields, "fill_color"),
+            fill_color: f_opt_str(fields, "fill_color")?,
             fill_gradient: f_opt_json(fields, "fill_gradient")?,
-            stroke_color: f_opt_str(fields, "stroke_color"),
+            stroke_color: f_opt_str(fields, "stroke_color")?,
             stroke_width: f_opt_num(fields, "stroke_width")?,
             stroke_enabled: f_opt_bool(fields, "stroke_enabled")?,
             arrow_head: f_opt_bool(fields, "arrow_head")?,
@@ -1866,7 +1882,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
                 }
             }
         }
-        for key in ["flip-h", "flip-v"] {
+        for key in ["flip-h", "flip-v", "delete-cropped-pixels"] {
             if let Some(value) = subcommand.get_one::<String>(key) {
                 params.insert(key.replace('-', "_"), json!(value == "true"));
             }
@@ -1958,6 +1974,20 @@ fn parse_args(args: &[String]) -> Result<Parsed, clap::Error> {
     })
 }
 
+struct DestructiveEffect<'a> {
+    name: &'a str,
+    recovery_id: Option<&'a str>,
+}
+
+fn destructive_effect(result: &Value) -> Option<DestructiveEffect<'_>> {
+    let object = result.get("result")?.as_object()?;
+    let name = ["deleted", "overwritten", "restored"]
+        .into_iter()
+        .find(|key| object.get(*key).and_then(Value::as_bool) == Some(true))?;
+    let recovery_id = object.get("entry_id").and_then(Value::as_str);
+    Some(DestructiveEffect { name, recovery_id })
+}
+
 fn emit(result: &Value, json_mode: bool) -> ExitCode {
     let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
     if json_mode {
@@ -1986,6 +2016,17 @@ fn emit(result: &Value, json_mode: bool) -> ExitCode {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             println!("{operation}: ok, changed={changed}, path={path}, confirmation_token={token}");
+        } else if let Some(effect) = destructive_effect(result) {
+            // A destructive result names its effect and recovery id under
+            // `result`; the top-level `changed` field does not exist. Print the
+            // real effect so a plain caller can still recover the file.
+            match effect.recovery_id {
+                Some(entry_id) => println!(
+                    "{operation}: ok, effect={}, recovery_id={entry_id}",
+                    effect.name
+                ),
+                None => println!("{operation}: ok, effect={}", effect.name),
+            }
         } else {
             match result.get("output_path").and_then(Value::as_str) {
                 Some(path) => println!("{operation}: ok, changed={changed}, output={path}"),
@@ -2169,18 +2210,23 @@ fn documents_resource(read_roots: &[PathBuf], read_dirs: &[Dir]) -> Value {
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if Path::new(&name)
+            let is_ptz = Path::new(&name)
                 .extension()
                 .and_then(|value| value.to_str())
-                != Some("ptz")
-            {
+                .is_some_and(|value| value.eq_ignore_ascii_case("ptz"));
+            if !is_ptz {
                 continue;
             }
-            let bytes = dir
-                .symlink_metadata(&name)
-                .map(|metadata| metadata.len())
-                .unwrap_or(0);
-            documents.push(json!({"path": root.join(&name).to_string_lossy(), "bytes": bytes}));
+            // Reads reject nonregular entries, so the inventory must not list a
+            // directory that happens to carry the extension.
+            let Ok(metadata) = dir.symlink_metadata(&name) else {
+                continue;
+            };
+            if !metadata.file_type().is_file() {
+                continue;
+            }
+            documents
+                .push(json!({"path": root.join(&name).to_string_lossy(), "bytes": metadata.len()}));
         }
     }
     documents.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
@@ -2313,20 +2359,33 @@ impl ServerHandler for AgentServer {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
-        let value = match request.uri.as_str() {
-            DOCUMENTS_URI => documents_resource(&self.read_roots, &self.read_dirs),
-            COMMANDS_URI => commands_resource(self.allow_destructive),
-            CAPABILITIES_URI => {
-                capabilities_resource(&self.read_roots, &self.write_roots, self.allow_destructive)
-            }
-            ROOTS_URI => roots_resource(&self.read_roots, &self.write_roots),
-            _ => {
-                return Err(McpError::invalid_params(
-                    "resource not found",
-                    Some(json!({"uri": request.uri})),
-                ));
-            }
-        };
+        let uri = request.uri.clone();
+        if !matches!(
+            uri.as_str(),
+            DOCUMENTS_URI | COMMANDS_URI | CAPABILITIES_URI | ROOTS_URI
+        ) {
+            return Err(McpError::invalid_params(
+                "resource not found",
+                Some(json!({"uri": uri})),
+            ));
+        }
+        // Resource reads touch the filesystem. Keep them off the current-thread
+        // runtime so a slow directory scan cannot stall unrelated requests.
+        let read_roots = self.read_roots.clone();
+        let read_dirs = self.read_dirs.clone();
+        let write_roots = self.write_roots.clone();
+        let allow_destructive = self.allow_destructive;
+        let value = tokio::task::spawn_blocking(move || match uri.as_str() {
+            DOCUMENTS_URI => documents_resource(&read_roots, &read_dirs),
+            COMMANDS_URI => commands_resource(allow_destructive),
+            CAPABILITIES_URI => capabilities_resource(&read_roots, &write_roots, allow_destructive),
+            ROOTS_URI => roots_resource(&read_roots, &write_roots),
+            _ => Value::Null,
+        })
+        .await
+        .map_err(|error| {
+            McpError::invalid_params(format!("resource task failed: {error}"), None)
+        })?;
         let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
         Ok(ReadResourceResult::new(vec![ResourceContents::text(text, &request.uri)]).into())
     }
@@ -2365,13 +2424,20 @@ impl ServerHandler for AgentServer {
         let name = request.name.as_ref();
         let fields = request.arguments.clone().unwrap_or_default();
         if destructive::is_destructive(name) {
-            let value = destructive::execute(
-                name,
-                &fields,
-                self.allow_destructive,
-                &self.read_roots,
-                &self.write_roots,
-            );
+            // Destructive work does blocking filesystem I/O; keep it off the
+            // runtime thread like the live bridge request.
+            let tool = name.to_owned();
+            let read_roots = self.read_roots.clone();
+            let write_roots = self.write_roots.clone();
+            let allow_destructive = self.allow_destructive;
+            let fields = fields.clone();
+            let value = tokio::task::spawn_blocking(move || {
+                destructive::execute(&tool, &fields, allow_destructive, &read_roots, &write_roots)
+            })
+            .await
+            .map_err(|error| {
+                McpError::invalid_params(format!("destructive task failed: {error}"), None)
+            })?;
             let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
             let text = serde_json::to_string(&value).unwrap_or_else(|_| value.to_string());
             return Ok(if ok {
@@ -2405,14 +2471,15 @@ impl ServerHandler for AgentServer {
                     )
                 })?;
             // Red: authorize_input followed by a separate path open let an
-            // ancestor swap escape the read root. Green: resolution stays
-            // beneath a trusted read-root handle.
-            let contents = read_handshake_under_root(&handshake_path, self.read_roots.as_slice())
+            // ancestor swap escape the read root, and a FIFO could block the
+            // open before the size bound applied. Green: read_approved re-checks
+            // the path against the roots and uses the handle-bound, non-blocking
+            // regular-file reader.
+            let contents = read_handshake_under_root(&files, &handshake_path)
                 .map_err(|message| McpError::invalid_params(message, None))?;
             // The bridge read is blocking. Run it on the blocking pool so a
             // stalled editor cannot stop unrelated MCP requests on this runtime.
             let value = tokio::task::spawn_blocking({
-                let contents = contents.clone();
                 let method = method.to_owned();
                 let params = params.clone();
                 move || request_live(&contents, &method, &params)
@@ -2456,7 +2523,14 @@ impl ServerHandler for AgentServer {
         }
         let operation = operation_from_fields(name, &fields)
             .map_err(|message| McpError::invalid_params(message, None))?;
-        let result = self.agent.run(operation);
+        // A headless operation renders and writes a document. Run it on the
+        // blocking pool so a large render cannot stall unrelated MCP requests.
+        let agent = self.agent.clone();
+        let result = tokio::task::spawn_blocking(move || agent.run(operation))
+            .await
+            .map_err(|error| {
+                McpError::invalid_params(format!("operation task failed: {error}"), None)
+            })?;
         let value = match result {
             Ok(value) => CallToolResult::success(vec![ContentBlock::text(
                 serde_json::to_string(&value).unwrap_or_else(|_| value.to_string()),
@@ -2673,39 +2747,14 @@ fn read_live_response(
         .map_err(|error| LiveFailure::Unknown(format!("invalid bridge response: {error}")))
 }
 
-// Read a handshake through a capability handle opened from a configured read
-// root. The relative path is resolved beneath the handle, so a swapped
-// ancestor cannot redirect the read outside the root.
-fn read_handshake_under_root(
-    handshake_path: &Path,
-    read_roots: &[PathBuf],
-) -> Result<String, String> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    for root in read_roots {
-        let canonical_root = match fs::canonicalize(root) {
-            Ok(root) => root,
-            Err(_) => continue,
-        };
-        let Ok(relative) = handshake_path.strip_prefix(&canonical_root) else {
-            continue;
-        };
-        let dir = Dir::open_ambient_dir(&canonical_root, cap_std::ambient_authority())
-            .map_err(|error| format!("cannot read handshake file: {error}"))?;
-        let file = dir
-            .open_with(relative, &options)
-            .map_err(|error| format!("cannot read handshake file: {error}"))?;
-        let mut bytes = Vec::new();
-        file.take(MAX_HANDSHAKE_BYTES.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|error| format!("cannot read handshake file: {error}"))?;
-        if bytes.len() as u64 > MAX_HANDSHAKE_BYTES {
-            return Err("cannot read handshake file: handshake is too large".to_owned());
-        }
-        return String::from_utf8(bytes)
-            .map_err(|error| format!("cannot read handshake file: {error}"));
-    }
-    Err("handshake path is outside the configured read roots".to_owned())
+// Read a handshake through the same root-authorized path as any other input.
+// The reader opens every component against a trusted handle and rejects a
+// non-regular entry (including a FIFO) before it reads.
+fn read_handshake_under_root(files: &RootFileIo, handshake_path: &Path) -> Result<String, String> {
+    let bytes = files
+        .read_approved(handshake_path, MAX_HANDSHAKE_BYTES)
+        .map_err(|error| format!("cannot read handshake file: {error}"))?;
+    String::from_utf8(bytes).map_err(|error| format!("cannot read handshake file: {error}"))
 }
 
 /// Must match `agent_bridge::challenge_proof`. The token has 128 random bits,
@@ -3628,5 +3677,173 @@ mod tests {
         let expected = configured.join("listed.ptz").to_string_lossy().into_owned();
         assert_eq!(documents[0]["path"], expected.as_str());
         assert_eq!(documents[0]["bytes"], 10);
+    }
+
+    /// RED: the inventory compared `.ptz` case-sensitively, so a valid
+    /// `art.PTZ` was omitted, and it listed a directory named `archive.ptz`
+    /// even though reads reject nonregular entries. GREEN: the extension match
+    /// ignores case and only regular files are listed.
+    #[test]
+    fn documents_resource_lists_regular_ptz_case_insensitively() {
+        let workspace = TestWorkspace::new("docs-case");
+        let root = workspace.path().join("root");
+        fs::create_dir_all(root.join("archive.ptz")).expect("directory with the extension");
+        fs::write(root.join("art.PTZ"), b"1234").expect("uppercase document");
+        fs::write(root.join("plain.ptz"), b"123456").expect("lowercase document");
+
+        let dir =
+            Dir::open_ambient_dir(&root, cap_std::ambient_authority()).expect("authorized handle");
+        let value = documents_resource(std::slice::from_ref(&root), std::slice::from_ref(&dir));
+        drop(dir);
+
+        let names: Vec<_> = value["documents"]
+            .as_array()
+            .expect("documents")
+            .iter()
+            .map(|document| document["path"].as_str().expect("path").to_owned())
+            .collect();
+        assert_eq!(
+            names.len(),
+            2,
+            "the directory and non-PTZ files are skipped"
+        );
+        assert!(names.iter().any(|name| name.ends_with("art.PTZ")));
+        assert!(names.iter().any(|name| name.ends_with("plain.ptz")));
+    }
+
+    /// RED: a supplied non-string value was read as absent, so a malformed
+    /// payload silently applied the operation default. GREEN: only an absent
+    /// key defaults; a non-string value is rejected.
+    #[test]
+    fn optional_text_field_rejects_a_non_string_value() {
+        let mut fields = Map::new();
+        assert_eq!(
+            f_opt_str(&fields, "align").expect("absent key defaults"),
+            None
+        );
+        fields.insert("align".to_owned(), json!("center"));
+        assert_eq!(
+            f_opt_str(&fields, "align").expect("string value"),
+            Some("center".to_owned())
+        );
+        fields.insert("align".to_owned(), json!(4));
+        assert!(
+            f_opt_str(&fields, "align").is_err(),
+            "a non-string value must not fall back to the default"
+        );
+    }
+
+    /// RED: plain output only read a top-level `changed` field, so a
+    /// destructive result printed `changed=false` and hid the recovery id.
+    /// GREEN: the effect name and `entry_id` from the nested result are shown.
+    #[test]
+    fn plain_output_reports_the_destructive_effect_and_recovery_id() {
+        let value = json!({
+            "ok": true,
+            "operation": "delete-file",
+            "result": {"deleted": true, "committed": true, "entry_id": "entry-1"},
+        });
+        let effect = destructive_effect(&value).expect("destructive effect");
+        assert_eq!(effect.name, "deleted");
+        assert_eq!(effect.recovery_id, Some("entry-1"));
+        assert!(
+            destructive_effect(&json!({"ok": true, "result": {"changed": true}})).is_none(),
+            "a non-destructive result has no effect"
+        );
+    }
+
+    /// RED: the handshake read a pathname outside the configured read root.
+    /// GREEN: the root-bound reader refuses it before any bytes are returned.
+    #[test]
+    fn handshake_outside_the_read_root_is_refused() {
+        let workspace = TestWorkspace::new("handshake-root");
+        let root = workspace.path().join("root");
+        fs::create_dir_all(&root).expect("read root");
+        let root = fs::canonicalize(&root).expect("canonical read root");
+        let inside = root.join("handshake.json");
+        fs::write(&inside, br#"{"port":1}"#).expect("inside handshake");
+        let outside = workspace.path().join("outside.json");
+        fs::write(&outside, br#"{"port":2}"#).expect("outside handshake");
+        let files = RootFileIo::new(std::slice::from_ref(&root), &[]).expect("valid roots");
+
+        assert_eq!(
+            read_handshake_under_root(&files, &inside).expect("inside handshake"),
+            r#"{"port":1}"#
+        );
+        assert!(
+            read_handshake_under_root(&files, &outside).is_err(),
+            "a handshake outside the read root must be refused"
+        );
+    }
+
+    /// RED: the handshake was opened by pathname before the size bound, so a
+    /// FIFO substituted for it blocked the MCP request. GREEN: the root-bound
+    /// reader opens non-blocking and refuses the non-regular entry at once.
+    #[cfg(unix)]
+    #[test]
+    fn handshake_pipe_is_refused_without_blocking() {
+        let workspace = TestWorkspace::new("handshake-pipe");
+        let root = workspace.path().join("root");
+        fs::create_dir_all(&root).expect("read root");
+        let root = fs::canonicalize(&root).expect("canonical read root");
+        let pipe = root.join("handshake");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo is available");
+        assert!(status.success(), "pipe was created");
+        let files = RootFileIo::new(std::slice::from_ref(&root), &[]).expect("valid roots");
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_handshake_under_root(&files, &pipe).is_err());
+        });
+        let outcome = receiver.recv_timeout(std::time::Duration::from_secs(2));
+        assert!(
+            outcome.is_ok(),
+            "the handshake read did not block on the pipe"
+        );
+        assert!(outcome.expect("read returned"), "the pipe is refused");
+    }
+
+    /// RED: the live subcommand had no `delete-cropped-pixels` flag, so a CLI
+    /// crop always discarded outside pixels. GREEN: an explicit `false`
+    /// reaches the bridge params and an omitted flag stays absent.
+    #[test]
+    fn live_crop_flag_reaches_the_bridge_params() {
+        let args: Vec<String> = [
+            "photrez-agent",
+            "live",
+            "--handshake",
+            "handshake.json",
+            "--method",
+            "apply-crop",
+            "--delete-cropped-pixels",
+            "false",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+        let parsed = parse_args(&args).expect("valid live args");
+        let live = parsed.live.expect("live params");
+        assert_eq!(live.params["delete_cropped_pixels"], json!(false));
+
+        let omitted: Vec<String> = [
+            "photrez-agent",
+            "live",
+            "--handshake",
+            "handshake.json",
+            "--method",
+            "apply-crop",
+        ]
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+        let parsed = parse_args(&omitted).expect("valid live args");
+        let live = parsed.live.expect("live params");
+        assert!(
+            live.params.get("delete_cropped_pixels").is_none(),
+            "an omitted flag must keep the bridge default"
+        );
     }
 }

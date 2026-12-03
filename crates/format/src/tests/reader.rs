@@ -75,6 +75,16 @@ fn gradient_fill_round_trips_and_solid_fill_stays_without_the_key() {
     assert_eq!(gradient.stops[1].color, "#0000ff");
 
     let written = doc.to_json().expect("gradient shape serializes");
+    // The persisted `kind` stays inside the version-3 union; the gradient
+    // definition rides the additive field an older reader ignores.
+    assert!(
+        written.contains("\"kind\":\"solid\""),
+        "a gradient fill must not write the unknown version-3 `gradient` kind"
+    );
+    assert!(
+        written.contains("\"gradient\":{"),
+        "the gradient definition must still reach disk"
+    );
     let reparsed =
         crate::file::PtzDocument::from_json(&written).expect("serialized gradient shape reparses");
     assert_eq!(

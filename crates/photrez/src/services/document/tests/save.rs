@@ -441,6 +441,21 @@ fn a_zero_by_zero_empty_raster_saves_without_a_png_entry() {
     );
 }
 
+/// RED: a non-finite layer coordinate serialized as `null`, so the save
+/// published a document the loader could not reopen. GREEN: the save path
+/// detects it before any write.
+#[test]
+fn a_non_finite_layer_placement_is_detected_before_publication() {
+    let mut layer: photrez_core::document::content::PtzLayer =
+        serde_json::from_value(raster_layer("layer-1", 1, 1)).expect("layer json parses");
+    assert!(super::super::layer_placement_is_finite(&layer));
+    layer.transform.x = f64::INFINITY;
+    assert!(
+        !super::super::layer_placement_is_finite(&layer),
+        "a non-finite coordinate must be refused"
+    );
+}
+
 /// RED: a non-Unicode output name was published and then reported lossily, so
 /// the reply named a different file. GREEN: refuse before publication.
 #[cfg(unix)]

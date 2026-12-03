@@ -116,6 +116,19 @@ fn rendered_layer_size(layer: &PtzLayer) -> (f64, f64) {
     }
 }
 
+/// Quarter turns must be exact. `cos(-90°)` is about 6.1e-17, which moves a
+/// corner that sits exactly on the crop edge far enough to fail the bounds
+/// check at large coordinates.
+fn cos_sin_degrees(degrees: f64) -> (f64, f64) {
+    match degrees.rem_euclid(360.0) {
+        0.0 => (1.0, 0.0),
+        90.0 => (0.0, 1.0),
+        180.0 => (-1.0, 0.0),
+        270.0 => (0.0, -1.0),
+        normalized => (normalized.to_radians().cos(), normalized.to_radians().sin()),
+    }
+}
+
 /// Pixel baking cannot clip a shape or text layer: its parameters survive and
 /// the artwork returns when the canvas grows. Refuse that destructive crop.
 /// Corners and crop rotation follow the compositor and the core crop mapping:
@@ -144,23 +157,62 @@ fn reject_destructive_parametric_crossings(
     let resize_y = final_height / height;
     let crop_center_x = x + width / 2.0;
     let crop_center_y = y + height / 2.0;
-    let crop_rad = -rotation.to_radians();
-    let crop_cos = crop_rad.cos();
-    let crop_sin = crop_rad.sin();
+    let (crop_cos, crop_sin) = cos_sin_degrees(-rotation);
     let crossing = layers.iter().any(|layer| {
         if !matches!(layer.layer_type, LayerType::Shape | LayerType::Text) {
             return false;
         }
+        // The compositor paints nothing for blank text, so its placeholder
+        // box must not count as artwork crossing the crop.
+        if layer.layer_type == LayerType::Text
+            && layer
+                .text_data
+                .as_ref()
+                .is_some_and(|data| data.content.trim().is_empty())
+        {
+            return false;
+        }
         let (bitmap_width, bitmap_height) = rendered_layer_size(layer);
         let transform = &layer.transform;
-        let center_x = transform.x + (bitmap_width * transform.scale_x.abs()) / 2.0;
-        let center_y = transform.y + (bitmap_height * transform.scale_y.abs()) / 2.0;
-        let layer_rad = transform.rotation.to_radians();
-        let layer_cos = layer_rad.cos();
-        let layer_sin = layer_rad.sin();
-        let scale_x = transform.scale_x * if transform.flip_h { -1.0 } else { 1.0 };
-        let scale_y = transform.scale_y * if transform.flip_v { -1.0 } else { 1.0 };
+        let signed_scale_x = transform.scale_x * if transform.flip_h { -1.0 } else { 1.0 };
+        let signed_scale_y = transform.scale_y * if transform.flip_v { -1.0 } else { 1.0 };
         let slack = f64::EPSILON;
+        // Core maps the metadata box through the crop, then the compositor
+        // places the rendered bitmap around that mapped center. Locked layers
+        // keep their transform unchanged.
+        let (final_scale_x, final_scale_y, final_rotation, final_center_x, final_center_y) =
+            if layer.locked {
+                (
+                    signed_scale_x,
+                    signed_scale_y,
+                    transform.rotation,
+                    transform.x + (bitmap_width * transform.scale_x.abs()) / 2.0,
+                    transform.y + (bitmap_height * transform.scale_y.abs()) / 2.0,
+                )
+            } else {
+                let metadata_width = layer.width;
+                let metadata_height = layer.height;
+                let metadata_center_x =
+                    transform.x + (metadata_width * transform.scale_x.abs()) / 2.0;
+                let metadata_center_y =
+                    transform.y + (metadata_height * transform.scale_y.abs()) / 2.0;
+                let offset_x = metadata_center_x - crop_center_x;
+                let offset_y = metadata_center_y - crop_center_y;
+                let rotated_x = offset_x * crop_cos - offset_y * crop_sin;
+                let rotated_y = offset_x * crop_sin + offset_y * crop_cos;
+                let mapped_center_x = (width / 2.0 + rotated_x) * resize_x;
+                let mapped_center_y = (height / 2.0 + rotated_y) * resize_y;
+                let final_scale_x = transform.scale_x * resize_x;
+                let final_scale_y = transform.scale_y * resize_y;
+                (
+                    final_scale_x * if transform.flip_h { -1.0 } else { 1.0 },
+                    final_scale_y * if transform.flip_v { -1.0 } else { 1.0 },
+                    transform.rotation - rotation,
+                    mapped_center_x + (bitmap_width - metadata_width) * final_scale_x.abs() / 2.0,
+                    mapped_center_y + (bitmap_height - metadata_height) * final_scale_y.abs() / 2.0,
+                )
+            };
+        let (final_cos, final_sin) = cos_sin_degrees(final_rotation);
         [
             (0.0, 0.0),
             (bitmap_width, 0.0),
@@ -169,24 +221,10 @@ fn reject_destructive_parametric_crossings(
         ]
         .into_iter()
         .any(|(corner_x, corner_y)| {
-            let local_x = (corner_x - bitmap_width / 2.0) * scale_x;
-            let local_y = (corner_y - bitmap_height / 2.0) * scale_y;
-            let document_x = center_x + local_x * layer_cos - local_y * layer_sin;
-            let document_y = center_y + local_x * layer_sin + local_y * layer_cos;
-            // Core leaves a locked layer's transform untouched. Check where its
-            // corner stays; unlocked layers move to the position core writes.
-            let (final_x, final_y) = if layer.locked {
-                (document_x, document_y)
-            } else {
-                let offset_x = document_x - crop_center_x;
-                let offset_y = document_y - crop_center_y;
-                let rotated_x = offset_x * crop_cos - offset_y * crop_sin;
-                let rotated_y = offset_x * crop_sin + offset_y * crop_cos;
-                (
-                    (width / 2.0 + rotated_x) * resize_x,
-                    (height / 2.0 + rotated_y) * resize_y,
-                )
-            };
+            let local_x = (corner_x - bitmap_width / 2.0) * final_scale_x;
+            let local_y = (corner_y - bitmap_height / 2.0) * final_scale_y;
+            let final_x = final_center_x + local_x * final_cos - local_y * final_sin;
+            let final_y = final_center_y + local_x * final_sin + local_y * final_cos;
             final_x < -slack
                 || final_y < -slack
                 || final_x > final_width + slack
@@ -213,6 +251,17 @@ impl Agent {
             .authorize_output_target(output)
             .map_err(|error| map_error(&error, "render_document", "write_failed"))?;
         let output_path = target.as_path();
+        // The reply names the PNG as JSON text. A lossy conversion would point
+        // the caller at a different name, so refuse before writing instead of
+        // returning a path that does not open.
+        if output_path.to_str().is_none() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: "render_document: output path must be valid Unicode so the reply can name the saved file"
+                    .to_owned(),
+                next_action: next_action("invalid_input"),
+            });
+        }
         let (width, height, rgba) = document.canonical_rgba();
         let png =
             encode_image(width, height, rgba, "png", 100).map_err(|error| OperationError {
@@ -251,6 +300,8 @@ impl Agent {
         let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
         if !width.is_finite()
             || !height.is_finite()
+            || width.fract() != 0.0
+            || height.fract() != 0.0
             || width < 1.0
             || height < 1.0
             || width > limit
@@ -258,7 +309,9 @@ impl Agent {
         {
             return Err(OperationError {
                 code: "invalid_input",
-                message: format!("{OP}: dimensions must be finite and within the layer limit"),
+                message: format!(
+                    "{OP}: dimensions must be whole pixels, finite, and within the layer limit"
+                ),
                 next_action: next_action("invalid_input"),
             });
         }
@@ -294,10 +347,17 @@ impl Agent {
     ) -> Result<Value, OperationError> {
         const OP: &str = "crop_canvas";
         let values = [x, y, width, height];
-        if values.iter().any(|value| !value.is_finite()) || width < 1.0 || height < 1.0 {
+        if values.iter().any(|value| !value.is_finite())
+            || width.fract() != 0.0
+            || height.fract() != 0.0
+            || width < 1.0
+            || height < 1.0
+        {
             return Err(OperationError {
                 code: "invalid_input",
-                message: format!("{OP}: crop needs finite values and positive size"),
+                message: format!(
+                    "{OP}: crop needs finite values, whole pixels, and a positive size"
+                ),
                 next_action: next_action("invalid_input"),
             });
         }
@@ -366,10 +426,17 @@ impl Agent {
     ) -> Result<Value, OperationError> {
         const OP: &str = "apply_crop";
         let values = [x, y, width, height];
-        if values.iter().any(|value| !value.is_finite()) || width < 1.0 || height < 1.0 {
+        if values.iter().any(|value| !value.is_finite())
+            || width.fract() != 0.0
+            || height.fract() != 0.0
+            || width < 1.0
+            || height < 1.0
+        {
             return Err(OperationError {
                 code: "invalid_input",
-                message: format!("{OP}: crop needs finite values and positive size"),
+                message: format!(
+                    "{OP}: crop needs finite values, whole pixels, and a positive size"
+                ),
                 next_action: next_action("invalid_input"),
             });
         }
@@ -381,12 +448,14 @@ impl Agent {
             });
         }
         if rotation.is_some_and(|value| !value.is_finite())
-            || target_width.is_some_and(|value| !value.is_finite() || value <= 0.0)
-            || target_height.is_some_and(|value| !value.is_finite() || value <= 0.0)
+            || target_width
+                .is_some_and(|value| !value.is_finite() || value.fract() != 0.0 || value <= 0.0)
+            || target_height
+                .is_some_and(|value| !value.is_finite() || value.fract() != 0.0 || value <= 0.0)
         {
             return Err(OperationError {
                 code: "invalid_input",
-                message: format!("{OP}: rotation and target size must be finite"),
+                message: format!("{OP}: rotation and target size must be finite whole pixels"),
                 next_action: next_action("invalid_input"),
             });
         }
@@ -575,6 +644,34 @@ mod tests {
         assert_eq!(
             result["changed"], true,
             "a full-canvas destructive crop must not be skipped"
+        );
+    }
+
+    /// RED: `render_document` published a PNG under a name that
+    /// `display_path` rewrote with a replacement character, so the caller could
+    /// not open the reported path. GREEN: a non-Unicode output path is refused
+    /// before the PNG is written, matching the PTZ save path.
+    #[cfg(unix)]
+    #[test]
+    fn render_refuses_a_non_unicode_output_path_before_writing() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let root = temp_root();
+        let input = root.0.join("input.ptz");
+        fs::write(&input, FIXTURE).expect("write fixture");
+        let output = root.0.join(OsString::from_vec(b"output-\xff.png".to_vec()));
+
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let error = agent
+            .render(&input, &output)
+            .expect_err("a lossy reply path is refused");
+
+        assert_eq!(error.code, "invalid_input");
+        assert!(
+            !output.exists(),
+            "no PNG is written under a name the reply cannot represent"
         );
     }
 
@@ -1077,12 +1174,81 @@ mod tests {
     }
 
     #[test]
+    fn resized_bitmap_offset_is_not_rotated_by_the_crop_angle() {
+        // RED before fix: the guard mapped the bitmap centre itself through the
+        // crop rotation. Core maps the metadata centre and the compositor then
+        // offsets by (bitmap - metadata) / 2 in final canvas space. With a
+        // stroked bitmap that is larger than its metadata box, a rotated crop
+        // placed the artwork outside while the guard still accepted it.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        shape.shape_params = Some(ShapeParams {
+            width: 1.0,
+            height: 1.0,
+            stroke: photrez_core::document::layer_params::ShapeStroke {
+                enabled: true,
+                width: 2.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        shape.width = 1.0;
+        shape.height = 1.0;
+        shape.transform.x = 1.5;
+        shape.transform.y = 1.5;
+
+        // Without a crop rotation the painted bitmap stays inside.
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[shape.clone()],
+                true,
+                0.0,
+                0.0,
+                10.0,
+                10.0,
+                0.0,
+                None,
+                None,
+                "test"
+            )
+            .is_ok()
+        );
+        // A quarter turn moves the stored layer so the bitmap lands at
+        // y = 7.5..12.5, past the 10px canvas.
+        assert_eq!(
+            reject_destructive_parametric_crossings(
+                &[shape],
+                true,
+                0.0,
+                0.0,
+                10.0,
+                10.0,
+                90.0,
+                None,
+                None,
+                "test"
+            )
+            .unwrap_err()
+            .code,
+            "invalid_input"
+        );
+    }
+
+    #[test]
     fn quarter_turn_corners_on_crop_edge_are_accepted() {
         // RED before fix: cos(-90 degrees) was about 6.1e-17 instead of zero.
-        // At a 2047 px offset that moved an edge corner past the bound by an
-        // ulp, so the epsilons-only guard refused a corner exactly on the edge.
-        // GREEN: quarter turns use exact coefficients; a corner one pixel
-        // beyond the edge is still refused.
+        // With the shape on the top edge at y = 0, the corner at x = 4094
+        // mapped to about -1.25e-13 and the epsilons-only guard refused a
+        // corner exactly on the edge. GREEN: quarter turns use exact
+        // coefficients; a corner one pixel beyond the edge is still refused.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -1099,7 +1265,11 @@ mod tests {
             ..Default::default()
         });
         shape.transform.x = 4092.0;
-        shape.transform.y = 4092.0;
+        shape.transform.y = 0.0;
+        // Keep the stored metadata box equal to the shape bitmap, so a one
+        // pixel move is a one pixel move on the rendered corners too.
+        shape.width = 2.0;
+        shape.height = 2.0;
 
         assert!(
             reject_destructive_parametric_crossings(

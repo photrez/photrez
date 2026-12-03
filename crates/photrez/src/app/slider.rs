@@ -187,6 +187,26 @@ impl App {
         self.slider_frame_generation = self.slider_frame_generation.wrapping_add(1);
     }
 
+    /// A live write to a layer the open opacity drag covers supersedes the
+    /// drag. Drop its queued value and preview so releasing the slider cannot
+    /// put back the value it held before the write.
+    pub(crate) fn cancel_opacity_drag_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
+        // The drag commits to the primary selected layer, so a write to any
+        // other layer in a multi-selection must leave the drag alone.
+        let covered = self
+            .selected_layer(cx)
+            .is_ok_and(|(_, layer)| layer.id == layer_id);
+        if !covered {
+            return;
+        }
+        self.last_slider_preview_update = None;
+        self.slider_preview_next = None;
+        if self.slider_preview.take().is_some() {
+            self.discard_slider_preview_patches(cx);
+        }
+        self.clear_queued_slider_update();
+    }
+
     fn apply_slider_update(&mut self, update: PendingSliderUpdate, cx: &mut Context<Self>) {
         if self.schedule_slider_preview(update, cx) {
             self.set_status_error(None, cx);

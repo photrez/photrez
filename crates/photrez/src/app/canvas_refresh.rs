@@ -98,14 +98,11 @@ const LARGE_CANVAS_PIXELS: u64 = 2_500_000;
 /// copy; a larger edit takes the projection path instead.
 const MAX_REGION_REFRESH_PIXELS: u64 = 2_000_000;
 
-/// A selection-only command advances the document version without changing
-/// pixels, so it must replace an in-flight refresh instead of discarding it.
-fn selection_replaces_pending_refresh(
-    mark_dirty: bool,
-    selection_only: bool,
-    active: bool,
-) -> bool {
-    !mark_dirty && selection_only && active
+/// A command that advances the document version without changing pixels
+/// (selection, rename, lock) must replace an in-flight refresh instead of
+/// letting its completion discard itself as stale.
+fn unchanged_pixels_replace_pending_refresh(pixels_unchanged: bool, active: bool) -> bool {
+    pixels_unchanged && active
 }
 
 fn region_refresh_fits(region_area: u64) -> bool {
@@ -622,12 +619,15 @@ impl App {
             Command::AddLayer { id, .. } => Some(id.clone()),
             _ => None,
         };
-        let selection_only = matches!(
+        let pixels_unchanged = matches!(
             command,
             Command::SelectAll
                 | Command::ClearSelection
                 | Command::SetSelection { .. }
                 | Command::InvertSelection
+                | Command::Rename { .. }
+                | Command::SetLocked { .. }
+                | Command::SetLayersLocked { .. }
         );
         let edit_refresh = self.command_edit_refresh(doc_id, &command);
         let envelope = CommandEnvelope {
@@ -646,11 +646,7 @@ impl App {
                 .apply_command(doc_id, envelope)
                 .map_err(|error| format!("{}: {}", error.code, error.message))?;
         }
-        if selection_replaces_pending_refresh(
-            mark_dirty,
-            selection_only,
-            self.canvas_refresh_active,
-        ) {
+        if unchanged_pixels_replace_pending_refresh(pixels_unchanged, self.canvas_refresh_active) {
             // A selection bump advances document_version without changing
             // pixels, so replace the in-flight composite at the new version
             // instead of letting the completion discard itself as stale.
@@ -1138,6 +1134,13 @@ impl App {
         };
         self.canvas_refresh_generation = self.canvas_refresh_generation.wrapping_add(1);
         self.canvas_refresh_active = true;
+        // The base still holds the pre-resize pixels. A reader that runs before
+        // this composite lands must rebuild the base, not read that stale one.
+        if let Some(active) = self.active_document.as_mut()
+            && active.doc_id == doc_id
+        {
+            active.canvas_stale = true;
+        }
         let generation = self.canvas_refresh_generation;
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -1285,10 +1288,9 @@ mod tests {
         // so the pending composite discarded itself as stale and the canvas
         // stayed behind. Green: the pending refresh is replaced at the new
         // version, while a pixel edit or an idle refresh leaves the path alone.
-        assert!(selection_replaces_pending_refresh(false, true, true));
-        assert!(!selection_replaces_pending_refresh(true, true, true));
-        assert!(!selection_replaces_pending_refresh(false, false, true));
-        assert!(!selection_replaces_pending_refresh(false, true, false));
+        assert!(unchanged_pixels_replace_pending_refresh(true, true));
+        assert!(!unchanged_pixels_replace_pending_refresh(false, true));
+        assert!(!unchanged_pixels_replace_pending_refresh(true, false));
     }
 
     #[test]

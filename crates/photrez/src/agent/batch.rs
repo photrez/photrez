@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::services::document::LoadedDocument;
 
 use super::Agent;
-use super::error::{OperationError, map_error};
+use super::error::{OperationError, map_error_with_output};
 use super::input::{envelope, layer_by_id, load, seed_pixels};
 use super::result::{change, success};
 use super::structural::{require_valid_new_id, validate_layer_count};
@@ -394,7 +394,7 @@ impl Agent {
         validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         let changes = duplicate_changes(layer_ids, new_layer_ids, OP);
         Ok(success(
             OP,

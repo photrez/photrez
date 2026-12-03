@@ -71,6 +71,10 @@ thread_local! {
     #[allow(clippy::missing_const_for_thread_local)]
     static FAIL_HARD_LINK_TRANSIENT: Cell<bool> = const { Cell::new(false) };
     #[allow(clippy::missing_const_for_thread_local)]
+    static FAIL_HARD_LINK_PERMISSION: Cell<bool> = const { Cell::new(false) };
+    #[allow(clippy::missing_const_for_thread_local)]
+    static PROBE_LINK_SUPPORT: Cell<Option<bool>> = const { Cell::new(None) };
+    #[allow(clippy::missing_const_for_thread_local)]
     static HARD_LINK_FALLBACK_USED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -102,6 +106,12 @@ static FAIL_PUBLISH_SYNC: AtomicBool = AtomicBool::new(false);
 /// pre-check. The recovery entry and its staged bytes must stay available.
 #[cfg(test)]
 static FAIL_RESTORE_PUBLISH: AtomicBool = AtomicBool::new(false);
+
+/// Test-only injection for a destination-directory flush that fails after the
+/// rename fallback moved the bytes. The rename is visible, so the entry must
+/// stay recorded and the caller must not be told the restore failed.
+#[cfg(test)]
+static FAIL_RESTORE_SYNC: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 struct Entry {
@@ -235,6 +245,55 @@ fn with_recovery_id(mut response: Value, entry_id: &str) -> Value {
     response
 }
 
+/// The replacement link exists, but flushing its directory entry failed. The
+/// target already holds the new bytes, so this is not a failed write and no
+/// rollback runs: the previous file stays staged under `entry_id`.
+fn published_not_durable(cause: &std::io::Error, entry_id: &str, target: &Path) -> Value {
+    let mut response = error(
+        "published",
+        format!("the replacement is visible but not durable yet: {cause}"),
+    );
+    if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
+        object.insert("entry_id".to_owned(), Value::from(entry_id));
+        object.insert(
+            "output_path".to_owned(),
+            Value::from(target.to_string_lossy().into_owned()),
+        );
+        object.insert(
+            "next_action".to_owned(),
+            Value::from(format!(
+                "Do not retry the write; {target:?} already holds the replacement. The previous file stays recoverable with entry_id {entry_id} after the storage error is resolved.",
+            )),
+        );
+    }
+    response
+}
+
+/// The fallback rename moved the staged file into place but could not flush
+/// the destination entry. The bytes are at the original path, so report that
+/// state instead of a failed restore, and keep the record so a crash that drops
+/// the rename still has a pointer to the staged name.
+fn restored_not_durable(cause: &std::io::Error, entry_id: &str, original: &Path) -> Value {
+    let mut response = error(
+        "restored_not_durable",
+        format!("the file is at its original path but the rename is not durable yet: {cause}"),
+    );
+    if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
+        object.insert("entry_id".to_owned(), Value::from(entry_id));
+        object.insert(
+            "output_path".to_owned(),
+            Value::from(original.to_string_lossy().into_owned()),
+        );
+        object.insert(
+            "next_action".to_owned(),
+            Value::from(format!(
+                "Do not retry the restore; {original:?} already holds the file. The recovery record stays until the storage error is resolved."
+            )),
+        );
+    }
+    response
+}
+
 fn write_failed(
     write_error: &std::io::Error,
     rollback: Result<PathBuf, Value>,
@@ -328,13 +387,20 @@ fn canonical_in(path: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     Ok(resolved)
 }
 
-/// Select the write root that contains `path`. Pick the deepest match when
-/// roots are nested, so staging stays on the target filesystem.
+/// Select the write root that contains `path`. Pick the deepest canonical match
+/// when roots are nested, so staging stays on the target filesystem. Raw
+/// argument depth is not enough: two arguments with different spellings can
+/// resolve to nested paths in the other order.
 fn select_write_root<'a>(path: &Path, roots: &'a [PathBuf]) -> Result<&'a PathBuf, Value> {
     roots
         .iter()
-        .filter(|root| fs::canonicalize(root).is_ok_and(|root| path.starts_with(&root)))
-        .max_by_key(|root| root.components().count())
+        .filter_map(|root| {
+            let canonical = fs::canonicalize(root).ok()?;
+            path.starts_with(&canonical)
+                .then_some((canonical.components().count(), root))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, root)| root)
         .ok_or_else(|| {
             error(
                 "path_outside_root",
@@ -632,6 +698,13 @@ fn link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
             "injected transient hard-link failure",
         ));
     }
+    #[cfg(test)]
+    if FAIL_HARD_LINK_PERMISSION.with(|flag| flag.replace(false)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "injected permission failure",
+        ));
+    }
     dir.hard_link(from, dir, to)
 }
 
@@ -658,18 +731,12 @@ fn finish_publication(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
     Ok(())
 }
 
-/// Publish `from` at `to` with a hard link and no replacement.
-fn publish_hard_link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
-    link_no_replace(dir, from, to)?;
-    finish_publication(dir, from, to)
-}
-
 /// Restore can rename in one step when the volume has no hard links.
 ///
 /// The rename fallback is the only path without an atomic no-replace
 /// guarantee: a writer that publishes between the occupancy check and the
-/// rename can be displaced. Only an unsupported hard link selects it, so a
-/// transient link failure keeps the staged bytes instead of losing the
+/// rename can be displaced. Only a volume that cannot hard-link selects it, so
+/// an unrelated link failure keeps the staged bytes instead of losing the
 /// no-replace guarantee.
 fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
@@ -682,14 +749,74 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
     match link_no_replace(dir, from, to) {
         Ok(()) => finish_publication(dir, from, to),
         Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => {
-            // The rename fallback does not provide an atomic no-replace
-            // guarantee against unrelated writers.
-            #[cfg(test)]
-            HARD_LINK_FALLBACK_USED.with(|flag| flag.set(true));
-            stage_original(dir, from, to)
+            rename_fallback(dir, from, to)
+        }
+        // Linux exFAT reports EPERM for a link it cannot support. A permission
+        // error alone is ambiguous, so probe the same directory: only a probe
+        // that also cannot link means the volume lacks the operation.
+        Err(cause) if cause.kind() == std::io::ErrorKind::PermissionDenied => {
+            match hard_link_supported(dir) {
+                Ok(false) => rename_fallback(dir, from, to),
+                _ => Err(cause),
+            }
         }
         Err(cause) => Err(cause),
     }
+}
+
+/// Move a staged file to its original name without replacing an occupant.
+/// A successful rename is flushed before the caller can drop the recovery
+/// record, so a crash cannot keep the record removal and lose the rename.
+fn rename_fallback(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+    // ponytail: occupancy check then rename is racy against an unrelated
+    // writer. It runs only when the volume cannot hard-link; a filesystem with
+    // an atomic no-replace rename primitive would remove the race.
+    #[cfg(test)]
+    HARD_LINK_FALLBACK_USED.with(|flag| flag.set(true));
+    stage_original(dir, from, to)?;
+    #[cfg(test)]
+    if FAIL_RESTORE_SYNC.swap(false, Ordering::SeqCst) {
+        return Err(std::io::Error::other("injected restore sync failure"));
+    }
+    sync_parent_entry(dir, to)
+}
+
+/// Probe the volume's hard-link support in the quarantine directory. A link
+/// that fails with `PermissionDenied` is how Linux exFAT reports a missing link
+/// operation, but an ACL problem can produce the same error, so this must run
+/// only as a dedicated probe, never as the publication itself.
+fn hard_link_supported(dir: &Dir) -> std::io::Result<bool> {
+    #[cfg(test)]
+    if let Some(supported) = PROBE_LINK_SUPPORT.with(|flag| flag.replace(None)) {
+        return Ok(supported);
+    }
+    let quarantine = Path::new(QUARANTINE_DIR);
+    dir.create_dir_all(quarantine)?;
+    let id = new_id();
+    let first = quarantine.join(format!("{id}.probe-a"));
+    let second = quarantine.join(format!("{id}.probe-b"));
+    let file = create_new_file(dir, &first)?;
+    drop(file);
+    let supported = match dir.hard_link(&first, dir, &second) {
+        Ok(()) => {
+            let _ = dir.remove_file(&second);
+            true
+        }
+        Err(cause)
+            if matches!(
+                cause.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            false
+        }
+        Err(cause) => {
+            let _ = dir.remove_file(&first);
+            return Err(cause);
+        }
+    };
+    let _ = dir.remove_file(&first);
+    Ok(supported)
 }
 
 /// Check the write root before a confirmation is spent. Overwrite keeps this
@@ -700,31 +827,8 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
 /// failure is a pre-stage problem, such as a file occupying the quarantine
 /// path, and must not be reported as an unsupported volume.
 fn no_replace_supported(dir: &Dir) -> Result<bool, Value> {
-    let quarantine = Path::new(QUARANTINE_DIR);
-    dir.create_dir_all(quarantine).map_err(|cause| {
-        pre_consume_failed(format!("cannot prepare quarantine for overwrite: {cause}"))
-    })?;
-    let id = new_id();
-    let first = quarantine.join(format!("{id}.probe-a"));
-    let second = quarantine.join(format!("{id}.probe-b"));
-    let file = create_new_file(dir, &first)
-        .map_err(|cause| pre_consume_failed(format!("cannot create overwrite probe: {cause}")))?;
-    drop(file);
-    let supported = match dir.hard_link(&first, dir, &second) {
-        Ok(()) => {
-            let _ = dir.remove_file(&second);
-            true
-        }
-        Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => false,
-        Err(cause) => {
-            let _ = dir.remove_file(&first);
-            return Err(pre_consume_failed(format!(
-                "cannot probe hard-link support: {cause}"
-            )));
-        }
-    };
-    let _ = dir.remove_file(&first);
-    Ok(supported)
+    hard_link_supported(dir)
+        .map_err(|cause| pre_consume_failed(format!("cannot probe hard-link support: {cause}")))
 }
 
 /// Move an original straight to its final quarantine name without reserving
@@ -1490,6 +1594,16 @@ pub fn execute(
                 );
             }
             drop(source_file);
+            // The link publishes `temp`, so its contents must be on disk
+            // first; a directory flush alone would not make them durable.
+            if let Err(cause) = temp_file.sync_all() {
+                drop(temp_file);
+                let _ = dir.remove_file(&temp);
+                return error(
+                    "write_failed",
+                    format!("cannot flush the replacement contents: {cause}"),
+                );
+            }
             drop(temp_file);
             let entry_id = match stage(&target, "overwrite_file", write_roots) {
                 Ok(id) => id,
@@ -1498,9 +1612,16 @@ pub fn execute(
                     return value;
                 }
             };
-            if let Err(write_error) = publish_hard_link_no_replace(&dir, &temp, &relative) {
+            if let Err(write_error) = link_no_replace(&dir, &temp, &relative) {
                 let _ = dir.remove_file(&temp);
                 return write_failed(&write_error, recover(&entry_id, write_roots), &entry_id);
+            }
+            // The link is the publication. Only a failed link rolls back; a
+            // failed directory sync leaves the replacement visible, so the
+            // caller must not be told the write never happened.
+            if let Err(cause) = finish_publication(&dir, &temp, &relative) {
+                let _ = dir.remove_file(&temp);
+                return published_not_durable(&cause, &entry_id, &target);
             }
             ok(
                 tool,
@@ -1587,8 +1708,13 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     }
     // A file published after the pre-check is an occupancy conflict, not a
     // broken recovery record. Keep the entry and staged bytes so the caller
-    // can move the file and retry with the same entry_id.
-    publish_no_replace(dir, &entry.staged, relative).map_err(|cause| {
+    // can move the file and retry with the same entry_id. If the rename
+    // fallback moved the bytes and then failed to flush, the original path is
+    // already correct: report that state and keep the record for crash safety.
+    if let Err(cause) = publish_no_replace(dir, &entry.staged, relative) {
+        if dir.symlink_metadata(relative).is_ok() && dir.symlink_metadata(&entry.staged).is_err() {
+            return Err(restored_not_durable(&cause, entry_id, original));
+        }
         let value = if cause.kind() == std::io::ErrorKind::AlreadyExists {
             error(
                 "output_exists",
@@ -1597,8 +1723,8 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
         } else {
             error("recovery_failed", format!("cannot restore file: {cause}"))
         };
-        with_recovery_id(value, entry_id)
-    })?;
+        return Err(with_recovery_id(value, entry_id));
+    }
     // A failed cleanup of the staged name leaves a second hard link. Keep the
     // record so that link stays discoverable. The restored original now
     // occupies `relative`, so a retry is refused instead of republished.
@@ -1635,6 +1761,7 @@ mod tests {
             FAIL_STAGE_BEFORE_MOVE.store(false, Ordering::SeqCst);
             FAIL_STAGE_SYNC.store(false, Ordering::SeqCst);
             FAIL_PUBLISH_SYNC.store(false, Ordering::SeqCst);
+            FAIL_RESTORE_SYNC.store(false, Ordering::SeqCst);
         }
     }
 
@@ -1649,6 +1776,28 @@ mod tests {
         let roots = vec![first, second.clone()];
         let quarantine = quarantine_root_for(&target, &roots).expect("select quarantine");
         assert_eq!(quarantine, second.join(QUARANTINE_DIR));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: the root ranking counted raw path components, so a noisy
+    /// spelling of a shallow root outranked the deeper canonical root and
+    /// staging could leave the target filesystem. Green: the deepest canonical
+    /// root wins and the selected root is reopened by its canonical path.
+    #[test]
+    fn deepest_canonical_write_root_wins_over_raw_segments() {
+        let base = std::env::temp_dir().join(format!("photrez-nested-roots-{}", new_id()));
+        let deep = base.join("one").join("two").join("three");
+        fs::create_dir_all(&deep).expect("create deep root");
+        let noisy = base.join("one").join("..").join("one").join("two");
+        let deep_canonical = fs::canonicalize(&deep).expect("canonical deep root");
+        let target = deep_canonical.join("target.ptz");
+        let roots = vec![noisy, deep];
+        assert_eq!(
+            fs::canonicalize(select_write_root(&target, &roots).expect("select root"))
+                .expect("canonical selected root"),
+            deep_canonical,
+            "the deepest canonical root must win"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1986,7 +2135,7 @@ mod tests {
                 .expect("replacement exists")
                 .permissions()
                 .mode()
-                & 0o600
+                & 0o777
                 == 0o600
         };
         #[cfg(windows)]
@@ -2106,6 +2255,87 @@ mod tests {
         assert!(
             leftovers.is_empty(),
             "rollback removes staged and temporary files"
+        );
+    }
+
+    /// RED: a failed directory sync after a successful hard link called
+    /// `recover`, so the caller saw `write_failed` and a failed rollback while
+    /// the replacement was already visible. GREEN: the result says the file is
+    /// published, names it, and leaves the previous bytes recoverable.
+    #[test]
+    fn overwrite_that_published_before_a_failed_sync_is_not_a_failed_write() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let _faults = Faults;
+        FAIL_HARD_LINK.with(|flag| flag.set(false));
+        FAIL_PUBLISH_SYNC.store(true, Ordering::SeqCst);
+        let base = std::env::temp_dir().join(format!("photrez-overwrite-sync-{}", new_id()));
+        let read_root = base.join("read");
+        let write_root = base.join("write");
+        fs::create_dir_all(&read_root).expect("read root");
+        fs::create_dir_all(&write_root).expect("write root");
+        let read_root = fs::canonicalize(read_root).expect("canonical read root");
+        let write_root = fs::canonicalize(write_root).expect("canonical write root");
+        let source = read_root.join("source.ptz");
+        let target = write_root.join("target.ptz");
+        fs::write(&source, b"new bytes").expect("source exists");
+        fs::write(&target, b"old bytes").expect("target exists");
+
+        let mut prepare = serde_json::Map::new();
+        prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
+        prepare.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        let prepared = execute(
+            "prepare_destructive",
+            &prepare,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("token")
+            .to_owned();
+        let mut call = serde_json::Map::new();
+        call.insert(
+            "source".to_owned(),
+            Value::from(source.to_string_lossy().to_string()),
+        );
+        call.insert(
+            "path".to_owned(),
+            Value::from(target.to_string_lossy().to_string()),
+        );
+        call.insert("confirmation_token".to_owned(), Value::from(token));
+
+        let result = execute(
+            "overwrite_file",
+            &call,
+            true,
+            std::slice::from_ref(&read_root),
+            std::slice::from_ref(&write_root),
+        );
+        let target_bytes = fs::read(&target).expect("target remains");
+        let entry_id = result["error"]["entry_id"]
+            .as_str()
+            .expect("recovery id")
+            .to_owned();
+        let staged = write_root
+            .join(QUARANTINE_DIR)
+            .join(format!("{entry_id}.bin"));
+        let staged_exists = staged.is_file();
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(result["ok"], false, "a lost sync is not a clean success");
+        assert_eq!(result["error"]["code"], "published");
+        assert_eq!(
+            result["error"]["output_path"].as_str(),
+            Some(target.to_string_lossy().as_ref())
+        );
+        assert_eq!(target_bytes, b"new bytes", "the replacement is visible");
+        assert!(
+            staged_exists,
+            "the previous file stays recoverable under the entry id"
         );
     }
 
@@ -2239,8 +2469,8 @@ mod tests {
 
     /// RED: every hard-link failure selected the rename fallback, so a
     /// transient error moved the staged bytes and the no-replace guarantee was
-    /// lost. GREEN: only an unsupported hard link selects the fallback; any
-    /// other error leaves the staged file and the destination untouched.
+    /// lost. GREEN: a failure that a probe does not attribute to missing link
+    /// support leaves the staged file and the destination untouched.
     #[test]
     fn publish_no_replace_keeps_the_stage_on_a_transient_link_failure() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
@@ -2262,6 +2492,56 @@ mod tests {
         );
         assert_eq!(fs::read(base.join(from)).expect("temp kept"), b"new bytes");
         assert!(!HARD_LINK_FALLBACK_USED.with(Cell::get));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Linux exFAT reports the missing link operation as `PermissionDenied`.
+    /// The probe must confirm that the volume cannot link before the rename
+    /// fallback runs, so a restore still succeeds there.
+    #[test]
+    fn publish_no_replace_restores_on_a_volume_that_cannot_link() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (_workspace, base, dir) = test_dir();
+        let from = Path::new("new.bin");
+        let to = Path::new("target.bin");
+        create_new_file(&dir, from)
+            .and_then(|mut file| file.write_all(b"new bytes"))
+            .expect("temp is created");
+        FAIL_HARD_LINK_PERMISSION.with(|flag| flag.set(true));
+        PROBE_LINK_SUPPORT.with(|flag| flag.set(Some(false)));
+
+        publish_no_replace(&dir, from, to).expect("the fallback restores on exFAT");
+
+        assert!(HARD_LINK_FALLBACK_USED.with(Cell::get));
+        assert_eq!(fs::read(base.join(to)).expect("restored"), b"new bytes");
+        assert!(
+            fs::metadata(base.join(from)).is_err(),
+            "staged name is gone"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A permission error is not proof that the volume lacks links. If the
+    /// probe can link in the same directory, the real failure is reported and
+    /// nothing is moved.
+    #[test]
+    fn publish_no_replace_rejects_a_permission_failure_the_probe_can_link() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (_workspace, base, dir) = test_dir();
+        let from = Path::new("new.bin");
+        let to = Path::new("target.bin");
+        create_new_file(&dir, from)
+            .and_then(|mut file| file.write_all(b"new bytes"))
+            .expect("temp is created");
+        FAIL_HARD_LINK_PERMISSION.with(|flag| flag.set(true));
+        PROBE_LINK_SUPPORT.with(|flag| flag.set(Some(true)));
+
+        let error = publish_no_replace(&dir, from, to).expect_err("the failure is reported");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!HARD_LINK_FALLBACK_USED.with(Cell::get));
+        assert!(fs::metadata(base.join(to)).is_err(), "nothing is published");
+        assert_eq!(fs::read(base.join(from)).expect("temp kept"), b"new bytes");
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -3318,6 +3598,39 @@ mod tests {
         );
         assert!(!staged.exists(), "staged file was consumed");
         assert!(!metadata.exists(), "recovery record was consumed");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED: the rename fallback restored the name and then the record was
+    /// removed with no flush of the destination entry, so a crash could keep
+    /// the record removal and lose the rename. GREEN: the entry is flushed,
+    /// a lost flush keeps the record, and the caller learns the file is visible
+    /// even though the rename is not yet durable.
+    #[test]
+    fn restore_fallback_flush_failure_reports_the_visible_rename() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let _faults = Faults;
+        HARD_LINK_FALLBACK_USED.with(|flag| flag.set(false));
+        let base = std::env::temp_dir().join(format!("photrez-restore-flush-{}", new_id()));
+        fs::create_dir_all(&base).expect("test root is created");
+        let base = fs::canonicalize(&base).expect("root canonicalizes");
+        let target = base.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("original is written");
+        let roots = std::slice::from_ref(&base);
+        let id = stage(&target, "delete_file", roots).expect("stage succeeds");
+        let metadata = base.join(QUARANTINE_DIR).join(format!("{id}.json"));
+        FAIL_HARD_LINK.with(|flag| flag.set(true));
+        FAIL_RESTORE_SYNC.store(true, Ordering::SeqCst);
+
+        let failed = recover(&id, roots).expect_err("a lost flush is reported");
+
+        assert_eq!(failed["error"]["code"], "restored_not_durable");
+        assert_eq!(failed["error"]["entry_id"], id.as_str());
+        assert_eq!(
+            fs::read(&target).expect("the rename is visible"),
+            b"original bytes"
+        );
+        assert!(metadata.is_file(), "the record is kept for crash recovery");
         let _ = fs::remove_dir_all(&base);
     }
 

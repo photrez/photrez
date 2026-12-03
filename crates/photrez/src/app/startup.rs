@@ -360,7 +360,7 @@ impl App {
             new_document_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
             shell_focus_before_dialog: None,
-            dialog_was_open: false,
+            dialog_was: None,
             pending_new_document_focus: false,
             picker_focus: cx.focus_handle(),
             demo_canvas,
