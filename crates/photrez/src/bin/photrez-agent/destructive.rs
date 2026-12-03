@@ -91,6 +91,11 @@ static FAIL_STAGE_SYNC: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static FAIL_PUBLISH_CLEANUP: AtomicBool = AtomicBool::new(false);
 
+/// Test-only injection for a destination-directory sync failure after the new
+/// name exists but before the source link is removed.
+#[cfg(test)]
+static FAIL_PUBLISH_SYNC: AtomicBool = AtomicBool::new(false);
+
 /// Test-only injection for an occupied destination appearing after the restore
 /// pre-check. The recovery entry and its staged bytes must stay available.
 #[cfg(test)]
@@ -416,6 +421,26 @@ fn sync_staged_directories(source_parent: &Path, quarantine: &Path) -> std::io::
     }
 }
 
+/// Make the directory entry for `relative` durable through the retained root
+/// handle, so a rename cannot redirect the flush between the check and the
+/// sync.
+#[cfg(unix)]
+fn sync_parent_entry(dir: &Dir, relative: &Path) -> std::io::Result<()> {
+    let parent = relative
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent_dir = dir.open_dir(parent)?;
+    // Reopen through the handle: cap-std directory handles are `O_PATH` on
+    // Linux, and `fsync` on that descriptor returns `EBADF`.
+    parent_dir.open(Path::new("."))?.into_std().sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_parent_entry(_dir: &Dir, _relative: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Create a file exclusively under `dir`. A second call at the same path fails
 /// instead of replacing a file another writer published there.
 fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File> {
@@ -447,18 +472,167 @@ fn create_replacement_file(
     create_new_file(dir, path)
 }
 
-/// Publish `from` at `to` with a hard link and no replacement.
-fn publish_hard_link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+/// Copy the replaced file's DACL onto the replacement temp on Windows.
+///
+/// The temp is created in the quarantine directory, so without this it
+/// inherits that directory's access instead of the target's. The DACL is set
+/// protected: the copied entries already include everything the target
+/// inherited, and parent inheritance must not add access the target denied.
+#[cfg(windows)]
+mod replacement_dacl {
+    #![allow(unsafe_code)]
+    // SAFETY: only named-object DACL calls; every buffer is owned here and the
+    // descriptor is freed before the call returns.
+
+    use std::ffi::{OsStr, c_void};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr;
+
+    type Sid = *mut c_void;
+
+    const ERROR_SUCCESS: u32 = 0;
+    const SE_FILE_OBJECT: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0004;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    // `SE_DACL_PROTECTED` bit of `SECURITY_DESCRIPTOR.Control`.
+    #[cfg(test)]
+    const SE_DACL_PROTECTED: u16 = 0x1000;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetNamedSecurityInfoW(
+            name: *mut u16,
+            object_type: u32,
+            security_info: u32,
+            owner: *mut Sid,
+            group: *mut Sid,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            descriptor: *mut *mut c_void,
+        ) -> u32;
+        fn SetNamedSecurityInfoW(
+            name: *mut u16,
+            object_type: u32,
+            security_info: u32,
+            owner: Sid,
+            group: Sid,
+            dacl: *const c_void,
+            sacl: *const c_void,
+        ) -> u32;
+    }
+
+    fn wide(path: &Path) -> Vec<u16> {
+        OsStr::new(path.as_os_str())
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// The descriptor owns the DACL, so it must outlive every use of `dacl`.
+    struct Descriptor(*mut c_void);
+
+    impl Drop for Descriptor {
+        fn drop(&mut self) {
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
+    fn error(code: u32) -> std::io::Error {
+        std::io::Error::from_raw_os_error(code as i32)
+    }
+
+    /// Read `path`'s DACL into a descriptor that must stay alive while the
+    /// returned pointer is used.
+    fn read_dacl(path: &Path) -> std::io::Result<(Descriptor, *mut c_void)> {
+        let mut name = wide(path);
+        let mut dacl: *mut c_void = ptr::null_mut();
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                name.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut dacl,
+                ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(error(status));
+        }
+        Ok((Descriptor(descriptor), dacl))
+    }
+
+    fn write_dacl(path: &Path, dacl: *const c_void) -> std::io::Result<()> {
+        let mut name = wide(path);
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                name.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                dacl,
+                ptr::null(),
+            )
+        };
+        if status == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(error(status))
+        }
+    }
+
+    pub(super) fn copy_dacl(from: &Path, to: &Path) -> std::io::Result<()> {
+        let (_descriptor, dacl) = read_dacl(from)?;
+        write_dacl(to, dacl)
+    }
+
+    #[cfg(test)]
+    pub(super) fn dacl_is_protected(path: &Path) -> std::io::Result<bool> {
+        let (descriptor, _dacl) = read_dacl(path)?;
+        // `SECURITY_DESCRIPTOR.Control` is the `u16` at offset 2.
+        let control = unsafe {
+            descriptor
+                .0
+                .cast::<u8>()
+                .add(2)
+                .cast::<u16>()
+                .read_unaligned()
+        };
+        Ok(control & SE_DACL_PROTECTED != 0)
+    }
+}
+
+/// Link `from` at `to` without replacing an existing entry.
+fn link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     let injected = FAIL_HARD_LINK.with(|flag| flag.replace(false));
     #[cfg(not(test))]
     let injected = false;
-    let linked = if injected {
-        Err(std::io::Error::other("injected hard-link failure"))
-    } else {
-        dir.hard_link(from, dir, to)
-    };
-    linked?;
+    if injected {
+        return Err(std::io::Error::other("injected hard-link failure"));
+    }
+    dir.hard_link(from, dir, to)
+}
+
+/// Make the published name durable before the source link is removed. A crash
+/// after this returns cannot lose the name the caller was told exists, and a
+/// failed sync keeps the source link and recovery record available.
+fn finish_publication(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_PUBLISH_SYNC.swap(false, Ordering::SeqCst) {
+        return Err(std::io::Error::other("injected publication sync failure"));
+    }
+    sync_parent_entry(dir, to)?;
     // The destination is live once the link exists. A failed cleanup of the
     // source temp must not be reported as a publication failure.
     #[cfg(test)]
@@ -471,6 +645,12 @@ fn publish_hard_link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::R
     let cleanup = dir.remove_file(from);
     let _ = cleanup;
     Ok(())
+}
+
+/// Publish `from` at `to` with a hard link and no replacement.
+fn publish_hard_link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+    link_no_replace(dir, from, to)?;
+    finish_publication(dir, from, to)
 }
 
 /// Restore can rename in one step when hard-link publication fails.
@@ -487,8 +667,8 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
         dir.write(to, b"other writer")
             .expect("test hook publishes a sentinel");
     }
-    match publish_hard_link_no_replace(dir, from, to) {
-        Ok(()) => Ok(()),
+    match link_no_replace(dir, from, to) {
+        Ok(()) => finish_publication(dir, from, to),
         Err(_) => {
             // The rename fallback does not provide an atomic no-replace
             // guarantee against unrelated writers.
@@ -1266,6 +1446,28 @@ pub fn execute(
                     );
                 }
             };
+            // The temp lives in quarantine, so on Windows it inherits that
+            // directory's DACL instead of the target's. Copy the target DACL
+            // before any replacement bytes are written.
+            #[cfg(windows)]
+            {
+                let root = match write_root_for(&target, write_roots) {
+                    Ok(root) => root,
+                    Err(value) => {
+                        drop(temp_file);
+                        let _ = dir.remove_file(&temp);
+                        return value;
+                    }
+                };
+                if let Err(cause) = replacement_dacl::copy_dacl(&target, &root.join(&temp)) {
+                    drop(temp_file);
+                    let _ = dir.remove_file(&temp);
+                    return error(
+                        "write_failed",
+                        format!("cannot preserve target permissions: {cause}"),
+                    );
+                }
+            }
             if let Err(cause) = copy_source(&mut source_file, &mut temp_file) {
                 drop(temp_file);
                 let _ = dir.remove_file(&temp);
@@ -1419,6 +1621,7 @@ mod tests {
             FAIL_RESTORE_PUBLISH.store(false, Ordering::SeqCst);
             FAIL_STAGE_BEFORE_MOVE.store(false, Ordering::SeqCst);
             FAIL_STAGE_SYNC.store(false, Ordering::SeqCst);
+            FAIL_PUBLISH_SYNC.store(false, Ordering::SeqCst);
         }
     }
 
@@ -1708,16 +1911,14 @@ mod tests {
 
     /// RED proof: overwrite hid a hard-link error with the restore rename
     /// fallback. Green: it reports the error and restores the staged original.
-    /// RED proof: the replacement temp used the process default creation mode,
-    /// so an overwrite of a 0600 file could publish 0644 under a 022 umask.
-    /// Green: the temp carries the replaced file's mode bits.
-    #[cfg(unix)]
-    #[test]
-    fn overwrite_keeps_the_target_permission_bits() {
-        use std::os::unix::fs::PermissionsExt;
-
+    /// Overwrite a target whose access the caller narrowed. `restrict` runs
+    /// after the target exists and before the token is prepared, so each
+    /// platform narrows its own access. Returns the tool result and whether the
+    /// replacement kept that restriction.
+    #[cfg(any(unix, windows))]
+    fn overwrite_a_restricted_target(label: &str, restrict: impl FnOnce(&Path)) -> (Value, bool) {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
-        let base = std::env::temp_dir().join(format!("photrez-overwrite-mode-{}", new_id()));
+        let base = std::env::temp_dir().join(format!("photrez-{label}-{}", new_id()));
         let read_root = base.join("read");
         let write_root = base.join("write");
         fs::create_dir_all(&read_root).expect("read root");
@@ -1728,7 +1929,7 @@ mod tests {
         let target = write_root.join("target.ptz");
         fs::write(&source, b"new bytes").expect("source exists");
         fs::write(&target, b"old bytes").expect("target exists");
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).expect("target mode");
+        restrict(&target);
 
         let mut prepare = serde_json::Map::new();
         prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
@@ -1765,15 +1966,55 @@ mod tests {
             std::slice::from_ref(&read_root),
             std::slice::from_ref(&write_root),
         );
-        let mode = fs::metadata(&target)
-            .expect("replacement exists")
-            .permissions()
-            .mode()
-            & 0o777;
+        #[cfg(unix)]
+        let kept = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(&target)
+                .expect("replacement exists")
+                .permissions()
+                .mode()
+                & 0o600
+                == 0o600
+        };
+        #[cfg(windows)]
+        let kept = replacement_dacl::dacl_is_protected(&target).expect("read replacement dacl");
         let _ = fs::remove_dir_all(&base);
+        (result, kept)
+    }
+
+    /// RED proof: the replacement temp used the process default creation mode,
+    /// so an overwrite of a 0600 file could publish 0644 under a 022 umask.
+    /// Green: the temp carries the replaced file's mode bits.
+    #[cfg(unix)]
+    #[test]
+    fn overwrite_keeps_the_target_permission_bits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (result, kept) = overwrite_a_restricted_target("overwrite-mode", |target| {
+            fs::set_permissions(target, fs::Permissions::from_mode(0o600)).expect("target mode");
+        });
 
         assert_eq!(result["ok"], true);
-        assert_eq!(mode, 0o600, "the replacement must not widen read access");
+        assert!(kept, "the replacement must not widen read access");
+    }
+
+    /// RED proof: the replacement temp was created in the quarantine directory
+    /// and inherited its DACL, so a target whose DACL was protected and did not
+    /// inherit lost that state on overwrite. Green: the replacement carries the
+    /// target DACL, protected, before any bytes are written.
+    #[cfg(windows)]
+    #[test]
+    fn overwrite_keeps_the_target_dacl() {
+        let (result, kept) = overwrite_a_restricted_target("overwrite-dacl", |target| {
+            replacement_dacl::copy_dacl(target, target).expect("protect the target dacl");
+            assert!(
+                replacement_dacl::dacl_is_protected(target).expect("read target dacl"),
+                "the fixture target must start protected"
+            );
+        });
+
+        assert_eq!(result["ok"], true);
+        assert!(kept, "the replacement must keep the target DACL");
     }
 
     #[test]
@@ -2606,6 +2847,48 @@ mod tests {
         let loaded = load_entry(prior, roots).expect("prior record still loadable");
         assert_eq!(loaded.original, original);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A failed destination sync must leave the staged link and the recovery
+    /// record in place, so the entry stays discoverable instead of vanishing.
+    #[test]
+    fn restore_keeps_the_recovery_entry_when_the_publication_sync_fails() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let _faults = Faults;
+        let base = std::env::temp_dir().join(format!("photrez-restore-sync-{}", new_id()));
+        fs::create_dir_all(&base).expect("base exists");
+        let root = fs::canonicalize(&base).expect("root canonicalizes");
+        let target = root.join("target.ptz");
+        fs::write(&target, b"original bytes").expect("target exists");
+        let roots = std::slice::from_ref(&root);
+        let id = stage(&target, "delete_file", roots).expect("stage succeeds");
+        let staged = root.join(QUARANTINE_DIR).join(format!("{id}.bin"));
+        let metadata = root.join(QUARANTINE_DIR).join(format!("{id}.json"));
+
+        FAIL_PUBLISH_SYNC.store(true, Ordering::SeqCst);
+        let failed = recover(&id, roots).expect_err("a failed sync is reported");
+        let retained = staged.is_file() && metadata.is_file();
+        let published_bytes = fs::read(&target).expect("the restored name exists");
+
+        // The retry cannot republish the occupied name, but it must keep the
+        // record and the staged bytes for a later attempt.
+        let occupied = recover(&id, roots).expect_err("the restored name is occupied");
+        let still_retained = staged.is_file() && metadata.is_file();
+
+        // Once the caller removes the published name, the same entry restores.
+        fs::remove_file(&target).expect("remove the published name");
+        let retried = recover(&id, roots);
+        let restored_bytes = fs::read(&target).expect("restored bytes");
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(failed["error"]["code"], "recovery_failed");
+        assert_eq!(failed["error"]["entry_id"], id.as_str());
+        assert!(retained, "a failed sync keeps the staged link and record");
+        assert_eq!(published_bytes, b"original bytes");
+        assert_eq!(occupied["error"]["code"], "output_exists");
+        assert!(still_retained, "the retry keeps the entry discoverable");
+        assert_eq!(retried.expect("the entry restores"), target);
+        assert_eq!(restored_bytes, b"original bytes");
     }
 
     /// RED proof: the old cleanup deleted the colliding sidecar on any error,
