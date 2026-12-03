@@ -174,7 +174,9 @@ is returned only after the move, so an interrupted overwrite can leave the
 target absent, and a lost reply can hide whether the overwrite published. A
 restore can also report success while a staged link survives a cleanup failure,
 and a retry then reports the same occupancy conflict as for another writer's
-file.
+file. A successful publication is not followed by a destination-directory
+flush, so a crash immediately after `committed: true` can undo the visible
+change, and the recovery record is removed without a final directory sync.
 
 | CLI subcommand | MCP tool | Effect |
 | --- | --- | --- |
