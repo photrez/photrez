@@ -12,7 +12,7 @@ use crate::services::save_stream::SaveStream;
 
 /// Accept `#RGB`, `#RRGGBB`, and the four-byte `#RRGGBBAA` form used by
 /// destructive crop's background fill.
-pub(super) fn parse_rgba_hex(value: &str) -> Option<[u8; 4]> {
+pub(crate) fn parse_rgba_hex(value: &str) -> Option<[u8; 4]> {
     if let Some(mut color) = crate::palette::parse_hex(value) {
         color[3] = 255;
         return Some(color);

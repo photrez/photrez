@@ -154,9 +154,12 @@ canonical path and returns a single-use confirmation token bound to one
 operation and one path. `delete-file` and `overwrite-file` consume that token
 before touching anything. `restore-quarantine` undoes a delete or overwrite.
 Before a mutation, the old file moves into `.photrez-quarantine` inside the
-write root together with metadata naming its original path. A failed staging
-leaves the original untouched. Existing outputs are still refused without this
-opt-in.
+write root together with metadata naming its original path. A staging failure
+before the move leaves the original untouched. If the directory sync fails
+after the move, staging returns `recovery_failed` with an `entry_id`, and the
+original is already in quarantine: keep that id and call `restore-quarantine`
+after the storage error is resolved. Existing outputs are still refused
+without this opt-in.
 
 `delete-file` and `overwrite-file` return an `entry_id` when they commit. Keep
 that id. `restore-quarantine` needs it, and no operation lists pending
@@ -178,9 +181,14 @@ published. A restore can also report success while a staged link survives a
 cleanup failure, and a retry then reports the same occupancy conflict as for
 another writer's file. Publication syncs the destination entry through the
 retained write-root handle before it removes the source link, so a failed sync
-keeps the staged file and the recovery record. Removing that record, and
-removing a staged link that survived publication, are not synced: a crash can
-leave a stale record behind.
+keeps the staged file and the recovery record. An overwrite whose link exists
+but whose sync fails returns `published` with the target and entry id instead
+of a failed write. The rename fallback flushes its destination entry too; a
+lost flush keeps the record and returns `restored_not_durable` with the file
+already at its original path. Removing that record, and removing a staged link
+that survived publication, are not synced: a crash can leave a stale record
+behind. On non-Unix systems the directory-sync step is a no-op, and Unix
+staging reopens directories by pathname to flush them.
 
 | CLI subcommand | MCP tool | Effect |
 | --- | --- | --- |
@@ -289,7 +297,7 @@ A live session is also reachable from MCP. The opt-in editor writes a handshake
 file; pass its path and a live method to the `live_call` tool:
 
 ```bash
-photrez-agent mcp   # then call live_call with {handshake, method, params}
+photrez-agent mcp --read-root <handshake-dir>   # handshake named by live_call
 ```
 
 `live_call` uses the same loopback bridge and consent rules as `photrez-agent
@@ -321,9 +329,11 @@ uses.
 
 The editor presents a consent dialog. Read access allows state inspection only.
 Write access is a separate grant and allows layer visibility, opacity, name,
-lock, blend mode, stack order, transform and adjustment changes, selection changes, pixel baking, canvas resize and crop, viewport zoom and fit, and history steps. Viewport
-operations are view state: they need read consent and never change the
-document version.
+lock, blend mode, stack order, transform and adjustment changes, selection
+changes, pixel baking, canvas resize and crop, viewport zoom and fit, and
+history steps. Viewport mutations (`set-zoom` and `fit-to-screen`) need write
+consent, `--document-id`, `--session-generation`, and `--expected-version`,
+like other view-state writes. `viewport-state` is a read-only query.
 Allow Read and Allow Write close the consent dialog. To revoke a live grant,
 use Revoke in the canvas workspace.
 Live edits never write a `.ptz` file and never overwrite an existing file.
@@ -430,7 +440,9 @@ request bound to another document or an earlier session is refused with
 `document_conflict`. Other refusals are `no_document`, `session_unknown`,
 `token_rejected`, `consent_required`, and `consent_expired`. The bridge waits at
 most 30 seconds for the editor to answer one request; a stalled frame returns
-`request_timeout` instead of blocking the next caller. For a write, a timeout
+`request_timeout` instead of blocking the next caller. The bundled
+`photrez-agent` client waits at most 5 seconds for that live reply, so it can
+report `unknown_outcome` before the bridge's own bound expires. For a write, a timeout
 still has an unknown outcome: the editor can apply the queued edit after the
 wait ends, so read `state` before retrying.
 Closing the editor or revoking consent stops the bridge and cancels any request

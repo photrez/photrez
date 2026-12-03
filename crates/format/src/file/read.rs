@@ -11,6 +11,15 @@ impl PtzDocument {
     /// save then fails before any file is created rather than writing a
     /// document that cannot be read back.
     pub fn from_json(json: &str) -> Result<Self, String> {
-        serde_json::from_str(json).map_err(|e| e.to_string())
+        let mut document: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        // The writer stores a gradient fill as `kind: solid` plus the additive
+        // `gradient` field so a version-3 reader stays compatible. Restore the
+        // in-memory kind here; the core content parser applies the same rule.
+        for layer in &mut document.layers {
+            if let Some(params) = layer.shape_params.as_mut() {
+                params.fill.restore_persisted_kind();
+            }
+        }
+        Ok(document)
     }
 }

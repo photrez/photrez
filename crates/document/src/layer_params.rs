@@ -194,6 +194,18 @@ impl Default for ShapeFill {
     }
 }
 
+impl ShapeFill {
+    /// The writer stores a gradient fill as `kind: solid` plus the additive
+    /// `gradient` field, so version-3 readers that only know `none` and `solid`
+    /// still open the file. Restore the in-memory kind from the field on read;
+    /// every reader of persisted content must call this.
+    pub fn restore_persisted_kind(&mut self) {
+        if self.gradient.is_some() {
+            self.kind = ShapeFillKind::Gradient;
+        }
+    }
+}
+
 /// ShapeParams: geometry plus fill and stroke.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

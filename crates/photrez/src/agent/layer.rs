@@ -1,4 +1,4 @@
-use super::error::map_error;
+use super::error::map_error_with_output;
 use super::error::next_action;
 use super::result::display_path;
 use std::path::Path;
@@ -176,7 +176,9 @@ impl Agent {
             .get_history_version(document.document_id());
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, "set_layer_visibility", "write_failed"))?;
+            .map_err(|error| {
+                map_error_with_output(&error, "set_layer_visibility", "write_failed", output)
+            })?;
 
         let changes = if changed {
             vec![json!({

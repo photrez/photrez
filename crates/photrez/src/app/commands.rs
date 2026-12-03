@@ -144,6 +144,10 @@ impl App {
     }
 
     pub(crate) fn close_document_action(&mut self, _: &CloseDocument, cx: &mut Context<Self>) {
+        // The startup Recovery prompt owns the window until the user chooses.
+        if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
+            return;
+        }
         self.pending_close = None;
         let Some(doc_id) = self
             .active_document
@@ -554,6 +558,10 @@ impl App {
     }
 
     pub(crate) fn export_document_action(&mut self, _: &ExportDocument, cx: &mut Context<Self>) {
+        // The startup Recovery prompt owns the window until the user chooses.
+        if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
+            return;
+        }
         if self.active_document.is_none() {
             self.set_status_error(Some("Export failed: no active document".into()), cx);
             return;
@@ -755,6 +763,10 @@ impl App {
     }
 
     pub(crate) fn print_document_action(&mut self, _: &PrintDocument, cx: &mut Context<Self>) {
+        // The startup Recovery prompt owns the window until the user chooses.
+        if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
+            return;
+        }
         if self.active_document.is_none() {
             self.set_status_error(
                 Some("Print failed (E_CONFLICT): no active document".into()),
@@ -1271,6 +1283,44 @@ mod tests {
                     app.state.read(cx).new_document.is_none(),
                     "no New Document session starts while Recovery is open"
                 );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// RED: Print, Export and Close replaced the startup Recovery prompt, so
+    /// the user lost the recovery choice. Green: Recovery keeps the window.
+    #[gpui_kit::test]
+    fn global_shortcuts_do_not_replace_the_recovery_prompt(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.install_shot_document(cx);
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::Recovery);
+                    cx.notify();
+                });
+
+                app.export_document_action(&ExportDocument, cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::Recovery),
+                    "Ctrl+Alt+E must not cover the recovery choice"
+                );
+
+                app.print_document_action(&PrintDocument, cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::Recovery),
+                    "Ctrl+P must not cover the recovery choice"
+                );
+
+                app.close_document_action(&CloseDocument, cx);
+                assert!(
+                    app.active_document.is_some(),
+                    "Ctrl+W must not close the startup document while Recovery is open"
+                );
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::Recovery));
             });
         })
         .expect("test window remains open");

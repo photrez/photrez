@@ -1,5 +1,5 @@
 use super::Agent;
-use super::error::map_error;
+use super::error::map_error_with_output;
 use super::error::{OperationError, next_action};
 use super::input::envelope;
 use super::input::load;
@@ -163,7 +163,7 @@ impl Agent {
         let version = document.registry.get_history_version(&document_id);
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, operation, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, operation, "write_failed", output))?;
         Ok(success(
             operation,
             &document_id,
@@ -186,7 +186,7 @@ impl Agent {
         let version = document.registry.get_history_version(&document_id);
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, operation, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, operation, "write_failed", output))?;
         Ok(success(
             operation,
             &document_id,

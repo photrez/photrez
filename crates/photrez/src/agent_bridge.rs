@@ -213,6 +213,80 @@ fn delete_cropped_pixels_param(params: &Value) -> Result<bool, Value> {
     }
 }
 
+/// Optional arguments a live `apply_crop` accepts. An explicit value is
+/// validated and forwarded; an absent key keeps the rectangle-only crop.
+#[derive(Debug, Default)]
+struct LiveCropOptions {
+    rotation: Option<f64>,
+    target_width: Option<f64>,
+    target_height: Option<f64>,
+    fill_background: Option<[u8; 4]>,
+}
+
+fn live_crop_options(params: &Value) -> Result<LiveCropOptions, Value> {
+    let rotation = match params.get("rotation") {
+        None => None,
+        Some(value) => {
+            let Some(radians) = value.as_f64().filter(|value| value.is_finite()) else {
+                return Err(error("invalid_input", "rotation must be a finite number"));
+            };
+            let Some(degrees) = live_angle_degrees(radians) else {
+                return Err(error(
+                    "invalid_input",
+                    "rotation must convert to a finite degree value",
+                ));
+            };
+            Some(degrees)
+        }
+    };
+    let target = |key: &str| -> Result<Option<f64>, Value> {
+        let Some(value) = params.get(key) else {
+            return Ok(None);
+        };
+        let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+        let Some(number) = value.as_f64().filter(|value| value.is_finite()) else {
+            return Err(error(
+                "invalid_input",
+                &format!("{key} must be a finite number"),
+            ));
+        };
+        if number <= 0.0 || number > limit || number.fract() != 0.0 {
+            return Err(error(
+                "invalid_input",
+                &format!("{key} must be whole pixels within the layer limit"),
+            ));
+        }
+        Ok(Some(number))
+    };
+    let target_width = target("target_width")?;
+    let target_height = target("target_height")?;
+    if target_width.is_some() != target_height.is_some() {
+        return Err(error(
+            "invalid_input",
+            "target_width and target_height must be supplied together",
+        ));
+    }
+    let fill_background = match params.get("fill_background") {
+        None => None,
+        Some(Value::String(text)) => {
+            let Some(color) = crate::agent::parse_rgba_hex(text) else {
+                return Err(error(
+                    "invalid_input",
+                    "fill_background must be #RGB, #RRGGBB, or #RRGGBBAA",
+                ));
+            };
+            Some(color)
+        }
+        Some(_) => return Err(error("invalid_input", "fill_background must be a string")),
+    };
+    Ok(LiveCropOptions {
+        rotation,
+        target_width,
+        target_height,
+        fill_background,
+    })
+}
+
 fn document_binding_mismatch(bound: Option<&str>, doc_id: &str) -> bool {
     bound.is_some_and(|bound| bound != doc_id)
 }
@@ -381,6 +455,12 @@ fn viewport_value(app: &PhotrezApp) -> Value {
 
 fn layer_by_id<'a>(layers: &'a [Value], id: &str) -> Option<&'a Value> {
     layers.iter().find(|layer| layer["layer_id"] == id)
+}
+
+/// A same-name rename still changes a Background layer: core clears the
+/// Background flag and its position and rotation locks.
+fn rename_is_unchanged(layer: &Value, name: &str, is_background: bool) -> bool {
+    layer["name"] == name && !is_background
 }
 
 /// A visibility request that matches the current state needs no command.
@@ -1315,8 +1395,24 @@ impl PhotrezApp {
             .text_edit
             .as_ref()
             .map(|session| session.layer_id.clone());
+        // Dispatch accepts only a shape or text layer, so advertising it for a
+        // raster layer would promise a request that always reports no change.
+        let active_layer_type = doc_id.as_ref().and_then(|id| {
+            self.sessions
+                .get(id)
+                .and_then(|session| session.loaded_document().content_snapshot())
+                .and_then(|content| {
+                    content
+                        .layers
+                        .iter()
+                        .find(|layer| Some(layer.id.as_str()) == active_layer_id.as_deref())
+                        .map(|layer| layer.layer_type.clone())
+                })
+        });
         let rasterize = if !visibility.0 {
             visibility
+        } else if !matches!(active_layer_type, Some(LayerType::Shape | LayerType::Text)) {
+            (false, "Only a shape or text layer can be rasterized")
         } else if text_edit_layer
             .as_deref()
             .is_some_and(|editing| active_layer_id.as_deref() == Some(editing))
@@ -1665,6 +1761,11 @@ impl PhotrezApp {
                 let unchanged = layer["opacity"]
                     .as_f64()
                     .is_some_and(|current| (current - opacity).abs() < f64::EPSILON);
+                if !unchanged {
+                    // An open opacity drag still holds the pre-write value;
+                    // cancelling it keeps the live edit on release.
+                    self.cancel_opacity_drag_for(layer_id, cx);
+                }
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -1692,7 +1793,22 @@ impl PhotrezApp {
                 let Some(layer) = layer_by_id(&layers, layer_id) else {
                     return error("unknown_layer", "No layer with that id is open");
                 };
-                let unchanged = layer["name"] == name;
+                // Core's Rename clears the Background flag and its position and
+                // rotation locks even when the name matches, so a same-name
+                // rename is only a no-op for an ordinary layer.
+                let is_background = self
+                    .sessions
+                    .get(&doc_id)
+                    .and_then(|session| session.loaded_document().content_snapshot())
+                    .and_then(|content| {
+                        content
+                            .layers
+                            .iter()
+                            .find(|candidate| candidate.id == layer_id)
+                            .map(|candidate| candidate.is_background == Some(true))
+                    })
+                    .unwrap_or(false);
+                let unchanged = rename_is_unchanged(layer, name, is_background);
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -2027,6 +2143,13 @@ impl PhotrezApp {
                     Ok(value) => value,
                     Err(value) => return value,
                 };
+                // Explicit options are validated and forwarded; absent ones
+                // keep the rectangle-only crop instead of applying a different
+                // crop than the caller asked for.
+                let crop = match live_crop_options(params) {
+                    Ok(value) => value,
+                    Err(value) => return value,
+                };
                 // A full-frame destructive crop can still discard pixels
                 // outside the canvas. Let core decide whether it changes data.
                 self.apply_layer_command(
@@ -2038,11 +2161,11 @@ impl PhotrezApp {
                         y,
                         width,
                         height,
-                        rotation: None,
-                        target_width: None,
-                        target_height: None,
+                        rotation: crop.rotation,
+                        target_width: crop.target_width,
+                        target_height: crop.target_height,
                         delete_cropped_pixels,
-                        fill_background: None,
+                        fill_background: crop.fill_background,
                     },
                     cx,
                 )
@@ -2313,9 +2436,10 @@ mod tests {
         challenge_proof, consent_expired, consent_redraw_deadline, control_enabled,
         crop_canvas_is_unchanged, crop_size_error, crop_size_within_limit,
         delete_cropped_pixels_param, document_binding_mismatch, error, integral_pixel_dimensions,
-        is_selection_only_command, live_angle_degrees, normalized_adjustment,
+        is_selection_only_command, live_angle_degrees, live_crop_options, normalized_adjustment,
         ordered_state_binding, preview_within_budget, projected_reorder_order, read_request_line,
-        visibility_is_unchanged, wants_render_bytes, write_binding_error, write_handshake,
+        rename_is_unchanged, visibility_is_unchanged, wants_render_bytes, write_binding_error,
+        write_handshake,
     };
     use photrez_core::document::content::SelectionState;
     use photrez_core::protocol::Command;
@@ -2586,6 +2710,20 @@ mod tests {
         );
     }
 
+    /// RED: a same-name rename of the Background layer was reported as a no-op,
+    /// so the Background flag and its locks stayed set. GREEN: only an ordinary
+    /// layer with the same name is skipped.
+    #[test]
+    fn same_name_rename_of_the_background_layer_is_not_a_noop() {
+        let layer = json!({"name": "Background"});
+        assert!(
+            !rename_is_unchanged(&layer, "Background", true),
+            "core clears Background state even when the name matches"
+        );
+        assert!(rename_is_unchanged(&layer, "Background", false));
+        assert!(!rename_is_unchanged(&layer, "Other", false));
+    }
+
     /// RED: the snapshot advertised rasterize_layer for the layer a text edit
     /// held open, while the request path refused that layer. GREEN: the
     /// advertised enablement applies the same target-layer check.
@@ -2602,6 +2740,12 @@ mod tests {
         assert!(
             enablement.contains("text_edit_layer") && enablement.contains("active_layer_id"),
             "the enablement must refuse the layer the edit has open"
+        );
+        assert!(
+            enablement.contains("active_layer_type")
+                && enablement.contains("LayerType::Shape")
+                && enablement.contains("LayerType::Text"),
+            "the enablement must match the shape-or-text dispatch check"
         );
         let table = source
             .split("let (enablement, available, unavailable) = command_enablement(&[")
@@ -2693,6 +2837,32 @@ mod tests {
             "other"
         ));
         assert!(!PhotrezApp::text_edit_layer_matches(None, "editing"));
+    }
+
+    #[test]
+    fn live_opacity_write_cancels_the_pending_slider_drag() {
+        // RED: a live set_layer_opacity committed while an opacity drag was
+        // open, and releasing the slider committed the drag's stale value.
+        // GREEN: a changed live write for a covered layer cancels the drag's
+        // queued value and preview before the command applies.
+        let source = include_str!("agent_bridge.rs");
+        let branch = source
+            .split("\"set_layer_opacity\" | \"set-layer-opacity\" =>")
+            .nth(1)
+            .expect("opacity branch")
+            .split("\"rename_layer\" | \"rename-layer\" =>")
+            .next()
+            .expect("opacity branch end");
+        let guard = branch
+            .find("if !unchanged {")
+            .expect("only a changed write cancels the drag");
+        let cancel = branch
+            .find("self.cancel_opacity_drag_for(layer_id, cx)")
+            .expect("drag cancellation");
+        let apply = branch
+            .find("self.apply_layer_command(")
+            .expect("layer command");
+        assert!(guard < cancel && cancel < apply);
     }
 
     #[test]
@@ -2792,6 +2962,50 @@ mod tests {
         let rejected = delete_cropped_pixels_param(&json!({"delete_cropped_pixels": "false"}))
             .expect_err("a non-boolean flag must fail");
         assert_eq!(rejected["error"]["code"], "invalid_input");
+    }
+
+    #[test]
+    fn live_crop_forwards_explicit_options_and_rejects_bad_ones() {
+        // Red: live apply_crop dropped rotation, target size, and fill, so a
+        // versioned request applied a different crop than the caller asked for.
+        let options = live_crop_options(&json!({
+            "rotation": std::f64::consts::FRAC_PI_2,
+            "target_width": 20.0,
+            "target_height": 10.0,
+            "fill_background": "#11223344",
+        }))
+        .expect("explicit options are accepted");
+        assert!((options.rotation.expect("rotation") - 90.0).abs() < 1e-9);
+        assert_eq!(options.target_width, Some(20.0));
+        assert_eq!(options.target_height, Some(10.0));
+        assert_eq!(options.fill_background, Some([0x11, 0x22, 0x33, 0x44]));
+
+        let defaulted = live_crop_options(&json!({})).expect("absent options use defaults");
+        assert!(defaulted.rotation.is_none());
+        assert!(defaulted.target_width.is_none());
+        assert!(defaulted.fill_background.is_none());
+
+        for (payload, expected) in [
+            (
+                json!({"rotation": "90"}),
+                "rotation must be a finite number",
+            ),
+            (
+                json!({"target_width": 10.5, "target_height": 10.0}),
+                "whole pixels",
+            ),
+            (json!({"target_width": 10.0}), "supplied together"),
+            (json!({"fill_background": "red"}), "fill_background"),
+            (json!({"fill_background": 7}), "must be a string"),
+        ] {
+            let rejected =
+                live_crop_options(&payload).expect_err("a bad live crop option must fail");
+            assert_eq!(rejected["error"]["code"], "invalid_input");
+            let message = rejected["error"]["message"]
+                .as_str()
+                .expect("error message");
+            assert!(message.contains(expected), "unexpected message: {message}");
+        }
     }
 
     #[test]

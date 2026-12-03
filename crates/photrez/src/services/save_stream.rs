@@ -24,6 +24,9 @@ thread_local! {
     static FAIL_PARENT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     #[allow(clippy::missing_const_for_thread_local)]
     static FAIL_TEMP_REMOVAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    #[allow(clippy::missing_const_for_thread_local)]
+    static FAIL_DURABILITY_HANDLE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[derive(Default)]
@@ -596,7 +599,15 @@ fn write_file_atomic_inner(
         return Err(ServiceError::Io(error));
     }
     // Derive the durability target from the handle that owns the temp file.
-    let parent_dir = durability_handle(&dir)?;
+    // A failure here happens before publication, so remove the temp instead of
+    // leaving image bytes in the destination directory.
+    let parent_dir = match durability_handle(&dir) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = dir.remove_file(&temp_name);
+            return Err(error);
+        }
+    };
     let publish = if no_replace {
         publish_no_replace(&dir, &temp_name, &final_name)
     } else {
@@ -658,6 +669,12 @@ fn sync_parent(directory: Option<&File>) -> Result<(), ServiceError> {
 /// then follows the directory that owns the new entry, not a pathname that a
 /// swap can retarget, and no extra open can fail before publication.
 fn durability_handle(dir: &Dir) -> Result<Option<File>, ServiceError> {
+    #[cfg(test)]
+    if FAIL_DURABILITY_HANDLE.with(|flag| flag.replace(false)) {
+        return Err(ServiceError::Io(std::io::Error::other(
+            "injected durability handle failure",
+        )));
+    }
     #[cfg(unix)]
     {
         // Reopen through the retained handle: cap-std directory handles use

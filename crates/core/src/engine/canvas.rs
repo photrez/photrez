@@ -206,7 +206,10 @@ impl DocumentCore {
         if let Some(id) = &new_background_id {
             affected.push(id.clone());
         }
-        let _e = self.begin_forward("Crop Canvas", &affected);
+        // Compute every moved layer before touching any of them: a non-finite
+        // placement must reject the whole crop, not leave a half-updated
+        // document whose saved `null` coordinate cannot be reopened.
+        let mut updates = Vec::new();
         let mut i = 0;
         while i < self.layers.0.len() {
             let layer = self.layers.get(i).expect("layer present").clone();
@@ -234,6 +237,14 @@ impl DocumentCore {
                 let final_rotation = normalize_rotation(layer.rotation - rot);
                 let new_x = final_cx - (lw * final_scale_x.abs()) / 2.0;
                 let new_y = final_cy - (lh * final_scale_y.abs()) / 2.0;
+                if ![new_x, new_y, final_scale_x, final_scale_y, final_rotation]
+                    .iter()
+                    .all(|value| value.is_finite())
+                {
+                    return Err(e_invalid(
+                        "applyCrop would place a layer at a non-finite coordinate",
+                    ));
+                }
                 let mut changed = layer;
                 changed.x = new_x;
                 changed.y = new_y;
@@ -247,9 +258,13 @@ impl DocumentCore {
                     width: 1,
                     height: 1,
                 });
-                self.layers = self.layers.replaced(i, changed);
+                updates.push((i, changed));
             }
             i += 1;
+        }
+        let _e = self.begin_forward("Crop Canvas", &affected);
+        for (i, changed) in updates {
+            self.layers = self.layers.replaced(i, changed);
         }
         self.doc_size = Some((final_w, final_h));
         if let Some(sh) = &mut self.replica {

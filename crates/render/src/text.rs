@@ -18,6 +18,18 @@ use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke as SkiaStr
 
 const PADDING: f32 = 2.0;
 
+/// One text bitmap may not exceed the per-document RGBA budget the save path
+/// already enforces. Past it the pixel count can overflow, so a saved extreme
+/// value would panic here instead of failing as an invalid layer.
+const MAX_TEXT_BITMAP_BYTES: usize = 1_073_741_824;
+
+fn text_bitmap_bytes(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|bytes| *bytes <= MAX_TEXT_BITMAP_BYTES)
+}
+
 /// The font the text tests rasterize with. The golden fixtures are snapshots
 /// of this face through this rasterizer, not of a system font: resolving
 /// `Family::Name("Arial")` goes through the machine's font database, so the
@@ -205,7 +217,8 @@ pub(crate) fn rasterize_text(
     let temp_height = (line_count as f32 * line_height_px + PADDING * 2.0 + 8.0)
         .ceil()
         .max(1.0) as u32;
-    let mut temp = vec![0u8; temp_width as usize * temp_height as usize * 4];
+    let temp_bytes = text_bitmap_bytes(temp_width, temp_height).ok_or(TextError::InvalidSize)?;
+    let mut temp = vec![0u8; temp_bytes];
     let mut cache = SwashCache::new();
     // Measure ink from glyph geometry, not from the requested fill alpha. A
     // fully transparent fill is a valid transparent layer and still needs a
@@ -284,7 +297,8 @@ pub(crate) fn rasterize_text(
         width = width.min(box_width_px.ceil().max(1.0) as u32);
         height = height.min(box_height_px.ceil().max(1.0) as u32);
     }
-    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    let pixel_bytes = text_bitmap_bytes(width, height).ok_or(TextError::InvalidSize)?;
+    let mut pixels = vec![0u8; pixel_bytes];
     // Top-baseline mode places the ink top at the padding. cosmic-text's line
     // box has a different top offset, so the measured ink top shifts back to
     // the same padding and the bitmap origin lands there.
@@ -1072,6 +1086,21 @@ mod tests {
                 "{field}: a non-positive box must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn extreme_font_size_fails_as_invalid_size_instead_of_overflowing() {
+        // RED before fix: the pixel dimensions saturated and the allocation
+        // expression overflowed, panicking instead of returning an error.
+        let (mut data, scale) = advanced_params("area_wrap");
+        data.font_size = 1.0e6;
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), scale),
+                Err(TextError::InvalidSize)
+            ),
+            "an unrenderable text size must be refused, not panic"
+        );
     }
 
     #[test]

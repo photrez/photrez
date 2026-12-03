@@ -447,6 +447,32 @@ fn apply_crop_non_finite_target_rejects_before_mutation() {
 }
 
 #[test]
+fn apply_crop_non_finite_placement_rejects_before_mutation() {
+    // RED before fix: the crop scaled a finite but extreme layer position into
+    // infinity, saved it as `null`, and the file could not be reopened.
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![mk("A", 1.0e307, 0.0, 50.0, 50.0)], 0);
+    let snap_before = e.snapshot();
+    let res = e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        rotation: None,
+        target_width: Some(16_384.0),
+        target_height: Some(16_384.0),
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }));
+    assert!(res.is_err(), "a non-finite placement must be refused");
+    assert_eq!(res.unwrap_err().code, "E_INVALID");
+    assert!(e.entries.is_empty());
+    assert_eq!(e.version(), 0);
+    assert_eq!(e.doc_size(), None);
+    assert_eq!(e.snapshot().layers, snap_before.layers);
+}
+
+#[test]
 fn apply_crop_oversized_output_rejects_before_mutation() {
     for (width, height, target_width, target_height) in [
         (100.0, 100.0, Some(16_385.0), Some(200.0)),

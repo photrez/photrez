@@ -6,7 +6,7 @@ use photrez_core::protocol::Command;
 use serde_json::{Value, json};
 
 use super::Agent;
-use super::error::{OperationError, map_error};
+use super::error::{OperationError, map_error_with_output};
 use super::input::{envelope, load};
 use super::result::success;
 
@@ -157,7 +157,7 @@ impl Agent {
         let version = document.registry.get_history_version(&document_id);
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
             OP,
             &document_id,

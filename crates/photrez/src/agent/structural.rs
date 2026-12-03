@@ -180,6 +180,56 @@ fn require_duplicate_decoded_bytes(
     Ok(())
 }
 
+/// Refuse a merge whose projected stack exceeds the loader's decoded budget.
+/// The merged layer is one canvas-sized raster and the selected raster layers
+/// leave the document, so only a total over the limit is refused.
+fn require_merge_decoded_bytes(
+    current_bytes: u64,
+    removed_bytes: u64,
+    canvas_bytes: u64,
+    operation: &str,
+) -> Result<(), OperationError> {
+    let total = current_bytes
+        .saturating_sub(removed_bytes)
+        .saturating_add(canvas_bytes);
+    if total > crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES {
+        return Err(OperationError {
+            code: "resource_limit",
+            message: format!(
+                "{operation}: the merged document decodes to {total} bytes; the per-document limit is {}",
+                crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES
+            ),
+            next_action: next_action("resource_limit"),
+        });
+    }
+    Ok(())
+}
+
+/// Budget a merge before `composite_subset` allocates its canvas-sized buffer.
+fn require_merge_decoded_capacity(
+    document: &LoadedDocument,
+    selected: &[PtzLayer],
+    canvas: (f64, f64),
+    operation: &str,
+) -> Result<(), OperationError> {
+    let removed = selected
+        .iter()
+        .filter(|layer| layer.layer_type == LayerType::Raster)
+        .map(raster_decoded_bytes)
+        .sum::<u64>();
+    let canvas_bytes = crate::services::ptz_limits::decoded_rgba_bytes(
+        canvas.0.round().max(0.0) as u64,
+        canvas.1.round().max(0.0) as u64,
+    )
+    .map_err(|error| map_error(&error, operation, "resource_limit"))?;
+    require_merge_decoded_bytes(
+        document_raster_decoded_bytes(document),
+        removed,
+        canvas_bytes,
+        operation,
+    )
+}
+
 /// `require_new_id` checks emptiness and uniqueness only. The loader also
 /// checks PTZ id syntax on every layer, including metadata-only layers.
 pub(super) fn require_valid_new_id(
@@ -199,9 +249,47 @@ fn valid_renderer_f32_size(value: f64) -> bool {
     converted.is_finite() && converted > 0.0
 }
 
+/// The renderer builds one RGBA bitmap from the text layout at scale 1. Keep
+/// the derived width and height inside the layer-dimension limit: past it the
+/// pixel dimensions saturate and the bitmap allocation overflows, which panics
+/// the compositor after the layer has already been saved.
+fn validate_text_render_budget(
+    operation: &str,
+    content: &str,
+    font_size: f64,
+    line_height: Option<f64>,
+    letter_spacing: Option<f64>,
+    stroke_width: Option<f64>,
+) -> Result<(), OperationError> {
+    let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
+    let spacing = letter_spacing.unwrap_or(0.0).abs();
+    let stroke = stroke_width.unwrap_or(0.0);
+    let widest = content
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(1)
+        .max(1) as f64;
+    let lines = content.lines().count().max(1) as f64;
+    let width = (font_size + spacing) * widest + 2.0 * stroke;
+    let height = font_size * line_height.unwrap_or(1.2) * lines + 2.0 * stroke;
+    if !width.is_finite() || !height.is_finite() || width > limit || height > limit {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!(
+                "{operation}: text size exceeds the renderable bitmap limit; reduce font_size, letter_spacing, stroke_width, or content length"
+            ),
+            next_action: next_action("invalid_input"),
+        });
+    }
+    Ok(())
+}
+
 /// A merge bakes a subset composite into a Normal layer. The bake only matches
-/// the original rendering when the subset is contiguous and its lowest layer
-/// does not blend with the excluded backdrop.
+/// the original rendering when the subset is contiguous and every selected
+/// layer is Normal. A non-Normal layer anywhere in the subset can blend with a
+/// backdrop that the subset composite omits, including through a transparent
+/// layer below it.
 fn require_mergeable_subset(
     selected: &[PtzLayer],
     all: &[PtzLayer],
@@ -221,14 +309,15 @@ fn require_mergeable_subset(
             next_action: next_action("invalid_input"),
         });
     }
-    if let Some(bottom) = selected.last()
-        && bottom.blend_mode != BlendMode::Normal
+    if let Some(blended) = selected
+        .iter()
+        .find(|layer| layer.blend_mode != BlendMode::Normal)
     {
         return Err(OperationError {
             code: "invalid_input",
             message: format!(
-                "{operation}: cannot merge a {} blend layer whose appearance depends on the layers below",
-                blend_name(&bottom.blend_mode)
+                "{operation}: cannot merge a {} blend layer whose appearance depends on the layers outside the selection",
+                blend_name(&blended.blend_mode)
             ),
             next_action: next_action("invalid_input"),
         });
@@ -274,11 +363,11 @@ impl Agent {
         let target = self
             .files
             .authorize_save_target(output)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         let handle = self
             .save_stream
             .begin_no_replace(target, document_json.as_bytes())
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         if let Err(error) = self.save_stream.end(handle) {
             // A failed finalization leaves the session in CleanupOnly. Cancel
             // it so the target reservation and temp file are released.
@@ -393,7 +482,7 @@ impl Agent {
         validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
             OP,
             &document_id,
@@ -516,7 +605,7 @@ impl Agent {
         validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
             OP,
             &document_id,
@@ -612,7 +701,7 @@ impl Agent {
         validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
             OP,
             &document_id,
@@ -763,6 +852,14 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
+        validate_text_render_budget(
+            OP,
+            content,
+            font_size,
+            line_height,
+            letter_spacing,
+            stroke_width,
+        )?;
         if let Some(value) = stroke_color
             && !valid_renderer_color(value)
         {
@@ -867,7 +964,7 @@ impl Agent {
         validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
             OP,
             &document_id,
@@ -1072,7 +1169,7 @@ impl Agent {
         validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(success(
             OP,
             &document_id,
@@ -1161,7 +1258,7 @@ impl Agent {
         validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         // The source survives a duplicate. Report the new layer as added and
         // keep the source id only as provenance.
         let changes = json!([{
@@ -1209,7 +1306,9 @@ impl Agent {
                 })?;
             // Core gives the merged layer the lower layer's blend mode. Baked
             // pixels composite that lower layer once; keeping its blend would
-            // composite it again against the layers still below the pair.
+            // composite it again against the layers still below the pair. A
+            // non-Normal top layer has the same problem: the pair composite
+            // omits the backdrop its blend expects.
             if bottom.blend_mode != BlendMode::Normal {
                 return Err(OperationError {
                     code: "invalid_input",
@@ -1220,7 +1319,19 @@ impl Agent {
                     next_action: next_action("invalid_input"),
                 });
             }
+            let top = &content.layers[index];
+            if top.blend_mode != BlendMode::Normal {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!(
+                        "{OP}: cannot merge down a {} blend layer whose appearance depends on layers outside the pair",
+                        blend_name(&top.blend_mode)
+                    ),
+                    next_action: next_action("invalid_input"),
+                });
+            }
             let pair = vec![content.layers[index].clone(), bottom.clone()];
+            require_merge_decoded_capacity(&document, &pair, (content.width, content.height), OP)?;
             let (width, height, pixels) = composite_subset(&document, pair, OP)?;
             (bottom.id.clone(), width, height, pixels)
         };
@@ -1244,7 +1355,7 @@ impl Agent {
         validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(structural_success(
             OP,
             &document_id,
@@ -1291,6 +1402,7 @@ impl Agent {
             });
         }
         require_mergeable_subset(&selected, &content.layers, OP)?;
+        require_merge_decoded_capacity(&document, &selected, (content.width, content.height), OP)?;
         let sources: Vec<String> = selected.iter().map(|layer| layer.id.clone()).collect();
         let (width, height, pixels) = composite_subset(&document, selected, OP)?;
         seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
@@ -1313,7 +1425,7 @@ impl Agent {
         validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(structural_success(
             OP,
             &document_id,
@@ -1370,7 +1482,7 @@ impl Agent {
         validate_layer_count(&document, OP)?;
         document
             .save_to_no_replace(&self.files, output, &self.save_stream)
-            .map_err(|error| map_error(&error, OP, "write_failed"))?;
+            .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         Ok(structural_success(
             OP,
             &document_id,
@@ -1426,7 +1538,7 @@ impl Agent {
         // only the new bitmap counts against the loader's decoded budget.
         let added =
             crate::services::ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))
-                .map_err(|error| map_error(&error, OP, "write_failed"))?;
+                .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
         require_new_decoded_capacity(&document, added, OP)?;
         self.mutate_loaded(
             OP,
@@ -1728,6 +1840,45 @@ mod tests {
             preflight < clone,
             "preflight must run before the pixel copy"
         );
+    }
+
+    #[test]
+    fn merge_decoded_budget_rejects_before_compositing() {
+        // RED before fix: a merge kept every selected raster and added a
+        // canvas-sized raster, so the saved stack exceeded 1 GiB and only the
+        // loader refused it after the bake and raster encoding.
+        // GREEN: the projected total is refused before the canvas-sized
+        // composite exists; removing rasters frees their bytes.
+        const LIMIT: u64 = crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
+        assert!(require_merge_decoded_bytes(LIMIT - 4, 0, 4, "test").is_ok());
+        assert_eq!(
+            require_merge_decoded_bytes(LIMIT - 4, 0, 8, "test")
+                .unwrap_err()
+                .code,
+            "resource_limit"
+        );
+        assert!(
+            require_merge_decoded_bytes(LIMIT, LIMIT, 4, "test").is_ok(),
+            "raster bytes freed by the merge are subtracted"
+        );
+        let source = include_str!("structural.rs");
+        for function in ["pub fn merge_down(", "pub fn merge_selected("] {
+            let body = source
+                .split(function)
+                .nth(1)
+                .expect("merge body")
+                .split("pub fn ")
+                .next()
+                .expect("merge body end");
+            let checked = body
+                .find("require_merge_decoded_capacity(")
+                .expect("merge budget preflight");
+            let composite = body.find("composite_subset(").expect("merge composite");
+            assert!(
+                checked < composite,
+                "{function} must budget before compositing"
+            );
+        }
     }
 
     #[test]
@@ -2135,10 +2286,24 @@ mod tests {
     }
 
     #[test]
+    fn extreme_text_sizes_exceed_the_renderable_bitmap() {
+        // RED before fix: font_size and stroke_width only had to be finite, so
+        // 1e10 was saved and the renderer overflowed its pixel allocation.
+        assert!(validate_text_render_budget("test", "A", 24.0, None, None, None).is_ok());
+        assert!(validate_text_render_budget("test", "A", 1e10, None, None, None).is_err());
+        assert!(validate_text_render_budget("test", "A", 24.0, None, None, Some(1e10)).is_err());
+        assert!(validate_text_render_budget("test", "A", 24.0, None, Some(1e10), None).is_err());
+        let long = "A".repeat(2048);
+        assert!(validate_text_render_budget("test", &long, 24.0, None, None, None).is_err());
+    }
+
+    #[test]
     fn merge_subset_guard_covers_backdrop_blends() {
         // RED before fix: a contiguous subset whose lowest layer used Multiply
-        // baked the subset composite as Normal and changed the rendering.
-        // GREEN: that merge is refused; an all-Normal contiguous subset passes.
+        // baked the subset composite as Normal and changed the rendering, and a
+        // Multiply upper layer blended against an omitted backdrop.
+        // GREEN: any non-Normal selected layer is refused; an all-Normal
+        // contiguous subset passes.
         let mut document = one_layer_document();
         let document_id = document.document_id().to_owned();
         for id in ["top", "bottom"] {
@@ -2169,6 +2334,17 @@ mod tests {
         blended.last_mut().unwrap().blend_mode = BlendMode::Multiply;
         assert_eq!(
             require_mergeable_subset(&blended, &layers, "test")
+                .unwrap_err()
+                .code,
+            "invalid_input"
+        );
+
+        // A non-Normal upper layer blends with the excluded backdrop too: the
+        // subset composite below it is not the backdrop its blend expects.
+        let mut upper_blended = normal.clone();
+        upper_blended.first_mut().unwrap().blend_mode = BlendMode::Multiply;
+        assert_eq!(
+            require_mergeable_subset(&upper_blended, &layers, "test")
                 .unwrap_err()
                 .code,
             "invalid_input"

@@ -233,7 +233,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime design. The arc
 
 ## Automating Photrez from an AI agent
 
-`photrez-agent` exposes a supported set of document operations through MCP over stdio. An agent can build a document, edit layers and render a PNG without starting GPUI. Add this to the MCP server block of your agent configuration:
+`photrez-agent` exposes a supported set of document operations through MCP over stdio. An agent can build a document, edit layers and render a PNG without starting GPUI. Add this to the `mcp` block of an OpenCode configuration:
 
 ```json
 {
@@ -256,7 +256,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime design. The arc
 }
 ```
 
-Replace the binary path and the two directories. The read root is where input documents must live. The write root is where new documents and rendered images go. A path outside either root is refused. Change both roots to a directory your agent may write to.
+Replace the binary path and the two directories. The read root is where input documents must live. The write root is where new documents and rendered images go. A path outside either root is refused. Change both roots to a directory your agent may write to. OpenCode reads `mcp.servers` and a `command` array; other clients use their own shape. Claude Desktop, for example, expects `mcpServers` and puts the arguments in a separate `args` array.
 
 A typical thumbnail job uses these tools in order:
 
@@ -268,8 +268,11 @@ A typical thumbnail job uses these tools in order:
 
 Ordinary writes refuse an existing destination, so give each step a new filename.
 `inspect_document` reports the dimensions, layer list and selection so an agent
-can verify a result before rendering it. Each MCP tool returns operation JSON in
-its response content, not as standalone stdout.
+can verify a result before rendering it. A dispatched MCP operation returns its
+operation JSON in the tool response content, not as standalone stdout. A request
+that fails validation before dispatch, such as `inspect_document` without
+`path`, returns a JSON-RPC `invalid_params` error with no tool response content,
+so read `error` for that case.
 
 For CLI operations, `--json` writes the result as JSON to stdout;
 `photrez-agent inspect` and `photrez-agent live` emit JSON by default. Malformed
