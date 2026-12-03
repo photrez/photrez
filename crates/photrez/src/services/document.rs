@@ -65,6 +65,14 @@ impl LoadedDocument {
         path: &Path,
         save_stream: &SaveStream,
     ) -> Result<(), ServiceError> {
+        // The agent reply names the saved file as JSON text. A lossy conversion
+        // would point the caller at a different name, so refuse before
+        // publishing instead of returning a path that does not open.
+        if path.to_str().is_none() {
+            return Err(ServiceError::Validation(
+                "output path must be valid Unicode so the reply can name the saved file".into(),
+            ));
+        }
         self.save_to_with_mode(files, path, save_stream, PublishMode::NoReplace)
     }
 
@@ -183,6 +191,14 @@ impl LoadedDocument {
                     "canonical pixel dimensions do not match raster metadata",
                 ));
             }
+            // A validated 0x0 raster carries no pixels and no archive entry.
+            // Check it before the decoder limit, which rejects zero dimensions.
+            if width == 0 {
+                if !canonical.pixels.is_empty() {
+                    return Err(validation("an empty raster must not carry pixel bytes"));
+                }
+                continue;
+            }
             let expected_size =
                 ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))?;
             let expected_size = usize::try_from(expected_size)
@@ -191,9 +207,6 @@ impl LoadedDocument {
                 return Err(validation(
                     "canonical raster byte count does not match its dimensions",
                 ));
-            }
-            if width == 0 {
-                continue;
             }
             let png = encode_image(width, height, &canonical.pixels, "png", 100)
                 .map_err(|error| validation(format!("cannot encode raster PNG: {error}")))?;

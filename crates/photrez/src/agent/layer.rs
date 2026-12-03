@@ -79,6 +79,19 @@ fn normalized_adjustment(brightness: f64, contrast: f64, saturation: f64) -> Bas
     }
 }
 
+/// A stored flag can disagree with the adjustment it describes: a hand-edited
+/// file may omit `has_adjustments` or keep `true` with no values. Core derives
+/// the flag from the adjustment, so a request is a no-op only when both the
+/// value and the derived flag already match.
+fn adjustment_unchanged(
+    current: Option<&BasicAdjustment>,
+    current_flag: Option<bool>,
+    next: Option<&BasicAdjustment>,
+    next_flag: bool,
+) -> bool {
+    current == next && current_flag == Some(next_flag)
+}
+
 /// Mirror core's Reorder arm: remove and reinsert, then pin the Background at
 /// the bottom. Returns the projected layer order, or `None` when core refuses
 /// the move because the layer is the Background.
@@ -546,14 +559,14 @@ impl Agent {
         };
         let current = layer.basic_adjustment.clone();
         let current_flag = layer.has_adjustments;
-        if current.as_ref() == Some(&adjustment) {
-            return self.unchanged(OP, path, output, json!([]));
-        }
         // Core derives the flag from the clamped adjustment, so report the same
         // transition the saved document will carry.
         let adjusted = adjustment.brightness != 0.0
             || adjustment.contrast != 0.0
             || adjustment.saturation != 0.0;
+        if adjustment_unchanged(current.as_ref(), current_flag, Some(&adjustment), adjusted) {
+            return self.unchanged(OP, path, output, json!([]));
+        }
         let mut changes = vec![change(
             "basic_adjustment",
             layer_id,
@@ -597,7 +610,7 @@ impl Agent {
         };
         let current = layer.basic_adjustment.clone();
         let current_flag = layer.has_adjustments;
-        if current.is_none() {
+        if adjustment_unchanged(current.as_ref(), current_flag, None, false) {
             return self.unchanged(OP, path, output, json!([]));
         }
         let mut changes = vec![change(
@@ -917,5 +930,31 @@ mod tests {
         let projected = reordered_order(&layers, 1, 1).expect("identity reorder");
         let current: Vec<&str> = layers.iter().map(|layer| layer.id.as_str()).collect();
         assert_eq!(projected, current);
+    }
+
+    /// RED: the no-op guard compared only the stored values, so a `true` flag
+    /// with no adjustment, or an adjustment with no flag, was reported as
+    /// unchanged while core would have rewritten the flag. GREEN: the guard
+    /// also compares the flag core derives.
+    #[test]
+    fn adjustment_noop_compares_the_derived_flag() {
+        let brightness = BasicAdjustment {
+            brightness: 25.0,
+            ..BasicAdjustment::default()
+        };
+        assert!(!adjustment_unchanged(
+            Some(&brightness),
+            None,
+            Some(&brightness),
+            true
+        ));
+        assert!(!adjustment_unchanged(None, Some(true), None, false));
+        assert!(adjustment_unchanged(
+            Some(&brightness),
+            Some(true),
+            Some(&brightness),
+            true
+        ));
+        assert!(adjustment_unchanged(None, Some(false), None, false));
     }
 }

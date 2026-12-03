@@ -92,6 +92,9 @@ pub(crate) struct Bridge {
     // Generation of that state read. A write prepared from an older read is
     // rejected even when the document id and version still match.
     pub state_generation: u64,
+    // Document version reported by that state read. A write must reuse it, so
+    // an edit reply cannot re-bind an older snapshot to a newer version.
+    pub state_version: u64,
     /// Identity generation for the active loaded-document instance. A tree
     /// captured before a same-id replacement is not valid for the new instance.
     pub document_instance_generation: u64,
@@ -234,12 +237,15 @@ fn consent_redraw_deadline(bridge: Option<&Bridge>) -> Option<(u64, Instant)> {
 
 /// A write must name the document and state read it was prepared from.
 /// `expected_version` alone cannot tell two documents apart when their
-/// versions happen to match, so the prepared id and generation travel too.
+/// versions happen to match, so the prepared id, generation and version all
+/// travel. Requiring the version from that same read forces a fresh `state`
+/// after every edit, so a write never pairs new data with an old snapshot.
 fn write_binding_error(
     bound: Option<&str>,
     params: &Value,
     doc_id: &str,
     current_generation: u64,
+    state_version: u64,
 ) -> Option<Value> {
     if bound.is_none() {
         return Some(error(
@@ -272,6 +278,15 @@ fn write_binding_error(
         return Some(error(
             "document_conflict",
             "The write was prepared for an earlier session",
+        ));
+    }
+    let Some(expected) = params.get("expected_version").and_then(Value::as_u64) else {
+        return Some(error("invalid_input", "expected_version is required"));
+    };
+    if expected != state_version {
+        return Some(error(
+            "version_conflict",
+            "The write must use the document_version from the state read it was prepared from",
         ));
     }
     None
@@ -971,6 +986,7 @@ pub(crate) fn start(entity: &Entity<PhotrezApp>, cx: &mut AppContext) {
         }),
         state_doc_id: None,
         state_generation: 0,
+        state_version: 0,
         document_instance_generation: 0,
     };
     entity.update(cx, |app, cx| {
@@ -1568,7 +1584,14 @@ impl PhotrezApp {
                 .as_ref()
                 .map(|bridge| (bridge.state_doc_id.as_deref(), bridge.state_generation))
                 .unwrap_or((None, 0));
-            if let Some(value) = write_binding_error(bound, params, &doc_id, generation) {
+            let state_version = self
+                .bridge
+                .as_ref()
+                .map(|bridge| bridge.state_version)
+                .unwrap_or(0);
+            if let Some(value) =
+                write_binding_error(bound, params, &doc_id, generation, state_version)
+            {
                 return value;
             }
         }
@@ -1578,6 +1601,7 @@ impl PhotrezApp {
                 let generation = if let Some(bridge) = self.bridge.as_mut() {
                     bridge.state_generation = bridge.state_generation.wrapping_add(1);
                     bridge.state_doc_id = Some(doc_id.clone());
+                    bridge.state_version = version;
                     bridge.state_generation
                 } else {
                     0
@@ -2785,14 +2809,15 @@ mod tests {
         // which document it was prepared from.
         let other = write_binding_error(
             Some("doc-a"),
-            &json!({"document_id": "doc-b", "session_generation": 1}),
+            &json!({"document_id": "doc-b", "session_generation": 1, "expected_version": 1}),
             "doc-a",
+            1,
             1,
         )
         .expect("a write prepared for another document must fail");
         assert_eq!(other["error"]["code"], "document_conflict");
 
-        let missing = write_binding_error(Some("doc-a"), &json!({}), "doc-a", 1)
+        let missing = write_binding_error(Some("doc-a"), &json!({}), "doc-a", 1, 1)
             .expect("a write without a prepared id must fail");
         assert_eq!(missing["error"]["code"], "invalid_input");
 
@@ -2800,8 +2825,9 @@ mod tests {
         assert_eq!(
             write_binding_error(
                 Some("doc-b"),
-                &json!({"document_id": "doc-b", "session_generation": 1}),
+                &json!({"document_id": "doc-b", "session_generation": 1, "expected_version": 1}),
                 "doc-b",
+                1,
                 1,
             ),
             None
@@ -2810,8 +2836,9 @@ mod tests {
         // A tab switch after reading A is still refused, even with B's id.
         let switched = write_binding_error(
             Some("doc-a"),
-            &json!({"document_id": "doc-b", "session_generation": 1}),
+            &json!({"document_id": "doc-b", "session_generation": 1, "expected_version": 1}),
             "doc-b",
+            1,
             1,
         )
         .expect("a tab switch must fail");
@@ -2853,14 +2880,41 @@ mod tests {
         // Red: a write with a matching document id and generation passed while
         // state_doc_id was still None, so it bound to no successful read.
         // Green: the missing binding is refused before any request field is read.
-        let params = json!({"document_id": "doc-a", "session_generation": 1});
-        let unbound = write_binding_error(None, &params, "doc-a", 1)
+        let params =
+            json!({"document_id": "doc-a", "session_generation": 1, "expected_version": 5});
+        let unbound = write_binding_error(None, &params, "doc-a", 1, 5)
             .expect("a write without a state read must fail");
         assert_eq!(unbound["error"]["code"], "document_conflict");
         assert_eq!(
-            write_binding_error(Some("doc-a"), &params, "doc-a", 1),
+            write_binding_error(Some("doc-a"), &params, "doc-a", 1, 5),
             None
         );
+    }
+
+    #[test]
+    fn write_binding_rejects_a_version_newer_than_the_state_read() {
+        // Red: an edit reply advanced the version while the write still used
+        // older layer data, and the binding accepted the newer version.
+        // Green: the write must reuse the version from the state read that
+        // supplied its data.
+        let params =
+            json!({"document_id": "doc-a", "session_generation": 1, "expected_version": 6});
+        let stale = write_binding_error(Some("doc-a"), &params, "doc-a", 1, 5)
+            .expect("a version newer than the state read must fail");
+        assert_eq!(stale["error"]["code"], "version_conflict");
+        assert_eq!(
+            write_binding_error(Some("doc-a"), &params, "doc-a", 1, 6),
+            None
+        );
+        let missing = write_binding_error(
+            Some("doc-a"),
+            &json!({"document_id": "doc-a", "session_generation": 1}),
+            "doc-a",
+            1,
+            6,
+        )
+        .expect("a write without a version must fail");
+        assert_eq!(missing["error"]["code"], "invalid_input");
     }
 
     #[test]
@@ -2878,6 +2932,7 @@ mod tests {
             handshake: None,
             state_doc_id: None,
             state_generation: 0,
+            state_version: 0,
             document_instance_generation: 0,
         };
         assert!(!consent_expired(&bridge(BridgeConsent::None, None)));
@@ -2911,6 +2966,7 @@ mod tests {
             handshake: None,
             state_doc_id: None,
             state_generation: 0,
+            state_version: 0,
             document_instance_generation: 0,
         };
         assert_eq!(consent_redraw_deadline(None), None);
@@ -2933,18 +2989,24 @@ mod tests {
         // Red: a write prepared from the state read before a session reload
         // passed the document id and version checks and hit the new session.
         // Green: the request must carry the generation of the latest read.
-        let params = json!({"document_id": "doc-a", "session_generation": 2});
-        let stale = write_binding_error(Some("doc-a"), &params, "doc-a", 3)
+        let params =
+            json!({"document_id": "doc-a", "session_generation": 2, "expected_version": 2});
+        let stale = write_binding_error(Some("doc-a"), &params, "doc-a", 3, 2)
             .expect("a write from an earlier session must fail");
         assert_eq!(stale["error"]["code"], "document_conflict");
 
-        let missing =
-            write_binding_error(Some("doc-a"), &json!({"document_id": "doc-a"}), "doc-a", 3)
-                .expect("a write without a generation must fail");
+        let missing = write_binding_error(
+            Some("doc-a"),
+            &json!({"document_id": "doc-a"}),
+            "doc-a",
+            3,
+            2,
+        )
+        .expect("a write without a generation must fail");
         assert_eq!(missing["error"]["code"], "invalid_input");
 
         assert_eq!(
-            write_binding_error(Some("doc-a"), &params, "doc-a", 2),
+            write_binding_error(Some("doc-a"), &params, "doc-a", 2, 2),
             None
         );
     }

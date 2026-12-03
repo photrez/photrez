@@ -278,7 +278,19 @@ fn live_mutate(
     mut params: Value,
     version: u64,
 ) -> Result<(Value, u64), Box<dyn Error>> {
-    params["expected_version"] = json!(version);
+    // A write binds to the last state read, so refresh it the way the
+    // documented workflow does. A caller that threaded a stale version fails
+    // here instead of relying on the bridge's older, looser check.
+    let state = live_request(
+        handshake,
+        raw_body(handshake, "state", json!({})),
+        live_deadline(),
+    )?;
+    let current = state["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing")?;
+    assert_eq!(current, version, "{method}: caller version is stale");
+    params["expected_version"] = json!(current);
     let result = live_request(
         handshake,
         raw_body(handshake, method, params),
@@ -2454,6 +2466,41 @@ fn invert_selection_round_trip() -> Result<(), Box<dyn Error>> {
     let doc = agent.inspect(&again)?;
     assert_eq!(doc["selection"]["inverted"], true);
 
+    // A rectangular selection inverted twice stores `inverted: Some(false)`.
+    // Setting the same geometry again must report no change; comparing the raw
+    // flag treated the absent/`false` pair as an edit.
+    let rect = out("rect.ptz");
+    agent.run(Operation::SetSelection {
+        path: input.clone(),
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        angle: 0.0,
+        output: rect.clone(),
+    })?;
+    let flipped = out("rect-inverted.ptz");
+    agent.run(Operation::InvertSelection {
+        path: rect,
+        output: flipped.clone(),
+    })?;
+    let restored = out("rect-restored.ptz");
+    agent.run(Operation::InvertSelection {
+        path: flipped,
+        output: restored.clone(),
+    })?;
+    assert_eq!(agent.inspect(&restored)?["selection"]["inverted"], false);
+    let repeat = agent.run(Operation::SetSelection {
+        path: restored,
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        angle: 0.0,
+        output: out("rect-repeat.ptz"),
+    })?;
+    assert_eq!(repeat["changed"], false);
+
     let outside = temp_root().join("photrez-agent-outside-invert.ptz");
     let result = agent
         .run(Operation::InvertSelection {
@@ -2887,6 +2934,38 @@ fn apply_crop_discards_outside_pixels() -> Result<(), Box<dyn Error>> {
     let original = photrez::services::document::load_document_candidate(&files, &input)?;
     assert_eq!(&pixels[0..4], &original.canonical_rgba().2[0..4]);
     assert_eq!(&pixels[4..8], &[0, 0, 0, 0]);
+
+    // `delete_cropped_pixels: false` keeps the hidden pixel, so expanding the
+    // canvas again brings it back instead of the transparent value above.
+    agent.run(Operation::ApplyCrop {
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: Some(false),
+        fill_background: None,
+        path: input.clone(),
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        output: out("preserved-crop.ptz"),
+    })?;
+    agent.run(Operation::ResizeCanvas {
+        path: out("preserved-crop.ptz"),
+        width: 2.0,
+        height: 1.0,
+        output: out("preserved-expanded.ptz"),
+    })?;
+    let preserved = photrez::services::document::load_document_candidate(
+        &files,
+        &out("preserved-expanded.ptz"),
+    )?;
+    let (_, _, preserved_pixels) = preserved.canonical_rgba();
+    assert_eq!(
+        &preserved_pixels[4..8],
+        &original.canonical_rgba().2[4..8],
+        "delete_cropped_pixels: false must keep the pixel outside the crop"
+    );
 
     let idempotent = agent.run(Operation::ApplyCrop {
         rotation: None,
@@ -4684,10 +4763,17 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
         repeated["result"]["changed"], true,
         "core owns crop idempotency"
     );
-    version = repeated["result"]["document_version"]
-        .as_u64()
-        .ok_or("version missing after repeated crop")?;
+    assert!(
+        repeated["result"]["document_version"].as_u64().is_some(),
+        "a repeated crop reports the new version"
+    );
 
+    // The documented workflow reads state after an edit, so refresh the
+    // version before the next write instead of reusing the reply's.
+    let refreshed = state()?;
+    version = refreshed["result"]["document_version"]
+        .as_u64()
+        .ok_or("version missing after state refresh")?;
     let mut bad = json!({"width": 0.0, "height": 3.0});
     bad["expected_version"] = json!(version);
     assert_eq!(req("resize_canvas", bad)?["error"]["code"], "invalid_input");
