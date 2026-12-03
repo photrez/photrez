@@ -168,15 +168,19 @@ means the original path is occupied. Move the occupying file to a safe location
 before calling `restore-quarantine` again. Restore never overwrites that path.
 
 Known limits of quarantine recovery: the primary publication uses an atomic
-no-replace hard link, but its fallback renames after a separate occupancy check,
-so a concurrent writer can still lose a file at the destination. The recovery id
-is returned only after the move, so an interrupted overwrite can leave the
-target absent, and a lost reply can hide whether the overwrite published. A
-restore can also report success while a staged link survives a cleanup failure,
-and a retry then reports the same occupancy conflict as for another writer's
-file. A successful publication is not followed by a destination-directory
-flush, so a crash immediately after `committed: true` can undo the visible
-change, and the recovery record is removed without a final directory sync.
+no-replace hard link, but on volumes without hard links the fallback renames
+after a separate occupancy check, so a concurrent writer can still lose a file
+at the destination. That fallback needs exclusive access to the destination:
+the check cannot stop another writer from creating the name in between. The
+recovery id is returned only after the move, so an interrupted overwrite can
+leave the target absent, and a lost reply can hide whether the overwrite
+published. A restore can also report success while a staged link survives a
+cleanup failure, and a retry then reports the same occupancy conflict as for
+another writer's file. Publication syncs the destination entry through the
+retained write-root handle before it removes the source link, so a failed sync
+keeps the staged file and the recovery record. Removing that record, and
+removing a staged link that survived publication, are not synced: a crash can
+leave a stale record behind.
 
 | CLI subcommand | MCP tool | Effect |
 | --- | --- | --- |
