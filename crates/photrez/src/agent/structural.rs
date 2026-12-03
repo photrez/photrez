@@ -1422,6 +1422,12 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         };
+        // The shape or text being replaced carries no decoded raster entry, so
+        // only the new bitmap counts against the loader's decoded budget.
+        let added =
+            crate::services::ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))
+                .map_err(|error| map_error(&error, OP, "write_failed"))?;
+        require_new_decoded_capacity(&document, added, OP)?;
         self.mutate_loaded(
             OP,
             document,
@@ -1781,6 +1787,24 @@ mod tests {
         assert!(
             budgeted < rasterize,
             "paint_gradient must budget before rendering the raster"
+        );
+
+        let rasterize_layer = source
+            .split("pub fn rasterize_layer(")
+            .nth(1)
+            .expect("rasterize_layer")
+            .split("pub fn apply_basic_adjustment(")
+            .next()
+            .expect("rasterize_layer body");
+        let raster_budget = rasterize_layer
+            .find("require_new_decoded_capacity(&document, added, OP)?")
+            .expect("rasterize_layer projected check");
+        let raster_apply = rasterize_layer
+            .find("self.mutate_loaded(")
+            .expect("rasterize_layer command");
+        assert!(
+            raster_budget < raster_apply,
+            "rasterize_layer must budget before the command encodes the bitmap"
         );
 
         // The image path has no in-source preflight: the budget closure runs

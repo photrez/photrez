@@ -2155,6 +2155,12 @@ const ROOTS_URI: &str = "photrez://roots";
 
 /// Enumerate through handles opened once at startup. A pathname swap after
 /// startup cannot redirect this listing to another directory.
+///
+/// The reported path joins the configured root with the entry name. If a root
+/// path is replaced after startup, the listing still comes from the startup
+/// handle while that path resolves to the replacement. Reads re-canonicalize
+/// the path and must stay at or below a configured root, so a swap can mislabel
+/// an authorized file but cannot reach outside the roots.
 fn documents_resource(read_roots: &[PathBuf], read_dirs: &[Dir]) -> Value {
     let mut documents = Vec::new();
     for (root, dir) in read_roots.iter().zip(read_dirs.iter()) {

@@ -93,7 +93,14 @@ impl Agent {
         let current = document
             .content_snapshot()
             .and_then(|content| content.selection.clone());
-        if current.as_ref() == Some(&selection) {
+        // An absent inversion flag and `false` describe the same mask. An
+        // inverted mask is a real difference: the command clears it.
+        let same_mask = current.as_ref().is_some_and(|current| {
+            let mut current = current.clone();
+            current.inverted = current.inverted.filter(|inverted| *inverted);
+            current == selection
+        });
+        if same_mask {
             return self.unchanged(OP, path, output, json!([]));
         }
         self.mutate_loaded(

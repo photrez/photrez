@@ -792,7 +792,14 @@ impl Render for App {
         {
             handle.focus(window, cx);
         }
+        let dialog_changed = dialog_open != self.dialog_was_open;
         self.dialog_was_open = dialog_open;
+        // The tree captured at the top of this frame still shows the dialog
+        // that is closing, or predates one that is opening. Request one more
+        // frame so the cache reflects what this frame paints.
+        if dialog_changed {
+            window.request_animation_frame();
+        }
         if !dialog_open {
             self.shell_focus_before_dialog = window.focused(cx);
         }
@@ -1038,6 +1045,18 @@ mod a11y_capture_tests {
             .next()
             .expect("render head");
         assert!(render.contains("window.request_animation_frame()"));
+        // A dialog open or close repaints after this frame's capture, so the
+        // cached tree must be refreshed once more.
+        let dialog = include_str!("app.rs")
+            .split("let dialog_open = self.state.read(cx).active_dialog.is_some();")
+            .nth(1)
+            .expect("dialog block")
+            .split("if !dialog_open")
+            .next()
+            .expect("dialog state update");
+        assert!(dialog.contains("let dialog_changed = dialog_open != self.dialog_was_open;"));
+        assert!(dialog.contains("if dialog_changed {"));
+        assert!(dialog.contains("window.request_animation_frame();"));
     }
 
     /// RED: render captured the accessibility tree on every frame, even with

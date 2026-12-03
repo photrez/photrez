@@ -242,8 +242,9 @@ The envelope depends on the command family:
   `ok`, `changed`, `document_id`, `changes`, `document_version`, `output_path`,
   and `error`.
 - A successful `live` command wraps the bridge result in a nested object,
-  `{"ok": true, "result": {...}}`. The nested `result` carries the operation
-  fields, including `document_version` and `session_generation`.
+  `{"ok": true, "result": {...}}`. A mutation reply carries `changed` and
+  `document_version`. Only `state` carries `session_generation`; read that
+  field from `state`, not from a mutation reply.
 - A successful destructive command also uses a nested `result`. For
   `delete-file --json`, `result.entry_id` is the quarantine recovery id that
   `restore_quarantine` needs.
@@ -402,7 +403,10 @@ photrez-agent live --handshake <file> --method ui-snapshot
 ```
 
 `ui-snapshot` is read-only. It lists accessibility controls with their roles,
-labels, and enabled state, the current focus, and command enablement. Each
+labels, and enabled state, the current focus, and command enablement. A
+control's `enabled` is `true`, `false`, or `null`. `null` means the captured
+node has no Boolean `aria.disabled`, so the state is unknown; it does not mean
+the control is disabled. Each
 entry in `command_enablement` has an `available` flag and a `reason` that is
 `null` when the command can run. `available_commands` lists the names that can
 run now. `unavailable_commands` lists each blocked name with a stable reason.

@@ -48,7 +48,9 @@ pub(super) fn next_action(code: &'static str) -> &'static str {
         "path_outside_root" => "Add the directory to --read-root or --write-root and retry.",
         "output_exists" => "Choose a new output path; agent writes never replace a file.",
         "save_in_progress" => "Wait for the active save to finish, then retry.",
-        "resource_limit" => "Use a smaller document or raise the documented archive limit.",
+        "resource_limit" => {
+            "Use a smaller document or image; the archive limits are compiled in and cannot be raised."
+        }
         "write_failed" => "Check that the write root exists and is writable, then retry.",
         "published" => "The output file is already written; verify it before retrying.",
         "invalid_input" => "Correct the input named in the message, then retry.",

@@ -2,9 +2,18 @@
 //! closes the panel. Escape closes without changing the value.
 
 use gpui_kit::{Context, Window};
-use photrez_core::document::layer_params::ShapeFillKind;
+use photrez_core::document::layer_params::{ShapeFill, ShapeFillKind};
 
 use super::App;
+
+/// A Line renders its stroke, never a gradient. Only a gradient fill needs the
+/// Solid fallback, so an unfilled shape stays unfilled.
+fn line_fill_fallback(fill: &mut ShapeFill) {
+    if fill.kind == ShapeFillKind::Gradient {
+        fill.kind = ShapeFillKind::Solid;
+        fill.gradient = None;
+    }
+}
 
 impl App {
     pub(crate) fn toggle_select(
@@ -172,9 +181,9 @@ impl App {
                 params.arrow_head = false;
                 if line {
                     // A Line renders its stroke, never a gradient fill. Keep
-                    // the same Solid fallback the fill-mode control uses.
-                    params.fill.kind = ShapeFillKind::Solid;
-                    params.fill.gradient = None;
+                    // the same Solid fallback the fill-mode control uses, but
+                    // do not turn a stroke-only shape into a filled one.
+                    line_fill_fallback(&mut params.fill);
                 }
             }) {
                 self.set_status_error(Some(format!("Shape: {error}")), cx);
@@ -279,5 +288,25 @@ mod gradient_target_tests {
             .expect("gradient guard");
         assert!(guard.contains("active_tool == crate::state::ToolId::Shape"));
         assert!(guard.contains("selected_shape"));
+    }
+
+    /// RED: switching a stroke-only shape to Line forced `Solid`, and switching
+    /// back to Rectangle kept it filled. GREEN: only a gradient fill is
+    /// converted, so an empty fill survives the round trip.
+    #[test]
+    fn line_keeps_a_stroke_only_fill_unfilled() {
+        use photrez_core::document::layer_params::{ShapeFill, ShapeFillKind};
+
+        let mut empty = ShapeFill::default();
+        super::line_fill_fallback(&mut empty);
+        assert_eq!(empty.kind, ShapeFillKind::None);
+
+        let mut gradient = ShapeFill {
+            kind: ShapeFillKind::Gradient,
+            ..ShapeFill::default()
+        };
+        super::line_fill_fallback(&mut gradient);
+        assert_eq!(gradient.kind, ShapeFillKind::Solid);
+        assert_eq!(gradient.gradient, None);
     }
 }

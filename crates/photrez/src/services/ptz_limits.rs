@@ -33,9 +33,9 @@ pub fn decoded_rgba_bytes(width: u64, height: u64) -> Result<u64, ServiceError> 
         .ok_or_else(|| ServiceError::ResourceLimit("decoded RGBA size overflow".into()))?;
     validate_dimensions(width, height)?;
     if bytes > MAX_DOCUMENT_DECODED_RGBA_BYTES {
-        return Err(ServiceError::ResourceLimit(
-            "decoded RGBA layer exceeds the per-document budget".into(),
-        ));
+        return Err(ServiceError::ResourceLimit(format!(
+            "decoded RGBA layer exceeds the per-document budget of {MAX_DOCUMENT_DECODED_RGBA_BYTES} bytes"
+        )));
     }
     Ok(bytes)
 }
