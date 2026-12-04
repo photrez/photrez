@@ -62,6 +62,25 @@ pub(super) fn create_private_dir(dir: &cap_std::fs::Dir, name: &str) -> io::Resu
     }
 }
 
+/// Plant a FIFO through a directory handle. Test-only, so a non-directory open
+/// can be exercised without a shell.
+#[cfg(test)]
+pub(super) fn create_fifo(dir: &cap_std::fs::Dir, name: &str) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn mkfifoat(dirfd: i32, path: *const std::ffi::c_char, mode: u32) -> i32;
+    }
+    let name = CString::new(name)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "fifo name is not a C string"))?;
+    // SAFETY: the descriptor is open for the call and `name` is a live C string.
+    if unsafe { mkfifoat(dir.as_raw_fd(), name.as_ptr(), 0o600) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Open flag that refuses a symlink in the final path component.
 #[cfg(target_os = "linux")]
 pub(super) const NO_FOLLOW: i32 = 0o400000;
@@ -69,6 +88,24 @@ pub(super) const NO_FOLLOW: i32 = 0o400000;
 pub(super) const NO_FOLLOW: i32 = 0x0100;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(super) const NO_FOLLOW: i32 = 0;
+
+/// Open flag that fails unless the entry is a directory. Without it, a planted
+/// FIFO opens for reading and blocks until a writer appears.
+#[cfg(target_os = "linux")]
+pub(super) const DIRECTORY: i32 = 0o200000;
+#[cfg(target_os = "macos")]
+pub(super) const DIRECTORY: i32 = 0x10_0000;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) const DIRECTORY: i32 = 0;
+
+/// Open flag that returns instead of waiting for a FIFO writer. A regular file
+/// ignores it, so a record open cannot stall on a planted pipe.
+#[cfg(target_os = "linux")]
+pub(super) const NONBLOCK: i32 = 0o4000;
+#[cfg(target_os = "macos")]
+pub(super) const NONBLOCK: i32 = 0x0004;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) const NONBLOCK: i32 = 0;
 
 /// The replaced file's access ACL in the platform's own representation.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
