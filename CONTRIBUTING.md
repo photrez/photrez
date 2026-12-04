@@ -171,6 +171,13 @@ means the original path is occupied. Move the occupying file to a safe location
 before calling `restore-quarantine` again. The primary restore path never
 overwrites that path; the fallback needs exclusive access (see below).
 
+The token directory `.photrez-tokens` and the quarantine directory are private
+to the owner of the write root. Before a record is read or written, the agent
+rejects a directory owned by another principal and removes inherited access, so
+another principal cannot supply a confirmation token or a recovery record. A
+write root owned by another principal cannot provide this guarantee, and
+destructive operations fail there instead of trusting a substituted record.
+
 Known limits of quarantine recovery: the primary publication uses an atomic
 no-replace hard link, but on volumes without hard links the fallback renames
 after a separate occupancy check, so a concurrent writer can still lose a file
