@@ -178,13 +178,20 @@ opens the directory as a directory without following a symlink in its final
 component, and removes inherited access. The directory-only open refuses a FIFO
 or other non-directory entry instead of waiting on it. The checked handle is
 reused for token and recovery I/O, so a second name lookup cannot resolve
-another directory. A record that another principal owns is not accepted. On
+another directory. A quarantine handle is shared by the records under one write
+root, and the reserved name is re-checked before a new stage, so a renamed
+directory cannot absorb new records. A record that another principal owns is not
+accepted. On
 Windows the account comes from the process access token, so a launcher cannot
 change it through the process security descriptor. A write root owned by another
 principal cannot provide this guarantee, and destructive operations fail there
 instead of trusting a substituted record. Before a delete or overwrite stages a
-file, the agent also proves that the same file can be linked back, so a host
-hard-link policy cannot strand the bytes in quarantine.
+file, the agent also checks that the same file can be hard-linked in its own
+directory, so a per-file hard-link policy and a denied add right are caught
+while the original is still in place. Restore links from quarantine into that
+directory. A policy or LSM rule that allows only one direction can still leave
+the file in quarantine for manual recovery, and volumes that report hard links
+as unsupported keep the rename fallback.
 
 Known limits of quarantine recovery: the primary publication uses an atomic
 no-replace hard link, but on volumes without hard links the fallback renames

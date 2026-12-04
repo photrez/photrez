@@ -145,24 +145,49 @@ fn quarantine_handles() -> &'static Mutex<HashMap<PathBuf, Arc<Dir>>> {
 
 /// Reuse one verified quarantine handle per canonical root. A recovery entry
 /// keeps the handle it staged with, so a long-lived agent does not open one
-/// descriptor per record. cap-std holds the directory without delete sharing,
-/// so the cached entry cannot be swapped while it is cached.
+/// descriptor per record. A cached handle is reused only while the reserved
+/// name still resolves to it.
 fn quarantine_handle(dir: &Dir, root: &Path, create: bool) -> std::io::Result<Arc<Dir>> {
-    if let Some(handle) = quarantine_handles()
+    let cached = quarantine_handles()
         .lock()
         .map_err(|_| std::io::Error::other("quarantine handle cache was poisoned"))?
         .get(root)
-        .cloned()
-    {
+        .cloned();
+    if let Some(handle) = cached {
+        // Unix keeps a renamed directory reachable through its descriptor. A
+        // stage through the cached handle would then land where a restart does
+        // not look, so the name has to still resolve to that same directory.
+        #[cfg(unix)]
+        {
+            let current = open_dir_nofollow(dir, QUARANTINE_DIR);
+            if let Ok(current) = current
+                && same_directory(&handle, &current)
+            {
+                return Ok(handle);
+            }
+        }
+        // Windows directories open without delete sharing, so the name cannot
+        // be replaced while the cached handle is held.
+        #[cfg(not(unix))]
         return Ok(handle);
     }
     let secured = Arc::new(secure_private_dir(dir, root, QUARANTINE_DIR, create)?);
-    Ok(quarantine_handles()
+    quarantine_handles()
         .lock()
         .map_err(|_| std::io::Error::other("quarantine handle cache was poisoned"))?
-        .entry(root.to_owned())
-        .or_insert(secured)
-        .clone())
+        .insert(root.to_owned(), secured.clone());
+    Ok(secured)
+}
+
+/// True when both handles name one directory. The reserved name alone cannot
+/// prove this after a rename, because the descriptor survives it.
+#[cfg(unix)]
+fn same_directory(left: &Dir, right: &Dir) -> bool {
+    let metadata = |dir: &Dir| dir.open(Path::new(".")).and_then(|file| file.metadata());
+    let (Ok(left), Ok(right)) = (metadata(left), metadata(right)) else {
+        return false;
+    };
+    left.dev() == right.dev() && left.ino() == right.ino()
 }
 
 /// Reuse one handle per canonical root. Reopening a configured path lets a
@@ -1346,11 +1371,13 @@ fn hard_link_supported(quarantine: &Dir) -> std::io::Result<bool> {
 /// Prove that the actual file can be linked back after staging. A Linux
 /// `protected_hardlinks` policy denies a link to a file the agent does not own,
 /// and the staged inode keeps its owner. The volume probe uses a file the agent
-/// created, so it cannot see that per-file denial. Reject the operation before
-/// the original moves instead of leaving bytes that restore cannot return. An
-/// unsupported link operation stays allowed because restore has the rename
-/// fallback for that case.
-fn restore_supported(from_dir: &Dir, from: &Path, quarantine: &Dir) -> std::io::Result<()> {
+/// created, so it cannot see that per-file denial. The probe link is created in
+/// the original parent, which is also the directory restore links into, so a
+/// denied add right there refuses the operation too. Reject the operation
+/// before the original moves instead of leaving bytes that restore cannot
+/// return. An unsupported link operation stays allowed because restore has the
+/// rename fallback for that case.
+fn restore_supported(from_dir: &Dir, from: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_RESTORE_PROBE.swap(false, Ordering::SeqCst) {
         return Err(std::io::Error::new(
@@ -1359,11 +1386,18 @@ fn restore_supported(from_dir: &Dir, from: &Path, quarantine: &Dir) -> std::io::
         ));
     }
     let probe = PathBuf::from(format!("{}.restore-probe", new_id()));
-    match from_dir.hard_link(from, quarantine, &probe) {
-        Ok(()) => {
-            let _ = quarantine.remove_file(&probe);
-            Ok(())
-        }
+    match from_dir.hard_link(from, from_dir, &probe) {
+        Ok(()) => from_dir.remove_file(&probe).map_err(|cause| {
+            // An untracked link would keep the document bytes reachable after
+            // the restored file is deleted, so the original must not move.
+            std::io::Error::new(
+                cause.kind(),
+                format!(
+                    "cannot remove the restore probe {}: {cause}",
+                    probe.display()
+                ),
+            )
+        }),
         Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => Ok(()),
         Err(cause) => Err(cause),
     }
@@ -1619,8 +1653,9 @@ fn stage_with_id(
     }
     // Reject a file whose bytes could not be linked back after staging. Only
     // the actual file proves this: a per-file hard-link policy is invisible to
-    // a probe file that the agent owns.
-    if let Err(cause) = restore_supported(&dir, &relative, &quarantine_dir) {
+    // a probe file that the agent owns. The probe uses the original parent,
+    // which is the directory restore links into.
+    if let Err(cause) = restore_supported(&dir, &relative) {
         return Err(pre_stage_failed(format!(
             "cannot restore the file after staging: {cause}"
         )));
@@ -3994,18 +4029,64 @@ mod tests {
 
     /// RED proof: a FIFO at a reserved working name opened for reading and
     /// stalled destructive dispatch until a writer appeared. Green: the handle
-    /// requires a directory, so the FIFO is refused without waiting.
+    /// requires a directory, so the FIFO is refused without waiting. The open
+    /// runs on its own thread with a bounded wait, so a blocking open fails the
+    /// test instead of hanging it, and an ordinary directory proves the same
+    /// call still succeeds.
     #[cfg(unix)]
     #[test]
     fn a_fifo_at_a_working_directory_name_is_refused_without_waiting() {
-        let _guard = STAGE_LOCK.lock().expect("stage lock");
         let (_workspace, base, dir) = test_dir();
-        let path = base.join("target.ptz");
-        fs::write(&path, b"old bytes").expect("path exists");
         crate::unix_policy::create_fifo(&dir, QUARANTINE_DIR).expect("plant a fifo");
-        let refused = stage(&path, "delete_file", std::slice::from_ref(&base));
-        assert!(refused.is_err(), "a fifo is not a working directory");
-        assert!(path.exists(), "the original must stay in place");
+        let reader = dir.try_clone().expect("clone root handle");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(open_dir_nofollow(&reader, QUARANTINE_DIR).is_err());
+        });
+        let outcome = receiver.recv_timeout(Duration::from_secs(2));
+        assert_eq!(outcome, Ok(true), "a fifo is refused without waiting");
+        fs::create_dir(base.join("ordinary")).expect("ordinary directory");
+        assert!(
+            open_dir_nofollow(&dir, "ordinary").is_ok(),
+            "an ordinary directory still opens"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: after the reserved quarantine directory was renamed, the
+    /// cached handle absorbed the next stage, so a restart could not find that
+    /// record. Green: the reserved name is re-checked, so a new stage lands in
+    /// the directory a restart reads.
+    #[cfg(unix)]
+    #[test]
+    fn a_renamed_quarantine_directory_does_not_absorb_new_stages() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (_workspace, base, _dir) = test_dir();
+        let first = base.join("first.ptz");
+        let second = base.join("second.ptz");
+        fs::write(&first, b"first bytes").expect("first file");
+        fs::write(&second, b"second bytes").expect("second file");
+        let roots = std::slice::from_ref(&base);
+        let first_id = stage(&first, "delete_file", roots).expect("first stage");
+        assert!(
+            base.join(QUARANTINE_DIR)
+                .join(format!("{first_id}.bin"))
+                .exists(),
+            "the first stage is under the reserved name"
+        );
+        let retired = base.join(".photrez-quarantine-old");
+        fs::rename(base.join(QUARANTINE_DIR), &retired).expect("rename the reserved directory");
+        let second_id = stage(&second, "delete_file", roots).expect("second stage");
+        assert!(
+            base.join(QUARANTINE_DIR)
+                .join(format!("{second_id}.bin"))
+                .exists(),
+            "a new stage must land under the reserved name"
+        );
+        assert!(
+            !retired.join(format!("{second_id}.bin")).exists(),
+            "a new stage must not join the retired directory"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
