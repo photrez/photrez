@@ -4706,7 +4706,7 @@ mod tests {
 
         let first_id = stage(&first, "delete_file", roots).expect("first stage");
         let second_id = stage(&second, "delete_file", roots).expect("second stage");
-        {
+        let (dir_handle, quarantine_handle) = {
             let index = entries().lock().expect("index");
             let first_entry = index.get(&first_id).expect("first entry");
             let second_entry = index.get(&second_id).expect("second entry");
@@ -4714,7 +4714,28 @@ mod tests {
                 Arc::ptr_eq(&first_entry.dir, &second_entry.dir),
                 "entries from one root share one handle"
             );
-        }
+            assert!(
+                Arc::ptr_eq(&first_entry.quarantine, &second_entry.quarantine),
+                "entries from one root share one quarantine handle"
+            );
+            (first_entry.dir.clone(), first_entry.quarantine.clone())
+        };
+        // A cold load must reuse the cached quarantine handle instead of
+        // opening a new descriptor for every entry.
+        entries().lock().expect("index").clear();
+        let loaded = load_entry(&first_id, roots).expect("cold load");
+        assert!(
+            Arc::ptr_eq(&loaded.dir, &dir_handle),
+            "cold load reuses the root handle"
+        );
+        assert!(
+            Arc::ptr_eq(&loaded.quarantine, &quarantine_handle),
+            "cold load reuses the quarantine handle"
+        );
+        entries()
+            .lock()
+            .expect("index")
+            .insert(first_id.clone(), loaded);
         assert!(recover(&first_id, roots).is_ok(), "first entry restores");
         assert!(recover(&second_id, roots).is_ok(), "second entry restores");
         let _ = fs::remove_dir_all(&base);
