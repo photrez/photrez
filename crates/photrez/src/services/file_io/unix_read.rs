@@ -234,13 +234,13 @@ mod unsupported {
     use std::path::Path;
 
     #[derive(Debug)]
-    pub(super) struct DirectoryHandle;
+    pub(crate) struct DirectoryHandle;
 
-    pub(super) fn open_directory_path(_path: &Path) -> Result<DirectoryHandle, ServiceError> {
+    pub(crate) fn open_directory_path(_path: &Path) -> Result<DirectoryHandle, ServiceError> {
         Ok(DirectoryHandle)
     }
 
-    pub(super) fn open_beneath(
+    pub(crate) fn open_beneath(
         _root: &DirectoryHandle,
         _relative: &Path,
     ) -> Result<File, ServiceError> {
@@ -250,7 +250,7 @@ mod unsupported {
     }
 
     // Fail closed rather than guess ABI constants outside a verified target.
-    pub(super) fn open_read_file(_path: &Path) -> Result<File, ServiceError> {
+    pub(crate) fn open_read_file(_path: &Path) -> Result<File, ServiceError> {
         Err(ServiceError::Validation(
             "Handle-bound reads are unsupported on this Unix platform".to_owned(),
         ))
