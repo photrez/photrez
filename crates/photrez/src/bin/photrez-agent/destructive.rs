@@ -573,7 +573,7 @@ fn create_replacement_file(
 fn read_replacement_policy(
     dir: &Dir,
     relative: &Path,
-) -> std::io::Result<(u32, u32, u32, Option<unix_policy::AccessAcl>)> {
+) -> std::io::Result<(u32, u32, u32, Option<crate::unix_policy::AccessAcl>)> {
     use cap_std::fs::MetadataExt;
     // The ACL needs an open descriptor. A write-only or unreadable target has
     // no portable metadata-only open, so an overwrite of it is refused rather
@@ -586,7 +586,7 @@ fn read_replacement_policy(
             "overwrite_file requires a regular file target",
         ));
     }
-    let acl = unix_policy::read_access_acl(&file)?;
+    let acl = crate::unix_policy::read_access_acl(&file)?;
     Ok((metadata.mode(), metadata.uid(), metadata.gid(), acl))
 }
 
@@ -606,17 +606,17 @@ fn preserve_replacement_policy(
     mode: u32,
     uid: u32,
     gid: u32,
-    acl: Option<&unix_policy::AccessAcl>,
+    acl: Option<&crate::unix_policy::AccessAcl>,
 ) -> std::io::Result<()> {
     use cap_std::fs::{MetadataExt, PermissionsExt};
     use std::os::fd::AsRawFd;
     let current = file.metadata()?;
     if (current.uid(), current.gid()) != (uid, gid) {
-        unix_policy::apply_owner(file.as_raw_fd(), uid, gid)?;
+        crate::unix_policy::apply_owner(file.as_raw_fd(), uid, gid)?;
     }
     file.set_permissions(cap_std::fs::Permissions::from_mode(mode & 0o7777))?;
     if let Some(acl) = acl {
-        unix_policy::apply_access_acl(file, acl)?;
+        crate::unix_policy::apply_access_acl(file, acl)?;
     }
     Ok(())
 }
@@ -2346,7 +2346,7 @@ mod tests {
         drop(source);
 
         let replacement = root.open("replacement.bin").expect("replacement opens");
-        let copied = unix_policy::read_access_acl(&replacement)
+        let copied = crate::unix_policy::read_access_acl(&replacement)
             .expect("replacement ACL is readable")
             .expect("the replacement keeps an access ACL");
         assert_eq!(copied.bytes(), acl.bytes());
