@@ -541,26 +541,19 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
     dir.open_with(path, &options)
 }
 
-/// Create the replacement temp with the replaced file's mode bits, so the
-/// published file never grants more access than the one it replaces. A umask
-/// can only clear bits, so the created mode never exceeds the original.
+/// Create the replacement temp with owner-only access. The quarantine
+/// directory can carry a default ACL that grants other users read access; the
+/// target policy is applied from the staged file only after the copy, and it
+/// must not widen access that existed while the temp was being written.
 #[cfg(unix)]
-fn create_replacement_file(
-    dir: &Dir,
-    path: &Path,
-    mode: u32,
-) -> std::io::Result<cap_std::fs::File> {
+fn create_replacement_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File> {
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true).mode(mode & 0o7777);
+    options.write(true).create_new(true).mode(0o600);
     dir.open_with(path, &options)
 }
 
 #[cfg(not(unix))]
-fn create_replacement_file(
-    dir: &Dir,
-    path: &Path,
-    _mode: u32,
-) -> std::io::Result<cap_std::fs::File> {
+fn create_replacement_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File> {
     create_new_file(dir, path)
 }
 
@@ -577,8 +570,10 @@ fn read_replacement_policy(
     use cap_std::fs::MetadataExt;
     // The ACL needs an open descriptor. A write-only or unreadable target has
     // no portable metadata-only open, so an overwrite of it is refused rather
-    // than published with an unverified access policy.
-    let file = dir.open(relative)?;
+    // than published with an unverified access policy. The open must not block
+    // on a FIFO swapped in after validation; the regular-file check below runs
+    // on the opened handle.
+    let file = open_source_nonblocking(dir, relative)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(std::io::Error::new(
@@ -614,9 +609,18 @@ fn preserve_replacement_policy(
     if (current.uid(), current.gid()) != (uid, gid) {
         crate::unix_policy::apply_owner(file.as_raw_fd(), uid, gid)?;
     }
-    file.set_permissions(cap_std::fs::Permissions::from_mode(mode & 0o7777))?;
-    if let Some(acl) = acl {
-        crate::unix_policy::apply_access_acl(file, acl)?;
+    match acl {
+        Some(acl) => {
+            file.set_permissions(cap_std::fs::Permissions::from_mode(mode & 0o7777))?;
+            crate::unix_policy::apply_access_acl(file, acl)?;
+        }
+        None => {
+            // A target without an ACL still needs enforcement: the temp may
+            // inherit a default ACL from the quarantine directory, and mode
+            // bits only change its mask, not its named entries.
+            crate::unix_policy::clear_access_acl(file)?;
+            file.set_permissions(cap_std::fs::Permissions::from_mode(mode & 0o7777))?;
+        }
     }
     Ok(())
 }
@@ -1620,27 +1624,23 @@ pub fn execute(
                 Ok(parts) => parts,
                 Err(value) => return value,
             };
-            // Read the mode, owner, and access ACL before staging moves the
-            // original, so the replacement can keep the same access.
+            // Refuse an unreadable target before staging it. The publication
+            // policy is read again from the staged file, but a target that
+            // cannot supply its policy at all must not move.
             #[cfg(unix)]
-            let (target_mode, target_uid, target_gid, target_acl) =
-                match read_replacement_policy(&dir, &relative) {
-                    Ok(values) => values,
-                    Err(cause) => {
-                        return error(
-                            "write_failed",
-                            format!("cannot read target permissions: {cause}"),
-                        );
-                    }
-                };
-            #[cfg(not(unix))]
-            let target_mode = 0;
-            // Fill an exclusive temporary file before staging the original. A
-            // failed copy removes only that file, so the source stays in place.
+            if let Err(cause) = read_replacement_policy(&dir, &relative) {
+                return error(
+                    "write_failed",
+                    format!("cannot read target permissions: {cause}"),
+                );
+            }
+            // Fill an exclusive, owner-only temporary file before staging the
+            // original. A failed copy removes only that file, so the target
+            // stays in place.
             let temp = Path::new(QUARANTINE_DIR).join(format!("{}.tmp", new_id()));
             let temp_file = dir
                 .create_dir_all(QUARANTINE_DIR)
-                .and_then(|()| create_replacement_file(&dir, &temp, target_mode));
+                .and_then(|()| create_replacement_file(&dir, &temp));
             let mut temp_file = match temp_file {
                 Ok(file) => file,
                 Err(write_error) => {
@@ -1650,28 +1650,6 @@ pub fn execute(
                     );
                 }
             };
-            // A new file's group comes from the process or the quarantine
-            // directory, not from the file it replaces, so a project group would
-            // otherwise gain or lose readers once the link publishes. Preserve
-            // the target's owner, mode, and access ACL through the replacement's
-            // own descriptor; fail closed if that is not possible.
-            #[cfg(unix)]
-            {
-                if let Err(cause) = preserve_replacement_policy(
-                    &temp_file,
-                    target_mode,
-                    target_uid,
-                    target_gid,
-                    target_acl.as_ref(),
-                ) {
-                    drop(temp_file);
-                    let _ = dir.remove_file(&temp);
-                    return error(
-                        "write_failed",
-                        format!("cannot preserve target permissions: {cause}"),
-                    );
-                }
-            }
             // The temp lives in quarantine, so on Windows it inherits that
             // directory's DACL instead of the target's. Copy the target DACL
             // before any replacement bytes are written.
@@ -1713,14 +1691,46 @@ pub fn execute(
                     format!("cannot flush the replacement contents: {cause}"),
                 );
             }
-            drop(temp_file);
             let entry_id = match stage(&target, "overwrite_file", write_roots) {
                 Ok(id) => id,
                 Err(value) => {
+                    drop(temp_file);
                     let _ = dir.remove_file(&temp);
                     return value;
                 }
             };
+            // The policy must come from the file that staging actually moved.
+            // Another writer can replace the target after validation, so values
+            // read before the rename can describe a different file. Apply the
+            // staged policy through the temp descriptor and fail closed if it
+            // cannot be read; the original then stays recoverable by id.
+            #[cfg(unix)]
+            {
+                let staged = Path::new(QUARANTINE_DIR).join(format!("{entry_id}.bin"));
+                let applied =
+                    read_replacement_policy(&dir, &staged).and_then(|(mode, uid, gid, acl)| {
+                        preserve_replacement_policy(&temp_file, mode, uid, gid, acl.as_ref())
+                    });
+                if let Err(cause) = applied {
+                    drop(temp_file);
+                    let _ = dir.remove_file(&temp);
+                    let response = error(
+                        "write_failed",
+                        format!("cannot preserve target permissions: {cause}"),
+                    );
+                    return with_recovery_id(response, &entry_id);
+                }
+                if let Err(cause) = temp_file.sync_all() {
+                    drop(temp_file);
+                    let _ = dir.remove_file(&temp);
+                    let response = error(
+                        "write_failed",
+                        format!("cannot flush the replacement metadata: {cause}"),
+                    );
+                    return with_recovery_id(response, &entry_id);
+                }
+            }
+            drop(temp_file);
             if let Err(write_error) = link_no_replace(&dir, &temp, &relative) {
                 let _ = dir.remove_file(&temp);
                 return write_failed(&write_error, recover(&entry_id, write_roots), &entry_id);
@@ -2357,6 +2367,57 @@ mod tests {
                 .mode()
                 & 0o777,
             mode & 0o777
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: a target without an access ACL left the temp under the
+    /// quarantine default ACL, so the published file granted a named user
+    /// access the target denied. GREEN: a missing target ACL clears the
+    /// inherited entries before the target mode is applied.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replacement_clears_an_inherited_access_acl() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let (_workspace, base, _dir) = test_dir();
+        let quarantine = base.join(QUARANTINE_DIR);
+        fs::create_dir_all(&quarantine).expect("quarantine exists");
+        let status = std::process::Command::new("setfacl")
+            .args(["-d", "-m", "u:nobody:r"])
+            .arg(&quarantine)
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            eprintln!("setfacl is unavailable; skipping the inherited ACL check");
+            return;
+        }
+        let root = cap_std::fs::Dir::open_ambient_dir(&base, cap_std::ambient_authority())
+            .expect("ambient dir");
+        let relative = Path::new(QUARANTINE_DIR).join("replacement.bin");
+        let file = create_replacement_file(&root, &relative).expect("replacement exists");
+        if crate::unix_policy::read_access_acl(&file)
+            .expect("replacement ACL is readable")
+            .is_none()
+        {
+            eprintln!("the filesystem did not inherit the default ACL; skipping the check");
+            return;
+        }
+        let metadata = file.metadata().expect("replacement metadata");
+        preserve_replacement_policy(&file, 0o640, metadata.uid(), metadata.gid(), None)
+            .expect("a missing target ACL clears the inherited one");
+        assert!(
+            crate::unix_policy::read_access_acl(&file)
+                .expect("replacement ACL is readable")
+                .is_none(),
+            "the replacement must not keep the quarantine access ACL"
+        );
+        assert_eq!(
+            file.metadata()
+                .expect("replacement metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
         );
         let _ = fs::remove_dir_all(&base);
     }
