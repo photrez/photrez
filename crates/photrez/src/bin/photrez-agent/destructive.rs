@@ -541,6 +541,24 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
     dir.open_with(path, &options)
 }
 
+/// Make the staging directory owner-only before a new temp inherits its ACL.
+/// A default ACL on quarantine can grant another user read access to a newly
+/// created file; removing that ACL and the group/other bits first closes the
+/// window at creation, before any replacement byte is written.
+#[cfg(unix)]
+fn secure_staging_dir(dir: &Dir) -> std::io::Result<()> {
+    use cap_std::fs::PermissionsExt;
+    let quarantine = dir.open_dir(QUARANTINE_DIR)?;
+    let handle = quarantine.open(Path::new("."))?;
+    crate::unix_policy::clear_access_acl(&handle)?;
+    handle.set_permissions(cap_std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn secure_staging_dir(_dir: &Dir) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Create the replacement temp with owner-only access. The quarantine
 /// directory can carry a default ACL that grants other users read access; the
 /// target policy is applied from the staged file only after the copy, and it
@@ -549,7 +567,15 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
 fn create_replacement_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
-    dir.open_with(path, &options)
+    let file = dir.open_with(path, &options)?;
+    // Remove the inherited entries through the descriptor while the file is
+    // still empty. Mode bits only mask a named entry, they do not remove it.
+    if let Err(cause) = crate::unix_policy::clear_access_acl(&file) {
+        drop(file);
+        let _ = dir.remove_file(path);
+        return Err(cause);
+    }
+    Ok(file)
 }
 
 #[cfg(not(unix))]
@@ -1134,6 +1160,11 @@ fn stage_with_id(
     }
     dir.create_dir_all(quarantine)
         .map_err(|cause| pre_stage_failed(format!("cannot stage file for recovery: {cause}")))?;
+    if let Err(cause) = secure_staging_dir(&dir) {
+        return Err(pre_stage_failed(format!(
+            "cannot secure the staging directory: {cause}"
+        )));
+    }
     // The quarantine directory is a new entry under the root. Persist it before
     // a record can name it, so a crash cannot leave an unreachable sidecar.
     #[cfg(unix)]
@@ -1640,6 +1671,7 @@ pub fn execute(
             let temp = Path::new(QUARANTINE_DIR).join(format!("{}.tmp", new_id()));
             let temp_file = dir
                 .create_dir_all(QUARANTINE_DIR)
+                .and_then(|()| secure_staging_dir(&dir))
                 .and_then(|()| create_replacement_file(&dir, &temp));
             let mut temp_file = match temp_file {
                 Ok(file) => file,
@@ -2371,14 +2403,13 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// RED proof: a target without an access ACL left the temp under the
-    /// quarantine default ACL, so the published file granted a named user
-    /// access the target denied. GREEN: a missing target ACL clears the
-    /// inherited entries before the target mode is applied.
+    /// RED proof: a temp created under a quarantine default ACL kept the
+    /// inherited entries, so another user could read the replacement bytes.
+    /// GREEN: creation removes them through the descriptor before any write.
     #[cfg(target_os = "linux")]
     #[test]
-    fn replacement_clears_an_inherited_access_acl() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    fn replacement_creation_clears_an_inherited_access_acl() {
+        use std::os::unix::fs::PermissionsExt;
 
         let (_workspace, base, _dir) = test_dir();
         let quarantine = base.join(QUARANTINE_DIR);
@@ -2395,29 +2426,54 @@ mod tests {
             .expect("ambient dir");
         let relative = Path::new(QUARANTINE_DIR).join("replacement.bin");
         let file = create_replacement_file(&root, &relative).expect("replacement exists");
-        if crate::unix_policy::read_access_acl(&file)
-            .expect("replacement ACL is readable")
-            .is_none()
-        {
-            eprintln!("the filesystem did not inherit the default ACL; skipping the check");
-            return;
-        }
-        let metadata = file.metadata().expect("replacement metadata");
-        preserve_replacement_policy(&file, 0o640, metadata.uid(), metadata.gid(), None)
-            .expect("a missing target ACL clears the inherited one");
         assert!(
             crate::unix_policy::read_access_acl(&file)
                 .expect("replacement ACL is readable")
                 .is_none(),
-            "the replacement must not keep the quarantine access ACL"
+            "the replacement must not inherit the quarantine access ACL"
         );
         assert_eq!(
-            file.metadata()
+            std::fs::metadata(base.join(&relative))
                 .expect("replacement metadata")
                 .permissions()
                 .mode()
                 & 0o777,
-            0o640
+            0o600
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// macOS stores the added entry as a filesec ACL and does not implement
+    /// `acl_delete_fd_np`; clearing must use the kernel's explicit removal.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clearing_a_macos_acl_removes_the_extended_entries() {
+        let (_workspace, base, _dir) = test_dir();
+        let path = base.join("acl.bin");
+        fs::write(&path, b"bytes").expect("file exists");
+        let status = std::process::Command::new("chmod")
+            .args(["+a", "everyone allow read"])
+            .arg(&path)
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            eprintln!("chmod could not add an ACL; skipping the macOS ACL check");
+            return;
+        }
+        let root = cap_std::fs::Dir::open_ambient_dir(&base, cap_std::ambient_authority())
+            .expect("ambient dir");
+        let file = root.open("acl.bin").expect("file opens");
+        assert!(
+            crate::unix_policy::read_access_acl(&file)
+                .expect("ACL is readable")
+                .is_some(),
+            "the test file must carry the added ACL"
+        );
+        crate::unix_policy::clear_access_acl(&file).expect("the ACL is removed");
+        assert!(
+            crate::unix_policy::read_access_acl(&file)
+                .expect("ACL is readable")
+                .is_none(),
+            "the removed ACL must not remain as an extended entry"
         );
         let _ = fs::remove_dir_all(&base);
     }
