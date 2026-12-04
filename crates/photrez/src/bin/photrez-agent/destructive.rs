@@ -541,21 +541,56 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
     dir.open_with(path, &options)
 }
 
-/// Make the staging directory owner-only before a new temp inherits its ACL.
-/// A default ACL on quarantine can grant another user read access to a newly
-/// created file; removing that ACL and the group/other bits first closes the
-/// window at creation, before any replacement byte is written.
+/// Make a working directory private to the principal that owns the write root.
+///
+/// The token and quarantine directories hold records the agent treats as its
+/// own. If another principal can create or replace an entry there, the agent
+/// cannot tell its record from a substituted one. Reject a directory owned by
+/// another principal, then remove inherited access before any record exists.
 #[cfg(unix)]
-fn secure_staging_dir(dir: &Dir) -> std::io::Result<()> {
-    use cap_std::fs::PermissionsExt;
-    let quarantine = dir.open_dir(QUARANTINE_DIR)?;
-    let handle = quarantine.open(Path::new("."))?;
+fn secure_private_dir(dir: &Dir, _root: &Path, name: &str) -> std::io::Result<()> {
+    use cap_std::fs::{MetadataExt, PermissionsExt};
+    let root_owner = dir.open(Path::new("."))?.metadata()?.uid();
+    let private = dir.open_dir(name)?;
+    let handle = private.open(Path::new("."))?;
+    if handle.metadata()?.uid() != root_owner {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "working directory is owned by another principal",
+        ));
+    }
     crate::unix_policy::clear_access_acl(&handle)?;
     handle.set_permissions(cap_std::fs::Permissions::from_mode(0o700))
 }
 
-#[cfg(not(unix))]
-fn secure_staging_dir(_dir: &Dir) -> std::io::Result<()> {
+#[cfg(windows)]
+fn open_for_dacl(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_CONTROL: u32 = 0x0002_0000;
+    const WRITE_DAC: u32 = 0x0004_0000;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL | WRITE_DAC)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn secure_private_dir(dir: &Dir, root: &Path, name: &str) -> std::io::Result<()> {
+    // Pin the entry through the capability handle first. cap-std opens
+    // directories without delete sharing, so the name cannot be swapped before
+    // the security handle resolves it.
+    let _pin = dir.open_dir(name)?;
+    let target = open_for_dacl(&root.join(name))?;
+    let root_handle = dir.try_clone()?.into_std_file();
+    replacement_dacl::restrict_to_owner(&target, &root_handle)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn secure_private_dir(_dir: &Dir, _root: &Path, _name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -665,6 +700,7 @@ mod replacement_dacl {
 
     use std::ffi::{OsStr, c_void};
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::ptr;
 
@@ -672,8 +708,16 @@ mod replacement_dacl {
 
     const ERROR_SUCCESS: u32 = 0;
     const SE_FILE_OBJECT: u32 = 1;
+    const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
     const DACL_SECURITY_INFORMATION: u32 = 0x0004;
     const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    const ACL_REVISION: u32 = 2;
+    // `OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE`: entries created below the
+    // directory inherit the same owner-only grant.
+    const OWNER_ONLY_INHERIT: u32 = 0x3;
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    // One access-allowed ACE plus the ACL header fits well inside this buffer.
+    const ACL_STORAGE_WORDS: usize = 128;
     // `SE_DACL_PROTECTED` bit of `SECURITY_DESCRIPTOR.Control`.
     #[cfg(test)]
     const SE_DACL_PROTECTED: u16 = 0x1000;
@@ -697,6 +741,34 @@ mod replacement_dacl {
         ) -> u32;
         fn SetNamedSecurityInfoW(
             name: *mut u16,
+            object_type: u32,
+            security_info: u32,
+            owner: Sid,
+            group: Sid,
+            dacl: *const c_void,
+            sacl: *const c_void,
+        ) -> u32;
+        fn InitializeAcl(acl: *mut c_void, length: u32, revision: u32) -> i32;
+        fn AddAccessAllowedAceEx(
+            acl: *mut c_void,
+            revision: u32,
+            ace_flags: u32,
+            access_mask: u32,
+            sid: Sid,
+        ) -> i32;
+        fn EqualSid(a: Sid, b: Sid) -> i32;
+        fn GetSecurityInfo(
+            handle: *mut c_void,
+            object_type: u32,
+            security_info: u32,
+            owner: *mut Sid,
+            group: *mut Sid,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            descriptor: *mut *mut c_void,
+        ) -> u32;
+        fn SetSecurityInfo(
+            handle: *mut c_void,
             object_type: u32,
             security_info: u32,
             owner: Sid,
@@ -760,6 +832,79 @@ mod replacement_dacl {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 dacl,
+                ptr::null(),
+            )
+        };
+        if status == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(error(status))
+        }
+    }
+
+    /// Read only `handle`'s owner SID. The descriptor keeps the SID alive.
+    fn read_handle_owner(handle: *mut c_void) -> std::io::Result<(Descriptor, Sid)> {
+        let mut owner: Sid = ptr::null_mut();
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(error(status));
+        }
+        Ok((Descriptor(descriptor), owner))
+    }
+
+    /// Replace the open directory's DACL with a protected grant for its owner.
+    /// A directory owned by another principal is refused: otherwise that
+    /// principal could supply the token or recovery record the agent reads.
+    ///
+    /// Both callers hold a read handle to the same entry, and cap-std opens
+    /// directories without `FILE_SHARE_DELETE`, so the entry cannot be swapped
+    /// between the two handles.
+    pub(super) fn restrict_to_owner(
+        target: &std::fs::File,
+        root: &std::fs::File,
+    ) -> std::io::Result<()> {
+        let target_handle = target.as_raw_handle().cast::<c_void>();
+        let root_handle = root.as_raw_handle().cast::<c_void>();
+        let (_target_descriptor, owner) = read_handle_owner(target_handle)?;
+        let (_root_descriptor, root_owner) = read_handle_owner(root_handle)?;
+        if unsafe { EqualSid(owner, root_owner) } == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "working directory is owned by another principal",
+            ));
+        }
+        let mut storage = [0u32; ACL_STORAGE_WORDS];
+        let acl = storage.as_mut_ptr().cast::<c_void>();
+        let size = std::mem::size_of_val(&storage) as u32;
+        if unsafe { InitializeAcl(acl, size, ACL_REVISION) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let added = unsafe {
+            AddAccessAllowedAceEx(acl, ACL_REVISION, OWNER_ONLY_INHERIT, GENERIC_ALL, owner)
+        };
+        if added == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let status = unsafe {
+            SetSecurityInfo(
+                target_handle,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                acl,
                 ptr::null(),
             )
         };
@@ -1083,6 +1228,12 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
         let Ok(dir) = trusted_root_dir(root) else {
             continue;
         };
+        // The record is only evidence when the directory that holds it is
+        // private to this principal. Otherwise another principal could
+        // substitute a record and its staged bytes.
+        if secure_private_dir(&dir, root, QUARANTINE_DIR).is_err() {
+            continue;
+        }
         let quarantine = Path::new(QUARANTINE_DIR);
         let metadata = quarantine.join(format!("{entry_id}.json"));
         let staged = quarantine.join(format!("{entry_id}.bin"));
@@ -1160,7 +1311,7 @@ fn stage_with_id(
     }
     dir.create_dir_all(quarantine)
         .map_err(|cause| pre_stage_failed(format!("cannot stage file for recovery: {cause}")))?;
-    if let Err(cause) = secure_staging_dir(&dir) {
+    if let Err(cause) = secure_private_dir(&dir, &root, QUARANTINE_DIR) {
         return Err(pre_stage_failed(format!(
             "cannot secure the staging directory: {cause}"
         )));
@@ -1269,8 +1420,16 @@ fn token_dir_handle(root: &Path, create: bool) -> Result<Dir, Value> {
         }
         Err(_) => return Err(replay()),
     }
-    dir.open_dir(TOKEN_DIR)
-        .map_err(|cause| error("internal", format!("cannot open token directory: {cause}")))
+    let handle = dir
+        .open_dir(TOKEN_DIR)
+        .map_err(|cause| error("internal", format!("cannot open token directory: {cause}")))?;
+    secure_private_dir(&dir, root, TOKEN_DIR).map_err(|cause| {
+        error(
+            "internal",
+            format!("cannot secure token directory: {cause}"),
+        )
+    })?;
+    Ok(handle)
 }
 
 /// Read a record through the root handle, rejecting symlinks and non-regular
@@ -1669,9 +1828,12 @@ pub fn execute(
             // original. A failed copy removes only that file, so the target
             // stays in place.
             let temp = Path::new(QUARANTINE_DIR).join(format!("{}.tmp", new_id()));
+            let Ok(root) = write_root_for(&target, write_roots) else {
+                return error("internal", "write root changed during overwrite".to_owned());
+            };
             let temp_file = dir
                 .create_dir_all(QUARANTINE_DIR)
-                .and_then(|()| secure_staging_dir(&dir))
+                .and_then(|()| secure_private_dir(&dir, &root, QUARANTINE_DIR))
                 .and_then(|()| create_replacement_file(&dir, &temp));
             let mut temp_file = match temp_file {
                 Ok(file) => file,
@@ -1687,14 +1849,6 @@ pub fn execute(
             // before any replacement bytes are written.
             #[cfg(windows)]
             {
-                let root = match write_root_for(&target, write_roots) {
-                    Ok(root) => root,
-                    Err(value) => {
-                        drop(temp_file);
-                        let _ = dir.remove_file(&temp);
-                        return value;
-                    }
-                };
                 if let Err(cause) = replacement_dacl::copy_dacl(&target, &root.join(&temp)) {
                     drop(temp_file);
                     let _ = dir.remove_file(&temp);
@@ -3427,6 +3581,51 @@ mod tests {
 
         store_token(&base, token, "delete_file", &path).expect("retry succeeds");
         assert!(record.is_file(), "token record is published on retry");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// The token directory holds the confirmation gate. Another principal that
+    /// can read or replace a record defeats the gate, so the directory must be
+    /// private to the owner that owns the write root.
+    #[cfg(unix)]
+    #[test]
+    fn token_directory_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (_workspace, base, _dir) = test_dir();
+        let path = base.join("target.ptz");
+        fs::write(&path, b"old bytes").expect("path exists");
+        store_token(&base, "owner-only", "delete_file", &path).expect("store token");
+        let mode = fs::metadata(base.join(TOKEN_DIR))
+            .expect("token directory")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "token records are private to the owner");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Windows has no mode bits. The working directories must carry a
+    /// protected DACL instead, so a record cannot be replaced by another
+    /// principal through an inherited grant.
+    #[cfg(windows)]
+    #[test]
+    fn working_directories_have_a_protected_dacl() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (_workspace, base, _dir) = test_dir();
+        let path = base.join("target.ptz");
+        fs::write(&path, b"old bytes").expect("path exists");
+        store_token(&base, "dacl", "delete_file", &path).expect("store token");
+        stage(&path, "delete_file", std::slice::from_ref(&base)).expect("stage target");
+        assert!(
+            replacement_dacl::dacl_is_protected(&base.join(TOKEN_DIR)).expect("token dacl"),
+            "token directory must not inherit access"
+        );
+        assert!(
+            replacement_dacl::dacl_is_protected(&base.join(QUARANTINE_DIR))
+                .expect("quarantine dacl"),
+            "quarantine directory must not inherit access"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
