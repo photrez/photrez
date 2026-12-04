@@ -1,0 +1,196 @@
+#![allow(unsafe_code)] // SAFETY: descriptor-only FFI; every buffer is owned here and no pointer outlives its call.
+
+//! Preserve a replaced file's access policy on the replacement itself.
+//!
+//! The replacement is a new inode, so its owner, mode, and extended access ACL
+//! must be copied from the file it replaces. Ownership and mode are applied
+//! through the replacement's own descriptor: a pathname lookup after the open
+//! could name a different file.
+
+use std::io;
+use std::os::fd::RawFd;
+
+/// The replaced file's access ACL in the platform's own representation.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) use imp::{AccessAcl, apply_access_acl, read_access_acl};
+
+/// No portable ACL handle exists on this Unix target, so a policy check cannot
+/// prove that the ACL is preserved.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) struct AccessAcl;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn read_access_acl(_file: &cap_std::fs::File) -> io::Result<Option<AccessAcl>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "cannot verify access ACL preservation on this platform",
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn apply_access_acl(_file: &cap_std::fs::File, _acl: &AccessAcl) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "cannot verify access ACL preservation on this platform",
+    ))
+}
+
+/// Change the owner and group through the descriptor.
+pub(super) fn apply_owner(fd: RawFd, uid: u32, gid: u32) -> io::Result<()> {
+    // POSIX `fchown`: uid_t and gid_t are 32-bit on every supported Unix target.
+    unsafe extern "C" {
+        fn fchown(fd: i32, owner: u32, group: u32) -> i32;
+    }
+    // SAFETY: fchown only reads the descriptor and the two scalar arguments.
+    if unsafe { fchown(fd, uid, gid) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::io;
+    use std::os::fd::{AsRawFd, RawFd};
+    use std::ptr;
+
+    // Linux x86_64 UAPI: asm-generic/errno-base.h and errno.h.
+    const ENODATA: i32 = 61;
+    const ENOTSUP: i32 = 95;
+    const ACL_NAME: &[u8] = b"system.posix_acl_access\0";
+
+    unsafe extern "C" {
+        fn fgetxattr(fd: i32, name: *const u8, value: *mut u8, size: usize) -> isize;
+        fn fsetxattr(fd: i32, name: *const u8, value: *const u8, size: usize, flags: i32) -> i32;
+    }
+
+    /// The `system.posix_acl_access` blob. The kernel owns its format, so it is
+    /// copied verbatim instead of being decoded.
+    pub(super) struct AccessAcl(Vec<u8>);
+
+    impl AccessAcl {
+        #[cfg(test)]
+        pub(super) fn bytes(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
+    pub(super) fn read_access_acl(file: &cap_std::fs::File) -> io::Result<Option<AccessAcl>> {
+        let fd: RawFd = file.as_raw_fd();
+        let mut size = query(fd)?;
+        if size == 0 {
+            return Ok(None);
+        }
+        // The ACL can change between the size query and the read. Grow the
+        // buffer and retry while the kernel reports that it did not fit.
+        for _ in 0..4 {
+            let mut bytes = vec![0_u8; size];
+            // SAFETY: the buffer is owned and `size` bytes long; fgetxattr only writes into it.
+            let read = unsafe { fgetxattr(fd, ACL_NAME.as_ptr(), bytes.as_mut_ptr(), bytes.len()) };
+            if read >= 0 {
+                bytes.truncate(read as usize);
+                return Ok(Some(AccessAcl(bytes)));
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERANGE) {
+                size = query(fd)?;
+                if size == 0 {
+                    return Ok(None);
+                }
+                continue;
+            }
+            return Err(error);
+        }
+        Err(io::Error::other("access ACL changed while it was read"))
+    }
+
+    fn query(fd: RawFd) -> io::Result<usize> {
+        // SAFETY: a null value with size 0 asks for the length only.
+        let size = unsafe { fgetxattr(fd, ACL_NAME.as_ptr(), ptr::null_mut(), 0) };
+        if size >= 0 {
+            return Ok(size as usize);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            // No ACL, or a filesystem that cannot store one, means there is no
+            // wider access policy to lose.
+            Some(ENODATA) | Some(ENOTSUP) => Ok(0),
+            _ => Err(error),
+        }
+    }
+
+    pub(super) fn apply_access_acl(file: &cap_std::fs::File, acl: &AccessAcl) -> io::Result<()> {
+        // SAFETY: the blob is owned by `acl` and lives for the call.
+        let written = unsafe {
+            fsetxattr(
+                file.as_raw_fd(),
+                ACL_NAME.as_ptr(),
+                acl.0.as_ptr(),
+                acl.0.len(),
+                0,
+            )
+        };
+        if written == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    // ERANGE is the same value on every Linux ABI with a verified xattr call.
+    const ERANGE: i32 = 34;
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::fd::AsRawFd;
+
+    type Acl = *mut c_void;
+    // xnu sys/acl.h: ACL_TYPE_EXTENDED and the errno values acl_get_fd_np uses
+    // when the file has no ACL or its filesystem cannot store one.
+    const ACL_TYPE_EXTENDED: i32 = 0x100;
+    const ENOENT: i32 = 2;
+    const ENOTSUP: i32 = 45;
+
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: i32, kind: i32) -> Acl;
+        fn acl_set_fd_np(fd: i32, acl: Acl, kind: i32) -> i32;
+        fn acl_free(object: *mut c_void) -> i32;
+    }
+
+    pub(super) struct AccessAcl(Acl);
+
+    impl Drop for AccessAcl {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from acl_get_fd_np and is freed once.
+            unsafe {
+                acl_free(self.0);
+            }
+        }
+    }
+
+    pub(super) fn read_access_acl(file: &cap_std::fs::File) -> io::Result<Option<AccessAcl>> {
+        // SAFETY: acl_get_fd_np only reads the descriptor and returns a new ACL handle.
+        let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
+        if !acl.is_null() {
+            return Ok(Some(AccessAcl(acl)));
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(ENOENT) | Some(ENOTSUP) => Ok(None),
+            _ => Err(error),
+        }
+    }
+
+    pub(super) fn apply_access_acl(file: &cap_std::fs::File, acl: &AccessAcl) -> io::Result<()> {
+        // SAFETY: the ACL handle is owned by `acl` and stays alive for the call.
+        if unsafe { acl_set_fd_np(file.as_raw_fd(), acl.0, ACL_TYPE_EXTENDED) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+}

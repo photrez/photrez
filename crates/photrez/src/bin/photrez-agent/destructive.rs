@@ -73,8 +73,6 @@ thread_local! {
     #[allow(clippy::missing_const_for_thread_local)]
     static FAIL_HARD_LINK_PERMISSION: Cell<bool> = const { Cell::new(false) };
     #[allow(clippy::missing_const_for_thread_local)]
-    static PROBE_LINK_SUPPORT: Cell<Option<bool>> = const { Cell::new(None) };
-    #[allow(clippy::missing_const_for_thread_local)]
     static HARD_LINK_FALLBACK_USED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -566,22 +564,61 @@ fn create_replacement_file(
     create_new_file(dir, path)
 }
 
-/// Apply the replaced file's owner and mode to the replacement temp.
+/// Read the replaced file's owner, mode, and access ACL through one handle.
+///
+/// Reading them through the retained directory handle keeps the values bound to
+/// the file that staging later moves. A pathname lookup here could follow a
+/// swap that the staging step never sees.
+#[cfg(unix)]
+fn read_replacement_policy(
+    dir: &Dir,
+    relative: &Path,
+) -> std::io::Result<(u32, u32, u32, Option<unix_policy::AccessAcl>)> {
+    use cap_std::fs::MetadataExt;
+    // The ACL needs an open descriptor. A write-only or unreadable target has
+    // no portable metadata-only open, so an overwrite of it is refused rather
+    // than published with an unverified access policy.
+    let file = dir.open(relative)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "overwrite_file requires a regular file target",
+        ));
+    }
+    let acl = unix_policy::read_access_acl(&file)?;
+    Ok((metadata.mode(), metadata.uid(), metadata.gid(), acl))
+}
+
+/// Apply the replaced file's owner, mode, and access ACL to the replacement.
 ///
 /// A new file's group comes from the creating process or the parent directory,
-/// so copying only the mode can hand the replacement to a different group. The
-/// owner change also clears the set-user-ID and set-group-ID bits, so the mode
-/// is applied again afterwards. A failure refuses the write before any
-/// replacement bytes exist. The change is skipped when the temp already has the
-/// target ownership, so an ordinary same-user overwrite never calls `chown`.
+/// so copying only the mode can hand the replacement to a different group. An
+/// extended ACL can also make the group mode bits a mask rather than the
+/// owning group's access; without it those bits would grant that group more.
+/// The owner change clears the set-user-ID and set-group-ID bits, so the mode
+/// is applied again afterwards. Every change goes through the replacement's
+/// descriptor, and a failure refuses the write before any replacement bytes
+/// exist.
 #[cfg(unix)]
-fn preserve_replacement_owner(path: &Path, mode: u32, uid: u32, gid: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let current = fs::metadata(path)?;
+fn preserve_replacement_policy(
+    file: &cap_std::fs::File,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    acl: Option<&unix_policy::AccessAcl>,
+) -> std::io::Result<()> {
+    use cap_std::fs::{MetadataExt, PermissionsExt};
+    use std::os::fd::AsRawFd;
+    let current = file.metadata()?;
     if (current.uid(), current.gid()) != (uid, gid) {
-        std::os::unix::fs::chown(path, Some(uid), Some(gid))?;
+        unix_policy::apply_owner(file.as_raw_fd(), uid, gid)?;
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o7777))
+    file.set_permissions(cap_std::fs::Permissions::from_mode(mode & 0o7777))?;
+    if let Some(acl) = acl {
+        unix_policy::apply_access_acl(file, acl)?;
+    }
+    Ok(())
 }
 
 /// Copy the replaced file's DACL onto the replacement temp on Windows.
@@ -814,15 +851,10 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
         Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => {
             rename_fallback(dir, from, to)
         }
-        // Linux exFAT reports EPERM for a link it cannot support. A permission
-        // error alone is ambiguous, so probe the same directory: only a probe
-        // that also cannot link means the volume lacks the operation.
-        Err(cause) if cause.kind() == std::io::ErrorKind::PermissionDenied => {
-            match hard_link_supported(dir) {
-                Ok(false) => rename_fallback(dir, from, to),
-                _ => Err(cause),
-            }
-        }
+        // Any other link failure, including a permission denial that a
+        // link-capable volume or a host policy can produce, is ambiguous. The
+        // staged file and its recovery record stay, so a retry or a manual
+        // restore keeps the bytes.
         Err(cause) => Err(cause),
     }
 }
@@ -844,15 +876,13 @@ fn rename_fallback(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
     sync_parent_entry(dir, to)
 }
 
-/// Probe the volume's hard-link support in the quarantine directory. A link
-/// that fails with `PermissionDenied` is how Linux exFAT reports a missing link
-/// operation, but an ACL problem can produce the same error, so this must run
-/// only as a dedicated probe, never as the publication itself.
+/// Probe the volume's hard-link support in the quarantine directory. Only an
+/// explicit "operation unsupported" answer proves that the volume lacks the
+/// link operation. Linux exFAT reports `PermissionDenied`, but a host policy
+/// can deny links on a link-capable volume with the same error, so a denial
+/// stays ambiguous and the caller keeps the staged file instead of publishing
+/// it through the non-atomic rename fallback.
 fn hard_link_supported(dir: &Dir) -> std::io::Result<bool> {
-    #[cfg(test)]
-    if let Some(supported) = PROBE_LINK_SUPPORT.with(|flag| flag.replace(None)) {
-        return Ok(supported);
-    }
     let quarantine = Path::new(QUARANTINE_DIR);
     dir.create_dir_all(quarantine)?;
     let id = new_id();
@@ -865,14 +895,7 @@ fn hard_link_supported(dir: &Dir) -> std::io::Result<bool> {
             let _ = dir.remove_file(&second);
             true
         }
-        Err(cause)
-            if matches!(
-                cause.kind(),
-                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            false
-        }
+        Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => false,
         Err(cause) => {
             let _ = dir.remove_file(&first);
             return Err(cause);
@@ -1597,18 +1620,19 @@ pub fn execute(
                 Ok(parts) => parts,
                 Err(value) => return value,
             };
-            // Read the mode and owner before staging moves the original, so the
-            // replacement can keep the same access.
+            // Read the mode, owner, and access ACL before staging moves the
+            // original, so the replacement can keep the same access.
             #[cfg(unix)]
-            let (target_mode, target_uid, target_gid) = match dir.symlink_metadata(&relative) {
-                Ok(metadata) => (metadata.mode(), metadata.uid(), metadata.gid()),
-                Err(cause) => {
-                    return error(
-                        "write_failed",
-                        format!("cannot read target permissions: {cause}"),
-                    );
-                }
-            };
+            let (target_mode, target_uid, target_gid, target_acl) =
+                match read_replacement_policy(&dir, &relative) {
+                    Ok(values) => values,
+                    Err(cause) => {
+                        return error(
+                            "write_failed",
+                            format!("cannot read target permissions: {cause}"),
+                        );
+                    }
+                };
             #[cfg(not(unix))]
             let target_mode = 0;
             // Fill an exclusive temporary file before staging the original. A
@@ -1629,28 +1653,22 @@ pub fn execute(
             // A new file's group comes from the process or the quarantine
             // directory, not from the file it replaces, so a project group would
             // otherwise gain or lose readers once the link publishes. Preserve
-            // the target's owner and mode; fail closed if that is not possible.
+            // the target's owner, mode, and access ACL through the replacement's
+            // own descriptor; fail closed if that is not possible.
             #[cfg(unix)]
             {
-                let root = match write_root_for(&target, write_roots) {
-                    Ok(root) => root,
-                    Err(value) => {
-                        drop(temp_file);
-                        let _ = dir.remove_file(&temp);
-                        return value;
-                    }
-                };
-                if let Err(cause) = preserve_replacement_owner(
-                    &root.join(&temp),
+                if let Err(cause) = preserve_replacement_policy(
+                    &temp_file,
                     target_mode,
                     target_uid,
                     target_gid,
+                    target_acl.as_ref(),
                 ) {
                     drop(temp_file);
                     let _ = dir.remove_file(&temp);
                     return error(
                         "write_failed",
-                        format!("cannot preserve target ownership: {cause}"),
+                        format!("cannot preserve target permissions: {cause}"),
                     );
                 }
             }
@@ -2259,9 +2277,9 @@ mod tests {
 
     /// RED proof: a replacement was created in quarantine, so its group came
     /// from the creating process or that directory instead of from the target.
-    /// GREEN: the target owner, group, and mode are applied before any bytes
-    /// are written, and an unreadable path refuses the write. A real
-    /// cross-group case needs a second group and is not reproducible here.
+    /// GREEN: the target owner, group, and mode are applied through the
+    /// replacement's descriptor before any bytes are written, and a target that
+    /// cannot be read for its access policy refuses the write.
     #[cfg(unix)]
     #[test]
     fn replacement_carries_the_target_owner_and_mode() {
@@ -2271,15 +2289,74 @@ mod tests {
         let temp = base.join("replacement.bin");
         fs::write(&temp, b"bytes").expect("temp exists");
         let before = fs::metadata(&temp).expect("temp metadata");
-        preserve_replacement_owner(&temp, 0o640, before.uid(), before.gid())
+        let root = cap_std::fs::Dir::open_ambient_dir(&base, cap_std::ambient_authority())
+            .expect("ambient dir");
+        let file = root.open("replacement.bin").expect("temp opens");
+        preserve_replacement_policy(&file, 0o640, before.uid(), before.gid(), None)
             .expect("the current owner is accepted");
+        drop(file);
         let after = fs::metadata(&temp).expect("temp metadata");
         assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
         assert_eq!(after.permissions().mode() & 0o777, 0o640);
         assert!(
-            preserve_replacement_owner(&base.join("missing"), 0o640, before.uid(), before.gid())
-                .is_err(),
-            "an owner change that cannot be applied is refused"
+            read_replacement_policy(&root, Path::new("missing")).is_err(),
+            "a target that cannot supply its access policy refuses the write"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: only the mode and owner were copied, so an extended access ACL
+    /// on the replaced file was lost and its group mode bits could grant more.
+    /// GREEN: the access ACL is copied through the replacement's descriptor.
+    /// The check skips when the host cannot create an ACL to copy.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn replacement_copies_an_extended_access_acl() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_workspace, base, _dir) = test_dir();
+        let original = base.join("original.bin");
+        fs::write(&original, b"bytes").expect("original exists");
+        let status = std::process::Command::new("setfacl")
+            .args(["-m", "u:nobody:r"])
+            .arg(&original)
+            .status();
+        if !matches!(status, Ok(status) if status.success()) {
+            eprintln!("setfacl is unavailable; skipping the access ACL copy check");
+            return;
+        }
+        let root = cap_std::fs::Dir::open_ambient_dir(&base, cap_std::ambient_authority())
+            .expect("ambient dir");
+        let source = root.open("original.bin").expect("original opens");
+        let (mode, uid, gid, acl) =
+            read_replacement_policy(&root, Path::new("original.bin")).expect("policy is readable");
+        let Some(acl) = acl else {
+            eprintln!("filesystem did not store an access ACL; skipping the copy check");
+            return;
+        };
+
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true).mode(mode & 0o7777);
+        let replacement = root
+            .open_with(Path::new("replacement.bin"), &options)
+            .expect("replacement exists");
+        preserve_replacement_policy(&replacement, mode, uid, gid, Some(&acl))
+            .expect("the access ACL is applied");
+        drop(replacement);
+        drop(source);
+
+        let replacement = root.open("replacement.bin").expect("replacement opens");
+        let copied = unix_policy::read_access_acl(&replacement)
+            .expect("replacement ACL is readable")
+            .expect("the replacement keeps an access ACL");
+        assert_eq!(copied.bytes(), acl.bytes());
+        assert_eq!(
+            fs::metadata(base.join("replacement.bin"))
+                .expect("replacement metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            mode & 0o777
         );
         let _ = fs::remove_dir_all(&base);
     }
@@ -2639,11 +2716,12 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    /// Linux exFAT reports the missing link operation as `PermissionDenied`.
-    /// The probe must confirm that the volume cannot link before the rename
-    /// fallback runs, so a restore still succeeds there.
+    /// A permission error is ambiguous: Linux exFAT reports a missing link
+    /// operation with it, and a host policy can deny a link on a volume that
+    /// supports one. Neither case may select the non-atomic rename fallback, so
+    /// the staged file and the destination stay untouched.
     #[test]
-    fn publish_no_replace_restores_on_a_volume_that_cannot_link() {
+    fn publish_no_replace_keeps_the_stage_when_a_link_is_denied() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
         let (_workspace, base, dir) = test_dir();
         let from = Path::new("new.bin");
@@ -2652,35 +2730,8 @@ mod tests {
             .and_then(|mut file| file.write_all(b"new bytes"))
             .expect("temp is created");
         FAIL_HARD_LINK_PERMISSION.with(|flag| flag.set(true));
-        PROBE_LINK_SUPPORT.with(|flag| flag.set(Some(false)));
 
-        publish_no_replace(&dir, from, to).expect("the fallback restores on exFAT");
-
-        assert!(HARD_LINK_FALLBACK_USED.with(Cell::get));
-        assert_eq!(fs::read(base.join(to)).expect("restored"), b"new bytes");
-        assert!(
-            fs::metadata(base.join(from)).is_err(),
-            "staged name is gone"
-        );
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    /// A permission error is not proof that the volume lacks links. If the
-    /// probe can link in the same directory, the real failure is reported and
-    /// nothing is moved.
-    #[test]
-    fn publish_no_replace_rejects_a_permission_failure_the_probe_can_link() {
-        let _guard = STAGE_LOCK.lock().expect("stage lock");
-        let (_workspace, base, dir) = test_dir();
-        let from = Path::new("new.bin");
-        let to = Path::new("target.bin");
-        create_new_file(&dir, from)
-            .and_then(|mut file| file.write_all(b"new bytes"))
-            .expect("temp is created");
-        FAIL_HARD_LINK_PERMISSION.with(|flag| flag.set(true));
-        PROBE_LINK_SUPPORT.with(|flag| flag.set(Some(true)));
-
-        let error = publish_no_replace(&dir, from, to).expect_err("the failure is reported");
+        let error = publish_no_replace(&dir, from, to).expect_err("the denial is reported");
 
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(!HARD_LINK_FALLBACK_USED.with(Cell::get));

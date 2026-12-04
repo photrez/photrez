@@ -1,5 +1,7 @@
 use std::fs;
 mod destructive;
+#[cfg(unix)]
+mod unix_policy;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

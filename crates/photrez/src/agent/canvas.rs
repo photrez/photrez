@@ -42,8 +42,9 @@ fn decoded_bytes(width: f64, height: f64) -> u64 {
 /// Core stores shape and text in document.json; only rasters and a baked
 /// Background fill occupy the decoded RGBA budget. A crop keeps every raster
 /// (destructive crops only shrink them). A fill bakes the Background at the
-/// output size: core mints one when none exists, and replaces an existing
-/// Background with an output-sized raster, so the old byte count must go.
+/// output size: core mints one when none exists, and replaces the first
+/// Background with an output-sized raster. Every other Background keeps its
+/// bytes, so only the first one gives up its old count.
 pub(crate) fn validate_crop_decoded_bytes(
     layers: &[PtzLayer],
     fills_background: bool,
@@ -57,7 +58,9 @@ pub(crate) fn validate_crop_decoded_bytes(
         .iter()
         .filter(|layer| layer.layer_type == LayerType::Raster)
     {
-        if fills_background && layer.is_background == Some(true) {
+        let replaces =
+            fills_background && !replaces_background && layer.is_background == Some(true);
+        if replaces {
             replaces_background = true;
             total = total.saturating_add(decoded_bytes(width, height));
         } else {
@@ -822,6 +825,67 @@ mod tests {
                 .code,
             "resource_limit"
         );
+    }
+
+    #[test]
+    fn crop_budgets_only_the_first_background_replaced_by_the_fill() {
+        // RED before fix: every Background was budgeted at the fill size, but
+        // core replaces only the first one. A second Background kept its own
+        // bytes, so a projection that fit the budget still ran out of memory in
+        // the writer, and a projection that fit was rejected in the other
+        // direction when the fill was larger than the Background it replaced.
+        const LIMIT: u64 = crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let first = document.content_snapshot().unwrap().layers[0].clone();
+        assert_eq!(first.is_background, Some(true));
+        let mut second = first.clone();
+        second.width = 8_192.0;
+        second.height = 8_192.0; // 256 MiB
+        let mut other = second.clone();
+        other.is_background = Some(false);
+
+        // A 1x1 first Background, a 256 MiB second Background, 768 MiB of other
+        // rasters, and a 64 MiB fill need 1088 MiB. Budgeting both Backgrounds
+        // at the fill size reported only 896 MiB.
+        let two_backgrounds: Vec<PtzLayer> = std::iter::once(first.clone())
+            .chain(std::iter::once(second.clone()))
+            .chain((0..3).map(|_| other.clone()))
+            .collect();
+        assert!(
+            decoded_bytes(4_096.0, 4_096.0) + decoded_bytes(8_192.0, 8_192.0) * 4 > LIMIT,
+            "the projection must exceed the limit when only one Background is replaced"
+        );
+        assert_eq!(
+            validate_crop_decoded_bytes(&two_backgrounds, true, 4_096.0, 4_096.0, "test")
+                .unwrap_err()
+                .code,
+            "resource_limit"
+        );
+
+        // A 256 MiB fill, two 1x1 Backgrounds, and 640 MiB of other rasters need
+        // 896 MiB. Budgeting both Backgrounds at the fill size reported 1152 MiB
+        // and rejected an output that fits.
+        let mut tiny_second = first.clone();
+        tiny_second.width = 1.0;
+        tiny_second.height = 1.0;
+        let fitting: Vec<PtzLayer> = std::iter::once(first.clone())
+            .chain(std::iter::once(tiny_second))
+            .chain(std::iter::once(other.clone()))
+            .chain(std::iter::once(other.clone()))
+            .chain(std::iter::once({
+                let mut half = other.clone();
+                half.width = 4_096.0;
+                half
+            }))
+            .collect();
+        assert!(validate_crop_decoded_bytes(&fitting, true, 8_192.0, 8_192.0, "test").is_ok());
     }
 
     #[test]
