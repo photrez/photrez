@@ -12,7 +12,7 @@ use cap_std::fs::Dir;
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use photrez::agent::{Agent, Operation, OperationError};
-use photrez::services::file_io::{FileIo, RootFileIo};
+use photrez::services::file_io::{FileIo, RootFileIo, root_still_names};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListResourcesResult,
     ListToolsResult, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
@@ -2459,6 +2459,18 @@ impl ServerHandler for AgentServer {
                 return Err(McpError::invalid_params("unknown live method", None));
             }
             let params = fields.get("params").cloned().unwrap_or_else(|| json!({}));
+            // A configured root can be repointed after startup. Refuse the
+            // handshake read unless every configured root still names the
+            // directory opened at startup, so a pathname swap cannot redirect
+            // the token read to another listener.
+            for (root, dir) in self.read_roots.iter().zip(self.read_dirs.iter()) {
+                if !root_still_names(root, dir) {
+                    return Err(McpError::invalid_params(
+                        "a configured read root no longer names the directory opened at startup; restart the agent",
+                        None,
+                    ));
+                }
+            }
             let files = RootFileIo::new(self.read_roots.as_slice(), &[]).map_err(|error| {
                 McpError::invalid_params(format!("invalid read roots: {error}"), None)
             })?;
@@ -3804,6 +3816,29 @@ mod tests {
             "the handshake read did not block on the pipe"
         );
         assert!(outcome.expect("read returned"), "the pipe is refused");
+    }
+
+    /// RED: live_call trusted the configured pathname, so a directory replaced
+    /// after startup could serve another handshake. GREEN: the read is refused
+    /// when a configured root no longer names the startup directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_read_root_is_refused() {
+        let workspace = TestWorkspace::new("live-root-swap");
+        let root = workspace.path().join("root");
+        fs::create_dir_all(&root).expect("read root");
+        let startup =
+            Dir::open_ambient_dir(&root, cap_std::ambient_authority()).expect("startup handle");
+        assert!(root_still_names(&root, &startup));
+
+        let moved = workspace.path().join("moved");
+        fs::rename(&root, &moved).expect("root moves");
+        fs::create_dir_all(&root).expect("replacement root");
+
+        assert!(
+            !root_still_names(&root, &startup),
+            "a repointed root is refused"
+        );
     }
 
     /// RED: the live subcommand had no `delete-cropped-pixels` flag, so a CLI

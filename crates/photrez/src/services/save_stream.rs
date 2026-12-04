@@ -1,5 +1,5 @@
 use super::error::ServiceError;
-use super::file_io::SaveTarget;
+use super::file_io::{SaveTarget, dir_identity};
 use super::ptz_limits::{self, ArchiveBudget};
 use cap_std::fs::{Dir, OpenOptions};
 use std::collections::{HashMap, HashSet};
@@ -32,7 +32,45 @@ thread_local! {
 #[derive(Default)]
 struct Registry {
     sessions: HashMap<SaveHandle, Session>,
-    active_paths: Vec<PathBuf>,
+    active_targets: Vec<Reservation>,
+}
+
+/// One active save's reservation of a destination.
+///
+/// A moved directory keeps its identity but not its pathname, so the
+/// reservation keys on the directory identity when the platform reports one.
+/// The pathname stays as a fallback for a platform that cannot.
+#[derive(Clone, Debug)]
+struct Reservation {
+    dir: Option<(u64, u64)>,
+    name: PathBuf,
+    path: PathBuf,
+}
+
+impl Reservation {
+    fn new(dir: &Dir, name: &Path, path: &Path) -> Self {
+        Self {
+            dir: dir_identity(dir),
+            name: name.to_path_buf(),
+            path: path.to_path_buf(),
+        }
+    }
+
+    fn conflicts_with(&self, other: &Self) -> bool {
+        match (self.dir, other.dir) {
+            (Some(left), Some(right)) => left == right && same_name(&self.name, &other.name),
+            _ => same_path(&self.path, &other.path),
+        }
+    }
+}
+
+fn same_name(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
 }
 
 enum SessionState {
@@ -47,7 +85,7 @@ struct Session {
     dir: Dir,
     temp_name: PathBuf,
     final_name: PathBuf,
-    final_path: PathBuf,
+    reservation: Reservation,
     layer_ids: HashSet<String>,
     budget: ArchiveBudget,
     #[cfg(test)]
@@ -102,22 +140,26 @@ impl SaveStream {
 
         let final_path = target.as_path().to_path_buf();
         ensure_target_replaceable(&final_path)?;
+        // Bind the destination directory before reserving it. Two pathnames
+        // can name one directory after a move, so the reservation uses the
+        // bound identity instead of the pathname.
+        let (dir, final_name) = open_authorized_dir(&final_path, target.capability())?;
+        let reservation = Reservation::new(&dir, &final_name, &final_path);
         {
             let mut registry = registry();
             if registry
-                .active_paths
+                .active_targets
                 .iter()
-                .any(|active| same_path(active, &final_path))
+                .any(|active| active.conflicts_with(&reservation))
             {
                 return Err(ServiceError::Conflict(
                     "A save session already uses this target".into(),
                 ));
             }
-            registry.active_paths.push(final_path.clone());
+            registry.active_targets.push(reservation.clone());
         }
 
         let setup = (|| {
-            let (dir, final_name) = open_authorized_dir(&final_path, target.capability())?;
             let (temp_name, file) = create_temp_file(&dir, &final_name)?;
             let mut writer = ZipWriter::new(file);
             let write_result = writer
@@ -131,13 +173,13 @@ impl SaveStream {
                     Err(cleanup_error) => Err(ServiceError::Io(cleanup_error)),
                 };
             }
-            Ok((dir, final_name, temp_name, writer))
+            Ok((temp_name, writer))
         })();
 
-        let (dir, final_name, temp_name, writer) = match setup {
+        let (temp_name, writer) = match setup {
             Ok(setup) => setup,
             Err(error) => {
-                release_path_lock(&final_path);
+                release_reservation(&reservation);
                 return Err(error);
             }
         };
@@ -157,7 +199,7 @@ impl SaveStream {
                 dir,
                 temp_name,
                 final_name,
-                final_path,
+                reservation,
                 layer_ids: HashSet::new(),
                 budget,
                 #[cfg(test)]
@@ -235,7 +277,7 @@ impl SaveStream {
     }
 
     pub fn end(&self, handle: SaveHandle) -> Result<(), ServiceError> {
-        let (writer, dir, temp_name, final_name, final_path, fail_sync, mode) = {
+        let (writer, dir, temp_name, final_name, reservation, fail_sync, mode) = {
             let mut registry = registry();
             let session = registry
                 .sessions
@@ -260,7 +302,7 @@ impl SaveStream {
                 dir,
                 session.temp_name.clone(),
                 session.final_name.clone(),
-                session.final_path.clone(),
+                session.reservation.clone(),
                 fail_sync,
                 session.mode,
             )
@@ -271,14 +313,14 @@ impl SaveStream {
             &dir,
             &temp_name,
             &final_name,
-            &final_path,
+            &reservation.path,
             fail_sync,
             mode,
         ) {
             Ok(()) => {
                 let mut registry = registry();
                 registry.sessions.remove(&handle);
-                release_path_lock_from_registry(&mut registry, &final_path);
+                release_reservation_from_registry(&mut registry, &reservation);
                 Ok(())
             }
             Err(error) => {
@@ -293,7 +335,7 @@ impl SaveStream {
     pub fn cancel(&self, handle: SaveHandle) -> Result<(), ServiceError> {
         let mut registry = registry();
         let mut cleanup_error = None;
-        let final_path = {
+        let reservation = {
             let session = registry
                 .sessions
                 .get_mut(&handle)
@@ -309,14 +351,14 @@ impl SaveStream {
                 }
             }
             // A failed temp removal still ends the session: keeping the
-            // reservation would block every later save to the same path.
+            // reservation would block every later save to the same target.
             if let Err(error) = remove_session_temp_file(session) {
                 cleanup_error = Some(error);
             }
-            session.final_path.clone()
+            session.reservation.clone()
         };
         registry.sessions.remove(&handle);
-        release_path_lock_from_registry(&mut registry, &final_path);
+        release_reservation_from_registry(&mut registry, &reservation);
         match cleanup_error {
             Some(error) => Err(error),
             None => Ok(()),
@@ -429,7 +471,7 @@ fn remove_temp_file(dir: &Dir, name: &Path) -> Result<(), ServiceError> {
 
 fn abort_session(registry: &mut Registry, handle: SaveHandle) -> Result<(), ServiceError> {
     let mut cleanup_error = None;
-    let final_path = {
+    let reservation = {
         let session = registry
             .sessions
             .get_mut(&handle)
@@ -448,10 +490,10 @@ fn abort_session(registry: &mut Registry, handle: SaveHandle) -> Result<(), Serv
         if let Err(error) = remove_session_temp_file(session) {
             cleanup_error = Some(error);
         }
-        session.final_path.clone()
+        session.reservation.clone()
     };
     registry.sessions.remove(&handle);
-    release_path_lock_from_registry(registry, &final_path);
+    release_reservation_from_registry(registry, &reservation);
     match cleanup_error {
         Some(error) => Err(error),
         None => Ok(()),
@@ -518,7 +560,7 @@ fn finalize_to_disk(
     file.sync_all().map_err(ServiceError::Io)?;
     drop(file);
     // Derive the durability target from the bound directory handle.
-    let parent_dir = durability_handle(dir)?;
+    let parent_dir = durability_handle(dir);
     match mode {
         PublishMode::Replace => {
             ensure_target_replaceable(final_path)?;
@@ -599,15 +641,9 @@ fn write_file_atomic_inner(
         return Err(ServiceError::Io(error));
     }
     // Derive the durability target from the handle that owns the temp file.
-    // A failure here happens before publication, so remove the temp instead of
-    // leaving image bytes in the destination directory.
-    let parent_dir = match durability_handle(&dir) {
-        Ok(handle) => handle,
-        Err(error) => {
-            let _ = dir.remove_file(&temp_name);
-            return Err(error);
-        }
-    };
+    // A directory that grants write and search but not read cannot be reopened;
+    // publication still proceeds and only the directory flush is skipped.
+    let parent_dir = durability_handle(&dir);
     let publish = if no_replace {
         publish_no_replace(&dir, &temp_name, &final_name)
     } else {
@@ -623,14 +659,17 @@ fn write_file_atomic_inner(
     sync_parent(parent_dir.as_ref())
 }
 
-fn release_path_lock(path: &Path) {
-    release_path_lock_from_registry(&mut registry(), path);
+fn release_reservation(reservation: &Reservation) {
+    release_reservation_from_registry(&mut registry(), reservation);
 }
 
-fn release_path_lock_from_registry(registry: &mut Registry, path: &Path) {
+/// Release only the matching reservation. A directory that was moved away and
+/// re-created at the same pathname binds a different identity, so a pathname
+/// comparison would also drop the newer session's reservation.
+fn release_reservation_from_registry(registry: &mut Registry, reservation: &Reservation) {
     registry
-        .active_paths
-        .retain(|active| !same_path(active, path));
+        .active_targets
+        .retain(|active| !active.conflicts_with(reservation));
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
@@ -667,26 +706,25 @@ fn sync_parent(directory: Option<&File>) -> Result<(), ServiceError> {
 
 /// Derive the durability handle from the retained directory handle. The flush
 /// then follows the directory that owns the new entry, not a pathname that a
-/// swap can retarget, and no extra open can fail before publication.
-fn durability_handle(dir: &Dir) -> Result<Option<File>, ServiceError> {
+/// swap can retarget. `None` means the directory cannot be reopened for a
+/// flush (for example, write and search access without read access); the
+/// caller still publishes, because losing the flush is weaker than a save that
+/// stops working on such a directory.
+fn durability_handle(dir: &Dir) -> Option<File> {
     #[cfg(test)]
     if FAIL_DURABILITY_HANDLE.with(|flag| flag.replace(false)) {
-        return Err(ServiceError::Io(std::io::Error::other(
-            "injected durability handle failure",
-        )));
+        return None;
     }
     #[cfg(unix)]
     {
         // Reopen through the retained handle: cap-std directory handles use
         // `O_PATH` on Linux, and `fsync` on that descriptor returns `EBADF`.
-        dir.open(Path::new("."))
-            .map(|file| Some(file.into_std()))
-            .map_err(ServiceError::Io)
+        dir.open(Path::new(".")).ok().map(|file| file.into_std())
     }
     #[cfg(not(unix))]
     {
         let _ = dir;
-        Ok(None)
+        None
     }
 }
 

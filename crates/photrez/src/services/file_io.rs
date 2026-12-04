@@ -396,6 +396,44 @@ impl FileIo for RootFileIo {
     }
 }
 
+/// Identity of an open directory, stable across a rename or move.
+///
+/// A pathname can be repointed after startup; the directory identity cannot.
+/// A platform that cannot report both parts returns `None`, and callers fall
+/// back to the pathname.
+pub(crate) fn dir_identity(dir: &Dir) -> Option<(u64, u64)> {
+    let metadata = dir.dir_metadata().ok()?;
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    // The handle-based volume serial and file index are behind a private
+    // cap-primitives trait, so a Windows reservation keeps the pathname check.
+    // A directory handle also blocks a rename on Windows, so the move case
+    // that motivates the identity key cannot occur there.
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
+/// True when `root` still resolves to the directory opened at startup.
+///
+/// Callers use this before trusting a pathname under a retained handle. A
+/// missing or repointed root fails closed; a platform without directory
+/// identity keeps the checked pathname.
+pub fn root_still_names(root: &Path, dir: &Dir) -> bool {
+    let Ok(current) = Dir::open_ambient_dir(root, cap_std::ambient_authority()) else {
+        return false;
+    };
+    match (dir_identity(dir), dir_identity(&current)) {
+        (Some(opened), Some(current)) => opened == current,
+        _ => true,
+    }
+}
+
 fn read_bounded_file(file: File, max_bytes: u64) -> Result<Vec<u8>, ServiceError> {
     let file_metadata = file.metadata().map_err(ServiceError::Io)?;
     if !file_metadata.is_file() {

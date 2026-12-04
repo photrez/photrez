@@ -39,26 +39,34 @@ fn decoded_bytes(width: f64, height: f64) -> u64 {
     crate::services::ptz_limits::decoded_rgba_bytes(width as u64, height as u64).unwrap_or(0)
 }
 
-/// Core stores shape and text in document.json; only rasters and a minted
+/// Core stores shape and text in document.json; only rasters and a baked
 /// Background fill occupy the decoded RGBA budget. A crop keeps every raster
-/// (destructive crops only shrink them) and can bake one full-canvas fill.
+/// (destructive crops only shrink them). A fill bakes the Background at the
+/// output size: core mints one when none exists, and replaces an existing
+/// Background with an output-sized raster, so the old byte count must go.
 pub(crate) fn validate_crop_decoded_bytes(
     layers: &[PtzLayer],
-    adds_background: bool,
+    fills_background: bool,
     width: f64,
     height: f64,
     operation: &str,
 ) -> Result<(), OperationError> {
-    let total: u64 = layers
+    let mut replaces_background = false;
+    let mut total: u64 = 0;
+    for layer in layers
         .iter()
         .filter(|layer| layer.layer_type == LayerType::Raster)
-        .map(|layer| decoded_bytes(layer.width, layer.height))
-        .sum();
-    let total = if adds_background {
-        total.saturating_add(decoded_bytes(width, height))
-    } else {
-        total
-    };
+    {
+        if fills_background && layer.is_background == Some(true) {
+            replaces_background = true;
+            total = total.saturating_add(decoded_bytes(width, height));
+        } else {
+            total = total.saturating_add(decoded_bytes(layer.width, layer.height));
+        }
+    }
+    if fills_background && !replaces_background {
+        total = total.saturating_add(decoded_bytes(width, height));
+    }
     if total > crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES {
         return Err(OperationError {
             code: "resource_limit",
@@ -487,7 +495,7 @@ impl Agent {
         validate_crop_layer_count(&content.layers, adds_background, OP)?;
         validate_crop_decoded_bytes(
             &content.layers,
-            adds_background,
+            fill.is_some(),
             target_width.unwrap_or(width),
             target_height.unwrap_or(height),
             OP,
@@ -766,12 +774,13 @@ mod tests {
     }
 
     #[test]
-    fn crop_rejects_projected_decoded_byte_overflow() {
-        // RED before fix: only layer count and side lengths were checked. A
-        // non-destructive crop with a full-canvas fill could bake over 1 GiB
-        // before the save-time budget refused it.
-        // GREEN: the projection counts retained rasters plus the fill, and a
-        // projection exactly on the limit stays valid.
+    fn crop_replaces_a_baked_background_with_the_output_size() {
+        // RED before fix: a fill only added a new raster when no Background
+        // existed. An existing Background was counted at its old size, so a
+        // 1x1 Background plus three 8192x8192 rasters passed a 8192x8193
+        // target, while core bakes the Background at the output size.
+        // GREEN: a fill replaces the Background byte count with the output
+        // size; a projection exactly on the limit stays valid.
         const LIMIT: u64 = crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
@@ -781,19 +790,34 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut base = document.content_snapshot().unwrap().layers[0].clone();
-        base.width = 8_192.0;
-        base.height = 8_192.0; // 256 MiB each
-        let layers: Vec<PtzLayer> = (0..3).map(|_| base.clone()).collect(); // 768 MiB
+        let background = document.content_snapshot().unwrap().layers[0].clone();
+        let mut raster = background.clone();
+        raster.is_background = Some(false);
+        raster.width = 8_192.0;
+        raster.height = 8_192.0; // 256 MiB each
+        let with_background: Vec<PtzLayer> = std::iter::once(background.clone())
+            .chain((0..3).map(|_| raster.clone()))
+            .collect(); // 768 MiB plus the 1x1 Background
+        let without_background: Vec<PtzLayer> = (0..3).map(|_| raster.clone()).collect();
 
         // No fill keeps the retained rasters under the limit.
-        assert!(validate_crop_decoded_bytes(&layers, false, 8_192.0, 8_192.0, "test").is_ok());
-        // 768 MiB plus a 256 MiB fill is exactly 1 GiB: allowed.
-        assert!(validate_crop_decoded_bytes(&layers, true, 8_192.0, 8_192.0, "test").is_ok());
+        assert!(
+            validate_crop_decoded_bytes(&with_background, false, 8_192.0, 8_192.0, "test").is_ok()
+        );
+        // A minted fill plus the retained rasters is exactly 1 GiB: allowed.
+        assert!(
+            validate_crop_decoded_bytes(&without_background, true, 8_192.0, 8_192.0, "test")
+                .is_ok()
+        );
+        // A baked Background replaces the old 1x1 count with the output size,
+        // so the same total applies and stays within the limit.
+        assert!(
+            validate_crop_decoded_bytes(&with_background, true, 8_192.0, 8_192.0, "test").is_ok()
+        );
         assert_eq!(decoded_bytes(8_192.0, 8_192.0) * 4, LIMIT);
-        // One extra row of fill pushes the projection over the limit.
+        // One extra row on the baked Background pushes the projection over.
         assert_eq!(
-            validate_crop_decoded_bytes(&layers, true, 8_192.0, 8_193.0, "test")
+            validate_crop_decoded_bytes(&with_background, true, 8_192.0, 8_193.0, "test")
                 .unwrap_err()
                 .code,
             "resource_limit"
