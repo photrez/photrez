@@ -110,6 +110,11 @@ static FAIL_RESTORE_PUBLISH: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static FAIL_RESTORE_SYNC: AtomicBool = AtomicBool::new(false);
 
+/// Test-only injection for the pre-stage restore probe. A denied probe must
+/// refuse the destructive operation before the original moves.
+#[cfg(test)]
+static FAIL_RESTORE_PROBE: AtomicBool = AtomicBool::new(false);
+
 #[derive(Clone)]
 struct Entry {
     original: PathBuf,
@@ -130,6 +135,34 @@ static ROOT_HANDLES: OnceLock<Mutex<HashMap<PathBuf, Arc<Dir>>>> = OnceLock::new
 
 fn root_handles() -> &'static Mutex<HashMap<PathBuf, Arc<Dir>>> {
     ROOT_HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static QUARANTINE_HANDLES: OnceLock<Mutex<HashMap<PathBuf, Arc<Dir>>>> = OnceLock::new();
+
+fn quarantine_handles() -> &'static Mutex<HashMap<PathBuf, Arc<Dir>>> {
+    QUARANTINE_HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Reuse one verified quarantine handle per canonical root. A recovery entry
+/// keeps the handle it staged with, so a long-lived agent does not open one
+/// descriptor per record. cap-std holds the directory without delete sharing,
+/// so the cached entry cannot be swapped while it is cached.
+fn quarantine_handle(dir: &Dir, root: &Path, create: bool) -> std::io::Result<Arc<Dir>> {
+    if let Some(handle) = quarantine_handles()
+        .lock()
+        .map_err(|_| std::io::Error::other("quarantine handle cache was poisoned"))?
+        .get(root)
+        .cloned()
+    {
+        return Ok(handle);
+    }
+    let secured = Arc::new(secure_private_dir(dir, root, QUARANTINE_DIR, create)?);
+    Ok(quarantine_handles()
+        .lock()
+        .map_err(|_| std::io::Error::other("quarantine handle cache was poisoned"))?
+        .entry(root.to_owned())
+        .or_insert(secured)
+        .clone())
 }
 
 /// Reuse one handle per canonical root. Reopening a configured path lets a
@@ -550,12 +583,13 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
 /// used by a privileged agent, then remove inherited access before any record
 /// exists.
 ///
-/// Returns the checked handle. Callers must use it for every later record
-/// operation, so a second lookup of the name cannot resolve another directory.
-/// The directory name is opened without following a symlink in its final
-/// component, and the policy is applied through that same handle.
+/// The write root is checked before `create` can add a directory, so a refused
+/// root is left untouched. Returns the checked handle. Callers must use it for
+/// every later record operation, so a second lookup of the name cannot resolve
+/// another directory. The directory name is opened without following a symlink
+/// in its final component, and the policy is applied through that same handle.
 #[cfg(unix)]
-fn secure_private_dir(dir: &Dir, _root: &Path, name: &str) -> std::io::Result<Dir> {
+fn secure_private_dir(dir: &Dir, _root: &Path, name: &str, create: bool) -> std::io::Result<Dir> {
     use cap_std::fs::{MetadataExt, PermissionsExt};
     let agent = crate::unix_policy::effective_uid();
     if dir.open(Path::new("."))?.metadata()?.uid() != agent {
@@ -563,6 +597,9 @@ fn secure_private_dir(dir: &Dir, _root: &Path, name: &str) -> std::io::Result<Di
             std::io::ErrorKind::PermissionDenied,
             "write root is owned by another principal",
         ));
+    }
+    if create {
+        crate::unix_policy::create_private_dir(dir, name)?;
     }
     let private = open_dir_nofollow(dir, name)?;
     let handle = private.open(Path::new("."))?;
@@ -583,7 +620,7 @@ fn open_dir_nofollow(dir: &Dir, name: &str) -> std::io::Result<Dir> {
     let mut options = OpenOptions::new();
     options
         .read(true)
-        .custom_flags(crate::unix_policy::NO_FOLLOW);
+        .custom_flags(crate::unix_policy::NO_FOLLOW | crate::unix_policy::DIRECTORY);
     let file = dir.open_with(name, &options)?.into_std();
     if !file.metadata()?.is_dir() {
         return Err(std::io::Error::new(
@@ -635,19 +672,34 @@ fn open_dir_nofollow(dir: &Dir, name: &str) -> std::io::Result<Dir> {
 }
 
 #[cfg(windows)]
-fn secure_private_dir(dir: &Dir, root: &Path, name: &str) -> std::io::Result<Dir> {
+fn secure_private_dir(dir: &Dir, root: &Path, name: &str, create: bool) -> std::io::Result<Dir> {
+    let root_handle = dir.try_clone()?.into_std_file();
+    // A foreign root must not gain a working directory it later refuses. Check
+    // the root through its handle before creating anything.
+    if create {
+        replacement_dacl::require_agent_owner(&root_handle)?;
+        match dir.create_dir(name) {
+            Ok(()) => {}
+            Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(cause) => return Err(cause),
+        }
+    }
     // Pin the entry through the capability handle first. cap-std opens
     // directories without delete sharing, so the name cannot be swapped before
     // the security handle resolves it.
     let private = open_dir_nofollow(dir, name)?;
     let target = open_for_dacl(&root.join(name))?;
-    let root_handle = dir.try_clone()?.into_std_file();
     replacement_dacl::restrict_to_owner(&target, &root_handle)?;
     Ok(private)
 }
 
 #[cfg(not(any(unix, windows)))]
-fn secure_private_dir(_dir: &Dir, _root: &Path, _name: &str) -> std::io::Result<Dir> {
+fn secure_private_dir(
+    _dir: &Dir,
+    _root: &Path,
+    _name: &str,
+    _create: bool,
+) -> std::io::Result<Dir> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "cannot verify a private working directory on this platform",
@@ -768,10 +820,13 @@ mod replacement_dacl {
 
     const ERROR_SUCCESS: u32 = 0;
     const SE_FILE_OBJECT: u32 = 1;
-    const SE_KERNEL_OBJECT: u32 = 6;
     const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
     const DACL_SECURITY_INFORMATION: u32 = 0x0004;
     const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    const TOKEN_QUERY: u32 = 0x0008;
+    // `TokenOwner` and `TokenUser` information classes.
+    const TOKEN_OWNER_CLASS: u32 = 4;
+    const TOKEN_USER_CLASS: u32 = 1;
     const ACL_REVISION: u32 = 2;
     // `OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE`: entries created below the
     // directory inherit the same owner-only grant.
@@ -787,10 +842,25 @@ mod replacement_dacl {
     unsafe extern "system" {
         fn LocalFree(memory: *mut c_void) -> *mut c_void;
         fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
+        fn OpenProcessToken(
+            process: *mut c_void,
+            desired_access: u32,
+            token: *mut *mut c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token: *mut c_void,
+            info_class: u32,
+            info: *mut c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn GetLengthSid(sid: Sid) -> u32;
+        fn CopySid(length: u32, destination: *mut c_void, source: Sid) -> i32;
         fn GetNamedSecurityInfoW(
             name: *mut u16,
             object_type: u32,
@@ -929,13 +999,115 @@ mod replacement_dacl {
         Ok((Descriptor(descriptor), owner))
     }
 
-    /// Owner SID of the account that is running this process. A foreign write
-    /// root must not be adopted by a privileged agent, so the directory owner is
-    /// compared with this SID, not only with the root owner.
-    fn process_owner() -> std::io::Result<(Descriptor, Sid)> {
+    /// A SID copied into storage owned by this process, so it outlives the
+    /// token handle and the `GetTokenInformation` buffer.
+    struct OwnedSid(Vec<u32>);
+
+    impl OwnedSid {
+        fn as_ptr(&self) -> Sid {
+            self.0.as_ptr().cast::<c_void>().cast_mut()
+        }
+    }
+
+    /// Closes the token handle on every return path.
+    struct Handle(*mut c_void);
+
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// Copy the token's default owner SID while the API buffer is alive. A raw
+    /// pointer into a local buffer cannot outlive this call.
+    fn token_owner(token: *mut c_void) -> std::io::Result<OwnedSid> {
+        // `TOKEN_OWNER` or `TOKEN_USER` starts with one pointer-aligned SID
+        // pointer; the buffer is oversized so neither class needs a size query.
+        let mut buffer = [0usize; 32];
+        let mut returned = 0u32;
+        let status = unsafe {
+            GetTokenInformation(
+                token,
+                TOKEN_OWNER_CLASS,
+                buffer.as_mut_ptr().cast::<c_void>(),
+                std::mem::size_of_val(&buffer) as u32,
+                &mut returned,
+            )
+        };
+        if status == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: the API wrote one pointer-aligned field at the buffer start.
+        let owner = unsafe { buffer.as_ptr().read_unaligned() } as Sid;
+        if !owner.is_null() {
+            return copy_sid(owner);
+        }
+        // The token has no default owner; fall back to its user SID.
+        let status = unsafe {
+            GetTokenInformation(
+                token,
+                TOKEN_USER_CLASS,
+                buffer.as_mut_ptr().cast::<c_void>(),
+                std::mem::size_of_val(&buffer) as u32,
+                &mut returned,
+            )
+        };
+        if status == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let owner = unsafe { buffer.as_ptr().read_unaligned() } as Sid;
+        if owner.is_null() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the process token has no owner",
+            ));
+        }
+        copy_sid(owner)
+    }
+
+    fn copy_sid(sid: Sid) -> std::io::Result<OwnedSid> {
+        let length = unsafe { GetLengthSid(sid) };
+        if length == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // `u32` storage keeps the copy aligned for `EqualSid`.
+        let mut storage = vec![0u32; (length as usize).div_ceil(4)];
+        let copied = unsafe { CopySid(length, storage.as_mut_ptr().cast::<c_void>(), sid) };
+        if copied == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(OwnedSid(storage))
+    }
+
+    /// Default owner SID of the account running this process, taken from its
+    /// access token. The process object owner says who created the process; a
+    /// launcher can set a different one, and it is not the owner that new files
+    /// and directories receive.
+    fn process_owner() -> std::io::Result<OwnedSid> {
+        let mut token: *mut c_void = ptr::null_mut();
         // SAFETY: the pseudo handle is valid for the process lifetime.
-        let handle = unsafe { GetCurrentProcess() };
-        read_handle_owner(handle, SE_KERNEL_OBJECT)
+        let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+        if opened == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let token = Handle(token);
+        token_owner(token.0)
+    }
+
+    /// True when `handle` is owned by the account running the agent. Used to
+    /// check a write root before a working directory is created in it.
+    pub(super) fn require_agent_owner(handle: &std::fs::File) -> std::io::Result<()> {
+        let handle = handle.as_raw_handle().cast::<c_void>();
+        let (_descriptor, owner) = read_handle_owner(handle, SE_FILE_OBJECT)?;
+        let agent = process_owner()?;
+        // SAFETY: both SIDs are live for the duration of the call.
+        if unsafe { EqualSid(owner, agent.as_ptr()) } == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "write root is owned by another principal",
+            ));
+        }
+        Ok(())
     }
 
     /// True when both handles name the same owner SID.
@@ -965,9 +1137,9 @@ mod replacement_dacl {
         let root_handle = root.as_raw_handle().cast::<c_void>();
         let (_target_descriptor, owner) = read_handle_owner(target_handle, SE_FILE_OBJECT)?;
         let (_root_descriptor, root_owner) = read_handle_owner(root_handle, SE_FILE_OBJECT)?;
-        let (_process_descriptor, agent_owner) = process_owner()?;
+        let agent_owner = process_owner()?;
         if unsafe { EqualSid(owner, root_owner) } == 0
-            || unsafe { EqualSid(owner, agent_owner) } == 0
+            || unsafe { EqualSid(owner, agent_owner.as_ptr()) } == 0
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -1171,6 +1343,32 @@ fn hard_link_supported(quarantine: &Dir) -> std::io::Result<bool> {
     Ok(supported)
 }
 
+/// Prove that the actual file can be linked back after staging. A Linux
+/// `protected_hardlinks` policy denies a link to a file the agent does not own,
+/// and the staged inode keeps its owner. The volume probe uses a file the agent
+/// created, so it cannot see that per-file denial. Reject the operation before
+/// the original moves instead of leaving bytes that restore cannot return. An
+/// unsupported link operation stays allowed because restore has the rename
+/// fallback for that case.
+fn restore_supported(from_dir: &Dir, from: &Path, quarantine: &Dir) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_RESTORE_PROBE.swap(false, Ordering::SeqCst) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "injected restore probe failure",
+        ));
+    }
+    let probe = PathBuf::from(format!("{}.restore-probe", new_id()));
+    match from_dir.hard_link(from, quarantine, &probe) {
+        Ok(()) => {
+            let _ = quarantine.remove_file(&probe);
+            Ok(())
+        }
+        Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => Ok(()),
+        Err(cause) => Err(cause),
+    }
+}
+
 /// Check the write root before a confirmation is spent. Overwrite keeps this
 /// early refusal for volumes without hard links. Restore can use a fallback on
 /// those volumes: it checks the destination, then moves the staged file in one
@@ -1320,8 +1518,9 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
         };
         // The record is only evidence when the directory that holds it is
         // private to the account running the agent. Otherwise another principal
-        // could substitute a record and its staged bytes.
-        let Ok(quarantine) = secure_private_dir(&dir, root, QUARANTINE_DIR) else {
+        // could substitute a record and its staged bytes. Reuse the verified
+        // handle for the read and for the later restore.
+        let Ok(quarantine) = quarantine_handle(&dir, root, false) else {
             continue;
         };
         let metadata = PathBuf::from(format!("{entry_id}.json"));
@@ -1364,7 +1563,7 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
             staged,
             metadata,
             dir,
-            quarantine: Arc::new(quarantine),
+            quarantine,
         });
     }
     Err(error("invalid_input", format!("unknown entry: {entry_id}")))
@@ -1402,10 +1601,8 @@ fn stage_with_id(
             "destructive operations require a regular file".to_owned(),
         ));
     }
-    ensure_private_dir(&dir, QUARANTINE_DIR)
-        .map_err(|cause| pre_stage_failed(format!("cannot stage file for recovery: {cause}")))?;
-    let quarantine_dir = match secure_private_dir(&dir, &root, QUARANTINE_DIR) {
-        Ok(dir) => Arc::new(dir),
+    let quarantine_dir = match quarantine_handle(&dir, &root, true) {
+        Ok(dir) => dir,
         Err(cause) => {
             return Err(pre_stage_failed(format!(
                 "cannot secure the staging directory: {cause}"
@@ -1418,6 +1615,14 @@ fn stage_with_id(
     if let Err(cause) = sync_directory(&root) {
         return Err(pre_stage_failed(format!(
             "cannot sync the write root: {cause}"
+        )));
+    }
+    // Reject a file whose bytes could not be linked back after staging. Only
+    // the actual file proves this: a per-file hard-link policy is invisible to
+    // a probe file that the agent owns.
+    if let Err(cause) = restore_supported(&dir, &relative, &quarantine_dir) {
+        return Err(pre_stage_failed(format!(
+            "cannot restore the file after staging: {cause}"
         )));
     }
     // Persist the record before moving the original. A failure here leaves the
@@ -1495,37 +1700,12 @@ fn replay() -> Value {
     )
 }
 
-/// Create a working directory when it is absent. Unix creates it `0700` from
-/// the first instant; Windows takes the parent DACL here and replaces it with
-/// an owner-only DACL immediately after (a record written in that interval is
-/// still rejected by its ownership check).
-#[cfg(unix)]
-fn ensure_private_dir(dir: &Dir, name: &str) -> std::io::Result<()> {
-    crate::unix_policy::create_private_dir(dir, name)
-}
-
-#[cfg(not(unix))]
-fn ensure_private_dir(dir: &Dir, name: &str) -> std::io::Result<()> {
-    match dir.create_dir(name) {
-        Ok(()) => Ok(()),
-        Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(cause) => Err(cause),
-    }
-}
-
 /// Open the token directory from an authorized root handle. A symlink or a
-/// non-directory at TOKEN_DIR is refused instead of followed.
+/// non-directory at TOKEN_DIR is refused instead of followed, and the write
+/// root is verified before the directory is created.
 fn token_dir_handle(root: &Path, create: bool) -> Result<Dir, Value> {
     let dir = trusted_root_dir(root)?;
-    if create {
-        ensure_private_dir(&dir, TOKEN_DIR).map_err(|cause| {
-            error(
-                "internal",
-                format!("cannot create token directory: {cause}"),
-            )
-        })?;
-    }
-    secure_private_dir(&dir, root, TOKEN_DIR).map_err(|cause| {
+    secure_private_dir(&dir, root, TOKEN_DIR, create).map_err(|cause| {
         error(
             "internal",
             format!("cannot secure token directory: {cause}"),
@@ -1542,7 +1722,7 @@ fn open_entry_nofollow(dir: &Dir, name: &Path) -> std::io::Result<cap_std::fs::F
     let mut options = OpenOptions::new();
     options
         .read(true)
-        .custom_flags(crate::unix_policy::NO_FOLLOW);
+        .custom_flags(crate::unix_policy::NO_FOLLOW | crate::unix_policy::NONBLOCK);
     dir.open_with(name, &options)
 }
 
@@ -1947,9 +2127,7 @@ pub fn execute(
             };
             // Prepare and verify the quarantine directory before the token is
             // spent. The probe and every later temp operation use this handle.
-            let quarantine_dir = match ensure_private_dir(&write_dir, QUARANTINE_DIR)
-                .and_then(|()| secure_private_dir(&write_dir, &write_root, QUARANTINE_DIR))
-            {
+            let quarantine_dir = match quarantine_handle(&write_dir, &write_root, true) {
                 Ok(dir) => dir,
                 Err(cause) => {
                     return pre_consume_failed(format!(
@@ -2251,6 +2429,7 @@ mod tests {
             FAIL_STAGE_SYNC.store(false, Ordering::SeqCst);
             FAIL_PUBLISH_SYNC.store(false, Ordering::SeqCst);
             FAIL_RESTORE_SYNC.store(false, Ordering::SeqCst);
+            FAIL_RESTORE_PROBE.store(false, Ordering::SeqCst);
         }
     }
 
@@ -3810,6 +3989,45 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o755, "the symlink target must keep its mode");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: a FIFO at a reserved working name opened for reading and
+    /// stalled destructive dispatch until a writer appeared. Green: the handle
+    /// requires a directory, so the FIFO is refused without waiting.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_a_working_directory_name_is_refused_without_waiting() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (_workspace, base, dir) = test_dir();
+        let path = base.join("target.ptz");
+        fs::write(&path, b"old bytes").expect("path exists");
+        crate::unix_policy::create_fifo(&dir, QUARANTINE_DIR).expect("plant a fifo");
+        let refused = stage(&path, "delete_file", std::slice::from_ref(&base));
+        assert!(refused.is_err(), "a fifo is not a working directory");
+        assert!(path.exists(), "the original must stay in place");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: a file the agent could stage but not link back was accepted,
+    /// so its recovery id could never return the bytes. Green: the restore
+    /// capability of the actual file is proved before the original moves.
+    #[test]
+    fn a_denied_restore_probe_refuses_to_stage() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let _faults = Faults;
+        let (_workspace, base, _dir) = test_dir();
+        let path = base.join("target.ptz");
+        fs::write(&path, b"old bytes").expect("path exists");
+        FAIL_RESTORE_PROBE.store(true, Ordering::SeqCst);
+        let refused = stage(&path, "delete_file", std::slice::from_ref(&base))
+            .expect_err("a denied restore probe must refuse the stage");
+        let message = refused["error"]["message"].as_str().expect("error message");
+        assert!(
+            message.contains("cannot restore the file after staging"),
+            "unexpected message: {message}"
+        );
+        assert!(path.exists(), "the original must stay in place");
         let _ = fs::remove_dir_all(&base);
     }
 

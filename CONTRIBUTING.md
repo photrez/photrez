@@ -173,13 +173,18 @@ overwrites that path; the fallback needs exclusive access (see below).
 
 The token directory `.photrez-tokens` and the quarantine directory are private
 to the account running the agent. Before a record is read or written, the agent
-requires the write root and the directory to be owned by its effective user,
-opens the directory without following a symlink in its final component, and
-removes inherited access. The checked handle is reused for token and recovery
-I/O, so a second name lookup cannot resolve another directory. A record that
-another principal owns is not accepted. A write root owned by another principal
-cannot provide this guarantee, and destructive operations fail there instead of
-trusting a substituted record.
+requires the write root and the directory to be owned by the account running it,
+opens the directory as a directory without following a symlink in its final
+component, and removes inherited access. The directory-only open refuses a FIFO
+or other non-directory entry instead of waiting on it. The checked handle is
+reused for token and recovery I/O, so a second name lookup cannot resolve
+another directory. A record that another principal owns is not accepted. On
+Windows the account comes from the process access token, so a launcher cannot
+change it through the process security descriptor. A write root owned by another
+principal cannot provide this guarantee, and destructive operations fail there
+instead of trusting a substituted record. Before a delete or overwrite stages a
+file, the agent also proves that the same file can be linked back, so a host
+hard-link policy cannot strand the bytes in quarantine.
 
 Known limits of quarantine recovery: the primary publication uses an atomic
 no-replace hard link, but on volumes without hard links the fallback renames
