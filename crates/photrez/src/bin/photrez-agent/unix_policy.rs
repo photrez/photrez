@@ -172,17 +172,25 @@ mod imp {
     use std::os::fd::AsRawFd;
 
     type Acl = *mut c_void;
+    type Filesec = *mut c_void;
     // xnu sys/acl.h: ACL_TYPE_EXTENDED and the errno values acl_get_fd_np uses
     // when the file has no ACL or its filesystem cannot store one.
     const ACL_TYPE_EXTENDED: i32 = 0x100;
+    // xnu sys/fcntl.h: FILESEC_ACL, and the removal sentinel that
+    // vfs_syscalls.c treats as an explicit remove request.
+    const FILESEC_ACL: i32 = 5;
+    const FILESEC_REMOVE_ACL: *const c_void = 1 as *const c_void;
     const ENOENT: i32 = 2;
     const ENOTSUP: i32 = 45;
 
     unsafe extern "C" {
         fn acl_get_fd_np(fd: i32, kind: i32) -> Acl;
         fn acl_set_fd_np(fd: i32, acl: Acl, kind: i32) -> i32;
-        fn acl_init(count: i32) -> Acl;
         fn acl_free(object: *mut c_void) -> i32;
+        fn filesec_init() -> Filesec;
+        fn filesec_free(filesec: Filesec);
+        fn filesec_set_property(filesec: Filesec, property: i32, value: *const c_void) -> i32;
+        fn fchmodx_np(fd: i32, filesec: Filesec) -> i32;
     }
 
     pub(crate) struct AccessAcl(Acl);
@@ -219,27 +227,34 @@ mod imp {
     }
 
     /// Remove a file ACL inherited from the creating directory. macOS has no
-    /// descriptor-based delete (`acl_delete_fd_np` returns ENOTSUP), so apply
-    /// an empty ACL; the kernel then stores no extended ACL.
+    /// descriptor-based delete (`acl_delete_fd_np` returns ENOTSUP), so set
+    /// the filesec removal sentinel and apply it; the kernel then removes the
+    /// extended ACL instead of replacing it.
     pub(crate) fn clear_access_acl(file: &cap_std::fs::File) -> io::Result<()> {
         if read_access_acl(file)?.is_none() {
             return Ok(());
         }
-        // SAFETY: acl_init returns a new ACL owned here and freed once below.
-        let empty = unsafe { acl_init(0) };
-        if empty.is_null() {
+        // SAFETY: filesec_init returns an owned filesec, freed exactly once below.
+        let filesec = unsafe { filesec_init() };
+        if filesec.is_null() {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: the descriptor and the owned ACL stay alive for the call.
-        let written = unsafe { acl_set_fd_np(file.as_raw_fd(), empty, ACL_TYPE_EXTENDED) };
-        // SAFETY: this function owns the ACL and frees it exactly once.
+        // SAFETY: the sentinel is copied into the filesec, never dereferenced.
+        let set = unsafe { filesec_set_property(filesec, FILESEC_ACL, FILESEC_REMOVE_ACL) };
+        // SAFETY: the descriptor and the owned filesec stay alive for the call.
+        let written = if set == 0 {
+            unsafe { fchmodx_np(file.as_raw_fd(), filesec) }
+        } else {
+            -1
+        };
+        let error = io::Error::last_os_error();
+        // SAFETY: this function owns the filesec and frees it exactly once.
         unsafe {
-            acl_free(empty);
+            filesec_free(filesec);
         }
         if written == 0 {
             return Ok(());
         }
-        let error = io::Error::last_os_error();
         match error.raw_os_error() {
             // No ACL, or a filesystem that cannot store one, means nothing is
             // inherited to remove.
