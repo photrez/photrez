@@ -203,12 +203,12 @@ mod supported {
         any(target_arch = "aarch64", target_arch = "x86_64")
     )
 ))]
-pub(super) use supported::{open_beneath, open_directory_path, open_read_file};
+pub(super) use supported::{DirectoryHandle, open_beneath, open_directory_path, open_read_file};
 
 /// The parent-handle helper exists so the race-resistance tests can hold a
 /// directory handle across an ancestor swap. It is re-exported for exactly that
-/// build, and only the function the tests name - the handle type stays private
-/// to this module.
+/// build, and only the function the tests name; `DirectoryHandle` is exported
+/// separately for the retained read roots.
 #[cfg(all(
     any(
         all(target_os = "linux", target_arch = "x86_64"),
