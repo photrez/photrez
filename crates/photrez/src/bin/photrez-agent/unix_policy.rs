@@ -81,9 +81,29 @@ pub(super) fn create_fifo(dir: &cap_std::fs::Dir, name: &str) -> io::Result<()> 
     }
 }
 
+// Linux open flags are per architecture, not merely per operating system.
+// AArch64, 32-bit ARM, M68K, PowerPC, and PowerPC64 use `O_DIRECTORY = 0o40000`
+// and `O_NOFOLLOW = 0o100000`; the generic table, which includes x86-64,
+// RISC-V, S390X, and LoongArch64, uses `0o200000` and `0o400000`. MIPS and
+// SPARC also move `O_NONBLOCK`. These values match `linux-raw-sys`, the table
+// `rustix` and `cap-std` open with, so the flags mean the same on every target
+// this file lists.
+#[cfg(target_os = "linux")]
+const OLD_DIRECTORY_LAYOUT: bool = cfg!(any(
+    target_arch = "aarch64",
+    target_arch = "arm",
+    target_arch = "m68k",
+    target_arch = "powerpc",
+    target_arch = "powerpc64"
+));
+
 /// Open flag that refuses a symlink in the final path component.
 #[cfg(target_os = "linux")]
-pub(super) const NO_FOLLOW: i32 = 0o400000;
+pub(super) const NO_FOLLOW: i32 = if OLD_DIRECTORY_LAYOUT {
+    0o100000
+} else {
+    0o400000
+};
 #[cfg(target_os = "macos")]
 pub(super) const NO_FOLLOW: i32 = 0x0100;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -92,7 +112,11 @@ pub(super) const NO_FOLLOW: i32 = 0;
 /// Open flag that fails unless the entry is a directory. Without it, a planted
 /// FIFO opens for reading and blocks until a writer appears.
 #[cfg(target_os = "linux")]
-pub(super) const DIRECTORY: i32 = 0o200000;
+pub(super) const DIRECTORY: i32 = if OLD_DIRECTORY_LAYOUT {
+    0o40000
+} else {
+    0o200000
+};
 #[cfg(target_os = "macos")]
 pub(super) const DIRECTORY: i32 = 0x10_0000;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -101,7 +125,18 @@ pub(super) const DIRECTORY: i32 = 0;
 /// Open flag that returns instead of waiting for a FIFO writer. A regular file
 /// ignores it, so a record open cannot stall on a planted pipe.
 #[cfg(target_os = "linux")]
-pub(super) const NONBLOCK: i32 = 0o4000;
+pub(super) const NONBLOCK: i32 = if cfg!(any(
+    target_arch = "mips",
+    target_arch = "mips32r6",
+    target_arch = "mips64",
+    target_arch = "mips64r6"
+)) {
+    0o200
+} else if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
+    0o40000
+} else {
+    0o4000
+};
 #[cfg(target_os = "macos")]
 pub(super) const NONBLOCK: i32 = 0x0004;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
