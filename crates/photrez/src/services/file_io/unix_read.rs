@@ -99,22 +99,24 @@ mod supported {
                 "Read path has no file name".to_owned(),
             ));
         };
-        let mut opened: Vec<DirectoryHandle> = Vec::with_capacity(ancestors.len());
-        for (index, component) in ancestors.iter().enumerate() {
+        // Keep only the descriptor for the directory just opened, so a deep
+        // path does not hold one descriptor per ancestor.
+        let mut opened: Option<DirectoryHandle> = None;
+        for component in ancestors {
             let Component::Normal(name) = component else {
                 return Err(ServiceError::Validation(
                     "Read path is not a normalized relative path".to_owned(),
                 ));
             };
-            let parent = if index == 0 { root } else { &opened[index - 1] };
-            opened.push(open_directory_at(parent, name)?);
+            let next = open_directory_at(opened.as_ref().unwrap_or(root), name)?;
+            opened = Some(next);
         }
         let Component::Normal(name) = leaf else {
             return Err(ServiceError::Validation(
                 "Read path has no file name".to_owned(),
             ));
         };
-        let parent = opened.last().unwrap_or(root);
+        let parent = opened.as_ref().unwrap_or(root);
         open_file_under(&parent.0, name)
     }
 

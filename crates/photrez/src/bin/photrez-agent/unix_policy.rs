@@ -12,7 +12,7 @@ use std::os::fd::RawFd;
 
 /// The replaced file's access ACL in the platform's own representation.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) use imp::{AccessAcl, apply_access_acl, read_access_acl};
+pub(super) use imp::{AccessAcl, apply_access_acl, clear_access_acl, read_access_acl};
 
 /// No portable ACL handle exists on this Unix target, so a policy check cannot
 /// prove that the ACL is preserved.
@@ -29,6 +29,14 @@ pub(super) fn read_access_acl(_file: &cap_std::fs::File) -> io::Result<Option<Ac
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(super) fn apply_access_acl(_file: &cap_std::fs::File, _acl: &AccessAcl) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "cannot verify access ACL preservation on this platform",
+    ))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn clear_access_acl(_file: &cap_std::fs::File) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "cannot verify access ACL preservation on this platform",
@@ -63,6 +71,7 @@ mod imp {
     unsafe extern "C" {
         fn fgetxattr(fd: i32, name: *const u8, value: *mut u8, size: usize) -> isize;
         fn fsetxattr(fd: i32, name: *const u8, value: *const u8, size: usize, flags: i32) -> i32;
+        fn fremovexattr(fd: i32, name: *const u8) -> i32;
     }
 
     /// The `system.posix_acl_access` blob. The kernel owns its format, so it is
@@ -138,6 +147,20 @@ mod imp {
         }
     }
 
+    /// Remove a POSIX access ACL inherited from the creating directory.
+    pub(crate) fn clear_access_acl(file: &cap_std::fs::File) -> io::Result<()> {
+        // SAFETY: the name is a static NUL-terminated string.
+        let removed = unsafe { fremovexattr(file.as_raw_fd(), ACL_NAME.as_ptr()) };
+        if removed == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(ENODATA) | Some(ENOTSUP) => Ok(()),
+            _ => Err(error),
+        }
+    }
+
     // ERANGE is the same value on every Linux ABI with a verified xattr call.
     const ERANGE: i32 = 34;
 }
@@ -191,6 +214,23 @@ mod imp {
             Ok(())
         } else {
             Err(io::Error::last_os_error())
+        }
+    }
+
+    /// Remove a file ACL inherited from the creating directory. `acl_set_fd_np`
+    /// with a null ACL deletes every extended entry.
+    pub(crate) fn clear_access_acl(file: &cap_std::fs::File) -> io::Result<()> {
+        // SAFETY: a null ACL is the documented delete form; no handle is kept.
+        if unsafe { acl_set_fd_np(file.as_raw_fd(), std::ptr::null_mut(), ACL_TYPE_EXTENDED) } == 0
+        {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            // No ACL, or a filesystem that cannot store one, means nothing is
+            // inherited to remove.
+            Some(ENOENT) | Some(ENOTSUP) => Ok(()),
+            _ => Err(error),
         }
     }
 }
