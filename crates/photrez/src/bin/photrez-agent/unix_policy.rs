@@ -67,16 +67,16 @@ mod imp {
 
     /// The `system.posix_acl_access` blob. The kernel owns its format, so it is
     /// copied verbatim instead of being decoded.
-    pub(super) struct AccessAcl(Vec<u8>);
+    pub(crate) struct AccessAcl(Vec<u8>);
 
     impl AccessAcl {
         #[cfg(test)]
-        pub(super) fn bytes(&self) -> &[u8] {
+        pub(crate) fn bytes(&self) -> &[u8] {
             &self.0
         }
     }
 
-    pub(super) fn read_access_acl(file: &cap_std::fs::File) -> io::Result<Option<AccessAcl>> {
+    pub(crate) fn read_access_acl(file: &cap_std::fs::File) -> io::Result<Option<AccessAcl>> {
         let fd: RawFd = file.as_raw_fd();
         let mut size = query(fd)?;
         if size == 0 {
@@ -120,7 +120,7 @@ mod imp {
         }
     }
 
-    pub(super) fn apply_access_acl(file: &cap_std::fs::File, acl: &AccessAcl) -> io::Result<()> {
+    pub(crate) fn apply_access_acl(file: &cap_std::fs::File, acl: &AccessAcl) -> io::Result<()> {
         // SAFETY: the blob is owned by `acl` and lives for the call.
         let written = unsafe {
             fsetxattr(
@@ -161,7 +161,7 @@ mod imp {
         fn acl_free(object: *mut c_void) -> i32;
     }
 
-    pub(super) struct AccessAcl(Acl);
+    pub(crate) struct AccessAcl(Acl);
 
     impl Drop for AccessAcl {
         fn drop(&mut self) {
@@ -172,7 +172,7 @@ mod imp {
         }
     }
 
-    pub(super) fn read_access_acl(file: &cap_std::fs::File) -> io::Result<Option<AccessAcl>> {
+    pub(crate) fn read_access_acl(file: &cap_std::fs::File) -> io::Result<Option<AccessAcl>> {
         // SAFETY: acl_get_fd_np only reads the descriptor and returns a new ACL handle.
         let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
         if !acl.is_null() {
@@ -185,7 +185,7 @@ mod imp {
         }
     }
 
-    pub(super) fn apply_access_acl(file: &cap_std::fs::File, acl: &AccessAcl) -> io::Result<()> {
+    pub(crate) fn apply_access_acl(file: &cap_std::fs::File, acl: &AccessAcl) -> io::Result<()> {
         // SAFETY: the ACL handle is owned by `acl` and stays alive for the call.
         if unsafe { acl_set_fd_np(file.as_raw_fd(), acl.0, ACL_TYPE_EXTENDED) } == 0 {
             Ok(())
