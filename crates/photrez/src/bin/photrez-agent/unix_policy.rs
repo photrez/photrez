@@ -181,6 +181,7 @@ mod imp {
     unsafe extern "C" {
         fn acl_get_fd_np(fd: i32, kind: i32) -> Acl;
         fn acl_set_fd_np(fd: i32, acl: Acl, kind: i32) -> i32;
+        fn acl_init(count: i32) -> Acl;
         fn acl_free(object: *mut c_void) -> i32;
     }
 
@@ -217,12 +218,25 @@ mod imp {
         }
     }
 
-    /// Remove a file ACL inherited from the creating directory. `acl_set_fd_np`
-    /// with a null ACL deletes every extended entry.
+    /// Remove a file ACL inherited from the creating directory. macOS has no
+    /// descriptor-based delete (`acl_delete_fd_np` returns ENOTSUP), so apply
+    /// an empty ACL; the kernel then stores no extended ACL.
     pub(crate) fn clear_access_acl(file: &cap_std::fs::File) -> io::Result<()> {
-        // SAFETY: a null ACL is the documented delete form; no handle is kept.
-        if unsafe { acl_set_fd_np(file.as_raw_fd(), std::ptr::null_mut(), ACL_TYPE_EXTENDED) } == 0
-        {
+        if read_access_acl(file)?.is_none() {
+            return Ok(());
+        }
+        // SAFETY: acl_init returns a new ACL owned here and freed once below.
+        let empty = unsafe { acl_init(0) };
+        if empty.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the descriptor and the owned ACL stay alive for the call.
+        let written = unsafe { acl_set_fd_np(file.as_raw_fd(), empty, ACL_TYPE_EXTENDED) };
+        // SAFETY: this function owns the ACL and frees it exactly once.
+        unsafe {
+            acl_free(empty);
+        }
+        if written == 0 {
             return Ok(());
         }
         let error = io::Error::last_os_error();
