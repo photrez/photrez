@@ -179,7 +179,9 @@ mod imp {
     // xnu sys/fcntl.h: FILESEC_ACL, and the removal sentinel that
     // vfs_syscalls.c treats as an explicit remove request.
     const FILESEC_ACL: i32 = 5;
-    const FILESEC_REMOVE_ACL: *const c_void = 1 as *const c_void;
+    // `core::ffi::c_void` has alignment 1, so the dangling value is the
+    // sentinel `(void *)1` without an integer-to-pointer cast.
+    const FILESEC_REMOVE_ACL: *const c_void = std::ptr::dangling::<c_void>();
     const ENOENT: i32 = 2;
     const ENOTSUP: i32 = 45;
 
