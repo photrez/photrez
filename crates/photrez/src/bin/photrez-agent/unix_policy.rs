@@ -10,6 +10,66 @@
 use std::io;
 use std::os::fd::RawFd;
 
+/// Test hook that replaces the process uid, so a uid mismatch can be exercised
+/// without running the suite as root.
+#[cfg(test)]
+pub(super) static FORCED_UID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Effective user id of this process. A private working directory must belong
+/// to the account that is actually running the agent, not merely to the owner
+/// of the configured write root: a privileged agent must not adopt a foreign
+/// root by changing its permissions.
+pub(super) fn effective_uid() -> u32 {
+    #[cfg(test)]
+    {
+        let forced = FORCED_UID.load(std::sync::atomic::Ordering::SeqCst);
+        if forced != 0 {
+            return forced;
+        }
+    }
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: `geteuid` takes no arguments and only reads process state.
+    unsafe { geteuid() }
+}
+
+/// Create a working directory with owner-only access from its first instant.
+/// `Dir::create_dir` uses the process umask, so another account could write a
+/// record during the interval before the mode is corrected.
+pub(super) fn create_private_dir(dir: &cap_std::fs::Dir, name: &str) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn mkdirat(dirfd: i32, path: *const std::ffi::c_char, mode: u32) -> i32;
+    }
+    let name = CString::new(name).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "working directory name is not a C string",
+        )
+    })?;
+    // SAFETY: the descriptor is open for the call and `name` is a live C string.
+    let created = unsafe { mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) };
+    if created == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// Open flag that refuses a symlink in the final path component.
+#[cfg(target_os = "linux")]
+pub(super) const NO_FOLLOW: i32 = 0o400000;
+#[cfg(target_os = "macos")]
+pub(super) const NO_FOLLOW: i32 = 0x0100;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) const NO_FOLLOW: i32 = 0;
+
 /// The replaced file's access ACL in the platform's own representation.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) use imp::{AccessAcl, apply_access_acl, clear_access_acl, read_access_acl};

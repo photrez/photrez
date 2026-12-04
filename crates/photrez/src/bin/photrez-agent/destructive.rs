@@ -22,7 +22,6 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
-#[cfg(test)]
 use std::io::Read;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -118,6 +117,7 @@ struct Entry {
     staged: PathBuf,
     metadata: PathBuf,
     dir: Arc<Dir>,
+    quarantine: Arc<Dir>,
 }
 
 static ENTRIES: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
@@ -541,26 +541,57 @@ fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File>
     dir.open_with(path, &options)
 }
 
-/// Make a working directory private to the principal that owns the write root.
+/// Make a working directory private to the account running the agent.
 ///
 /// The token and quarantine directories hold records the agent treats as its
 /// own. If another principal can create or replace an entry there, the agent
-/// cannot tell its record from a substituted one. Reject a directory owned by
-/// another principal, then remove inherited access before any record exists.
+/// cannot tell its record from a substituted one. Reject a write root or
+/// working directory that another account owns, including a foreign write root
+/// used by a privileged agent, then remove inherited access before any record
+/// exists.
+///
+/// Returns the checked handle. Callers must use it for every later record
+/// operation, so a second lookup of the name cannot resolve another directory.
+/// The directory name is opened without following a symlink in its final
+/// component, and the policy is applied through that same handle.
 #[cfg(unix)]
-fn secure_private_dir(dir: &Dir, _root: &Path, name: &str) -> std::io::Result<()> {
+fn secure_private_dir(dir: &Dir, _root: &Path, name: &str) -> std::io::Result<Dir> {
     use cap_std::fs::{MetadataExt, PermissionsExt};
-    let root_owner = dir.open(Path::new("."))?.metadata()?.uid();
-    let private = dir.open_dir(name)?;
+    let agent = crate::unix_policy::effective_uid();
+    if dir.open(Path::new("."))?.metadata()?.uid() != agent {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "write root is owned by another principal",
+        ));
+    }
+    let private = open_dir_nofollow(dir, name)?;
     let handle = private.open(Path::new("."))?;
-    if handle.metadata()?.uid() != root_owner {
+    if handle.metadata()?.uid() != agent {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "working directory is owned by another principal",
         ));
     }
     crate::unix_policy::clear_access_acl(&handle)?;
-    handle.set_permissions(cap_std::fs::Permissions::from_mode(0o700))
+    handle.set_permissions(cap_std::fs::Permissions::from_mode(0o700))?;
+    Ok(private)
+}
+
+#[cfg(unix)]
+fn open_dir_nofollow(dir: &Dir, name: &str) -> std::io::Result<Dir> {
+    use cap_std::fs::OpenOptionsExt;
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(crate::unix_policy::NO_FOLLOW);
+    let file = dir.open_with(name, &options)?.into_std();
+    if !file.metadata()?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "working directory is not a plain directory",
+        ));
+    }
+    Ok(Dir::from_std_file(file))
 }
 
 #[cfg(windows)]
@@ -579,19 +610,48 @@ fn open_for_dacl(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(windows)]
-fn secure_private_dir(dir: &Dir, root: &Path, name: &str) -> std::io::Result<()> {
+fn open_dir_nofollow(dir: &Dir, name: &str) -> std::io::Result<Dir> {
+    use cap_std::fs::OpenOptionsExt;
+    use std::os::windows::fs::MetadataExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = dir.open_with(name, &options)?.into_std();
+    let metadata = file.metadata()?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "working directory is a reparse point or not a directory",
+        ));
+    }
+    Ok(Dir::from_std_file(file))
+}
+
+#[cfg(windows)]
+fn secure_private_dir(dir: &Dir, root: &Path, name: &str) -> std::io::Result<Dir> {
     // Pin the entry through the capability handle first. cap-std opens
     // directories without delete sharing, so the name cannot be swapped before
     // the security handle resolves it.
-    let _pin = dir.open_dir(name)?;
+    let private = open_dir_nofollow(dir, name)?;
     let target = open_for_dacl(&root.join(name))?;
     let root_handle = dir.try_clone()?.into_std_file();
-    replacement_dacl::restrict_to_owner(&target, &root_handle)
+    replacement_dacl::restrict_to_owner(&target, &root_handle)?;
+    Ok(private)
 }
 
 #[cfg(not(any(unix, windows)))]
-fn secure_private_dir(_dir: &Dir, _root: &Path, _name: &str) -> std::io::Result<()> {
-    Ok(())
+fn secure_private_dir(_dir: &Dir, _root: &Path, _name: &str) -> std::io::Result<Dir> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "cannot verify a private working directory on this platform",
+    ))
 }
 
 /// Create the replacement temp with owner-only access. The quarantine
@@ -708,6 +768,7 @@ mod replacement_dacl {
 
     const ERROR_SUCCESS: u32 = 0;
     const SE_FILE_OBJECT: u32 = 1;
+    const SE_KERNEL_OBJECT: u32 = 6;
     const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
     const DACL_SECURITY_INFORMATION: u32 = 0x0004;
     const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
@@ -725,6 +786,7 @@ mod replacement_dacl {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn LocalFree(memory: *mut c_void) -> *mut c_void;
+        fn GetCurrentProcess() -> *mut c_void;
     }
 
     #[link(name = "advapi32")]
@@ -843,13 +905,16 @@ mod replacement_dacl {
     }
 
     /// Read only `handle`'s owner SID. The descriptor keeps the SID alive.
-    fn read_handle_owner(handle: *mut c_void) -> std::io::Result<(Descriptor, Sid)> {
+    fn read_handle_owner(
+        handle: *mut c_void,
+        object_type: u32,
+    ) -> std::io::Result<(Descriptor, Sid)> {
         let mut owner: Sid = ptr::null_mut();
         let mut descriptor: *mut c_void = ptr::null_mut();
         let status = unsafe {
             GetSecurityInfo(
                 handle,
-                SE_FILE_OBJECT,
+                object_type,
                 OWNER_SECURITY_INFORMATION,
                 &mut owner,
                 ptr::null_mut(),
@@ -864,9 +929,30 @@ mod replacement_dacl {
         Ok((Descriptor(descriptor), owner))
     }
 
+    /// Owner SID of the account that is running this process. A foreign write
+    /// root must not be adopted by a privileged agent, so the directory owner is
+    /// compared with this SID, not only with the root owner.
+    fn process_owner() -> std::io::Result<(Descriptor, Sid)> {
+        // SAFETY: the pseudo handle is valid for the process lifetime.
+        let handle = unsafe { GetCurrentProcess() };
+        read_handle_owner(handle, SE_KERNEL_OBJECT)
+    }
+
+    /// True when both handles name the same owner SID.
+    pub(super) fn same_owner(left: &std::fs::File, right: &std::fs::File) -> std::io::Result<bool> {
+        let left_handle = left.as_raw_handle().cast::<c_void>();
+        let right_handle = right.as_raw_handle().cast::<c_void>();
+        let (_left_descriptor, left_owner) = read_handle_owner(left_handle, SE_FILE_OBJECT)?;
+        let (_right_descriptor, right_owner) = read_handle_owner(right_handle, SE_FILE_OBJECT)?;
+        // SAFETY: both SIDs are live for the duration of the call.
+        Ok(unsafe { EqualSid(left_owner, right_owner) } != 0)
+    }
+
     /// Replace the open directory's DACL with a protected grant for its owner.
     /// A directory owned by another principal is refused: otherwise that
     /// principal could supply the token or recovery record the agent reads.
+    /// The owner must also be the account running the agent, so a privileged
+    /// agent cannot adopt a foreign write root by rewriting its permissions.
     ///
     /// Both callers hold a read handle to the same entry, and cap-std opens
     /// directories without `FILE_SHARE_DELETE`, so the entry cannot be swapped
@@ -877,12 +963,15 @@ mod replacement_dacl {
     ) -> std::io::Result<()> {
         let target_handle = target.as_raw_handle().cast::<c_void>();
         let root_handle = root.as_raw_handle().cast::<c_void>();
-        let (_target_descriptor, owner) = read_handle_owner(target_handle)?;
-        let (_root_descriptor, root_owner) = read_handle_owner(root_handle)?;
-        if unsafe { EqualSid(owner, root_owner) } == 0 {
+        let (_target_descriptor, owner) = read_handle_owner(target_handle, SE_FILE_OBJECT)?;
+        let (_root_descriptor, root_owner) = read_handle_owner(root_handle, SE_FILE_OBJECT)?;
+        let (_process_descriptor, agent_owner) = process_owner()?;
+        if unsafe { EqualSid(owner, root_owner) } == 0
+            || unsafe { EqualSid(owner, agent_owner) } == 0
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "working directory is owned by another principal",
+                "working directory or write root is owned by another principal",
             ));
         }
         let mut storage = [0u32; ACL_STORAGE_WORDS];
@@ -936,8 +1025,9 @@ mod replacement_dacl {
     }
 }
 
-/// Link `from` at `to` without replacing an existing entry.
-fn link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+/// Link `from` at `to` without replacing an existing entry. The two names may
+/// live in different verified directory handles.
+fn link_no_replace(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     let injected = FAIL_HARD_LINK.with(|flag| flag.replace(false));
     #[cfg(not(test))]
@@ -961,24 +1051,26 @@ fn link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
             "injected permission failure",
         ));
     }
-    dir.hard_link(from, dir, to)
+    from_dir.hard_link(from, to_dir, to)
 }
 
 /// True when both names resolve to the same file, as a hard link leaves them.
 /// Only Unix reports a stable identity pair here; the Windows publication path
 /// cannot fail after its link because it has no directory flush.
-fn same_file(dir: &Dir, left: &Path, right: &Path) -> bool {
+fn same_file(from_dir: &Dir, left: &Path, to_dir: &Dir, right: &Path) -> bool {
     #[cfg(unix)]
     {
-        let (Ok(left), Ok(right)) = (dir.symlink_metadata(left), dir.symlink_metadata(right))
-        else {
+        let (Ok(left), Ok(right)) = (
+            from_dir.symlink_metadata(left),
+            to_dir.symlink_metadata(right),
+        ) else {
             return false;
         };
         left.dev() == right.dev() && left.ino() == right.ino()
     }
     #[cfg(not(unix))]
     {
-        let _ = (dir, left, right);
+        let _ = (from_dir, left, to_dir, right);
         false
     }
 }
@@ -986,22 +1078,22 @@ fn same_file(dir: &Dir, left: &Path, right: &Path) -> bool {
 /// Make the published name durable before the source link is removed. A crash
 /// after this returns cannot lose the name the caller was told exists, and a
 /// failed sync keeps the source link and recovery record available.
-fn finish_publication(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+fn finish_publication(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_PUBLISH_SYNC.swap(false, Ordering::SeqCst) {
         return Err(std::io::Error::other("injected publication sync failure"));
     }
-    sync_parent_entry(dir, to)?;
+    sync_parent_entry(to_dir, to)?;
     // The destination is live once the link exists. A failed cleanup of the
     // source temp must not be reported as a publication failure.
     #[cfg(test)]
     let cleanup = if FAIL_PUBLISH_CLEANUP.swap(false, Ordering::SeqCst) {
         Err(std::io::Error::other("injected publish cleanup failure"))
     } else {
-        dir.remove_file(from)
+        from_dir.remove_file(from)
     };
     #[cfg(not(test))]
-    let cleanup = dir.remove_file(from);
+    let cleanup = from_dir.remove_file(from);
     let _ = cleanup;
     Ok(())
 }
@@ -1013,18 +1105,19 @@ fn finish_publication(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
 /// rename can be displaced. Only a volume that cannot hard-link selects it, so
 /// an unrelated link failure keeps the staged bytes instead of losing the
 /// no-replace guarantee.
-fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+fn publish_no_replace(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_RESTORE_PUBLISH.swap(false, Ordering::SeqCst) {
         // Simulate a writer that publishes after the caller's pre-check, then
         // let the real publisher refuse the now occupied destination.
-        dir.write(to, b"other writer")
+        to_dir
+            .write(to, b"other writer")
             .expect("test hook publishes a sentinel");
     }
-    match link_no_replace(dir, from, to) {
-        Ok(()) => finish_publication(dir, from, to),
+    match link_no_replace(from_dir, from, to_dir, to) {
+        Ok(()) => finish_publication(from_dir, from, to_dir, to),
         Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => {
-            rename_fallback(dir, from, to)
+            rename_fallback(from_dir, from, to_dir, to)
         }
         // Any other link failure, including a permission denial that a
         // link-capable volume or a host policy can produce, is ambiguous. The
@@ -1037,46 +1130,44 @@ fn publish_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> 
 /// Move a staged file to its original name without replacing an occupant.
 /// A successful rename is flushed before the caller can drop the recovery
 /// record, so a crash cannot keep the record removal and lose the rename.
-fn rename_fallback(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
+fn rename_fallback(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std::io::Result<()> {
     // ponytail: occupancy check then rename is racy against an unrelated
     // writer. It runs only when the volume cannot hard-link; a filesystem with
     // an atomic no-replace rename primitive would remove the race.
     #[cfg(test)]
     HARD_LINK_FALLBACK_USED.with(|flag| flag.set(true));
-    stage_original(dir, from, to)?;
+    stage_original(from_dir, from, to_dir, to)?;
     #[cfg(test)]
     if FAIL_RESTORE_SYNC.swap(false, Ordering::SeqCst) {
         return Err(std::io::Error::other("injected restore sync failure"));
     }
-    sync_parent_entry(dir, to)
+    sync_parent_entry(to_dir, to)
 }
 
-/// Probe the volume's hard-link support in the quarantine directory. Only an
-/// explicit "operation unsupported" answer proves that the volume lacks the
-/// link operation. Linux exFAT reports `PermissionDenied`, but a host policy
-/// can deny links on a link-capable volume with the same error, so a denial
-/// stays ambiguous and the caller keeps the staged file instead of publishing
-/// it through the non-atomic rename fallback.
-fn hard_link_supported(dir: &Dir) -> std::io::Result<bool> {
-    let quarantine = Path::new(QUARANTINE_DIR);
-    dir.create_dir_all(quarantine)?;
+/// Probe the volume's hard-link support inside the verified quarantine
+/// directory. Only an explicit "operation unsupported" answer proves that the
+/// volume lacks the link operation. Linux exFAT reports `PermissionDenied`, but
+/// a host policy can deny links on a link-capable volume with the same error,
+/// so a denial stays ambiguous and the caller keeps the staged file instead of
+/// publishing it through the non-atomic rename fallback.
+fn hard_link_supported(quarantine: &Dir) -> std::io::Result<bool> {
     let id = new_id();
-    let first = quarantine.join(format!("{id}.probe-a"));
-    let second = quarantine.join(format!("{id}.probe-b"));
-    let file = create_new_file(dir, &first)?;
+    let first = PathBuf::from(format!("{id}.probe-a"));
+    let second = PathBuf::from(format!("{id}.probe-b"));
+    let file = create_new_file(quarantine, &first)?;
     drop(file);
-    let supported = match dir.hard_link(&first, dir, &second) {
+    let supported = match quarantine.hard_link(&first, quarantine, &second) {
         Ok(()) => {
-            let _ = dir.remove_file(&second);
+            let _ = quarantine.remove_file(&second);
             true
         }
         Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => false,
         Err(cause) => {
-            let _ = dir.remove_file(&first);
+            let _ = quarantine.remove_file(&first);
             return Err(cause);
         }
     };
-    let _ = dir.remove_file(&first);
+    let _ = quarantine.remove_file(&first);
     Ok(supported)
 }
 
@@ -1087,8 +1178,8 @@ fn hard_link_supported(dir: &Dir) -> std::io::Result<bool> {
 /// `Ok(false)` means the volume genuinely lacks hard links. Every other
 /// failure is a pre-stage problem, such as a file occupying the quarantine
 /// path, and must not be reported as an unsupported volume.
-fn no_replace_supported(dir: &Dir) -> Result<bool, Value> {
-    hard_link_supported(dir)
+fn no_replace_supported(quarantine: &Dir) -> Result<bool, Value> {
+    hard_link_supported(quarantine)
         .map_err(|cause| pre_consume_failed(format!("cannot probe hard-link support: {cause}")))
 }
 
@@ -1096,14 +1187,14 @@ fn no_replace_supported(dir: &Dir) -> Result<bool, Value> {
 /// an empty file there. The recovery id is exclusive to this call, so an
 /// interruption leaves either the original in place or the full bytes staged;
 /// a sidecar can never publish an empty placeholder as the original.
-fn stage_original(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
-    if !dir.symlink_metadata(from)?.file_type().is_file() {
+fn stage_original(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std::io::Result<()> {
+    if !from_dir.symlink_metadata(from)?.file_type().is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "destructive operations require a regular file",
         ));
     }
-    if dir.symlink_metadata(to).is_ok() {
+    if to_dir.symlink_metadata(to).is_ok() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "stage destination is occupied",
@@ -1115,7 +1206,7 @@ fn stage_original(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
             "injected stage interruption before move",
         ));
     }
-    dir.rename(from, dir, to)
+    from_dir.rename(from, to_dir, to)
 }
 
 /// Write a recovery record under a fresh id. An exclusive-create collision
@@ -1124,19 +1215,18 @@ fn stage_original(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
 /// bytes staged by an earlier record. A write failure removes only the sidecar
 /// created by this call.
 fn create_recovery_record(
-    dir: &Dir,
-    quarantine: &Path,
+    quarantine: &Dir,
     original: &str,
     operation: &str,
     mut next_id: impl FnMut() -> String,
 ) -> Result<(String, PathBuf, PathBuf), Value> {
     for _ in 0..MAX_RECORD_ATTEMPTS {
         let id = next_id();
-        let staged = quarantine.join(format!("{id}.bin"));
-        let metadata = quarantine.join(format!("{id}.json"));
+        let staged = PathBuf::from(format!("{id}.bin"));
+        let metadata = PathBuf::from(format!("{id}.json"));
         // Skip before creating the sidecar. An orphaned staged file belongs to
         // an older record and must not become this call's original bytes.
-        if dir.symlink_metadata(&staged).is_ok() {
+        if quarantine.symlink_metadata(&staged).is_ok() {
             continue;
         }
         let metadata_bytes = serde_json::to_vec(&json!({
@@ -1145,7 +1235,7 @@ fn create_recovery_record(
             "operation": operation,
         }))
         .unwrap_or_default();
-        let mut file = match create_new_file(dir, &metadata) {
+        let mut file = match create_new_file(quarantine, &metadata) {
             Ok(file) => file,
             Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(cause) => {
@@ -1157,7 +1247,7 @@ fn create_recovery_record(
         #[cfg(test)]
         if FAIL_RECORD_WRITE.swap(false, Ordering::SeqCst) {
             drop(file);
-            let _ = dir.remove_file(&metadata);
+            let _ = quarantine.remove_file(&metadata);
             return Err(pre_stage_failed(
                 "injected record write failure: original left in place".to_owned(),
             ));
@@ -1166,7 +1256,7 @@ fn create_recovery_record(
             .write_all(&metadata_bytes)
             .and_then(|()| file.sync_all())
         {
-            let _ = dir.remove_file(&metadata);
+            let _ = quarantine.remove_file(&metadata);
             return Err(pre_stage_failed(format!(
                 "cannot write recovery metadata: {cause}"
             )));
@@ -1229,15 +1319,14 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
             continue;
         };
         // The record is only evidence when the directory that holds it is
-        // private to this principal. Otherwise another principal could
-        // substitute a record and its staged bytes.
-        if secure_private_dir(&dir, root, QUARANTINE_DIR).is_err() {
+        // private to the account running the agent. Otherwise another principal
+        // could substitute a record and its staged bytes.
+        let Ok(quarantine) = secure_private_dir(&dir, root, QUARANTINE_DIR) else {
             continue;
-        }
-        let quarantine = Path::new(QUARANTINE_DIR);
-        let metadata = quarantine.join(format!("{entry_id}.json"));
-        let staged = quarantine.join(format!("{entry_id}.bin"));
-        let Ok(text) = read_regular_file(&dir, &metadata) else {
+        };
+        let metadata = PathBuf::from(format!("{entry_id}.json"));
+        let staged = PathBuf::from(format!("{entry_id}.bin"));
+        let Ok(text) = read_regular_file(&quarantine, &metadata) else {
             continue;
         };
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
@@ -1258,11 +1347,14 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
                 .components()
                 .any(|part| matches!(part, std::path::Component::ParentDir))
             || !inside(&original, &canonical_roots)
-            || original.starts_with(root.join(quarantine))
+            || original.starts_with(root.join(QUARANTINE_DIR))
         {
             continue;
         }
-        match dir.symlink_metadata(&staged) {
+        // The staged bytes are the original file, so their owner can differ from
+        // the agent. The record in `.json` is what proves the pair came from
+        // this agent; only a regular `.bin` is required here.
+        match quarantine.symlink_metadata(&staged) {
             Ok(kind) if kind.file_type().is_file() => {}
             _ => continue,
         }
@@ -1272,6 +1364,7 @@ fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Value> {
             staged,
             metadata,
             dir,
+            quarantine: Arc::new(quarantine),
         });
     }
     Err(error("invalid_input", format!("unknown entry: {entry_id}")))
@@ -1309,13 +1402,16 @@ fn stage_with_id(
             "destructive operations require a regular file".to_owned(),
         ));
     }
-    dir.create_dir_all(quarantine)
+    ensure_private_dir(&dir, QUARANTINE_DIR)
         .map_err(|cause| pre_stage_failed(format!("cannot stage file for recovery: {cause}")))?;
-    if let Err(cause) = secure_private_dir(&dir, &root, QUARANTINE_DIR) {
-        return Err(pre_stage_failed(format!(
-            "cannot secure the staging directory: {cause}"
-        )));
-    }
+    let quarantine_dir = match secure_private_dir(&dir, &root, QUARANTINE_DIR) {
+        Ok(dir) => Arc::new(dir),
+        Err(cause) => {
+            return Err(pre_stage_failed(format!(
+                "cannot secure the staging directory: {cause}"
+            )));
+        }
+    };
     // The quarantine directory is a new entry under the root. Persist it before
     // a record can name it, so a crash cannot leave an unreachable sidecar.
     #[cfg(unix)]
@@ -1327,20 +1423,20 @@ fn stage_with_id(
     // Persist the record before moving the original. A failure here leaves the
     // original at its path, so no rollback is needed and no copy is orphaned.
     let (id, staged, metadata) =
-        create_recovery_record(&dir, quarantine, original, operation, next_id)?;
+        create_recovery_record(&quarantine_dir, original, operation, next_id)?;
     // The sidecar must be durable before the caller returns its id. Sync the
     // entry here because `root` is the only absolute path in scope; see
     // `sync_directory` for why the capability handle cannot do it.
     #[cfg(unix)]
     if let Err(cause) = sync_directory(&root.join(quarantine)) {
-        let _ = dir.remove_file(&metadata);
+        let _ = quarantine_dir.remove_file(&metadata);
         return Err(pre_stage_failed(format!(
             "cannot sync the quarantine directory: {cause}"
         )));
     }
     #[cfg(test)]
     if FAIL_STAGE_METADATA.swap(false, Ordering::SeqCst) {
-        let _ = dir.remove_file(&metadata);
+        let _ = quarantine_dir.remove_file(&metadata);
         return Err(pre_stage_failed(
             "injected metadata failure: original left in place".to_owned(),
         ));
@@ -1355,13 +1451,14 @@ fn stage_with_id(
         staged: staged.clone(),
         metadata: metadata.clone(),
         dir,
+        quarantine: quarantine_dir,
     };
     // `stage_original` never leaves an empty file at the staged name, so a
     // sidecar cannot outlive an interrupted move and publish an empty original.
     // Only the sidecar created here may be removed; a pre-existing `.bin`
     // belongs elsewhere and is refused by the destination check.
-    stage_original(&entry.dir, &relative, &staged).map_err(|cause| {
-        let _ = entry.dir.remove_file(&metadata);
+    stage_original(&entry.dir, &relative, &entry.quarantine, &staged).map_err(|cause| {
+        let _ = entry.quarantine.remove_file(&metadata);
         pre_stage_failed(format!("cannot stage file for recovery: {cause}"))
     })?;
     // Register the entry before the durability step, so an id reported after a
@@ -1398,51 +1495,117 @@ fn replay() -> Value {
     )
 }
 
+/// Create a working directory when it is absent. Unix creates it `0700` from
+/// the first instant; Windows takes the parent DACL here and replaces it with
+/// an owner-only DACL immediately after (a record written in that interval is
+/// still rejected by its ownership check).
+#[cfg(unix)]
+fn ensure_private_dir(dir: &Dir, name: &str) -> std::io::Result<()> {
+    crate::unix_policy::create_private_dir(dir, name)
+}
+
+#[cfg(not(unix))]
+fn ensure_private_dir(dir: &Dir, name: &str) -> std::io::Result<()> {
+    match dir.create_dir(name) {
+        Ok(()) => Ok(()),
+        Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(cause) => Err(cause),
+    }
+}
+
 /// Open the token directory from an authorized root handle. A symlink or a
 /// non-directory at TOKEN_DIR is refused instead of followed.
 fn token_dir_handle(root: &Path, create: bool) -> Result<Dir, Value> {
     let dir = trusted_root_dir(root)?;
-    match dir.symlink_metadata(TOKEN_DIR) {
-        Ok(kind) if kind.file_type().is_dir() => {}
-        Ok(_) => {
-            return Err(error(
+    if create {
+        ensure_private_dir(&dir, TOKEN_DIR).map_err(|cause| {
+            error(
                 "internal",
-                "token directory is not a directory".to_owned(),
-            ));
-        }
-        Err(_) if create => {
-            dir.create_dir(TOKEN_DIR).map_err(|cause| {
-                error(
-                    "internal",
-                    format!("cannot create token directory: {cause}"),
-                )
-            })?;
-        }
-        Err(_) => return Err(replay()),
+                format!("cannot create token directory: {cause}"),
+            )
+        })?;
     }
-    let handle = dir
-        .open_dir(TOKEN_DIR)
-        .map_err(|cause| error("internal", format!("cannot open token directory: {cause}")))?;
     secure_private_dir(&dir, root, TOKEN_DIR).map_err(|cause| {
         error(
             "internal",
             format!("cannot secure token directory: {cause}"),
         )
-    })?;
-    Ok(handle)
+    })
 }
 
-/// Read a record through the root handle, rejecting symlinks and non-regular
-/// entries so a swapped-in link cannot redirect the read.
+/// Open a record without following a symlink in the final component. The
+/// returned handle is the entry that is checked and read, so a rename between
+/// the check and the read cannot substitute another file.
+#[cfg(unix)]
+fn open_entry_nofollow(dir: &Dir, name: &Path) -> std::io::Result<cap_std::fs::File> {
+    use cap_std::fs::OpenOptionsExt;
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(crate::unix_policy::NO_FOLLOW);
+    dir.open_with(name, &options)
+}
+
+#[cfg(windows)]
+fn open_entry_nofollow(dir: &Dir, name: &Path) -> std::io::Result<cap_std::fs::File> {
+    use cap_std::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    dir.open_with(name, &options)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_entry_nofollow(_dir: &Dir, _name: &Path) -> std::io::Result<cap_std::fs::File> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "cannot open a record without following symlinks on this platform",
+    ))
+}
+
+/// True when an opened entry belongs to the account running the agent.
+#[cfg(unix)]
+fn entry_owner_matches(dir: &Dir, entry: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let _ = dir;
+    Ok(entry.metadata()?.uid() == crate::unix_policy::effective_uid())
+}
+
+#[cfg(windows)]
+fn entry_owner_matches(dir: &Dir, entry: &std::fs::File) -> std::io::Result<bool> {
+    let dir_handle = dir.try_clone()?.into_std_file();
+    replacement_dacl::same_owner(entry, &dir_handle)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn entry_owner_matches(_dir: &Dir, _entry: &std::fs::File) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+/// Read a record through the directory handle, rejecting symlinks, non-regular
+/// entries, and entries another principal left behind.
 fn read_regular_file(dir: &Dir, name: &Path) -> Result<String, std::io::Error> {
-    let kind = dir.symlink_metadata(name)?;
-    if !kind.file_type().is_file() {
+    let mut entry = open_entry_nofollow(dir, name)?.into_std();
+    let metadata = entry.metadata()?;
+    if !metadata.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "record is not a regular file",
         ));
     }
-    let bytes = dir.read(name)?;
+    if !entry_owner_matches(dir, &entry)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "record is owned by another principal",
+        ));
+    }
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes)?;
     String::from_utf8(bytes)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "record is not UTF-8"))
 }
@@ -1779,7 +1942,22 @@ pub fn execute(
                 Ok(parts) => parts,
                 Err(value) => return value,
             };
-            match no_replace_supported(&write_dir) {
+            let Ok(write_root) = write_root_for(&target, write_roots) else {
+                return error("internal", "write root changed during overwrite".to_owned());
+            };
+            // Prepare and verify the quarantine directory before the token is
+            // spent. The probe and every later temp operation use this handle.
+            let quarantine_dir = match ensure_private_dir(&write_dir, QUARANTINE_DIR)
+                .and_then(|()| secure_private_dir(&write_dir, &write_root, QUARANTINE_DIR))
+            {
+                Ok(dir) => dir,
+                Err(cause) => {
+                    return pre_consume_failed(format!(
+                        "cannot prepare the staging directory: {cause}"
+                    ));
+                }
+            };
+            match no_replace_supported(&quarantine_dir) {
                 Ok(true) => {}
                 Ok(false) => {
                     let mut response = error(
@@ -1826,16 +2004,11 @@ pub fn execute(
             }
             // Fill an exclusive, owner-only temporary file before staging the
             // original. A failed copy removes only that file, so the target
-            // stays in place.
-            let temp = Path::new(QUARANTINE_DIR).join(format!("{}.tmp", new_id()));
-            let Ok(root) = write_root_for(&target, write_roots) else {
-                return error("internal", "write root changed during overwrite".to_owned());
-            };
-            let temp_file = dir
-                .create_dir_all(QUARANTINE_DIR)
-                .and_then(|()| secure_private_dir(&dir, &root, QUARANTINE_DIR))
-                .and_then(|()| create_replacement_file(&dir, &temp));
-            let mut temp_file = match temp_file {
+            // stays in place. The temp lives in the verified quarantine handle,
+            // so every later operation uses the directory that passed the
+            // privacy check instead of resolving the name again.
+            let temp = PathBuf::from(format!("{}.tmp", new_id()));
+            let mut temp_file = match create_replacement_file(&quarantine_dir, &temp) {
                 Ok(file) => file,
                 Err(write_error) => {
                     return error(
@@ -1849,9 +2022,10 @@ pub fn execute(
             // before any replacement bytes are written.
             #[cfg(windows)]
             {
-                if let Err(cause) = replacement_dacl::copy_dacl(&target, &root.join(&temp)) {
+                let temp_path = write_root.join(QUARANTINE_DIR).join(&temp);
+                if let Err(cause) = replacement_dacl::copy_dacl(&target, &temp_path) {
                     drop(temp_file);
-                    let _ = dir.remove_file(&temp);
+                    let _ = quarantine_dir.remove_file(&temp);
                     return error(
                         "write_failed",
                         format!("cannot preserve target permissions: {cause}"),
@@ -1860,7 +2034,7 @@ pub fn execute(
             }
             if let Err(cause) = copy_source(&mut source_file, &mut temp_file) {
                 drop(temp_file);
-                let _ = dir.remove_file(&temp);
+                let _ = quarantine_dir.remove_file(&temp);
                 return error(
                     "copy_failed",
                     format!("cannot copy source to target: {cause}"),
@@ -1871,7 +2045,7 @@ pub fn execute(
             // first; a directory flush alone would not make them durable.
             if let Err(cause) = temp_file.sync_all() {
                 drop(temp_file);
-                let _ = dir.remove_file(&temp);
+                let _ = quarantine_dir.remove_file(&temp);
                 return error(
                     "write_failed",
                     format!("cannot flush the replacement contents: {cause}"),
@@ -1881,7 +2055,7 @@ pub fn execute(
                 Ok(id) => id,
                 Err(value) => {
                     drop(temp_file);
-                    let _ = dir.remove_file(&temp);
+                    let _ = quarantine_dir.remove_file(&temp);
                     return value;
                 }
             };
@@ -1892,14 +2066,15 @@ pub fn execute(
             // cannot be read; the original then stays recoverable by id.
             #[cfg(unix)]
             {
-                let staged = Path::new(QUARANTINE_DIR).join(format!("{entry_id}.bin"));
-                let applied =
-                    read_replacement_policy(&dir, &staged).and_then(|(mode, uid, gid, acl)| {
+                let staged = PathBuf::from(format!("{entry_id}.bin"));
+                let applied = read_replacement_policy(&quarantine_dir, &staged).and_then(
+                    |(mode, uid, gid, acl)| {
                         preserve_replacement_policy(&temp_file, mode, uid, gid, acl.as_ref())
-                    });
+                    },
+                );
                 if let Err(cause) = applied {
                     drop(temp_file);
-                    let _ = dir.remove_file(&temp);
+                    let _ = quarantine_dir.remove_file(&temp);
                     let response = error(
                         "write_failed",
                         format!("cannot preserve target permissions: {cause}"),
@@ -1908,7 +2083,7 @@ pub fn execute(
                 }
                 if let Err(cause) = temp_file.sync_all() {
                     drop(temp_file);
-                    let _ = dir.remove_file(&temp);
+                    let _ = quarantine_dir.remove_file(&temp);
                     let response = error(
                         "write_failed",
                         format!("cannot flush the replacement metadata: {cause}"),
@@ -1917,15 +2092,15 @@ pub fn execute(
                 }
             }
             drop(temp_file);
-            if let Err(write_error) = link_no_replace(&dir, &temp, &relative) {
-                let _ = dir.remove_file(&temp);
+            if let Err(write_error) = link_no_replace(&quarantine_dir, &temp, &dir, &relative) {
+                let _ = quarantine_dir.remove_file(&temp);
                 return write_failed(&write_error, recover(&entry_id, write_roots), &entry_id);
             }
             // The link is the publication. Only a failed link rolls back; a
             // failed directory sync leaves the replacement visible, so the
             // caller must not be told the write never happened.
-            if let Err(cause) = finish_publication(&dir, &temp, &relative) {
-                let _ = dir.remove_file(&temp);
+            if let Err(cause) = finish_publication(&quarantine_dir, &temp, &dir, &relative) {
+                let _ = quarantine_dir.remove_file(&temp);
                 return published_not_durable(&cause, &entry_id, &target);
             }
             ok(
@@ -1982,12 +2157,15 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
             "recovery target is outside its write root".to_owned(),
         )
     })?;
-    let staged_kind = dir.symlink_metadata(&entry.staged).map_err(|cause| {
-        error(
-            "recovery_failed",
-            format!("cannot inspect staged file: {cause}"),
-        )
-    })?;
+    let staged_kind = entry
+        .quarantine
+        .symlink_metadata(&entry.staged)
+        .map_err(|cause| {
+            error(
+                "recovery_failed",
+                format!("cannot inspect staged file: {cause}"),
+            )
+        })?;
     if !staged_kind.file_type().is_file() {
         return Err(error(
             "recovery_failed",
@@ -2019,10 +2197,10 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // The hard-link path keeps the staged link when its flush fails, so both
     // names point at the same file; that is the same visible-but-not-durable
     // state, not a failed restore.
-    if let Err(cause) = publish_no_replace(dir, &entry.staged, relative) {
+    if let Err(cause) = publish_no_replace(&entry.quarantine, &entry.staged, dir, relative) {
         if dir.symlink_metadata(relative).is_ok()
-            && (dir.symlink_metadata(&entry.staged).is_err()
-                || same_file(dir, relative, &entry.staged))
+            && (entry.quarantine.symlink_metadata(&entry.staged).is_err()
+                || same_file(&entry.quarantine, &entry.staged, dir, relative))
         {
             return Err(restored_not_durable(&cause, entry_id, original));
         }
@@ -2039,10 +2217,10 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // A failed cleanup of the staged name leaves a second hard link. Keep the
     // record so that link stays discoverable. The restored original now
     // occupies `relative`, so a retry is refused instead of republished.
-    if dir.symlink_metadata(&entry.staged).is_ok() {
+    if entry.quarantine.symlink_metadata(&entry.staged).is_ok() {
         return Ok(original.clone());
     }
-    let _ = dir.remove_file(&entry.metadata);
+    let _ = entry.quarantine.remove_file(&entry.metadata);
     entries()
         .lock()
         .map_err(|_| error("internal", "recovery index lock was poisoned".to_owned()))?
@@ -2937,7 +3115,7 @@ mod tests {
         fs::write(base.join(to), b"other writer").expect("other writer publishes first");
 
         assert!(
-            publish_no_replace(&dir, from, to).is_err(),
+            publish_no_replace(&dir, from, &dir, to).is_err(),
             "occupied destination is refused"
         );
         assert_eq!(
@@ -2947,7 +3125,7 @@ mod tests {
         assert_eq!(fs::read(base.join(from)).expect("temp kept"), b"new bytes");
 
         fs::remove_file(base.join(to)).expect("remove the other writer's file");
-        publish_no_replace(&dir, from, to).expect("publish once the path is free");
+        publish_no_replace(&dir, from, &dir, to).expect("publish once the path is free");
         assert_eq!(
             fs::read(base.join(to)).expect("new bytes published"),
             b"new bytes"
@@ -2975,7 +3153,7 @@ mod tests {
         FAIL_HARD_LINK_TRANSIENT.with(|flag| flag.set(true));
 
         let error =
-            publish_no_replace(&dir, from, to).expect_err("a transient failure is reported");
+            publish_no_replace(&dir, from, &dir, to).expect_err("a transient failure is reported");
 
         assert_eq!(error.kind(), std::io::ErrorKind::Other);
         assert!(
@@ -3002,7 +3180,7 @@ mod tests {
             .expect("temp is created");
         FAIL_HARD_LINK_PERMISSION.with(|flag| flag.set(true));
 
-        let error = publish_no_replace(&dir, from, to).expect_err("the denial is reported");
+        let error = publish_no_replace(&dir, from, &dir, to).expect_err("the denial is reported");
 
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(!HARD_LINK_FALLBACK_USED.with(Cell::get));
@@ -3102,7 +3280,7 @@ mod tests {
         fs::write(base.join(source).join("child.ptz"), b"child bytes").expect("child");
 
         assert!(
-            stage_original(&dir, source, &staged).is_err(),
+            stage_original(&dir, source, &dir, &staged).is_err(),
             "a directory is refused at move time"
         );
         assert!(base.join(source).is_dir(), "source directory is untouched");
@@ -3128,7 +3306,7 @@ mod tests {
         dir.create_dir_all(quarantine).expect("quarantine dir");
         fs::write(base.join(source), b"original bytes").expect("source file");
 
-        stage_original(&dir, source, &staged).expect("regular file stages");
+        stage_original(&dir, source, &dir, &staged).expect("regular file stages");
         assert_eq!(
             fs::read(base.join(&staged)).expect("staged bytes"),
             b"original bytes"
@@ -3360,7 +3538,8 @@ mod tests {
             .and_then(|mut file| file.write_all(b"new bytes"))
             .expect("temp created");
 
-        publish_no_replace(&dir, from, to).expect("publication succeeds despite cleanup failure");
+        publish_no_replace(&dir, from, &dir, to)
+            .expect("publication succeeds despite cleanup failure");
         assert_eq!(fs::read(base.join(to)).expect("published"), b"new bytes");
         assert!(base.join(from).exists(), "uncleaned source temp remains");
         let _ = fs::remove_dir_all(&base);
@@ -3481,7 +3660,7 @@ mod tests {
         fs::write(base.join(&staged), b"other writer").expect("occupied destination");
 
         assert!(
-            stage_original(&dir, source, &staged).is_err(),
+            stage_original(&dir, source, &dir, &staged).is_err(),
             "occupied staging destination is refused"
         );
         assert_eq!(
@@ -3605,6 +3784,61 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// RED proof: `Dir::open_dir` followed a symlink at `.photrez-quarantine`,
+    /// so a cold restore cleared the linked project directory's access ACL and
+    /// set it to `0700` before checking whether the requested record existed.
+    /// Green: the final component is opened without following it, so the target
+    /// keeps its mode and the record is not accepted.
+    #[cfg(unix)]
+    #[test]
+    fn quarantine_symlink_is_not_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (_workspace, base, _dir) = test_dir();
+        let project = base.join("project");
+        fs::create_dir_all(&project).expect("project dir");
+        fs::set_permissions(&project, fs::Permissions::from_mode(0o755)).expect("project mode");
+        std::os::unix::fs::symlink(&project, base.join(QUARANTINE_DIR)).expect("symlink");
+        let missing = recover("missing-entry", std::slice::from_ref(&base));
+        assert!(
+            missing.is_err(),
+            "a linked quarantine is not a recovery source"
+        );
+        let mode = fs::metadata(&project)
+            .expect("project metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755, "the symlink target must keep its mode");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// RED proof: a privileged agent adopted a write root owned by another
+    /// principal because the working directory matched the root owner. Green:
+    /// the root, the directory, and every record are compared with the agent's
+    /// effective uid.
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_write_root_and_record_are_refused() {
+        use crate::unix_policy::FORCED_UID;
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (_workspace, base, dir) = test_dir();
+        let path = base.join("target.ptz");
+        fs::write(&path, b"old bytes").expect("path exists");
+        let uid = crate::unix_policy::effective_uid();
+        FORCED_UID.store(uid.wrapping_add(1).max(1), Ordering::SeqCst);
+        let refused = token_dir_handle(&base, true);
+        let record = fs::File::open(&path).expect("target handle");
+        let record_refused = entry_owner_matches(&dir, &record);
+        FORCED_UID.store(0, Ordering::SeqCst);
+        assert!(refused.is_err(), "a foreign write root must be refused");
+        assert!(
+            !record_refused.expect("owner check"),
+            "a record from another account is not evidence"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// Windows has no mode bits. The working directories must carry a
     /// protected DACL instead, so a record cannot be replaced by another
     /// principal through an inherited grant.
@@ -3644,6 +3878,7 @@ mod tests {
         let quarantine = Path::new(QUARANTINE_DIR);
         let dir = Dir::open_ambient_dir(&base, ambient_authority()).expect("dir handle");
         dir.create_dir_all(quarantine).expect("quarantine dir");
+        let quarantine_dir = dir.open_dir(quarantine).expect("quarantine handle");
 
         // A record from an earlier stage, with its staged bytes still present.
         let prior = "prior-entry";
@@ -3665,7 +3900,7 @@ mod tests {
         let ids = [prior.to_owned(), "fresh-entry".to_owned()];
         let mut generator = ids.into_iter();
         let (id, _, _) =
-            create_recovery_record(&dir, quarantine, "other.ptz", "delete_file", || {
+            create_recovery_record(&quarantine_dir, "other.ptz", "delete_file", || {
                 generator.next().expect("next id")
             })
             .expect("retry with a fresh id");
@@ -3736,6 +3971,7 @@ mod tests {
         let (_workspace, base, dir) = test_dir();
         let quarantine = Path::new(QUARANTINE_DIR);
         dir.create_dir_all(quarantine).expect("quarantine dir");
+        let quarantine_dir = dir.open_dir(quarantine).expect("quarantine handle");
         let kept = "kept-entry";
         fs::write(
             base.join(quarantine.join(format!("{kept}.json"))),
@@ -3748,10 +3984,9 @@ mod tests {
         // one whose write fails and whose sidecar must be cleaned up.
         let ids = [kept.to_owned(), "failed-entry".to_owned()];
         let mut generator = ids.into_iter();
-        let result =
-            create_recovery_record(&dir, quarantine, "original.ptz", "delete_file", || {
-                generator.next().expect("next id")
-            });
+        let result = create_recovery_record(&quarantine_dir, "original.ptz", "delete_file", || {
+            generator.next().expect("next id")
+        });
         assert!(result.is_err(), "write failure is reported");
         assert!(
             !base.join(quarantine.join("failed-entry.json")).exists(),
