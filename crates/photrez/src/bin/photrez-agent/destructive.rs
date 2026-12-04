@@ -269,14 +269,14 @@ fn published_not_durable(cause: &std::io::Error, entry_id: &str, target: &Path) 
     response
 }
 
-/// The fallback rename moved the staged file into place but could not flush
-/// the destination entry. The bytes are at the original path, so report that
-/// state instead of a failed restore, and keep the record so a crash that drops
-/// the rename still has a pointer to the staged name.
+/// The staged file reached its original name but the destination entry could
+/// not be flushed. The bytes are at the original path, so report that state
+/// instead of a failed restore, and keep the record so a crash that drops the
+/// entry still has a pointer to the staged name.
 fn restored_not_durable(cause: &std::io::Error, entry_id: &str, original: &Path) -> Value {
     let mut response = error(
         "restored_not_durable",
-        format!("the file is at its original path but the rename is not durable yet: {cause}"),
+        format!("the file is at its original path but the entry is not durable yet: {cause}"),
     );
     if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
         object.insert("entry_id".to_owned(), Value::from(entry_id));
@@ -311,11 +311,37 @@ fn write_failed(
             object.insert("rolled_back".to_owned(), Value::Bool(true));
         }
         Err(value) => {
+            let code = value
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let detail = value
                 .get("error")
                 .and_then(|error| error.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("unknown recovery error");
+            if code == "restored_not_durable" {
+                // The original is back at its path, so this is not a failed
+                // rollback: only the flush is missing. Keep the record and tell
+                // the caller not to retry the overwrite.
+                object.insert("rolled_back".to_owned(), Value::Bool(true));
+                object.insert("durable".to_owned(), Value::Bool(false));
+                object.insert(
+                    "message".to_owned(),
+                    Value::from(format!(
+                        "cannot write target: {write_error}; the original is back at its path but is not durable yet: {detail}"
+                    )),
+                );
+                object.insert(
+                    "next_action".to_owned(),
+                    Value::from(format!(
+                        "Do not retry the overwrite; the original file is back in place. The recovery record stays with entry_id {entry_id} until the storage error is resolved."
+                    )),
+                );
+                object.insert("entry_id".to_owned(), Value::from(entry_id));
+                return response;
+            }
             object.insert(
                 "message".to_owned(),
                 Value::from(format!(
@@ -540,6 +566,24 @@ fn create_replacement_file(
     create_new_file(dir, path)
 }
 
+/// Apply the replaced file's owner and mode to the replacement temp.
+///
+/// A new file's group comes from the creating process or the parent directory,
+/// so copying only the mode can hand the replacement to a different group. The
+/// owner change also clears the set-user-ID and set-group-ID bits, so the mode
+/// is applied again afterwards. A failure refuses the write before any
+/// replacement bytes exist. The change is skipped when the temp already has the
+/// target ownership, so an ordinary same-user overwrite never calls `chown`.
+#[cfg(unix)]
+fn preserve_replacement_owner(path: &Path, mode: u32, uid: u32, gid: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let current = fs::metadata(path)?;
+    if (current.uid(), current.gid()) != (uid, gid) {
+        std::os::unix::fs::chown(path, Some(uid), Some(gid))?;
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o7777))
+}
+
 /// Copy the replaced file's DACL onto the replacement temp on Windows.
 ///
 /// The temp is created in the quarantine directory, so without this it
@@ -706,6 +750,25 @@ fn link_no_replace(dir: &Dir, from: &Path, to: &Path) -> std::io::Result<()> {
         ));
     }
     dir.hard_link(from, dir, to)
+}
+
+/// True when both names resolve to the same file, as a hard link leaves them.
+/// Only Unix reports a stable identity pair here; the Windows publication path
+/// cannot fail after its link because it has no directory flush.
+fn same_file(dir: &Dir, left: &Path, right: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let (Ok(left), Ok(right)) = (dir.symlink_metadata(left), dir.symlink_metadata(right))
+        else {
+            return false;
+        };
+        left.dev() == right.dev() && left.ino() == right.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dir, left, right);
+        false
+    }
 }
 
 /// Make the published name durable before the source link is removed. A crash
@@ -1534,11 +1597,11 @@ pub fn execute(
                 Ok(parts) => parts,
                 Err(value) => return value,
             };
-            // Read the mode before staging moves the original, so the
+            // Read the mode and owner before staging moves the original, so the
             // replacement can keep the same access.
             #[cfg(unix)]
-            let target_mode = match dir.symlink_metadata(&relative) {
-                Ok(metadata) => metadata.mode(),
+            let (target_mode, target_uid, target_gid) = match dir.symlink_metadata(&relative) {
+                Ok(metadata) => (metadata.mode(), metadata.uid(), metadata.gid()),
                 Err(cause) => {
                     return error(
                         "write_failed",
@@ -1563,6 +1626,34 @@ pub fn execute(
                     );
                 }
             };
+            // A new file's group comes from the process or the quarantine
+            // directory, not from the file it replaces, so a project group would
+            // otherwise gain or lose readers once the link publishes. Preserve
+            // the target's owner and mode; fail closed if that is not possible.
+            #[cfg(unix)]
+            {
+                let root = match write_root_for(&target, write_roots) {
+                    Ok(root) => root,
+                    Err(value) => {
+                        drop(temp_file);
+                        let _ = dir.remove_file(&temp);
+                        return value;
+                    }
+                };
+                if let Err(cause) = preserve_replacement_owner(
+                    &root.join(&temp),
+                    target_mode,
+                    target_uid,
+                    target_gid,
+                ) {
+                    drop(temp_file);
+                    let _ = dir.remove_file(&temp);
+                    return error(
+                        "write_failed",
+                        format!("cannot preserve target ownership: {cause}"),
+                    );
+                }
+            }
             // The temp lives in quarantine, so on Windows it inherits that
             // directory's DACL instead of the target's. Copy the target DACL
             // before any replacement bytes are written.
@@ -1711,8 +1802,14 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // can move the file and retry with the same entry_id. If the rename
     // fallback moved the bytes and then failed to flush, the original path is
     // already correct: report that state and keep the record for crash safety.
+    // The hard-link path keeps the staged link when its flush fails, so both
+    // names point at the same file; that is the same visible-but-not-durable
+    // state, not a failed restore.
     if let Err(cause) = publish_no_replace(dir, &entry.staged, relative) {
-        if dir.symlink_metadata(relative).is_ok() && dir.symlink_metadata(&entry.staged).is_err() {
+        if dir.symlink_metadata(relative).is_ok()
+            && (dir.symlink_metadata(&entry.staged).is_err()
+                || same_file(dir, relative, &entry.staged))
+        {
             return Err(restored_not_durable(&cause, entry_id, original));
         }
         let value = if cause.kind() == std::io::ErrorKind::AlreadyExists {
@@ -2160,6 +2257,33 @@ mod tests {
         assert!(kept, "the replacement must not widen read access");
     }
 
+    /// RED proof: a replacement was created in quarantine, so its group came
+    /// from the creating process or that directory instead of from the target.
+    /// GREEN: the target owner, group, and mode are applied before any bytes
+    /// are written, and an unreadable path refuses the write. A real
+    /// cross-group case needs a second group and is not reproducible here.
+    #[cfg(unix)]
+    #[test]
+    fn replacement_carries_the_target_owner_and_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let (_workspace, base, _dir) = test_dir();
+        let temp = base.join("replacement.bin");
+        fs::write(&temp, b"bytes").expect("temp exists");
+        let before = fs::metadata(&temp).expect("temp metadata");
+        preserve_replacement_owner(&temp, 0o640, before.uid(), before.gid())
+            .expect("the current owner is accepted");
+        let after = fs::metadata(&temp).expect("temp metadata");
+        assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
+        assert_eq!(after.permissions().mode() & 0o777, 0o640);
+        assert!(
+            preserve_replacement_owner(&base.join("missing"), 0o640, before.uid(), before.gid())
+                .is_err(),
+            "an owner change that cannot be applied is refused"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// RED proof: the replacement temp was created in the quarantine directory
     /// and inherited its DACL, so a target whose DACL was protected and did not
     /// inherit lost that state on overwrite. Green: the replacement carries the
@@ -2392,6 +2516,26 @@ mod tests {
         assert!(message.contains("rollback failed"));
         let action = value["error"]["next_action"].as_str().expect("next action");
         assert!(action.contains("restore_quarantine"));
+    }
+
+    /// RED: a rollback that put the original back but failed its flush was
+    /// reported as a failed rollback, telling the caller the file did not
+    /// change. GREEN: it reports the restored-but-not-durable state and keeps
+    /// the recovery record instead of asking for another overwrite.
+    #[test]
+    fn write_failed_reports_a_visible_but_not_durable_rollback() {
+        let rollback = Err(error(
+            "restored_not_durable",
+            "the file is at its original path but the entry is not durable yet".to_owned(),
+        ));
+        let value = write_failed(&std::io::Error::other("disk full"), rollback, "entry-1");
+        assert_eq!(value["error"]["rolled_back"], true);
+        assert_eq!(value["error"]["durable"], false);
+        assert_eq!(value["error"]["entry_id"], "entry-1");
+        let message = value["error"]["message"].as_str().expect("message");
+        assert!(message.contains("not durable"), "{message}");
+        let action = value["error"]["next_action"].as_str().expect("next action");
+        assert!(action.contains("Do not retry"), "{action}");
     }
 
     fn test_workspace() -> (TestWorkspace, PathBuf) {
@@ -3172,6 +3316,9 @@ mod tests {
 
     /// A failed destination sync must leave the staged link and the recovery
     /// record in place, so the entry stays discoverable instead of vanishing.
+    /// Directory flushes are Unix-only; on Windows the publication has no
+    /// post-link step that can fail.
+    #[cfg(unix)]
     #[test]
     fn restore_keeps_the_recovery_entry_when_the_publication_sync_fails() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
@@ -3202,7 +3349,7 @@ mod tests {
         let restored_bytes = fs::read(&target).expect("restored bytes");
         let _ = fs::remove_dir_all(&base);
 
-        assert_eq!(failed["error"]["code"], "recovery_failed");
+        assert_eq!(failed["error"]["code"], "restored_not_durable");
         assert_eq!(failed["error"]["entry_id"], id.as_str());
         assert!(retained, "a failed sync keeps the staged link and record");
         assert_eq!(published_bytes, b"original bytes");

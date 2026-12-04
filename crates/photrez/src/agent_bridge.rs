@@ -2209,7 +2209,7 @@ impl PhotrezApp {
                 .and_then(|()| {
                     crate::agent::validate_crop_decoded_bytes(
                         &content.layers,
-                        adds_background,
+                        crop.fill_background.is_some(),
                         crop.target_width.unwrap_or(width),
                         crop.target_height.unwrap_or(height),
                         "apply_crop",

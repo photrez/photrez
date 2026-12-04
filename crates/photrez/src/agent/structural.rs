@@ -253,6 +253,12 @@ fn valid_renderer_f32_size(value: f64) -> bool {
 /// the derived width and height inside the layer-dimension limit: past it the
 /// pixel dimensions saturate and the bitmap allocation overflows, which panics
 /// the compositor after the layer has already been saved.
+///
+/// An area box is laid out differently: centered and right text get a scratch
+/// bitmap as wide as the box, and both alignments read the box height. Budget
+/// the renderer's scratch bitmap, which is the peak allocation, so a finite but
+/// huge box cannot pass here and fail at load. The constants mirror
+/// `render::text` (`PADDING` and the font margin it adds to the scratch width).
 fn validate_text_render_budget(
     operation: &str,
     content: &str,
@@ -260,7 +266,9 @@ fn validate_text_render_budget(
     line_height: Option<f64>,
     letter_spacing: Option<f64>,
     stroke_width: Option<f64>,
+    area_box: Option<(f64, f64, bool)>,
 ) -> Result<(), OperationError> {
+    const RENDER_PADDING: f64 = 2.0;
     let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
     let spacing = letter_spacing.unwrap_or(0.0).abs();
     let stroke = stroke_width.unwrap_or(0.0);
@@ -273,6 +281,39 @@ fn validate_text_render_budget(
     let lines = content.lines().count().max(1) as f64;
     let width = (font_size + spacing) * widest + 2.0 * stroke;
     let height = font_size * line_height.unwrap_or(1.2) * lines + 2.0 * stroke;
+    if let Some((box_width, box_height, uses_box_width)) = area_box {
+        // The renderer casts both box sides to f32 and requires them positive,
+        // so a zero or overflowing side is refused before publication.
+        if !valid_renderer_f32_size(box_width) || !valid_renderer_f32_size(box_height) {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!(
+                    "{operation}: area text box needs a positive box_width and box_height"
+                ),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let layout_width = if uses_box_width {
+            box_width
+        } else {
+            width.min(box_width)
+        };
+        let scratch_width = layout_width + RENDER_PADDING * 2.0 + font_size.max(8.0);
+        let scratch_height = height + RENDER_PADDING * 2.0 + 8.0;
+        let bytes = scratch_width * scratch_height * 4.0;
+        if !bytes.is_finite()
+            || bytes > crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES as f64
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!(
+                    "{operation}: area text box exceeds the renderable bitmap limit; reduce box_width, font_size, or content length"
+                ),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        return Ok(());
+    }
     if !width.is_finite() || !height.is_finite() || width > limit || height > limit {
         return Err(OperationError {
             code: "invalid_input",
@@ -860,6 +901,14 @@ impl Agent {
             line_height,
             letter_spacing,
             stroke_width,
+            match (box_mode, box_width, box_height) {
+                (Some("area"), Some(box_width), Some(box_height)) => Some((
+                    box_width,
+                    box_height,
+                    matches!(align, Some("center") | Some("right")),
+                )),
+                _ => None,
+            },
         )?;
         if let Some(value) = stroke_color
             && !valid_renderer_color(value)
@@ -2290,12 +2339,85 @@ mod tests {
     fn extreme_text_sizes_exceed_the_renderable_bitmap() {
         // RED before fix: font_size and stroke_width only had to be finite, so
         // 1e10 was saved and the renderer overflowed its pixel allocation.
-        assert!(validate_text_render_budget("test", "A", 24.0, None, None, None).is_ok());
-        assert!(validate_text_render_budget("test", "A", 1e10, None, None, None).is_err());
-        assert!(validate_text_render_budget("test", "A", 24.0, None, None, Some(1e10)).is_err());
-        assert!(validate_text_render_budget("test", "A", 24.0, None, Some(1e10), None).is_err());
+        assert!(validate_text_render_budget("test", "A", 24.0, None, None, None, None).is_ok());
+        assert!(validate_text_render_budget("test", "A", 1e10, None, None, None, None).is_err());
+        assert!(
+            validate_text_render_budget("test", "A", 24.0, None, None, Some(1e10), None).is_err()
+        );
+        assert!(
+            validate_text_render_budget("test", "A", 24.0, None, Some(1e10), None, None).is_err()
+        );
         let long = "A".repeat(2048);
-        assert!(validate_text_render_budget("test", &long, 24.0, None, None, None).is_err());
+        assert!(validate_text_render_budget("test", &long, 24.0, None, None, None, None).is_err());
+    }
+
+    #[test]
+    fn area_text_box_is_budgeted_by_the_renderer_bitmap() {
+        // RED before fix: the area check only required a finite f32, so a
+        // 1e20 x 80 centered box was saved and the renderer refused it at load.
+        // GREEN: a centered box allocates a scratch bitmap as wide as the box,
+        // so the 1 GiB per-bitmap budget refuses it; 120 x 80 stays valid.
+        let centered = |width| Some((width, 80.0, true));
+        assert!(
+            validate_text_render_budget("test", "A", 24.0, None, None, None, centered(120.0))
+                .is_ok()
+        );
+        assert!(
+            validate_text_render_budget("test", "A", 24.0, None, None, None, centered(1e20))
+                .is_err()
+        );
+        // A left-aligned box keeps the measured advance, so a huge width is
+        // harmless and stays accepted.
+        assert!(
+            validate_text_render_budget(
+                "test",
+                "A",
+                24.0,
+                None,
+                None,
+                None,
+                Some((1e20, 80.0, false))
+            )
+            .is_ok()
+        );
+        // The renderer refuses a zero, negative, or f32-overflowing side before
+        // it allocates, so the same sides must be refused here.
+        assert!(
+            validate_text_render_budget(
+                "test",
+                "A",
+                24.0,
+                None,
+                None,
+                None,
+                Some((120.0, 0.0, true))
+            )
+            .is_err()
+        );
+        assert!(
+            validate_text_render_budget(
+                "test",
+                "A",
+                24.0,
+                None,
+                None,
+                None,
+                Some((120.0, -1.0, true))
+            )
+            .is_err()
+        );
+        assert!(
+            validate_text_render_budget(
+                "test",
+                "A",
+                24.0,
+                None,
+                None,
+                None,
+                Some((120.0, 1e300, true))
+            )
+            .is_err()
+        );
     }
 
     #[test]

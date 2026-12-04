@@ -352,6 +352,15 @@ fn durability_flush_follows_the_bound_directory_not_the_pathname() {
         to: directory.path().to_path_buf(),
     };
 
+    // RED before fix: the reservation held only the old pathname, so this
+    // second save would start and both sessions could commit to one file.
+    // GREEN: the reservation keys on the bound directory identity, so the
+    // second pathname cannot start a competing session.
+    let conflict = stream
+        .begin(target(&moved, "bound.ptz"), b"{}")
+        .expect_err("the moved directory is still reserved");
+    assert!(matches!(conflict, ServiceError::Conflict(_)), "{conflict}");
+
     stream
         .end(handle)
         .expect("the retained directory handle still publishes");
@@ -360,6 +369,33 @@ fn durability_flush_follows_the_bound_directory_not_the_pathname() {
         "the archive lands in the directory the handle owns"
     );
     drop(renamed);
+}
+
+/// RED: release matched only the pathname, so ending a session bound to a moved
+/// directory also dropped the newer session's reservation for that pathname.
+/// GREEN: release matches the bound directory identity.
+#[cfg(unix)]
+#[test]
+fn ending_a_moved_session_keeps_the_new_pathname_reserved() {
+    let base = TestDir::new("reservation-identity");
+    let bound = base.path().join("bound");
+    fs::create_dir(&bound).expect("bound directory");
+    let stream = SaveStream;
+    let stale = stream
+        .begin(target(&bound, "doc.ptz"), b"{}")
+        .expect("save starts");
+    fs::rename(&bound, base.path().join("moved")).expect("bound moves");
+    fs::create_dir(&bound).expect("old pathname is re-created");
+    let fresh = stream
+        .begin(target(&bound, "doc.ptz"), b"{}")
+        .expect("a new directory identity is free");
+
+    stream.cancel(stale).expect("the moved session cancels");
+    let conflict = stream
+        .begin(target(&bound, "doc.ptz"), b"{}")
+        .expect_err("the newer session still holds the pathname");
+    assert!(matches!(conflict, ServiceError::Conflict(_)), "{conflict}");
+    stream.cancel(fresh).expect("cleanup");
 }
 
 #[test]
@@ -383,28 +419,29 @@ fn failed_directory_sync_reports_post_publication_failure() {
     );
 }
 
-/// RED: an export wrote its temp file and then returned on a failed
-/// durability-descriptor open, leaving image bytes in the destination directory
-/// with no published output. GREEN: the temp is removed before the error is
-/// reported.
+/// A directory that grants write and search but not read cannot be reopened for
+/// a directory flush. The export must still publish, and only the flush is
+/// skipped. RED before fix: the export returned an error and discarded the
+/// completed temp, so a save that worked before the durability change failed.
 #[cfg(unix)]
 #[test]
-fn export_cleanup_removes_the_temp_when_the_durability_handle_fails() {
+fn export_publishes_when_the_durability_handle_is_unavailable() {
     let directory = TestDir::new("export-durability");
     let final_path = directory.path().join("export.png");
     FAIL_DURABILITY_HANDLE.with(|flag| flag.set(true));
 
-    let error = write_file_atomic_path(&final_path, b"image bytes", true)
-        .expect_err("the descriptor open fails");
+    write_file_atomic_path(&final_path, b"image bytes", true).expect("the export still publishes");
 
-    assert!(matches!(error, ServiceError::Io(_)), "{error}");
-    assert!(!final_path.exists(), "no output is published");
+    assert_eq!(
+        fs::read(&final_path).expect("published bytes remain"),
+        b"image bytes"
+    );
     assert_eq!(
         fs::read_dir(directory.path())
             .expect("directory reads")
             .count(),
-        0,
-        "no image temp remains in the destination directory"
+        1,
+        "only the published file remains"
     );
 }
 
