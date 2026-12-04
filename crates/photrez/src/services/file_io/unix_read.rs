@@ -65,6 +65,7 @@ mod supported {
         fn openat(dirfd: i32, pathname: *const std::ffi::c_char, flags: i32, ...) -> i32;
     }
 
+    #[derive(Debug)]
     pub(crate) struct DirectoryHandle(File);
 
     pub(crate) fn open_directory_path(path: &Path) -> Result<DirectoryHandle, ServiceError> {
@@ -88,15 +89,48 @@ mod supported {
         Ok(current)
     }
 
+    pub(crate) fn open_beneath(
+        root: &DirectoryHandle,
+        relative: &Path,
+    ) -> Result<File, ServiceError> {
+        let components: Vec<Component<'_>> = relative.components().collect();
+        let Some((leaf, ancestors)) = components.split_last() else {
+            return Err(ServiceError::Validation(
+                "Read path has no file name".to_owned(),
+            ));
+        };
+        let mut opened: Vec<DirectoryHandle> = Vec::with_capacity(ancestors.len());
+        for (index, component) in ancestors.iter().enumerate() {
+            let Component::Normal(name) = component else {
+                return Err(ServiceError::Validation(
+                    "Read path is not a normalized relative path".to_owned(),
+                ));
+            };
+            let parent = if index == 0 { root } else { &opened[index - 1] };
+            opened.push(open_directory_at(parent, name)?);
+        }
+        let Component::Normal(name) = leaf else {
+            return Err(ServiceError::Validation(
+                "Read path has no file name".to_owned(),
+            ));
+        };
+        let parent = opened.last().unwrap_or(root);
+        open_file_under(&parent.0, name)
+    }
+
     pub(crate) fn open_file_at(
         parent: &DirectoryHandle,
         name: &OsStr,
     ) -> Result<File, ServiceError> {
+        open_file_under(&parent.0, name)
+    }
+
+    fn open_file_under(parent: &File, name: &OsStr) -> Result<File, ServiceError> {
         validate_leaf(name)?;
         let name = CString::new(name.as_bytes()).map_err(|_| {
             ServiceError::Validation("Read path contains an invalid component".to_owned())
         })?;
-        let fd = open_at(parent.0.as_raw_fd(), &name, FILE_FLAGS)?;
+        let fd = open_at(parent.as_raw_fd(), &name, FILE_FLAGS)?;
         // SAFETY: openat returned a new, exclusively owned descriptor; File takes ownership once.
         let file = unsafe { File::from_raw_fd(fd) };
         if !file.metadata().map_err(ServiceError::Io)?.is_file() {
@@ -169,12 +203,12 @@ mod supported {
         any(target_arch = "aarch64", target_arch = "x86_64")
     )
 ))]
-pub(super) use supported::open_read_file;
+pub(super) use supported::{open_beneath, open_directory_path, open_read_file};
 
-/// The production path opens by absolute path only; the parent-handle helpers
-/// exist so the race-resistance tests can hold a directory handle across an
-/// ancestor swap. They are re-exported for exactly that build, and only the two
-/// functions the tests name - the handle type stays private to this module.
+/// The parent-handle helper exists so the race-resistance tests can hold a
+/// directory handle across an ancestor swap. It is re-exported for exactly that
+/// build, and only the function the tests name - the handle type stays private
+/// to this module.
 #[cfg(all(
     any(
         all(target_os = "linux", target_arch = "x86_64"),
@@ -185,7 +219,7 @@ pub(super) use supported::open_read_file;
     ),
     test
 ))]
-pub(super) use supported::{open_directory_path, open_file_at};
+pub(super) use supported::open_file_at;
 
 #[cfg(not(any(
     all(target_os = "linux", target_arch = "x86_64"),
@@ -198,6 +232,22 @@ mod unsupported {
     use super::ServiceError;
     use std::fs::File;
     use std::path::Path;
+
+    #[derive(Debug)]
+    pub(super) struct DirectoryHandle;
+
+    pub(super) fn open_directory_path(_path: &Path) -> Result<DirectoryHandle, ServiceError> {
+        Ok(DirectoryHandle)
+    }
+
+    pub(super) fn open_beneath(
+        _root: &DirectoryHandle,
+        _relative: &Path,
+    ) -> Result<File, ServiceError> {
+        Err(ServiceError::Validation(
+            "Handle-bound reads are unsupported on this Unix platform".to_owned(),
+        ))
+    }
 
     // Fail closed rather than guess ABI constants outside a verified target.
     pub(super) fn open_read_file(_path: &Path) -> Result<File, ServiceError> {
@@ -214,4 +264,4 @@ mod unsupported {
         any(target_arch = "aarch64", target_arch = "x86_64")
     )
 )))]
-pub(super) use unsupported::open_read_file;
+pub(super) use unsupported::{DirectoryHandle, open_beneath, open_directory_path, open_read_file};

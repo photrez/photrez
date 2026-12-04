@@ -19,6 +19,22 @@ mod platform_read {
     use std::fs::File;
     use std::path::Path;
 
+    #[derive(Debug)]
+    pub(super) struct DirectoryHandle;
+
+    pub(super) fn open_directory_path(_path: &Path) -> Result<DirectoryHandle, ServiceError> {
+        Ok(DirectoryHandle)
+    }
+
+    pub(super) fn open_beneath(
+        _root: &DirectoryHandle,
+        _relative: &Path,
+    ) -> Result<File, ServiceError> {
+        Err(ServiceError::Validation(
+            "Handle-bound reads are unsupported on this platform".to_owned(),
+        ))
+    }
+
     pub(super) fn open_read_file(_path: &Path) -> Result<File, ServiceError> {
         Err(ServiceError::Validation(
             "Handle-bound reads are unsupported on this platform".to_owned(),
@@ -259,6 +275,7 @@ impl FileIo for LocalFileIo {
 #[derive(Debug)]
 pub struct RootFileIo {
     read_roots: Vec<PathBuf>,
+    read_dirs: Vec<platform_read::DirectoryHandle>,
     write_roots: Vec<PathBuf>,
     write_dirs: Vec<Dir>,
 }
@@ -282,8 +299,16 @@ impl RootFileIo {
                 Dir::open_ambient_dir(root, cap_std::ambient_authority()).map_err(ServiceError::Io)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        // A reader resolves the path beneath the same kind of retained handle.
+        // Without it, a read re-walks the pathname and can land on a directory
+        // swapped into the root after startup.
+        let read_dirs = read_roots
+            .iter()
+            .map(|root| platform_read::open_directory_path(root))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             read_roots,
+            read_dirs,
             write_roots,
             write_dirs,
         })
@@ -338,6 +363,19 @@ impl RootFileIo {
             relative,
         })
     }
+
+    /// The retained read handle for `path` and the path beneath it.
+    fn read_capability(&self, path: &Path) -> Option<(&platform_read::DirectoryHandle, PathBuf)> {
+        self.read_roots
+            .iter()
+            .zip(self.read_dirs.iter())
+            .find(|(root, _)| is_at_or_below(path, root))
+            .and_then(|(root, dir)| {
+                path.strip_prefix(root)
+                    .ok()
+                    .map(|relative| (dir, relative.to_path_buf()))
+            })
+    }
 }
 
 impl FileIo for RootFileIo {
@@ -349,7 +387,10 @@ impl FileIo for RootFileIo {
 
     fn read_approved(&self, raw_path: &Path, max_bytes: u64) -> Result<Vec<u8>, ServiceError> {
         let path = self.authorize_input(raw_path)?;
-        let file = platform_read::open_read_file(&path)?;
+        let (dir, relative) = self.read_capability(&path).ok_or_else(|| {
+            ServiceError::Validation("Input path is outside the configured read roots".to_owned())
+        })?;
+        let file = platform_read::open_beneath(dir, &relative)?;
         read_bounded_file(file, max_bytes)
     }
 

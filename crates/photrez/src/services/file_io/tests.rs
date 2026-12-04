@@ -1,4 +1,4 @@
-use super::{FileIo, LocalFileIo};
+use super::{FileIo, LocalFileIo, RootFileIo};
 #[cfg(any(
     windows,
     all(target_os = "linux", target_arch = "x86_64"),
@@ -502,5 +502,38 @@ fn opened_parent_handle_survives_ancestor_replacement() {
     assert_eq!(
         super::read_bounded_file(handle, 64).expect("original parent handle remains usable"),
         b"original ancestor bytes"
+    );
+}
+
+#[cfg(any(
+    windows,
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )
+))]
+#[test]
+fn root_file_io_reads_beneath_the_retained_read_root() {
+    let temp = TestDir::new("root-read-handle");
+    let read_root = temp.path().join("read");
+    let write_root = temp.path().join("write");
+    fs::create_dir_all(&read_root).expect("read root exists");
+    fs::create_dir_all(&write_root).expect("write root exists");
+    let source = read_root.join("source.bin");
+    fs::write(&source, b"original bytes").expect("source exists");
+    let io = RootFileIo::new(std::slice::from_ref(&read_root), &[write_root]).expect("roots open");
+
+    // A root swapped after startup must not redirect an approved read. The
+    // retained handle resolves the file that was under the authorized root.
+    let displaced = temp.path().join("displaced");
+    fs::rename(&read_root, &displaced).expect("retained handle permits root replacement");
+    fs::create_dir_all(&read_root).expect("replacement root exists");
+    fs::write(read_root.join("source.bin"), b"replacement bytes").expect("replacement file exists");
+
+    assert_eq!(
+        io.read_approved(&read_root.join("source.bin"), 64)
+            .expect("read uses the retained root handle"),
+        b"original bytes"
     );
 }
