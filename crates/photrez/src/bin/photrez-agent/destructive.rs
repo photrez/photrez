@@ -692,29 +692,36 @@ fn create_durable_parents(root: &Dir, _root_path: &Path, relative: &Path) -> std
                     "restore parent name is not valid Unicode",
                 )
             })?;
-            match crate::unix_policy::create_private_dir(&handle, name) {
-                Ok(()) => {
-                    // A default ACL on the parent copies to the new entry
-                    // and outranks the 0700 mode on macOS, so clear any
-                    // inherited access before the directory is used.
-                    let created = handle.open(name)?;
-                    crate::unix_policy::clear_access_acl(&created)?;
-                    durable_new_directory(root, &current)?;
+            // An existing component is left alone; only a directory this
+            // call creates gets its inherited ACL cleared. Checking first
+            // also refuses a file occupant by name instead of by the
+            // mkdirat error kind, which differs by platform.
+            match root.symlink_metadata(&current) {
+                Ok(metadata) => {
+                    if !metadata.file_type().is_dir() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::AlreadyExists,
+                            format!("{} is not a directory", current.display()),
+                        ));
+                    }
                 }
-                // mkdirat reports an existing file as EEXIST on Linux and
-                // ENOTDIR on macOS; both mean "something occupies the name".
-                Err(cause)
-                    if matches!(
-                        cause.kind(),
-                        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotADirectory
-                    ) =>
-                {
+                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {
+                    crate::unix_policy::create_private_dir(&handle, name)?;
+                    // A writer may have claimed the name between the check
+                    // and the create; verify it is a directory before
+                    // clearing or descending into it.
                     if !root.symlink_metadata(&current)?.file_type().is_dir() {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::AlreadyExists,
                             format!("{} is not a directory", current.display()),
                         ));
                     }
+                    // A default ACL on the parent copies to the new entry
+                    // and outranks the 0700 mode on macOS, so clear any
+                    // inherited access before the directory is used.
+                    let created = handle.open(name)?;
+                    crate::unix_policy::clear_access_acl(&created)?;
+                    durable_new_directory(root, &current)?;
                 }
                 Err(cause) => return Err(cause),
             }
