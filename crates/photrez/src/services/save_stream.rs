@@ -308,15 +308,7 @@ impl SaveStream {
             )
         };
 
-        match finalize_to_disk(
-            *writer,
-            &dir,
-            &temp_name,
-            &final_name,
-            &reservation.path,
-            fail_sync,
-            mode,
-        ) {
+        match finalize_to_disk(*writer, &dir, &temp_name, &final_name, fail_sync, mode) {
             Ok(()) => {
                 let mut registry = registry();
                 registry.sessions.remove(&handle);
@@ -461,6 +453,23 @@ fn ensure_target_replaceable(path: &Path) -> Result<(), ServiceError> {
     }
 }
 
+/// Repeat the replace check through the bound directory handle. The pathname
+/// can point at a recreated directory after the original was moved, while the
+/// rename lands in the directory this handle keeps.
+fn ensure_bound_target_replaceable(dir: &Dir, name: &Path) -> Result<(), ServiceError> {
+    match dir.symlink_metadata(name) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(ServiceError::Validation(
+            "Save target must not be a symbolic link".into(),
+        )),
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(_) => Err(ServiceError::Validation(
+            "Existing save target must be a regular file".into(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(ServiceError::Io(error)),
+    }
+}
+
 fn remove_temp_file(dir: &Dir, name: &Path) -> Result<(), ServiceError> {
     match dir.remove_file(name) {
         Ok(()) => Ok(()),
@@ -546,7 +555,6 @@ fn finalize_to_disk(
     dir: &Dir,
     temp_name: &Path,
     final_name: &Path,
-    final_path: &Path,
     fail_sync: bool,
     mode: PublishMode,
 ) -> Result<(), ServiceError> {
@@ -563,7 +571,7 @@ fn finalize_to_disk(
     let parent_dir = durability_handle(dir);
     match mode {
         PublishMode::Replace => {
-            ensure_target_replaceable(final_path)?;
+            ensure_bound_target_replaceable(dir, final_name)?;
             dir.rename(temp_name, dir, final_name)
                 .map_err(ServiceError::Io)?;
         }

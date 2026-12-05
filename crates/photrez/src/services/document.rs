@@ -94,6 +94,15 @@ impl LoadedDocument {
         let layers = self.raster_pngs(content)?;
 
         let target = files.authorize_save_target(path)?;
+        // The caller's relative path can be Unicode while the authorized
+        // absolute path is not, for example when the working directory has a
+        // non-Unicode name. The agent reply must name the file it wrote, so
+        // refuse before publishing.
+        if matches!(mode, PublishMode::NoReplace) && target.as_path().to_str().is_none() {
+            return Err(ServiceError::Validation(
+                "output path must be valid Unicode so the reply can name the saved file".into(),
+            ));
+        }
         // The authorizer normalizes `..` segments; the caller must receive the
         // path its file actually landed at, not the raw spelling.
         let authorized_path = target.as_path().to_path_buf();
