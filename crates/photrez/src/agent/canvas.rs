@@ -168,18 +168,25 @@ fn reject_destructive_parametric_crossings(
     let resize_y = final_height / height;
     let crop_center_x = x + width / 2.0;
     let crop_center_y = y + height / 2.0;
-    let (crop_cos, crop_sin) = cos_sin_degrees(-rotation);
+    // Core reduces the crop rotation modulo 360 before it subtracts the value
+    // from a layer angle. Use the same reduced value here, or a whole-turn crop
+    // rounds a real layer rotation away in the subtraction below.
+    let reduced_rotation = rotation % 360.0;
+    let (crop_cos, crop_sin) = cos_sin_degrees(-reduced_rotation);
     let crossing = layers.iter().any(|layer| {
         if !matches!(layer.layer_type, LayerType::Shape | LayerType::Text) {
             return false;
         }
         // The compositor paints nothing for blank text, so its placeholder
-        // box must not count as artwork crossing the crop.
+        // box must not count as artwork crossing the crop. Underline and
+        // strikethrough still paint over blank runs, so those layers stay
+        // checked.
         if layer.layer_type == LayerType::Text
-            && layer
-                .text_data
-                .as_ref()
-                .is_some_and(|data| data.content.trim().is_empty())
+            && layer.text_data.as_ref().is_some_and(|data| {
+                data.content.trim().is_empty()
+                    && data.underline != Some(true)
+                    && data.strikethrough != Some(true)
+            })
         {
             return false;
         }
@@ -218,7 +225,7 @@ fn reject_destructive_parametric_crossings(
                 (
                     final_scale_x * if transform.flip_h { -1.0 } else { 1.0 },
                     final_scale_y * if transform.flip_v { -1.0 } else { 1.0 },
-                    transform.rotation - rotation,
+                    transform.rotation - reduced_rotation,
                     mapped_center_x + (bitmap_width - metadata_width) * final_scale_x.abs() / 2.0,
                     mapped_center_y + (bitmap_height - metadata_height) * final_scale_y.abs() / 2.0,
                 )
@@ -1144,6 +1151,72 @@ mod tests {
             .unwrap_err()
             .code,
             "invalid_input"
+        );
+    }
+
+    #[test]
+    fn whole_turn_crop_rotation_does_not_hide_a_layer_rotation() {
+        // RED before fix: the layer-angle subtraction used the raw crop
+        // rotation, so a crop of `360 * 2^50` degrees rounded a 15 degree
+        // layer rotation away while core kept it.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        shape.width = 16.0;
+        shape.height = 8.0;
+        shape.shape_params = Some(ShapeParams {
+            width: 16.0,
+            height: 8.0,
+            ..Default::default()
+        });
+        shape.transform.x = 0.0;
+        shape.transform.y = 0.0;
+        shape.transform.rotation = 15.0;
+        shape.locked = false;
+
+        let whole_turn = 360.0 * 2f64.powi(50);
+        for rotation in [0.0, whole_turn] {
+            assert!(
+                reject_destructive_parametric_crossings(
+                    &[shape.clone()],
+                    true,
+                    0.0,
+                    0.0,
+                    16.0,
+                    8.0,
+                    rotation,
+                    None,
+                    None,
+                    "test"
+                )
+                .is_err(),
+                "crop rotation {rotation} must not hide the layer rotation"
+            );
+        }
+        let mut flat = shape;
+        flat.transform.rotation = 0.0;
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[flat],
+                true,
+                0.0,
+                0.0,
+                16.0,
+                8.0,
+                0.0,
+                None,
+                None,
+                "test"
+            )
+            .is_ok(),
+            "an unrotated rectangle that fits stays accepted"
         );
     }
 

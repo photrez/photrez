@@ -179,8 +179,9 @@ component, and removes inherited access. The directory-only open refuses a FIFO
 or other non-directory entry instead of waiting on it. The checked handle is
 reused for token and recovery I/O, so a second name lookup cannot resolve
 another directory. A quarantine handle is shared by the records under one write
-root, and the reserved name is re-checked before a new stage, so a renamed
-directory cannot absorb new records. A record that another principal owns is not
+root, and the reserved name is re-checked before each stage, so a renamed
+directory cannot absorb later records. The reserved name must not change while
+a stage is in progress. A record that another principal owns is not
 accepted. On
 Windows the account comes from the process access token, so a launcher cannot
 change it through the process security descriptor. A write root owned by another
@@ -434,6 +435,10 @@ photrez-agent live --handshake <file> --method fit-to-screen \
 photrez-agent live --handshake <file> --method viewport-state
 photrez-agent live --handshake <file> --method ui-snapshot
 ```
+
+The live CLI takes `--rotation` and `--angle` in radians and converts them to the
+document's degrees. The headless tool schema documents the same fields in
+degrees, because the headless adapter stores the value directly.
 
 `ui-snapshot` is read-only. It lists accessibility controls with their roles,
 labels, and enabled state, the current focus, and command enablement. A

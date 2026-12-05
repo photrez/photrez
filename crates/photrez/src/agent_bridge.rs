@@ -1002,15 +1002,17 @@ fn write_handshake(path: &Path, handshake: &Value) -> std::io::Result<String> {
         std::process::id(),
         NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
-    let publish = (|| {
-        let mut file = create_handshake_file(&temp)?;
-        file.write_all(json.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        // A hard link publishes the complete file and fails without replacing
-        // an occupant, unlike a rename on Unix.
-        std::fs::hard_link(&temp, path)
-    })();
+    // Create the temporary file first, so a failed exclusive create cannot
+    // delete an occupant this call did not make. Once the create succeeds,
+    // cleanup is armed for every later failure.
+    let mut file = create_handshake_file(&temp)?;
+    let written = file
+        .write_all(json.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    // A hard link publishes the complete file and fails without replacing an
+    // occupant, unlike a rename on Unix.
+    let publish = written.and_then(|()| std::fs::hard_link(&temp, path));
     let _ = std::fs::remove_file(&temp);
     publish?;
     Ok(json)
@@ -1979,7 +1981,14 @@ impl PhotrezApp {
                     return error("unknown_layer", "No layer with that id is open");
                 };
                 let adjustment = normalized_adjustment(brightness, contrast, saturation);
-                let unchanged = layer["basic_adjustment"] == json!(adjustment);
+                // The stored flag must agree with the clamped values. A file
+                // can carry a stale flag, and a no-op that only compares the
+                // values would leave it set.
+                let adjusted = adjustment.brightness != 0.0
+                    || adjustment.contrast != 0.0
+                    || adjustment.saturation != 0.0;
+                let unchanged = layer["basic_adjustment"] == json!(adjustment)
+                    && layer["has_adjustments"] == json!(adjusted);
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -2001,7 +2010,8 @@ impl PhotrezApp {
                 let Some(layer) = layer_by_id(&layers, layer_id) else {
                     return error("unknown_layer", "No layer with that id is open");
                 };
-                let unchanged = layer["basic_adjustment"].is_null();
+                let unchanged =
+                    layer["basic_adjustment"].is_null() && layer["has_adjustments"] == json!(false);
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -2580,6 +2590,35 @@ mod tests {
         let payload = json!({"session_id": "s", "token": "t", "port": 1});
         assert!(write_handshake(&path, &payload).is_err());
         assert_eq!(std::fs::read(&path).expect("read"), b"existing");
+    }
+
+    #[test]
+    fn handshake_cleanup_spares_a_temp_name_it_did_not_create() {
+        // Red: an occupant at the predictable temp name was deleted when the
+        // exclusive create failed. Green: cleanup is armed after the create.
+        let temp = TempDir::new("handshake-temp-occupant");
+        let path = temp.path().join("handshake.json");
+        let file_name = path
+            .file_name()
+            .expect("handshake file name")
+            .to_string_lossy();
+        // Cover every counter value this process can reach in the suite, so the
+        // test does not depend on test order or the shared counter.
+        let occupants: Vec<_> = (0..1024)
+            .map(|n| {
+                temp.path()
+                    .join(format!(".{file_name}.{}.{n}.tmp", std::process::id()))
+            })
+            .collect();
+        for occupant in &occupants {
+            std::fs::write(occupant, b"occupant").expect("seed temp occupant");
+        }
+        let payload = json!({"session_id": "s", "token": "t", "port": 1});
+        assert!(write_handshake(&path, &payload).is_err());
+        assert!(
+            occupants.iter().all(|occupant| occupant.exists()),
+            "cleanup must not delete a temp file this call did not create"
+        );
     }
 
     #[cfg(windows)]
@@ -3516,6 +3555,23 @@ mod tests {
         let compared = arm.find("let unchanged").expect("no-op compare");
         let dispatch = arm.find("Command::SetAdjustment").expect("dispatch");
         assert!(normalized < compared && compared < dispatch);
+        // A saved flag can disagree with the values. The no-op compare must
+        // include it, or the stale flag survives a write that reports unchanged.
+        assert!(
+            arm.contains("layer[\"has_adjustments\"] == json!(adjusted)"),
+            "set must compare the derived flag"
+        );
+        let clear_arm = source
+            .split("\"clear_layer_adjustment\" | \"clear-layer-adjustment\" => {")
+            .nth(1)
+            .expect("clear arm")
+            .split("Command::SetAdjustment")
+            .next()
+            .expect("clear arm body");
+        assert!(
+            clear_arm.contains("layer[\"has_adjustments\"] == json!(false)"),
+            "clear must require the flag to be false"
+        );
     }
 
     #[test]
