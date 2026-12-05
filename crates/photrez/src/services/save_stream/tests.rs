@@ -362,9 +362,14 @@ fn durability_flush_follows_the_bound_directory_not_the_pathname() {
         .expect_err("the moved directory is still reserved");
     assert!(matches!(conflict, ServiceError::Conflict(_)), "{conflict}");
 
-    stream
+    // The retained handle still publishes into the moved directory and the
+    // flush follows it, but the reported pathname no longer names the file,
+    // so the outcome is the distinct Published error, never a clean receipt
+    // for the old path.
+    let error = stream
         .end(handle)
-        .expect("the retained directory handle still publishes");
+        .expect_err("a moved destination cannot be reported at the old path");
+    assert!(matches!(error, ServiceError::Published(_)), "{error}");
     assert!(
         moved.join("bound.ptz").is_file(),
         "the archive lands in the directory the handle owns"

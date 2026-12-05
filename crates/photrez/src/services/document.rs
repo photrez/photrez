@@ -78,7 +78,7 @@ impl LoadedDocument {
     }
 
     /// The compositor skips hidden and zero-opacity layers before parsing
-    /// their colors, so an unparseable text color can ride along in a save
+    /// their colors, so an unparsable text color can ride along in a save
     /// and only fail when the file is reopened visible. Refuse to publish
     /// such a document here, whatever the layer's visibility.
     fn validate_text_colors(&self) -> Result<(), ServiceError> {
