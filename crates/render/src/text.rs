@@ -130,6 +130,16 @@ pub(crate) fn rasterize_text(
 
     let font_px = (data.font_size * scale) as f32;
     let line_height_px = (data.line_height * data.font_size * scale) as f32;
+    // A tiny positive metric can still become zero after the f32 conversion,
+    // and `Buffer::new` panics on a zero line height before the bitmap size
+    // check can refuse it.
+    if !font_px.is_finite()
+        || font_px <= 0.0
+        || !line_height_px.is_finite()
+        || line_height_px <= 0.0
+    {
+        return Err(TextError::InvalidSize);
+    }
     let mut font_system_guard = cached_font_system(font_data);
     let font_system = &mut font_system_guard.0;
     let align = match data.align {
@@ -1112,6 +1122,21 @@ mod tests {
                 Err(TextError::InvalidSize)
             ),
             "an unrenderable text size must be refused, not panic"
+        );
+    }
+
+    #[test]
+    fn a_line_height_that_rounds_to_zero_is_refused() {
+        // RED before fix: a tiny positive line height passed the f64 check,
+        // became 0.0 as f32, and `Buffer::new` panicked.
+        let (mut data, scale) = advanced_params("area_wrap");
+        data.line_height = 1.0e-50;
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), scale),
+                Err(TextError::InvalidSize)
+            ),
+            "a line height that rounds to zero must be refused, not panic"
         );
     }
 
