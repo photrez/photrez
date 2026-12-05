@@ -2088,7 +2088,19 @@ impl PhotrezApp {
                 let rendered = self.sessions.get(&doc_id).and_then(|session| {
                     let content = session.loaded_document().content_snapshot()?;
                     let source = content.layers.iter().find(|l| l.id == layer_id)?;
-                    match source.layer_type {
+                    let current_bytes: u64 = content
+                        .layers
+                        .iter()
+                        .filter(|layer| layer.layer_type == LayerType::Raster)
+                        .map(|layer| {
+                            crate::services::ptz_limits::decoded_rgba_bytes(
+                                layer.width as u64,
+                                layer.height as u64,
+                            )
+                            .unwrap_or(0)
+                        })
+                        .sum();
+                    let rendered = match source.layer_type {
                         // Core's compositor paints an empty text layer as a
                         // transparent 1x1 bitmap; rasterizing must match it.
                         LayerType::Text => match source.text_data.as_ref() {
@@ -2104,14 +2116,39 @@ impl PhotrezApp {
                             .as_ref()
                             .and_then(photrez_core::render::rasterize_shape_preview),
                         _ => None,
-                    }
+                    };
+                    rendered.map(|rendered| (rendered, current_bytes))
                 });
-                let Some((width, height, rgba)) = rendered else {
+                let Some(((width, height, rgba), current_bytes)) = rendered else {
                     return error(
                         "invalid_input",
                         "The layer's content cannot be rendered to pixels",
                     );
                 };
+                // Same decoded-budget preflight as the headless path: the
+                // new bitmap must fit the loader's per-document limit.
+                let added = crate::services::ptz_limits::decoded_rgba_bytes(
+                    u64::from(width),
+                    u64::from(height),
+                );
+                let total = added.map(|added| current_bytes.saturating_add(added));
+                match total {
+                    Ok(total)
+                        if total
+                            <= crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES => {}
+                    Ok(total) => {
+                        return error(
+                            "resource_limit",
+                            &format!(
+                                "rasterizing decodes to {total} bytes; the per-document limit is {}",
+                                crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES
+                            ),
+                        );
+                    }
+                    Err(service_error) => {
+                        return error("resource_limit", &format!("{service_error}"));
+                    }
+                }
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -2182,7 +2219,7 @@ impl PhotrezApp {
                     doc_h,
                     selection.is_some(),
                 );
-                self.apply_layer_command(
+                let result = self.apply_layer_command(
                     &doc_id,
                     version,
                     unchanged,
@@ -2193,11 +2230,49 @@ impl PhotrezApp {
                         y,
                     },
                     cx,
-                )
+                );
+                if !unchanged && result["ok"] == json!(true) {
+                    self.cancel_transform_drag(cx);
+                }
+                result
             }
             "apply_crop" | "apply-crop" => {
                 if let Err(value) = self.check_version(expected, version) {
                     return value;
+                }
+                // An unknown key would be ignored while its intended
+                // effect falls back to a default (a misspelled
+                // delete_cropped_pixel silently discards pixels).
+                {
+                    const APPLY_CROP_PARAMS: &[&str] = &[
+                        "x",
+                        "y",
+                        "width",
+                        "height",
+                        "rotation",
+                        "target_width",
+                        "target_height",
+                        "delete_cropped_pixels",
+                        "fill_background",
+                        "expected_version",
+                    ];
+                    let mut unknown: Vec<&str> = params
+                        .as_object()
+                        .map(|object| {
+                            object
+                                .keys()
+                                .map(String::as_str)
+                                .filter(|key| !APPLY_CROP_PARAMS.contains(key))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !unknown.is_empty() {
+                        unknown.sort_unstable();
+                        return error(
+                            "invalid_input",
+                            &format!("unknown apply_crop parameter(s): {}", unknown.join(", ")),
+                        );
+                    }
                 }
                 let Some((x, y, width, height)) = crop_params(params) else {
                     return error(
@@ -2293,7 +2368,7 @@ impl PhotrezApp {
                 }
                 // A full-frame destructive crop can still discard pixels
                 // outside the canvas. Let core decide whether it changes data.
-                self.apply_layer_command(
+                let result = self.apply_layer_command(
                     &doc_id,
                     version,
                     false,
@@ -2309,7 +2384,11 @@ impl PhotrezApp {
                         fill_background: crop.fill_background,
                     },
                     cx,
-                )
+                );
+                if result["ok"] == json!(true) {
+                    self.cancel_transform_drag(cx);
+                }
+                result
             }
             "transform_layer" | "transform-layer" => {
                 if let Err(value) = self.check_version(expected, version) {

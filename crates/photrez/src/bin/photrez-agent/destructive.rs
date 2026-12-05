@@ -693,8 +693,22 @@ fn create_durable_parents(root: &Dir, _root_path: &Path, relative: &Path) -> std
                 )
             })?;
             match crate::unix_policy::create_private_dir(&handle, name) {
-                Ok(()) => durable_new_directory(root, &current)?,
-                Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => {
+                Ok(()) => {
+                    // A default ACL on the parent copies to the new entry
+                    // and outranks the 0700 mode on macOS, so clear any
+                    // inherited access before the directory is used.
+                    let created = handle.open(name)?;
+                    crate::unix_policy::clear_access_acl(&created)?;
+                    durable_new_directory(root, &current)?;
+                }
+                // mkdirat reports an existing file as EEXIST on Linux and
+                // ENOTDIR on macOS; both mean "something occupies the name".
+                Err(cause)
+                    if matches!(
+                        cause.kind(),
+                        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
                     if !root.symlink_metadata(&current)?.file_type().is_dir() {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::AlreadyExists,

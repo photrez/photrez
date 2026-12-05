@@ -718,7 +718,7 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
     // GREEN: the no-replace save refuses before publishing, hidden or not;
     // a parseable color still saves.
     let background = png_rgba(30, 30, &[0, 0, 255, 255].repeat(900));
-    let load_with_color = |color: &str| {
+    let load_with_color = |color: &str, font_size: f64| {
         let mut text = typed_layer(
             "text",
             LayerType::Text,
@@ -729,7 +729,7 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
             Some(TextData {
                 content: "Ag".to_owned(),
                 font_family: "Arial".to_owned(),
-                font_size: 16.0,
+                font_size,
                 line_height: 1.2,
                 color: color.to_owned(),
                 ..Default::default()
@@ -754,7 +754,7 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
     let files = RootFileIo::new(&[], std::slice::from_ref(&dir)).expect("root authorizer opens");
     let stream = SaveStream;
 
-    let invalid = load_with_color("not-a-color");
+    let invalid = load_with_color("not-a-color", 16.0);
     let out = dir.join("invalid.ptz");
     let error = invalid
         .save_to_no_replace(&files, &out, &stream)
@@ -762,7 +762,17 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
     assert!(matches!(error, ServiceError::Validation(_)), "{error}");
     assert!(!out.exists(), "nothing is published for a refused save");
 
-    let valid = load_with_color("#000000");
+    // A font size that rounds to zero as f32 is refused the same way,
+    // even with a parseable color.
+    let tiny = load_with_color("#000000", 1e-50);
+    let out = dir.join("tiny.ptz");
+    let error = tiny
+        .save_to_no_replace(&files, &out, &stream)
+        .expect_err("metrics that round to zero as f32 are refused");
+    assert!(matches!(error, ServiceError::Validation(_)), "{error}");
+    assert!(!out.exists(), "nothing is published for refused metrics");
+
+    let valid = load_with_color("#000000", 16.0);
     let out = dir.join("valid.ptz");
     valid
         .save_to_no_replace(&files, &out, &stream)

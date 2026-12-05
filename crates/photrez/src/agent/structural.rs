@@ -269,6 +269,26 @@ fn validate_text_render_budget(
     area_box: Option<(f64, f64, bool)>,
 ) -> Result<(), OperationError> {
     const RENDER_PADDING: f64 = 2.0;
+    // The renderer casts font size and line height to f32 and refuses
+    // metrics that round to zero or overflow there. A tiny positive f64
+    // such as 1e-50 passes an f64 positivity check but becomes zero as
+    // f32, so the saved layer would fail to reopen.
+    let effective_line_height = line_height.unwrap_or(1.2);
+    let font_px = font_size as f32;
+    let line_height_px = (font_size * effective_line_height) as f32;
+    if !font_px.is_finite()
+        || font_px <= 0.0
+        || !line_height_px.is_finite()
+        || line_height_px <= 0.0
+    {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!(
+                "{operation}: font_size and line_height must survive the renderer's f32 metrics"
+            ),
+            next_action: next_action("invalid_input"),
+        });
+    }
     let limit = crate::services::ptz_limits::MAX_LAYER_DIMENSION as f64;
     let spacing = letter_spacing.unwrap_or(0.0).abs();
     let stroke = stroke_width.unwrap_or(0.0);
@@ -2541,6 +2561,15 @@ mod tests {
             )
             .is_err(),
             "the glyph-height offset must budget the extra visible runs"
+        );
+        // Metrics that round to zero as f32 are refused before saving.
+        assert!(
+            validate_text_render_budget("test", "A", 1e-50, None, None, None, None).is_err(),
+            "a font size rounding to zero as f32 must be refused"
+        );
+        assert!(
+            validate_text_render_budget("test", "A", 24.0, Some(1e-50), None, None, None).is_err(),
+            "a line height rounding to zero as f32 must be refused"
         );
         // The renderer rounds each scratch dimension up before multiplying:
         // a 6,560,000-wide box needs 6,560,024 x 41 x 4 bytes, over the cap,
