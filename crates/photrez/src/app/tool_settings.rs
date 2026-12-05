@@ -294,18 +294,6 @@ impl App {
         });
     }
 
-    /// The fill mode the bar shows for the selected shape or next shape.
-    fn shape_fill_mode(&self, cx: &Context<Self>) -> ShapeFillMode {
-        self.state.read(cx).selected_shape.as_ref().map_or(
-            self.state.read(cx).shape_fill_mode,
-            |params| match params.fill.kind {
-                ShapeFillKind::Gradient => ShapeFillMode::Gradient,
-                ShapeFillKind::Solid => ShapeFillMode::Solid,
-                ShapeFillKind::None => ShapeFillMode::None,
-            },
-        )
-    }
-
     /// Absolute tolerance edit from the Paint Bucket bar (0..255).
     pub(crate) fn set_fill_tolerance(
         &mut self,
