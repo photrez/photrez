@@ -306,7 +306,6 @@ fn with_recovery_id(mut response: Value, entry_id: &str) -> Value {
 /// shell-safe characters stay bare; anything else is single-quoted with
 /// embedded quotes escaped. A non-UTF-8 root cannot be named exactly in
 /// UTF-8 text and falls back to the lossy display form.
-#[cfg(any(unix, test))]
 fn shell_quote_path(path: &Path) -> String {
     let owned;
     let text: &str = match path.to_str() {
@@ -331,9 +330,7 @@ fn shell_quote_path(path: &Path) -> String {
 /// restore command must appear there as well as in the structured
 /// `entry_id` field. The command needs `--allow-destructive` and the
 /// applicable `--write-root`, or a fresh CLI process rejects it or cannot
-/// find the record. Callers sit in a Unix-only block; tests exercise it on
-/// every platform.
-#[cfg(any(unix, test))]
+/// find the record.
 fn post_stage_failed(response: Value, entry_id: &str, write_root: &Path) -> Value {
     let mut response = with_recovery_id(response, entry_id);
     if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
@@ -2343,21 +2340,6 @@ pub fn execute(
                     );
                 }
             };
-            // The temp lives in quarantine, so on Windows it inherits that
-            // directory's DACL instead of the target's. Copy the target DACL
-            // before any replacement bytes are written.
-            #[cfg(windows)]
-            {
-                let temp_path = write_root.join(QUARANTINE_DIR).join(&temp);
-                if let Err(cause) = replacement_dacl::copy_dacl(&target, &temp_path) {
-                    drop(temp_file);
-                    let _ = quarantine_dir.remove_file(&temp);
-                    return error(
-                        "write_failed",
-                        format!("cannot preserve target permissions: {cause}"),
-                    );
-                }
-            }
             if let Err(cause) = copy_source(&mut source_file, &mut temp_file) {
                 drop(temp_file);
                 let _ = quarantine_dir.remove_file(&temp);
@@ -2388,8 +2370,24 @@ pub fn execute(
             // The policy must come from the file that staging actually moved.
             // Another writer can replace the target after validation, so values
             // read before the rename can describe a different file. Apply the
-            // staged policy through the temp descriptor and fail closed if it
-            // cannot be read; the original then stays recoverable by id.
+            // staged policy and fail closed if it cannot be read or applied;
+            // the original then stays recoverable by id.
+            #[cfg(windows)]
+            {
+                let staged_path = write_root
+                    .join(QUARANTINE_DIR)
+                    .join(format!("{entry_id}.bin"));
+                let temp_path = write_root.join(QUARANTINE_DIR).join(&temp);
+                if let Err(cause) = replacement_dacl::copy_dacl(&staged_path, &temp_path) {
+                    drop(temp_file);
+                    let _ = quarantine_dir.remove_file(&temp);
+                    let response = error(
+                        "write_failed",
+                        format!("cannot preserve target permissions: {cause}"),
+                    );
+                    return post_stage_failed(response, &entry_id, &write_root);
+                }
+            }
             #[cfg(unix)]
             {
                 let staged = PathBuf::from(format!("{entry_id}.bin"));
@@ -3134,8 +3132,10 @@ mod tests {
 
     /// RED proof: the replacement temp was created in the quarantine directory
     /// and inherited its DACL, so a target whose DACL was protected and did not
-    /// inherit lost that state on overwrite. Green: the replacement carries the
-    /// target DACL, protected, before any bytes are written.
+    /// inherit lost that state on overwrite. Green: the replacement carries
+    /// the DACL of the file staging actually moved, read from the staged
+    /// entry after the rename, so a swapped target cannot lend it a stale
+    /// policy.
     #[cfg(windows)]
     #[test]
     fn overwrite_keeps_the_target_dacl() {
