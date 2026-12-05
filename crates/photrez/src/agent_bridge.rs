@@ -2255,6 +2255,13 @@ impl PhotrezApp {
                         "delete_cropped_pixels",
                         "fill_background",
                         "expected_version",
+                        // Binding fields the live client injects into every
+                        // write (document_id/session_generation pair with
+                        // expected_version; document_version is accepted for
+                        // symmetry with the state binding shape).
+                        "document_id",
+                        "document_version",
+                        "session_generation",
                     ];
                     let mut unknown: Vec<&str> = params
                         .as_object()
