@@ -522,6 +522,26 @@ impl Agent {
             target_height,
             OP,
         )?;
+        // The fill pass replaces the Background bitmap even when pixel
+        // deletion is off, so fill plus keep-pixels would silently discard
+        // the existing Background. Refuse that combination here; a fill
+        // with no existing Background still creates one, and a destructive
+        // crop keeps the existing bake.
+        if fill.is_some()
+            && !destructive
+            && content
+                .layers
+                .iter()
+                .any(|layer| layer.is_background == Some(true))
+        {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!(
+                    "{OP}: fill_background with delete_cropped_pixels=false would replace the existing Background pixels; set delete_cropped_pixels=true or omit fill_background"
+                ),
+                next_action: next_action("invalid_input"),
+            });
+        }
         let mut changes = vec![
             json!({"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height, "canvas_width": target_width.unwrap_or(width), "canvas_height": target_height.unwrap_or(height)}}),
         ];
@@ -663,6 +683,59 @@ mod tests {
             result["changed"], true,
             "a full-canvas destructive crop must not be skipped"
         );
+    }
+
+    #[test]
+    fn fill_with_kept_pixels_refuses_an_existing_background() {
+        // RED before fix: the fill pass replaced the Background bitmap even
+        // with delete_cropped_pixels=false, discarding its kept pixels.
+        // GREEN: the combination is refused before anything is saved.
+        let root = temp_root();
+        let input = root.0.join("input.ptz");
+        let marked = root.0.join("marked.ptz");
+        let output = root.0.join("output.ptz");
+        fs::write(&input, FIXTURE).expect("write fixture");
+
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let inspected = agent.inspect(&input).expect("inspect fixture");
+        let width = inspected["dimensions"]["width"].as_f64().unwrap();
+        let height = inspected["dimensions"]["height"].as_f64().unwrap();
+        let layers = inspected["layers"].as_array().expect("layers");
+        let background_id = layers
+            .iter()
+            .find(|layer| layer["is_background"] == json!(true))
+            .map(|layer| layer["layer_id"].as_str().unwrap().to_owned())
+            .unwrap_or_else(|| layers[0]["layer_id"].as_str().unwrap().to_owned());
+        let source = if layers
+            .iter()
+            .any(|layer| layer["is_background"] == json!(true))
+        {
+            &input
+        } else {
+            agent
+                .set_background_flag(&input, &background_id, &marked)
+                .expect("mark the fixture layer as Background");
+            &marked
+        };
+
+        let error = agent
+            .apply_crop(
+                source,
+                0.0,
+                0.0,
+                width,
+                height,
+                None,
+                None,
+                None,
+                Some(false),
+                Some("#FF0000"),
+                &output,
+            )
+            .expect_err("fill with kept pixels must not replace the Background");
+        assert_eq!(error.code, "invalid_input");
+        assert!(!output.exists(), "no crop output is published");
     }
 
     /// RED: `render_document` published a PNG under a name that

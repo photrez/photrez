@@ -1479,7 +1479,31 @@ fn paths_from(fields: &Map<String, Value>) -> Result<(PathBuf, PathBuf), String>
     ))
 }
 
+/// Reject argument keys the selected tool does not declare. An unknown
+/// key would otherwise be ignored while its intended effect silently
+/// falls back to a default (for example a misspelled
+/// `delete_cropped_pixel` discarding pixels the caller asked to keep).
+fn reject_unknown_fields(name: &str, fields: &Map<String, Value>) -> Result<(), String> {
+    let Some(spec) = SPECS.iter().find(|spec| spec.tool == name) else {
+        return Ok(());
+    };
+    let unknown: Vec<&str> = fields
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !spec.fields.iter().any(|field| field.name == *key))
+        .collect();
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "unknown argument(s) for {name}: {}",
+            unknown.join(", ")
+        ))
+    }
+}
+
 fn operation_from_fields(name: &str, fields: &Map<String, Value>) -> Result<Operation, String> {
+    reject_unknown_fields(name, fields)?;
     if name == "inspect_document" {
         return Ok(Operation::Inspect {
             path: PathBuf::from(f_str(fields, "path")?),
@@ -3343,6 +3367,31 @@ mod tests {
         );
         fields.insert("delete_cropped_pixels".to_owned(), json!(true));
         assert_eq!(f_opt_bool(&fields, "delete_cropped_pixels"), Ok(Some(true)));
+    }
+
+    #[test]
+    fn unknown_tool_arguments_are_rejected_before_defaults_apply() {
+        // Red: the singular delete_cropped_pixel key was ignored, so the
+        // crop fell back to discarding pixels the caller asked to keep.
+        // Green: undeclared keys are refused by name; declared keys pass.
+        let mut fields = Map::new();
+        fields.insert("path".to_owned(), json!("in.ptz"));
+        fields.insert("output_path".to_owned(), json!("out.ptz"));
+        fields.insert("x".to_owned(), json!(0));
+        fields.insert("y".to_owned(), json!(0));
+        fields.insert("width".to_owned(), json!(10));
+        fields.insert("height".to_owned(), json!(10));
+        fields.insert("delete_cropped_pixel".to_owned(), json!(false));
+        let error = reject_unknown_fields("apply_crop", &fields)
+            .expect_err("the singular key is not a declared argument");
+        assert!(error.contains("delete_cropped_pixel"), "{error}");
+        fields.remove("delete_cropped_pixel");
+        fields.insert("delete_cropped_pixels".to_owned(), json!(false));
+        assert!(reject_unknown_fields("apply_crop", &fields).is_ok());
+        assert!(
+            reject_unknown_fields("no_such_tool", &fields).is_ok(),
+            "unknown tools keep their existing dispatch error"
+        );
     }
 
     #[test]

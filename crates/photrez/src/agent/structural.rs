@@ -325,12 +325,33 @@ fn validate_text_render_budget(
         let box_line_bound = ((box_height_px + glyph_extra) / line_height_px).floor() + 2.0;
         let laid_out_lines = char_bound.min(box_line_bound).max(1.0);
         let wrapped_height = line_height_px * laid_out_lines + 2.0 * stroke;
+        // The renderer rounds each scratch dimension up in f32 before
+        // multiplying. Budget the rounded u64 dimensions (the larger of
+        // the f32 and exact measures, so either rounding direction is
+        // covered) instead of an unrounded f64 product.
         let scratch_width = layout_width + RENDER_PADDING * 2.0 + font_size.max(8.0);
         let scratch_height = wrapped_height + RENDER_PADDING * 2.0 + 8.0;
-        let bytes = scratch_width * scratch_height * 4.0;
-        if !bytes.is_finite()
-            || bytes > crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES as f64
-        {
+        if !scratch_width.is_finite() || !scratch_height.is_finite() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!(
+                    "{operation}: area text box exceeds the renderable bitmap limit; reduce box_width, font_size, or content length"
+                ),
+                next_action: next_action("invalid_input"),
+            });
+        }
+        let width_px = ((scratch_width as f32).ceil().max(1.0) as u64)
+            .max(scratch_width.ceil().max(1.0) as u64);
+        let height_px = ((scratch_height as f32).ceil().max(1.0) as u64)
+            .max(scratch_height.ceil().max(1.0) as u64);
+        let bytes = width_px
+            .checked_mul(height_px)
+            .and_then(|pixels| pixels.checked_mul(4));
+        let exceeds = match bytes {
+            Some(bytes) => bytes > crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES,
+            None => true,
+        };
+        if exceeds {
             return Err(OperationError {
                 code: "invalid_input",
                 message: format!(
@@ -2520,6 +2541,35 @@ mod tests {
             )
             .is_err(),
             "the glyph-height offset must budget the extra visible runs"
+        );
+        // The renderer rounds each scratch dimension up before multiplying:
+        // a 6,560,000-wide box needs 6,560,024 x 41 x 4 bytes, over the cap,
+        // while 6,500,000 stays under it.
+        assert!(
+            validate_text_render_budget(
+                "test",
+                "A",
+                24.0,
+                None,
+                None,
+                None,
+                Some((6_560_000.0, 80.0, true))
+            )
+            .is_err(),
+            "the rounded scratch dimensions exceed the byte budget"
+        );
+        assert!(
+            validate_text_render_budget(
+                "test",
+                "A",
+                24.0,
+                None,
+                None,
+                None,
+                Some((6_500_000.0, 80.0, true))
+            )
+            .is_ok(),
+            "a nearby narrower box stays accepted"
         );
         // The renderer stops at the box height, so a long paragraph whose
         // character bound alone would exceed the byte budget stays accepted

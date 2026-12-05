@@ -142,9 +142,9 @@ impl Agent {
                 _ => None,
             })
             .collect();
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetLayersVisible {
                 ids: layer_ids.to_vec(),
@@ -186,9 +186,9 @@ impl Agent {
         if changes.is_empty() {
             return self.unchanged_loaded(OP, document, output, json!([]));
         }
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetLayersOpacity {
                 ids: layer_ids.to_vec(),
@@ -232,9 +232,9 @@ impl Agent {
                 _ => None,
             })
             .collect();
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetLayersLocked {
                 ids: layer_ids.to_vec(),
@@ -289,9 +289,9 @@ impl Agent {
                 _ => None,
             })
             .collect();
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::SetLayersBlendMode {
                 ids: layer_ids.to_vec(),
@@ -436,9 +436,9 @@ impl Agent {
             .iter()
             .map(|id| json!({"layer_id": id, "field": OP, "from": true, "to": false}))
             .collect();
-        self.mutate(
+        self.mutate_loaded(
             OP,
-            path,
+            document,
             output,
             Command::DeleteLayers {
                 ids: layer_ids.to_vec(),
@@ -555,6 +555,22 @@ mod tests {
         );
         assert!(require_unique_ids("test", &["a".to_owned()]).is_ok());
         assert!(require_unique_ids("test", &["a".to_owned(), "b".to_owned()]).is_ok());
+    }
+
+    #[test]
+    fn batch_mutations_reuse_the_validated_snapshot() {
+        // RED before fix: each batch setter validated layer ids against the
+        // loaded document, then mutate() loaded the input again, so a swap
+        // between the loads applied the command to a different document.
+        // GREEN: every batch mutation goes through mutate_loaded with the
+        // snapshot that passed validation.
+        let source = include_str!("batch.rs");
+        let production = source.split("mod tests {").next().expect("production");
+        assert!(
+            !production.contains("self.mutate("),
+            "no batch mutation reloads by path"
+        );
+        assert_eq!(production.matches("self.mutate_loaded(").count(), 5);
     }
 
     #[test]

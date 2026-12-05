@@ -484,7 +484,14 @@ impl Agent {
             });
         }
         let (_, document) = load(&self.files, path, OP)?;
-        let current = layer_by_id(&document, layer_id).map(|layer| Transform2D {
+        let Some(layer) = layer_by_id(&document, layer_id) else {
+            return Err(OperationError {
+                code: "unknown_layer",
+                message: format!("{OP}: no layer with id {layer_id}"),
+                next_action: next_action("unknown_layer"),
+            });
+        };
+        let current = Transform2D {
             x: layer.transform.x,
             y: layer.transform.y,
             scale_x: layer.transform.scale_x,
@@ -492,13 +499,6 @@ impl Agent {
             rotation: layer.transform.rotation,
             flip_h: layer.transform.flip_h,
             flip_v: layer.transform.flip_v,
-        });
-        let Some(current) = current else {
-            return Err(OperationError {
-                code: "unknown_layer",
-                message: format!("{OP}: no layer with id {layer_id}"),
-                next_action: next_action("unknown_layer"),
-            });
         };
         let target = Transform2D {
             x,
@@ -511,6 +511,34 @@ impl Agent {
         };
         if current == target {
             return self.unchanged_loaded(OP, document, output, json!([]));
+        }
+        // Mirror the core lock rules so a locked layer is refused here with
+        // invalid_input instead of reported as transformed. The base lock
+        // blocks every field, position blocks x/y, rotation blocks rotation.
+        let position_differs = current.x != x || current.y != y;
+        let rotation_differs = current.rotation != rotation;
+        let lock_reason = if layer.locked
+            && (position_differs
+                || rotation_differs
+                || current.scale_x != scale_x
+                || current.scale_y != scale_y
+                || current.flip_h != flip_h
+                || current.flip_v != flip_v)
+        {
+            Some("layer is locked")
+        } else if layer.lock_position == Some(true) && position_differs {
+            Some("layer position is locked")
+        } else if layer.lock_rotation == Some(true) && rotation_differs {
+            Some("layer rotation is locked")
+        } else {
+            None
+        };
+        if let Some(reason) = lock_reason {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: {reason}: {layer_id}"),
+                next_action: next_action("invalid_input"),
+            });
         }
         self.mutate_loaded(
             OP,
