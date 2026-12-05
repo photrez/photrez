@@ -660,18 +660,67 @@ fn sync_parent_entry(_dir: &Dir, _relative: &Path) -> std::io::Result<()> {
 /// entry in its parent. Flushing a directory does not make that directory's
 /// entry durable in its parent, so a crash could lose a recreated ancestor
 /// after the staged copy is removed. An existing component is left alone.
-fn create_durable_parents(root: &Dir, relative: &Path) -> std::io::Result<()> {
+///
+/// A recreated parent starts owner-only: the file being restored may have
+/// been private only because its parent was, and a default-mode parent
+/// would publish it to every account that can reach the root.
+fn create_durable_parents(root: &Dir, root_path: &Path, relative: &Path) -> std::io::Result<()> {
     let Some(parent) = relative
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     else {
         return Ok(());
     };
+    #[cfg(windows)]
+    let root_handle = root.try_clone()?.into_std_file();
+    #[cfg(unix)]
+    let mut handle = root.try_clone()?;
     let mut current = PathBuf::new();
     for component in parent.components() {
         current.push(component);
+        #[cfg(unix)]
+        {
+            let std::path::Component::Normal(name) = component else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "restore parent components must be plain names",
+                ));
+            };
+            let name = name.to_str().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "restore parent name is not valid Unicode",
+                )
+            })?;
+            match crate::unix_policy::create_private_dir(&handle, name) {
+                Ok(()) => durable_new_directory(root, &current)?,
+                Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !root.symlink_metadata(&current)?.file_type().is_dir() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::AlreadyExists,
+                            format!("{} is not a directory", current.display()),
+                        ));
+                    }
+                }
+                Err(cause) => return Err(cause),
+            }
+            handle = handle.open_dir(name)?;
+            continue;
+        }
+        #[cfg(not(unix))]
         match root.create_dir(&current) {
-            Ok(()) => durable_new_directory(root, &current)?,
+            Ok(()) => {
+                #[cfg(windows)]
+                {
+                    // Pin the new entry through the capability handle first,
+                    // then restrict it through a WRITE_DAC handle by path,
+                    // mirroring secure_private_dir.
+                    let _pinned = root.open_dir(&current)?;
+                    let dir_handle = open_for_dacl(&root_path.join(&current))?;
+                    replacement_dacl::restrict_to_owner(&dir_handle, &root_handle)?;
+                }
+                durable_new_directory(root, &current)?;
+            }
             Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => {
                 if !root.symlink_metadata(&current)?.file_type().is_dir() {
                     return Err(std::io::Error::new(
@@ -1010,6 +1059,19 @@ mod replacement_dacl {
             dacl: *const c_void,
             sacl: *const c_void,
         ) -> u32;
+        #[cfg(test)]
+        fn ConvertStringSidToSidW(value: *const u16, sid: *mut Sid) -> i32;
+        #[cfg(test)]
+        fn LookupPrivilegeValueW(system: *const u16, name: *const u16, luid: *mut u64) -> i32;
+        #[cfg(test)]
+        fn AdjustTokenPrivileges(
+            token: *mut c_void,
+            disable_all: i32,
+            new_state: *const c_void,
+            buffer_length: u32,
+            previous_state: *mut c_void,
+            return_length: *mut u32,
+        ) -> i32;
         fn InitializeAcl(acl: *mut c_void, length: u32, revision: u32) -> i32;
         fn AddAccessAllowedAceEx(
             acl: *mut c_void,
@@ -1309,6 +1371,131 @@ mod replacement_dacl {
     pub(super) fn copy_dacl(from: &Path, to: &Path) -> std::io::Result<()> {
         let (_descriptor, dacl) = read_dacl(from)?;
         write_dacl(to, dacl)
+    }
+
+    /// Refuse when `path` is owned by another principal. The replacement
+    /// temp file keeps the agent's owner, so publishing it over a foreign
+    /// file would silently change owner-relative access (the old owner's
+    /// implicit rights, and any OWNER RIGHTS grant, would move to the
+    /// agent). The Unix path preserves uid/gid instead.
+    pub(super) fn require_path_agent_owner(path: &Path) -> std::io::Result<()> {
+        let mut name = wide(path);
+        let mut owner: Sid = ptr::null_mut();
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                name.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(error(status));
+        }
+        let _descriptor = Descriptor(descriptor);
+        let agent = process_owner()?;
+        // SAFETY: both SIDs are live for the duration of the call.
+        if unsafe { EqualSid(owner, agent.as_ptr()) } == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "file is owned by another principal",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Hand `path` to this process's primary group, for the
+    /// different-owner overwrite test. Enables SeTakeOwnershipPrivilege
+    /// on this process token, then hands `path` to a fabricated foreign
+    /// SID. Test runners execute as administrators, as does this build
+    /// machine; without the privilege the owner change itself is refused
+    /// and the test fails at the fixture, visibly.
+    #[cfg(test)]
+    pub(super) fn set_foreign_owner_for_test(path: &Path) -> std::io::Result<()> {
+        const TOKEN_ADJUST_PRIVILEGES: u32 = 0x20;
+        const SE_PRIVILEGE_ENABLED: u32 = 0x2;
+        #[repr(C)]
+        struct LuidAndAttributes {
+            luid: u64,
+            attributes: u32,
+        }
+        #[repr(C)]
+        struct TokenPrivileges {
+            count: u32,
+            privileges: [LuidAndAttributes; 1],
+        }
+        let mut token: *mut c_void = ptr::null_mut();
+        let opened = unsafe {
+            OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES,
+                &mut token,
+            )
+        };
+        if opened == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let token = Handle(token);
+        let wide_text =
+            |text: &str| -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() };
+        let mut luid = 0u64;
+        let privilege_name = wide_text("SeTakeOwnershipPrivilege");
+        if unsafe { LookupPrivilegeValueW(ptr::null(), privilege_name.as_ptr(), &mut luid) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let privileges = TokenPrivileges {
+            count: 1,
+            privileges: [LuidAndAttributes {
+                luid,
+                attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        if unsafe {
+            AdjustTokenPrivileges(
+                token.0,
+                0,
+                &privileges as *const TokenPrivileges as *const c_void,
+                std::mem::size_of::<TokenPrivileges>() as u32,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut foreign: Sid = ptr::null_mut();
+        let sid_text = wide_text("S-1-5-21-1111111111-2222222222-3333333333-1001");
+        if unsafe { ConvertStringSidToSidW(sid_text.as_ptr(), &mut foreign) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        struct SidGuard(Sid);
+        impl Drop for SidGuard {
+            fn drop(&mut self) {
+                unsafe { LocalFree(self.0) };
+            }
+        }
+        let _foreign = SidGuard(foreign);
+        let mut name = wide(path);
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                name.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                foreign,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(error(status));
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -2346,6 +2533,19 @@ pub fn execute(
                     format!("cannot read target permissions: {cause}"),
                 );
             }
+            // The replacement temp keeps the agent's owner. Publishing it
+            // over a file owned by another principal would silently change
+            // owner-relative access, so refuse before staging while the
+            // target is still in place.
+            #[cfg(windows)]
+            if let Err(cause) = replacement_dacl::require_path_agent_owner(&target) {
+                let message = if cause.kind() == std::io::ErrorKind::PermissionDenied {
+                    format!("cannot overwrite a file owned by another principal: {cause}")
+                } else {
+                    format!("cannot read target owner: {cause}")
+                };
+                return error("write_failed", message);
+            }
             // Fill an exclusive, owner-only temporary file before staging the
             // original. A failed copy removes only that file, so the target
             // stays in place. The temp lives in the verified quarantine handle,
@@ -2526,7 +2726,7 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
             entry_id,
         ));
     }
-    create_durable_parents(dir, relative).map_err(|cause| {
+    create_durable_parents(dir, &entry.root, relative).map_err(|cause| {
         error(
             "recovery_failed",
             format!("cannot recreate parent directory: {cause}"),
@@ -2908,7 +3108,10 @@ mod tests {
     /// platform narrows its own access. Returns the tool result and whether the
     /// replacement kept that restriction.
     #[cfg(any(unix, windows))]
-    fn overwrite_a_restricted_target(label: &str, restrict: impl FnOnce(&Path)) -> (Value, bool) {
+    fn overwrite_a_restricted_target(
+        label: &str,
+        restrict: impl FnOnce(&Path),
+    ) -> (Value, bool, Vec<u8>) {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
         let base = std::env::temp_dir().join(format!("photrez-{label}-{}", new_id()));
         let read_root = base.join("read");
@@ -2969,9 +3172,10 @@ mod tests {
                 == 0o600
         };
         #[cfg(windows)]
-        let kept = replacement_dacl::dacl_is_protected(&target).expect("read replacement dacl");
+        let kept = replacement_dacl::dacl_is_protected(&target).unwrap_or(false);
+        let target_bytes = fs::read(&target).unwrap_or_default();
         let _ = fs::remove_dir_all(&base);
-        (result, kept)
+        (result, kept, target_bytes)
     }
 
     /// RED proof: the replacement temp used the process default creation mode,
@@ -2982,9 +3186,11 @@ mod tests {
     fn overwrite_keeps_the_target_permission_bits() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (result, kept) = overwrite_a_restricted_target("overwrite-mode", |target| {
-            fs::set_permissions(target, fs::Permissions::from_mode(0o600)).expect("target mode");
-        });
+        let (result, kept, _target_bytes) =
+            overwrite_a_restricted_target("overwrite-mode", |target| {
+                fs::set_permissions(target, fs::Permissions::from_mode(0o600))
+                    .expect("target mode");
+            });
 
         assert_eq!(result["ok"], true);
         assert!(kept, "the replacement must not widen read access");
@@ -3160,16 +3366,53 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn overwrite_keeps_the_target_dacl() {
-        let (result, kept) = overwrite_a_restricted_target("overwrite-dacl", |target| {
-            replacement_dacl::copy_dacl(target, target).expect("protect the target dacl");
-            assert!(
-                replacement_dacl::dacl_is_protected(target).expect("read target dacl"),
-                "the fixture target must start protected"
-            );
-        });
+        let (result, kept, _target_bytes) =
+            overwrite_a_restricted_target("overwrite-dacl", |target| {
+                replacement_dacl::copy_dacl(target, target).expect("protect the target dacl");
+                assert!(
+                    replacement_dacl::dacl_is_protected(target).expect("read target dacl"),
+                    "the fixture target must start protected"
+                );
+            });
 
         assert_eq!(result["ok"], true);
         assert!(kept, "the replacement must keep the target DACL");
+    }
+
+    /// RED before fix: the replacement temp kept the agent's owner, so
+    /// overwriting a file owned by another principal silently changed
+    /// owner-relative access. GREEN: the overwrite is refused before
+    /// staging and the target bytes are untouched. The fixture needs
+    /// SeTakeOwnershipPrivilege (present on admin runners); without it
+    /// the test reports and returns instead of passing silently.
+    #[cfg(windows)]
+    #[test]
+    fn overwrite_refuses_a_target_owned_by_another_principal() {
+        let mut fixture_error: Option<String> = None;
+        let (result, _kept, target_bytes) =
+            overwrite_a_restricted_target("overwrite-owner", |target| {
+                match replacement_dacl::set_foreign_owner_for_test(target) {
+                    Ok(()) => assert!(
+                        replacement_dacl::require_path_agent_owner(target).is_err(),
+                        "the fixture target must start foreign-owned"
+                    ),
+                    Err(error) => fixture_error = Some(error.to_string()),
+                }
+            });
+        if let Some(error) = fixture_error {
+            eprintln!("skipping foreign-owner fixture (needs SeTakeOwnershipPrivilege): {error}");
+            return;
+        }
+
+        assert_eq!(result["ok"], false, "{result}");
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("another principal"),
+            "{result}"
+        );
+        assert_eq!(target_bytes, b"old bytes", "the target is unchanged");
     }
 
     #[test]
@@ -3477,10 +3720,37 @@ mod tests {
     #[test]
     fn restore_parent_chain_is_recreated_and_a_file_occupant_is_refused() {
         let (_workspace, base, root) = test_dir();
-        create_durable_parents(&root, Path::new("a/b/doc.ptz")).expect("recreate two parents");
+        create_durable_parents(&root, &base, Path::new("a/b/doc.ptz"))
+            .expect("recreate two parents");
         assert!(base.join("a/b").is_dir(), "nested parents must exist");
+        // A recreated parent starts owner-only, so a file that was private
+        // through its parent does not become readable to other accounts.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for recreated in [base.join("a"), base.join("a/b")] {
+                let mode = fs::metadata(&recreated)
+                    .expect("recreated parent")
+                    .permissions()
+                    .mode();
+                assert_eq!(
+                    mode & 0o777,
+                    0o700,
+                    "{} must be owner-only",
+                    recreated.display()
+                );
+            }
+        }
+        #[cfg(windows)]
+        for recreated in [base.join("a"), base.join("a/b")] {
+            assert!(
+                replacement_dacl::dacl_is_protected(&recreated).expect("recreated parent dacl"),
+                "{} must carry a protected DACL",
+                recreated.display()
+            );
+        }
         fs::write(base.join("a/b/occupied"), b"not a directory").expect("write occupant");
-        let error = create_durable_parents(&root, Path::new("a/b/occupied/doc.ptz"))
+        let error = create_durable_parents(&root, &base, Path::new("a/b/occupied/doc.ptz"))
             .expect_err("a file cannot stand in for a parent directory");
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     }

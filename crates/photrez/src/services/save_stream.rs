@@ -308,7 +308,15 @@ impl SaveStream {
             )
         };
 
-        match finalize_to_disk(*writer, &dir, &temp_name, &final_name, fail_sync, mode) {
+        match finalize_to_disk(
+            *writer,
+            &dir,
+            &temp_name,
+            &final_name,
+            &reservation.path,
+            fail_sync,
+            mode,
+        ) {
             Ok(()) => {
                 let mut registry = registry();
                 registry.sessions.remove(&handle);
@@ -555,6 +563,7 @@ fn finalize_to_disk(
     dir: &Dir,
     temp_name: &Path,
     final_name: &Path,
+    reported_path: &Path,
     fail_sync: bool,
     mode: PublishMode,
 ) -> Result<(), ServiceError> {
@@ -580,7 +589,47 @@ fn finalize_to_disk(
     // The published name is live; flush it after the link or rename so a crash
     // keeps the directory entry. A failure here is post-publication, not a
     // write that never happened.
-    sync_parent(parent_dir.as_ref())
+    let parent_dir = parent_dir?;
+    sync_parent(parent_dir.as_ref())?;
+    verify_reported_path(dir, final_name, reported_path)
+}
+
+/// True when `reported` still names the file published as `final_name`
+/// inside the retained directory. A directory moved during the save keeps
+/// its identity but not its pathname, so the reported path can come to
+/// name a different directory's file (or nothing). On Windows the open
+/// handle blocks the rename itself, so no identity check is available
+/// there and the pathname stands.
+fn reported_path_names_published(dir: &Dir, final_name: &Path, reported: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let published = dir.symlink_metadata(final_name).ok();
+        let reported_meta = std::fs::metadata(reported).ok();
+        match (published, reported_meta) {
+            (Some(published), Some(reported)) => {
+                (published.dev(), published.ino()) == (reported.dev(), reported.ino())
+            }
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dir, final_name, reported);
+        true
+    }
+}
+
+fn verify_reported_path(dir: &Dir, final_name: &Path, reported: &Path) -> Result<(), ServiceError> {
+    if reported_path_names_published(dir, final_name, reported) {
+        Ok(())
+    } else {
+        Err(ServiceError::Published(format!(
+            "published file cannot be reported at {}: the destination directory moved during the save",
+            reported.display()
+        )))
+    }
 }
 
 /// Publish a completed temp file without replacing anything at the destination.
@@ -650,7 +699,8 @@ fn write_file_atomic_inner(
     }
     // Derive the durability target from the handle that owns the temp file.
     // A directory that grants write and search but not read cannot be reopened;
-    // publication still proceeds and only the directory flush is skipped.
+    // publication still proceeds, and the flush failure is then reported as
+    // post-publication instead of skipped silently.
     let parent_dir = durability_handle(&dir);
     let publish = if no_replace {
         publish_no_replace(&dir, &temp_name, &final_name)
@@ -664,7 +714,9 @@ fn write_file_atomic_inner(
     }
     // Durability follows publication: a crash here must keep the destination
     // entry, and a sync failure is reported as post-publication.
-    sync_parent(parent_dir.as_ref())
+    let parent_dir = parent_dir?;
+    sync_parent(parent_dir.as_ref())?;
+    verify_reported_path(&dir, &final_name, path)
 }
 
 fn release_reservation(reservation: &Reservation) {
@@ -714,25 +766,34 @@ fn sync_parent(directory: Option<&File>) -> Result<(), ServiceError> {
 
 /// Derive the durability handle from the retained directory handle. The flush
 /// then follows the directory that owns the new entry, not a pathname that a
-/// swap can retarget. `None` means the directory cannot be reopened for a
-/// flush (for example, write and search access without read access); the
-/// caller still publishes, because losing the flush is weaker than a save that
-/// stops working on such a directory.
-fn durability_handle(dir: &Dir) -> Option<File> {
+/// swap can retarget. A directory that cannot be reopened for a flush (for
+/// example, write and search access without read access) is an error the
+/// caller reports as `Published` after the entry lands: publication still
+/// proceeds, but the result is never indistinguishable from a completed
+/// flush.
+fn durability_handle(dir: &Dir) -> Result<Option<File>, ServiceError> {
     #[cfg(test)]
     if FAIL_DURABILITY_HANDLE.with(|flag| flag.replace(false)) {
-        return None;
+        return Err(ServiceError::Published(
+            "injected durability handle failure".to_owned(),
+        ));
     }
     #[cfg(unix)]
     {
         // Reopen through the retained handle: cap-std directory handles use
         // `O_PATH` on Linux, and `fsync` on that descriptor returns `EBADF`.
-        dir.open(Path::new(".")).ok().map(|file| file.into_std())
+        // A reopen failure is reported after publication as `Published` by
+        // the caller, never silently treated as a completed flush.
+        dir.open(Path::new("."))
+            .map(|file| Some(file.into_std()))
+            .map_err(|error| {
+                ServiceError::Published(format!("could not reopen its directory: {error}"))
+            })
     }
     #[cfg(not(unix))]
     {
         let _ = dir;
-        None
+        Ok(None)
     }
 }
 
