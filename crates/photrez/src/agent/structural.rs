@@ -302,15 +302,21 @@ fn validate_text_render_budget(
         // laid-out lines. The character count is the largest possible count:
         // every visual line holds at least one character. Count the uppercased
         // form too, because the renderer uppercases before layout and that
-        // expansion can only add characters. Budget the scratch bitmap from
-        // that bound so a wrapped layout the renderer refuses is refused here
-        // instead of after the layer is saved.
-        let laid_out_lines = content
+        // expansion can only add characters. The renderer also stops laying
+        // out lines once their tops pass the box height, so the box can hold
+        // at most floor(box_height / line_height) + 1 lines. Cap the count at
+        // that bound too, so renderable long text stays accepted while a
+        // wrapped layout the renderer refuses is refused here instead of
+        // after the layer is saved.
+        let char_bound = content
             .chars()
             .map(|ch| ch.to_uppercase().count())
             .sum::<usize>()
             .max(1) as f64;
-        let wrapped_height = font_size * line_height.unwrap_or(1.2) * laid_out_lines + 2.0 * stroke;
+        let line_height_px = font_size * line_height.unwrap_or(1.2);
+        let box_line_bound = (box_height / line_height_px).floor() + 1.0;
+        let laid_out_lines = char_bound.min(box_line_bound).max(1.0);
+        let wrapped_height = line_height_px * laid_out_lines + 2.0 * stroke;
         let scratch_width = layout_width + RENDER_PADDING * 2.0 + font_size.max(8.0);
         let scratch_height = wrapped_height + RENDER_PADDING * 2.0 + 8.0;
         let bytes = scratch_width * scratch_height * 4.0;
@@ -2474,6 +2480,23 @@ mod tests {
             )
             .is_ok(),
             "ordinary area text stays accepted"
+        );
+        // The renderer stops at the box height, so a long paragraph whose
+        // character bound alone would exceed the byte budget stays accepted
+        // when the box only holds a few lines.
+        let paragraph = "A ".repeat(20_000);
+        assert!(
+            validate_text_render_budget(
+                "test",
+                &paragraph,
+                16.0,
+                Some(1.2),
+                None,
+                None,
+                Some((800.0, 400.0, true))
+            )
+            .is_ok(),
+            "a long paragraph in a short box stays accepted"
         );
     }
 

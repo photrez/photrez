@@ -302,18 +302,46 @@ fn with_recovery_id(mut response: Value, entry_id: &str) -> Value {
     response
 }
 
-/// A post-stage failure leaves the original in quarantine under `entry_id`.
-/// Plain CLI output prints only `next_action`, so the id and the restore
-/// command must appear there as well as in the structured `entry_id` field.
-/// Callers sit in a Unix-only block; tests exercise it on every platform.
+/// Quote a path for display inside a shell command. Paths made only of
+/// shell-safe characters stay bare; anything else is single-quoted with
+/// embedded quotes escaped. A non-UTF-8 root cannot be named exactly in
+/// UTF-8 text and falls back to the lossy display form.
 #[cfg(any(unix, test))]
-fn post_stage_failed(response: Value, entry_id: &str) -> Value {
+fn shell_quote_path(path: &Path) -> String {
+    let owned;
+    let text: &str = match path.to_str() {
+        Some(text) => text,
+        None => {
+            owned = path.to_string_lossy().into_owned();
+            &owned
+        }
+    };
+    let bare = !text.is_empty()
+        && text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/' | b':')
+        });
+    if bare {
+        return text.to_owned();
+    }
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// A post-stage failure leaves the original in quarantine under `entry_id`.
+/// Plain CLI output prints only `next_action`, so the id and a runnable
+/// restore command must appear there as well as in the structured
+/// `entry_id` field. The command needs `--allow-destructive` and the
+/// applicable `--write-root`, or a fresh CLI process rejects it or cannot
+/// find the record. Callers sit in a Unix-only block; tests exercise it on
+/// every platform.
+#[cfg(any(unix, test))]
+fn post_stage_failed(response: Value, entry_id: &str, write_root: &Path) -> Value {
     let mut response = with_recovery_id(response, entry_id);
     if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
         object.insert(
             "next_action".to_owned(),
             Value::from(format!(
-                "The original is staged. Run `photrez-agent restore-quarantine --entry-id {entry_id}` to put it back."
+                "The original is staged. Run `photrez-agent restore-quarantine --entry-id {entry_id} --allow-destructive --write-root {}` to put it back.",
+                shell_quote_path(write_root)
             )),
         );
     }
@@ -2377,7 +2405,7 @@ pub fn execute(
                         "write_failed",
                         format!("cannot preserve target permissions: {cause}"),
                     );
-                    return post_stage_failed(response, &entry_id);
+                    return post_stage_failed(response, &entry_id, &write_root);
                 }
                 if let Err(cause) = temp_file.sync_all() {
                     drop(temp_file);
@@ -2386,7 +2414,7 @@ pub fn execute(
                         "write_failed",
                         format!("cannot flush the replacement metadata: {cause}"),
                     );
-                    return post_stage_failed(response, &entry_id);
+                    return post_stage_failed(response, &entry_id, &write_root);
                 }
             }
             drop(temp_file);
@@ -3328,12 +3356,25 @@ mod tests {
     #[test]
     fn post_stage_failure_names_the_recovery_command_for_plain_cli() {
         // Plain CLI output omits the structured error fields, so the id must
-        // reach `next_action` as well as `entry_id`.
-        let value = post_stage_failed(error("write_failed", "denied".to_owned()), "entry-7");
+        // reach `next_action` as well as `entry_id`. The command must also
+        // carry `--allow-destructive` and the applicable `--write-root`, or
+        // a fresh CLI process rejects it or cannot find the record. A root
+        // with a space is single-quoted so the printed command stays valid.
+        let value = post_stage_failed(
+            error("write_failed", "denied".to_owned()),
+            "entry-7",
+            Path::new("/tmp/root with space"),
+        );
         assert_eq!(value["error"]["entry_id"], "entry-7");
         let action = value["error"]["next_action"].as_str().expect("next action");
         assert!(action.contains("restore-quarantine"), "{action}");
-        assert!(action.contains("entry-7"), "{action}");
+        assert!(action.contains("--entry-id entry-7"), "{action}");
+        assert!(action.contains("--allow-destructive"), "{action}");
+        assert!(
+            action.contains("--write-root '/tmp/root with space'"),
+            "{action}"
+        );
+        assert_eq!(shell_quote_path(Path::new("/tmp/plain")), "/tmp/plain");
     }
 
     #[test]
