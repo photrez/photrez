@@ -535,21 +535,32 @@ impl Agent {
         // deletion is off, so fill plus keep-pixels would silently discard
         // the existing Background. Refuse that combination here; a fill
         // with no existing Background still creates one, and a destructive
-        // crop keeps the existing bake.
+        // crop keeps the existing bake. A hidden or zero-opacity
+        // Background cannot display the fill at all, so refuse that too.
         if fill.is_some()
-            && !destructive
-            && content
+            && let Some(background) = content
                 .layers
                 .iter()
-                .any(|layer| layer.is_background == Some(true))
+                .find(|layer| layer.is_background == Some(true))
         {
-            return Err(OperationError {
-                code: "invalid_input",
-                message: format!(
-                    "{OP}: fill_background with delete_cropped_pixels=false would replace the existing Background pixels; set delete_cropped_pixels=true or omit fill_background"
-                ),
-                next_action: next_action("invalid_input"),
-            });
+            if !background.visible || background.opacity == 0.0 {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!(
+                        "{OP}: fill_background cannot be displayed by the hidden or transparent Background; unhide it or omit fill_background"
+                    ),
+                    next_action: next_action("invalid_input"),
+                });
+            }
+            if !destructive {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!(
+                        "{OP}: fill_background with delete_cropped_pixels=false would replace the existing Background pixels; set delete_cropped_pixels=true or omit fill_background"
+                    ),
+                    next_action: next_action("invalid_input"),
+                });
+            }
         }
         let mut changes = vec![
             json!({"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height, "canvas_width": target_width.unwrap_or(width), "canvas_height": target_height.unwrap_or(height)}}),
@@ -743,6 +754,30 @@ mod tests {
                 &output,
             )
             .expect_err("fill with kept pixels must not replace the Background");
+        assert_eq!(error.code, "invalid_input");
+        assert!(!output.exists(), "no crop output is published");
+
+        // A hidden Background cannot display the fill either, even for a
+        // destructive crop.
+        let hidden = root.0.join("hidden.ptz");
+        agent
+            .set_layer_visibility(source, &background_id, false, &hidden)
+            .expect("hide the background");
+        let error = agent
+            .apply_crop(
+                &hidden,
+                0.0,
+                0.0,
+                width,
+                height,
+                None,
+                None,
+                None,
+                Some(true),
+                Some("#FF0000"),
+                &output,
+            )
+            .expect_err("a hidden background cannot display the fill");
         assert_eq!(error.code, "invalid_input");
         assert!(!output.exists(), "no crop output is published");
     }

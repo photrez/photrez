@@ -779,17 +779,12 @@ fn write_file_atomic_inner(
 /// drive and UNC paths are unaffected.
 #[cfg(windows)]
 fn verbatim_segment_is_unstable(path: &Path) -> bool {
-    use std::path::{Component, PrefixComponentKind};
+    use std::path::Component;
     let mut verbatim = false;
     for component in path.components() {
         match component {
             Component::Prefix(prefix) => {
-                verbatim = matches!(
-                    prefix.kind(),
-                    PrefixComponentKind::Verbatim
-                        | PrefixComponentKind::VerbatimUNC
-                        | PrefixComponentKind::VerbatimDisk
-                );
+                verbatim = prefix.as_os_str().to_string_lossy().starts_with(r"\\?\");
             }
             Component::Normal(name) if verbatim => {
                 let name = name.to_string_lossy();
