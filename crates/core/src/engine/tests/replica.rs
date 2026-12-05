@@ -193,6 +193,17 @@ fn set_opacity_updates_shadow_opacity_keeps_canonical_fields() {
 #[test]
 fn transform_layer_updates_transform_keeps_other_fields() {
     let mut e = seeded_engine();
+    // The seed locks L1's rotation; clear the locks so this test exercises
+    // the transform write itself, not the lock refusal (covered in
+    // commands::transform_layer_refuses_locked_fields).
+    for kind in [LockKind::Base, LockKind::Position, LockKind::Rotation] {
+        e.apply(env(Command::SetLayersLocked {
+            ids: vec!["L1".to_owned()],
+            kind,
+            locked: false,
+        }))
+        .unwrap();
+    }
     e.apply(env(Command::TransformLayer {
         id: "L1".to_string(),
         transform: TransformPatch {
