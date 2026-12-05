@@ -647,10 +647,19 @@ fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
         });
         window.render_frame(cx);
         let (w, h, _) = pixels(&content, cx);
+        let shapes_before = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .filter(|row| row.name == "Shape")
+            .count();
         drag_doc(window, (w, h), (0.2, 0.2), (0.6, 0.6), cx);
         // New shapes are inserted at index 0, so the second draw is the first
         // "Shape" row. RED: rfind selected the original shape and checked its
-        // fill. GREEN: find checks the shape this drag just created.
+        // fill. GREEN: find checks the shape this drag just created, proven
+        // by a new id and an increased shape count (not the original reused).
         let drawn = content
             .read(cx)
             .state_for_test()
@@ -660,6 +669,20 @@ fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
             .find(|row| row.name == "Shape")
             .expect("a second shape")
             .id;
+        assert_ne!(drawn, first_shape, "the second drag created a new shape");
+        let shapes_after = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .filter(|row| row.name == "Shape")
+            .count();
+        assert_eq!(
+            shapes_after,
+            shapes_before + 1,
+            "the second drag increased the shape count"
+        );
         // The first Shape row is the newly inserted shape; its fill is what
         // the drag should inherit from the shared paint flags.
         content.update(cx, |app, cx| {

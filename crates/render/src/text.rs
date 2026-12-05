@@ -225,7 +225,11 @@ pub(crate) fn rasterize_text(
     // than line-box height; the scratch bounds give the same input.
     // The extra room on the right also holds italic skew, which can push ink
     // past the last advance. A font-size-wide margin covers that overhang.
-    let temp_width = (layout_width + PADDING * 2.0 + font_px.max(8.0))
+    // The left reserve does the same on the left: italic ink can extend
+    // left of the origin, where a scratch drawn at PADDING would clip it
+    // before measurement.
+    let scratch_x0 = PADDING + font_px.ceil();
+    let temp_width = (layout_width + PADDING * 2.0 + font_px.max(8.0) + font_px.ceil())
         .ceil()
         .max(1.0) as u32;
     let temp_height = (line_count as f32 * line_height_px + PADDING * 2.0 + 8.0)
@@ -242,7 +246,7 @@ pub(crate) fn rasterize_text(
         &mut buffer,
         &mut *font_system,
         &mut cache,
-        PADDING,
+        scratch_x0,
         PADDING,
         temp_width,
         temp_height,
@@ -252,6 +256,7 @@ pub(crate) fn rasterize_text(
 
     let mut any_ink = false;
     let mut min_y = u32::MAX;
+    let mut min_x = u32::MAX;
     let mut max_y = 0u32;
     let mut max_x = 0u32;
     for y in 0..temp_height {
@@ -261,10 +266,16 @@ pub(crate) fn rasterize_text(
             }
             any_ink = true;
             min_y = min_y.min(y);
+            min_x = min_x.min(x);
             max_y = max_y.max(y);
             max_x = max_x.max(x);
         }
     }
+    // Rebase the right edge to the old scratch-at-PADDING coordinates so
+    // the extent math below is unchanged, and measure how far the ink
+    // reaches left of the nominal origin.
+    let left_extent = (scratch_x0 as u32).saturating_sub(min_x);
+    let max_x = (i64::from(max_x) - scratch_x0 as i64 + PADDING as i64).max(0) as u32;
     if !any_ink {
         return Err(TextError::EmptyInk);
     }
@@ -282,6 +293,7 @@ pub(crate) fn rasterize_text(
     let mut width = (layout_width + PADDING * 2.0 + stroke_pad * 2.0)
         .ceil()
         .max(1.0) as u32;
+    width = width.saturating_add(left_extent);
     // Scratch ink is drawn at `PADDING`, final ink at `PADDING + stroke_pad`.
     // The advance-only width already reserves one pad on the right; grow it by
     // any measured overhang beyond that reserve. Upright ink stays inside the
@@ -300,7 +312,8 @@ pub(crate) fn rasterize_text(
             .checked_mul(2)
             .ok_or(TextError::InvalidSize)?;
         let needed = (max_x + 1)
-            .checked_add(doubled_pad)
+            .checked_add(left_extent)
+            .and_then(|extent| extent.checked_add(doubled_pad))
             .and_then(|extent| extent.checked_add(2 * PADDING as u32))
             .ok_or(TextError::InvalidSize)?;
         width = width.max(needed);
@@ -339,7 +352,7 @@ pub(crate) fn rasterize_text(
     } else {
         0.0
     };
-    let draw_x = (PADDING + stroke_pad - area_shift).max(0.0);
+    let draw_x = (PADDING + stroke_pad + left_extent as f32 - area_shift).max(0.0);
     let draw_y = PADDING + stroke_pad - (font_px / 8.0 + 1.0);
     // The area cap can shrink the bitmap below the stroke-shifted draw
     // origin. When every opaque glyph would land outside it, refuse
@@ -1190,6 +1203,43 @@ mod tests {
         let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
             .expect("wide loaded text still rasterizes for the composite");
         assert_eq!(result.width, 20_000);
+    }
+
+    #[test]
+    fn italic_point_text_keeps_its_left_overhang() {
+        // RED before fix: the scratch pass drew at the 2px origin, so
+        // synthesized italic ink left of it was clipped before measuring.
+        // GREEN: the left reserve measures it, and the final bitmap widens
+        // and shifts to keep it.
+        let mut data = params();
+        data.content = "f".to_owned();
+        data.font_size = 96.0;
+        data.font_style = TextFontStyle::Italic;
+        let italic =
+            rasterize_text(&data, Some(TEST_FONT), 1.0).expect("italic point text rasterizes");
+        let mut upright_data = data.clone();
+        upright_data.font_style = TextFontStyle::Normal;
+        let upright = rasterize_text(&upright_data, Some(TEST_FONT), 1.0)
+            .expect("upright point text rasterizes");
+        let leftmost = |bitmap: &RasterizedText| {
+            (0..bitmap.width)
+                .find(|&x| {
+                    (0..bitmap.height)
+                        .any(|y| bitmap.pixels[((y * bitmap.width + x) * 4 + 3) as usize] > 0)
+                })
+                .expect("ink present")
+        };
+        assert!(
+            leftmost(&italic) >= PADDING as u32,
+            "italic ink must not be clipped at the left edge: leftmost {}",
+            leftmost(&italic)
+        );
+        assert!(
+            italic.width > upright.width,
+            "the italic bitmap widens by the left overhang ({} vs {})",
+            italic.width,
+            upright.width
+        );
     }
 
     #[test]

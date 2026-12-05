@@ -186,6 +186,25 @@ impl DocumentCore {
                 "applyCrop output dimensions must not exceed 16384 pixels",
             ));
         }
+        // The destructive bake keeps or clears a source pixel by its
+        // center's mapped position. Under a scaled, rotated, or flipped
+        // raster that test discards pixels that still paint inside the
+        // crop, so refuse transformed rasters instead of losing them.
+        if delete_cropped_pixels {
+            let transformed_raster = self.layers.0.iter().any(|layer| {
+                layer.layer_type == Some(LayerType::Raster)
+                    && (layer.scale_x != 1.0
+                        || layer.scale_y != 1.0
+                        || normalize_rotation(layer.rotation) != 0.0
+                        || layer.flip_h == Some(true)
+                        || layer.flip_v == Some(true))
+            });
+            if transformed_raster {
+                return Err(e_invalid(
+                    "applyCrop cannot destructively crop a transformed raster layer without losing visible pixels; use delete_cropped_pixels=false",
+                ));
+            }
+        }
         let crop_center_x = x + width / 2.0;
         let crop_center_y = y + height / 2.0;
         // Divide before multiplying so |rot| up to f64::MAX stays finite.
@@ -250,7 +269,11 @@ impl DocumentCore {
                 let final_cy = nlcy * export_scale_y;
                 let final_scale_x = lsx * export_scale_x;
                 let final_scale_y = lsy * export_scale_y;
-                let final_rotation = normalize_rotation(layer.rotation - rot);
+                // Normalize the layer angle first: subtracting the reduced
+                // crop rotation from a huge finite angle rounds in binary64
+                // (2^60 - 136 becomes 2^60 - 128), so equal rotations would
+                // not cancel.
+                let final_rotation = normalize_rotation(normalize_rotation(layer.rotation) - rot);
                 let new_x = final_cx - (lw * final_scale_x.abs()) / 2.0;
                 let new_y = final_cy - (lh * final_scale_y.abs()) / 2.0;
                 if ![new_x, new_y, final_scale_x, final_scale_y, final_rotation]

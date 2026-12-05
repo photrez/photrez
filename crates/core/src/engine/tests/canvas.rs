@@ -5,7 +5,7 @@
 // checked against the clean-room recomputation below, so a regression does not
 // depend on the arm's own math.
 use super::commands::{env, layer};
-use crate::document::content::{PtzDocumentContent, SelectionShape, SelectionState};
+use crate::document::content::{LayerType, PtzDocumentContent, SelectionShape, SelectionState};
 use crate::document::layer::LayerMeta;
 use crate::engine::DocumentCore;
 use crate::wire::command::*;
@@ -287,6 +287,60 @@ fn apply_crop_reduces_a_huge_finite_rotation_before_placing_layers() {
     let huge = apply(f64::MAX);
     let reduced = apply(f64::MAX % 360.0);
     assert_eq!(huge, reduced);
+
+    // RED before fix: subtracting the reduced crop rotation from a huge
+    // layer rotation rounded in binary64 (2^60 - 136 -> 2^60 - 128), so
+    // equal rotations left a residue of 8 instead of cancelling to 0.
+    let mut e = DocumentCore::new();
+    let mut huge_layer = mk("A", 100.0, 100.0, 200.0, 100.0);
+    huge_layer.rotation = (1u64 << 60) as f64;
+    e.seed_layers(vec![huge_layer], 0);
+    e.apply(env(Command::ApplyCrop {
+        x: 10.0,
+        y: 10.0,
+        width: 50.0,
+        height: 50.0,
+        rotation: Some((1u64 << 60) as f64),
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }))
+    .unwrap();
+    assert_eq!(
+        layer_by(&e, "A").rotation,
+        0.0,
+        "equal huge rotations must cancel exactly"
+    );
+}
+
+#[test]
+fn destructive_crop_refuses_a_transformed_raster() {
+    // RED before fix: the bake kept or cleared source pixels by center
+    // position, so a 4x-scaled raster pixel painting inside the crop was
+    // cleared. GREEN: refused before mutation; aligned rasters proceed.
+    let mut e = DocumentCore::new();
+    let mut raster = mk("A", -0.25, 0.0, 1.0, 1.0);
+    raster.layer_type = Some(LayerType::Raster);
+    raster.scale_x = 4.0;
+    e.seed_layers(vec![raster], 0);
+    let crop = |delete: bool| {
+        env(Command::ApplyCrop {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            rotation: None,
+            target_width: None,
+            target_height: None,
+            delete_cropped_pixels: delete,
+            fill_background: None,
+        })
+    };
+    let rejected = e.apply(crop(true));
+    assert_eq!(rejected.unwrap_err().code, "E_INVALID");
+    e.apply(crop(false))
+        .expect("the non-destructive crop keeps working");
 }
 
 #[test]
