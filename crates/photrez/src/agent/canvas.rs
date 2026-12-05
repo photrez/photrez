@@ -147,7 +147,7 @@ fn cos_sin_degrees(degrees: f64) -> (f64, f64) {
 /// Core then scales the rotated crop coordinates onto the final canvas, so the
 /// bounds test uses the final size, not the crop rectangle.
 #[allow(clippy::too_many_arguments)]
-fn reject_destructive_parametric_crossings(
+pub(crate) fn reject_destructive_parametric_crossings(
     layers: &[PtzLayer],
     destructive: bool,
     x: f64,
