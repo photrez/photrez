@@ -606,6 +606,9 @@ impl App {
             true,
             cx,
         )?;
+        // A pending Move gesture holds pre-crop absolute transforms;
+        // releasing it now must not restore them over the crop offset.
+        self.cancel_transform_drag(cx);
         self.crop_straighten_document_id = None;
         self.state.update(cx, |state, _| {
             let paint_target = state

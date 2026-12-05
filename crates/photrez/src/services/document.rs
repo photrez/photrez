@@ -78,8 +78,9 @@ impl LoadedDocument {
     }
 
     /// The compositor skips hidden and zero-opacity layers before parsing
-    /// their colors, so an unparsable text color can ride along in a save
-    /// and only fail when the file is reopened visible. Refuse to publish
+    /// their colors or measuring their metrics, so an unparsable color or
+    /// a metric that rounds to zero as f32 can ride along in a save and
+    /// only fail when the file is reopened visible. Refuse to publish
     /// such a document here, whatever the layer's visibility.
     fn validate_text_colors(&self) -> Result<(), ServiceError> {
         let content = self
@@ -107,6 +108,44 @@ impl LoadedDocument {
                     "text layer {} has a stroke color the renderer cannot parse: {}",
                     layer.id, data.stroke.color
                 )));
+            }
+            // Same reasoning for metrics: the renderer casts font size
+            // and line height to f32 and refuses values that round to
+            // zero or overflow there, so a hidden layer with tiny metrics
+            // must not publish either.
+            let font_px = data.font_size as f32;
+            let line_height_px = (data.font_size * data.line_height) as f32;
+            if !font_px.is_finite()
+                || font_px <= 0.0
+                || !line_height_px.is_finite()
+                || line_height_px <= 0.0
+                || !data.font_weight.is_finite()
+            {
+                return Err(validation(format!(
+                    "text layer {} has metrics the renderer cannot rasterize",
+                    layer.id
+                )));
+            }
+            if data.box_mode == photrez_core::document::layer_params::TextBoxMode::Area
+                && !(valid_renderer_f32_size(data.box_width)
+                    && valid_renderer_f32_size(data.box_height))
+            {
+                return Err(validation(format!(
+                    "text layer {} has an area box the renderer cannot rasterize",
+                    layer.id
+                )));
+            }
+            // The renderer refuses a scaled stroke pad above
+            // MAX_TEXT_BITMAP_BYTES / 8 (its doubled extent must fit);
+            // a non-finite or non-positive pad simply means no stroke.
+            if data.stroke.width.is_finite() && data.stroke.width > 0.0 {
+                let pad = data.stroke.width as f32;
+                if pad.is_finite() && pad > (1_073_741_824.0f32 / 8.0) {
+                    return Err(validation(format!(
+                        "text layer {} has a stroke the renderer cannot rasterize",
+                        layer.id
+                    )));
+                }
             }
         }
         Ok(())
@@ -282,6 +321,12 @@ fn layer_placement_is_finite(layer: &PtzLayer) -> bool {
         && layer.height.is_finite()
 }
 
+/// The renderer's f32 size rule: the cast must stay finite and positive.
+fn valid_renderer_f32_size(value: f64) -> bool {
+    let converted = value as f32;
+    converted.is_finite() && converted > 0.0
+}
+
 /// The renderer's color grammar (`render::text` / `render::shape` share
 /// `parse_hex_color`): a leading `#`, then 3, 4, 6, or 8 ASCII hex digits.
 fn renderer_color_parses(value: &str) -> bool {
@@ -298,7 +343,10 @@ fn cleanup_failed_save(
 ) -> ServiceError {
     // The output is already visible. A cleanup failure must not replace that
     // result, or the caller is told the write never landed and retries.
-    if matches!(save_error, ServiceError::Published(_)) {
+    if matches!(
+        save_error,
+        ServiceError::Published(_) | ServiceError::PublishedUnconfirmed(_)
+    ) {
         let _ = save_stream.cancel(handle);
         return save_error;
     }
