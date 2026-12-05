@@ -591,6 +591,46 @@ fn sync_parent_entry(_dir: &Dir, _relative: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Recreate the parent chain for a restore and flush each new directory's own
+/// entry in its parent. Flushing a directory does not make that directory's
+/// entry durable in its parent, so a crash could lose a recreated ancestor
+/// after the staged copy is removed. An existing component is left alone.
+fn create_durable_parents(root: &Dir, relative: &Path) -> std::io::Result<()> {
+    let Some(parent) = relative
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return Ok(());
+    };
+    let mut current = PathBuf::new();
+    for component in parent.components() {
+        current.push(component);
+        match root.create_dir(&current) {
+            Ok(()) => durable_new_directory(root, &current)?,
+            Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !root.symlink_metadata(&current)?.file_type().is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        format!("{} is not a directory", current.display()),
+                    ));
+                }
+            }
+            Err(cause) => return Err(cause),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn durable_new_directory(root: &Dir, path: &Path) -> std::io::Result<()> {
+    sync_parent_entry(root, path)
+}
+
+#[cfg(not(unix))]
+fn durable_new_directory(_root: &Dir, _path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Create a file exclusively under `dir`. A second call at the same path fails
 /// instead of replacing a file another writer published there.
 fn create_new_file(dir: &Dir, path: &Path) -> std::io::Result<cap_std::fs::File> {
@@ -1251,27 +1291,6 @@ fn link_no_replace(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std:
     from_dir.hard_link(from, to_dir, to)
 }
 
-/// True when both names resolve to the same file, as a hard link leaves them.
-/// Only Unix reports a stable identity pair here; the Windows publication path
-/// cannot fail after its link because it has no directory flush.
-fn same_file(from_dir: &Dir, left: &Path, to_dir: &Dir, right: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        let (Ok(left), Ok(right)) = (
-            from_dir.symlink_metadata(left),
-            to_dir.symlink_metadata(right),
-        ) else {
-            return false;
-        };
-        left.dev() == right.dev() && left.ino() == right.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (from_dir, left, to_dir, right);
-        false
-    }
-}
-
 /// Make the published name durable before the source link is removed. A crash
 /// after this returns cannot lose the name the caller was told exists, and a
 /// failed sync keeps the source link and recovery record available.
@@ -1295,6 +1314,16 @@ fn finish_publication(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> s
     Ok(())
 }
 
+/// Outcome of a publication attempt. `NotDurable` means this call linked or
+/// moved the file and the flush failed, so the name is visible but its
+/// durability is unproven. A refused link or rename returns `Err`, so a caller
+/// cannot attribute an occupant's bytes to this call.
+#[derive(Debug)]
+enum Publish {
+    Durable,
+    NotDurable(std::io::Error),
+}
+
 /// Restore can rename in one step when the volume has no hard links.
 ///
 /// The rename fallback is the only path without an atomic no-replace
@@ -1302,7 +1331,12 @@ fn finish_publication(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> s
 /// rename can be displaced. Only a volume that cannot hard-link selects it, so
 /// an unrelated link failure keeps the staged bytes instead of losing the
 /// no-replace guarantee.
-fn publish_no_replace(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std::io::Result<()> {
+fn publish_no_replace(
+    from_dir: &Dir,
+    from: &Path,
+    to_dir: &Dir,
+    to: &Path,
+) -> std::io::Result<Publish> {
     #[cfg(test)]
     if FAIL_RESTORE_PUBLISH.swap(false, Ordering::SeqCst) {
         // Simulate a writer that publishes after the caller's pre-check, then
@@ -1312,7 +1346,10 @@ fn publish_no_replace(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> s
             .expect("test hook publishes a sentinel");
     }
     match link_no_replace(from_dir, from, to_dir, to) {
-        Ok(()) => finish_publication(from_dir, from, to_dir, to),
+        Ok(()) => match finish_publication(from_dir, from, to_dir, to) {
+            Ok(()) => Ok(Publish::Durable),
+            Err(cause) => Ok(Publish::NotDurable(cause)),
+        },
         Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => {
             rename_fallback(from_dir, from, to_dir, to)
         }
@@ -1327,7 +1364,12 @@ fn publish_no_replace(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> s
 /// Move a staged file to its original name without replacing an occupant.
 /// A successful rename is flushed before the caller can drop the recovery
 /// record, so a crash cannot keep the record removal and lose the rename.
-fn rename_fallback(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std::io::Result<()> {
+fn rename_fallback(
+    from_dir: &Dir,
+    from: &Path,
+    to_dir: &Dir,
+    to: &Path,
+) -> std::io::Result<Publish> {
     // ponytail: occupancy check then rename is racy against an unrelated
     // writer. It runs only when the volume cannot hard-link; a filesystem with
     // an atomic no-replace rename primitive would remove the race.
@@ -1336,9 +1378,14 @@ fn rename_fallback(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std:
     stage_original(from_dir, from, to_dir, to)?;
     #[cfg(test)]
     if FAIL_RESTORE_SYNC.swap(false, Ordering::SeqCst) {
-        return Err(std::io::Error::other("injected restore sync failure"));
+        return Ok(Publish::NotDurable(std::io::Error::other(
+            "injected restore sync failure",
+        )));
     }
-    sync_parent_entry(to_dir, to)
+    match sync_parent_entry(to_dir, to) {
+        Ok(()) => Ok(Publish::Durable),
+        Err(cause) => Ok(Publish::NotDurable(cause)),
+    }
 }
 
 /// Probe the volume's hard-link support inside the verified quarantine
@@ -1372,12 +1419,14 @@ fn hard_link_supported(quarantine: &Dir) -> std::io::Result<bool> {
 /// `protected_hardlinks` policy denies a link to a file the agent does not own,
 /// and the staged inode keeps its owner. The volume probe uses a file the agent
 /// created, so it cannot see that per-file denial. The probe link is created in
-/// the original parent, which is also the directory restore links into, so a
-/// denied add right there refuses the operation too. Reject the operation
-/// before the original moves instead of leaving bytes that restore cannot
-/// return. An unsupported link operation stays allowed because restore has the
-/// rename fallback for that case.
-fn restore_supported(from_dir: &Dir, from: &Path) -> std::io::Result<()> {
+/// the file's own parent, which is also the directory restore links into, so a
+/// denied add right there refuses the operation too. The probe stays inside
+/// that parent: a root-level link would expose the inode to every account that
+/// can read the write root, even when the file's own directory is private.
+/// Reject the operation before the original moves instead of leaving bytes that
+/// restore cannot return. An unsupported link operation stays allowed because
+/// restore has the rename fallback for that case.
+fn restore_supported(root: &Dir, from: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_RESTORE_PROBE.swap(false, Ordering::SeqCst) {
         return Err(std::io::Error::new(
@@ -1385,9 +1434,20 @@ fn restore_supported(from_dir: &Dir, from: &Path) -> std::io::Result<()> {
             "injected restore probe failure",
         ));
     }
+    let parent = from
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = from.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "restore probe needs a file name",
+        )
+    })?;
+    let parent_dir = root.open_dir(parent)?;
     let probe = PathBuf::from(format!("{}.restore-probe", new_id()));
-    match from_dir.hard_link(from, from_dir, &probe) {
-        Ok(()) => from_dir.remove_file(&probe).map_err(|cause| {
+    match parent_dir.hard_link(name, &parent_dir, &probe) {
+        Ok(()) => parent_dir.remove_file(&probe).map_err(|cause| {
             // An untracked link would keep the document bytes reachable after
             // the restored file is deleted, so the original must not move.
             std::io::Error::new(
@@ -2394,38 +2454,34 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
             entry_id,
         ));
     }
-    if let Some(parent) = relative.parent() {
-        dir.create_dir_all(parent).map_err(|cause| {
-            error(
-                "recovery_failed",
-                format!("cannot recreate parent directory: {cause}"),
-            )
-        })?;
-    }
+    create_durable_parents(dir, relative).map_err(|cause| {
+        error(
+            "recovery_failed",
+            format!("cannot recreate parent directory: {cause}"),
+        )
+    })?;
     // A file published after the pre-check is an occupancy conflict, not a
     // broken recovery record. Keep the entry and staged bytes so the caller
-    // can move the file and retry with the same entry_id. If the rename
-    // fallback moved the bytes and then failed to flush, the original path is
-    // already correct: report that state and keep the record for crash safety.
-    // The hard-link path keeps the staged link when its flush fails, so both
-    // names point at the same file; that is the same visible-but-not-durable
-    // state, not a failed restore.
-    if let Err(cause) = publish_no_replace(&entry.quarantine, &entry.staged, dir, relative) {
-        if dir.symlink_metadata(relative).is_ok()
-            && (entry.quarantine.symlink_metadata(&entry.staged).is_err()
-                || same_file(&entry.quarantine, &entry.staged, dir, relative))
-        {
+    // can move the file and retry with the same entry_id. A publication that
+    // linked or moved the bytes but could not flush the entry is reported as
+    // visible-but-not-durable, not as a failed restore; the record stays for
+    // crash safety.
+    match publish_no_replace(&entry.quarantine, &entry.staged, dir, relative) {
+        Ok(Publish::Durable) => {}
+        Ok(Publish::NotDurable(cause)) => {
             return Err(restored_not_durable(&cause, entry_id, original));
         }
-        let value = if cause.kind() == std::io::ErrorKind::AlreadyExists {
-            error(
-                "output_exists",
-                "the original path became occupied during restore".to_owned(),
-            )
-        } else {
-            error("recovery_failed", format!("cannot restore file: {cause}"))
-        };
-        return Err(with_recovery_id(value, entry_id));
+        Err(cause) => {
+            let value = if cause.kind() == std::io::ErrorKind::AlreadyExists {
+                error(
+                    "output_exists",
+                    "the original path became occupied during restore".to_owned(),
+                )
+            } else {
+                error("recovery_failed", format!("cannot restore file: {cause}"))
+            };
+            return Err(with_recovery_id(value, entry_id));
+        }
     }
     // A failed cleanup of the staged name leaves a second hard link. Keep the
     // record so that link stays discoverable. The restored original now
@@ -3291,6 +3347,20 @@ mod tests {
         (workspace, base, dir)
     }
 
+    /// Restore recreates a missing parent chain, and a file that occupies a
+    /// parent name is refused instead of renamed over. The per-directory sync is
+    /// not observable here; it only runs where the platform supports it.
+    #[test]
+    fn restore_parent_chain_is_recreated_and_a_file_occupant_is_refused() {
+        let (_workspace, base, root) = test_dir();
+        create_durable_parents(&root, Path::new("a/b/doc.ptz")).expect("recreate two parents");
+        assert!(base.join("a/b").is_dir(), "nested parents must exist");
+        fs::write(base.join("a/b/occupied"), b"not a directory").expect("write occupant");
+        let error = create_durable_parents(&root, Path::new("a/b/occupied/doc.ptz"))
+            .expect_err("a file cannot stand in for a parent directory");
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    }
+
     /// RED proof: the fixed-sibling `fs::write` replaced or followed a file
     /// created at that path by another writer. With that behavior the second
     /// create would succeed and the first bytes would be lost. Green:
@@ -3339,7 +3409,10 @@ mod tests {
         assert_eq!(fs::read(base.join(from)).expect("temp kept"), b"new bytes");
 
         fs::remove_file(base.join(to)).expect("remove the other writer's file");
-        publish_no_replace(&dir, from, &dir, to).expect("publish once the path is free");
+        assert!(matches!(
+            publish_no_replace(&dir, from, &dir, to).expect("publish once the path is free"),
+            Publish::Durable
+        ));
         assert_eq!(
             fs::read(base.join(to)).expect("new bytes published"),
             b"new bytes"
@@ -3752,8 +3825,11 @@ mod tests {
             .and_then(|mut file| file.write_all(b"new bytes"))
             .expect("temp created");
 
-        publish_no_replace(&dir, from, &dir, to)
-            .expect("publication succeeds despite cleanup failure");
+        assert!(matches!(
+            publish_no_replace(&dir, from, &dir, to)
+                .expect("publication succeeds despite cleanup failure"),
+            Publish::Durable
+        ));
         assert_eq!(fs::read(base.join(to)).expect("published"), b"new bytes");
         assert!(base.join(from).exists(), "uncleaned source temp remains");
         let _ = fs::remove_dir_all(&base);
