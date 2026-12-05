@@ -195,9 +195,26 @@ mod imp {
     use std::os::fd::{AsRawFd, RawFd};
     use std::ptr;
 
-    // Linux x86_64 UAPI: asm-generic/errno-base.h and errno.h.
-    const ENODATA: i32 = 61;
-    const ENOTSUP: i32 = 95;
+    // Linux errno values are per ABI. SPARC uses ENODATA 111, MIPS uses
+    // EOPNOTSUPP 122, and SPARC also uses EOPNOTSUPP 45. Values follow
+    // `linux-raw-sys` 0.12.1, the table `rustix` and `cap-std` use.
+    const ENODATA: i32 = if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
+        111
+    } else {
+        61
+    };
+    const EOPNOTSUPP: i32 = if cfg!(any(
+        target_arch = "mips",
+        target_arch = "mips32r6",
+        target_arch = "mips64",
+        target_arch = "mips64r6"
+    )) {
+        122
+    } else if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
+        45
+    } else {
+        95
+    };
     const ACL_NAME: &[u8] = b"system.posix_acl_access\0";
 
     unsafe extern "C" {
@@ -256,7 +273,7 @@ mod imp {
         match error.raw_os_error() {
             // No ACL, or a filesystem that cannot store one, means there is no
             // wider access policy to lose.
-            Some(ENODATA) | Some(ENOTSUP) => Ok(0),
+            Some(ENODATA) | Some(EOPNOTSUPP) => Ok(0),
             _ => Err(error),
         }
     }
@@ -288,7 +305,7 @@ mod imp {
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
-            Some(ENODATA) | Some(ENOTSUP) => Ok(()),
+            Some(ENODATA) | Some(EOPNOTSUPP) => Ok(()),
             _ => Err(error),
         }
     }

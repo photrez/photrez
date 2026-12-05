@@ -130,7 +130,7 @@ impl Agent {
             });
         }
         if states.iter().all(|state| state == &Some(visible)) {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let changes: Vec<Value> = layer_ids
             .iter()
@@ -184,7 +184,7 @@ impl Agent {
         }
         let changes = opacity_changes(layer_ids, &states, opacity);
         if changes.is_empty() {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         self.mutate(
             OP,
@@ -220,7 +220,7 @@ impl Agent {
             });
         }
         if states.iter().all(|state| state == &Some(locked)) {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let changes: Vec<Value> = layer_ids
             .iter()
@@ -274,7 +274,7 @@ impl Agent {
             });
         }
         if states.iter().all(|state| state == &Some(&target)) {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let changes: Vec<Value> = layer_ids
             .iter()

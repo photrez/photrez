@@ -26,7 +26,8 @@ use std::io::Read;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -297,6 +298,24 @@ fn ok(operation: &str, result: Value) -> Value {
 fn with_recovery_id(mut response: Value, entry_id: &str) -> Value {
     if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
         object.insert("entry_id".to_owned(), Value::from(entry_id));
+    }
+    response
+}
+
+/// A post-stage failure leaves the original in quarantine under `entry_id`.
+/// Plain CLI output prints only `next_action`, so the id and the restore
+/// command must appear there as well as in the structured `entry_id` field.
+/// Callers sit in a Unix-only block; tests exercise it on every platform.
+#[cfg(any(unix, test))]
+fn post_stage_failed(response: Value, entry_id: &str) -> Value {
+    let mut response = with_recovery_id(response, entry_id);
+    if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
+        object.insert(
+            "next_action".to_owned(),
+            Value::from(format!(
+                "The original is staged. Run `photrez-agent restore-quarantine --entry-id {entry_id}` to put it back."
+            )),
+        );
     }
     response
 }
@@ -1560,12 +1579,18 @@ fn create_recovery_record(
     ))
 }
 
+/// A process-wide sequence keeps ids distinct when two stages read the same
+/// clock nanosecond, including stages under different write roots whose
+/// recovery indexes do not reject each other's ids.
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
 fn new_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("{:x}-{:x}", std::process::id(), nanos)
+    let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    format!("{:x}-{:x}-{:x}", std::process::id(), nanos, sequence)
 }
 
 fn now_ms() -> u128 {
@@ -2352,7 +2377,7 @@ pub fn execute(
                         "write_failed",
                         format!("cannot preserve target permissions: {cause}"),
                     );
-                    return with_recovery_id(response, &entry_id);
+                    return post_stage_failed(response, &entry_id);
                 }
                 if let Err(cause) = temp_file.sync_all() {
                     drop(temp_file);
@@ -2361,7 +2386,7 @@ pub fn execute(
                         "write_failed",
                         format!("cannot flush the replacement metadata: {cause}"),
                     );
-                    return with_recovery_id(response, &entry_id);
+                    return post_stage_failed(response, &entry_id);
                 }
             }
             drop(temp_file);
@@ -2501,7 +2526,6 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
 mod tests {
     use super::*;
     use crate::tests::TestWorkspace;
-    use std::sync::atomic::AtomicU64;
 
     // The injected metadata failure is a process-wide flag, so tests that
     // call `stage` must not run at the same time.
@@ -3286,6 +3310,30 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "staged copy was moved back");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn generated_ids_carry_a_process_sequence() {
+        // RED before fix: the id held only the process id and the clock, so
+        // two stages on one nanosecond under different roots collided.
+        let id = new_id();
+        assert_eq!(
+            id.split('-').count(),
+            3,
+            "the id must carry a process sequence: {id}"
+        );
+        assert_ne!(new_id(), new_id(), "two generated ids must differ");
+    }
+
+    #[test]
+    fn post_stage_failure_names_the_recovery_command_for_plain_cli() {
+        // Plain CLI output omits the structured error fields, so the id must
+        // reach `next_action` as well as `entry_id`.
+        let value = post_stage_failed(error("write_failed", "denied".to_owned()), "entry-7");
+        assert_eq!(value["error"]["entry_id"], "entry-7");
+        let action = value["error"]["next_action"].as_str().expect("next action");
+        assert!(action.contains("restore-quarantine"), "{action}");
+        assert!(action.contains("entry-7"), "{action}");
     }
 
     #[test]

@@ -5139,6 +5139,13 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
     assert!(!missing_path.exists());
     let missing = mcp_call(binary, &workspace.root, &missing_path, "state", json!({}))?;
     assert_eq!(missing["error"]["code"], -32602);
+    let missing_message = missing["error"]["message"]
+        .as_str()
+        .ok_or("missing handshake message missing")?;
+    assert!(
+        missing_message.contains("cannot read handshake file"),
+        "the in-root path must reach the handshake read, not authorization: {missing_message}"
+    );
     Ok(())
 }
 
@@ -5154,6 +5161,7 @@ fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>
     // it proves the challenge, the client sends select_all, and only the
     // mutation reply is withheld.
     let (method_tx, method_rx) = mpsc::channel();
+    let (close_tx, close_rx) = mpsc::channel::<()>();
     std::thread::spawn(move || {
         let Ok((mut stream, _)) = listener.accept() else {
             return;
@@ -5171,7 +5179,9 @@ fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>
         let _ = reader.read_line(&mut request);
         let request: Value = serde_json::from_str(request.trim()).unwrap_or(Value::Null);
         let _ = method_tx.send(request["method"].as_str().unwrap_or("").to_owned());
-        std::thread::sleep(Duration::from_secs(7));
+        // A peer close can also produce `unknown_outcome`, so hold the socket
+        // open until the test has seen the client's own reply deadline.
+        let _ = close_rx.recv_timeout(Duration::from_secs(30));
     });
     let handshake_path = workspace.path("handshake.json");
     fs::write(
@@ -5205,6 +5215,14 @@ fn mcp_timed_out_write_reports_an_unknown_outcome() -> Result<(), Box<dyn Error>
     let body: Value = serde_json::from_str(text)?;
     assert_eq!(body["error"]["code"], "unknown_outcome");
     assert_eq!(body["write_may_have_applied"], true);
+    let message = body["error"]["message"]
+        .as_str()
+        .ok_or("timed-out write message missing")?;
+    assert!(
+        message.contains("timed out"),
+        "only the client's reply deadline explains this outcome: {message}"
+    );
+    let _ = close_tx.send(());
     Ok(())
 }
 

@@ -100,6 +100,9 @@ impl Agent {
                     "visible": layer.visible,
                     "opacity": layer.opacity,
                     "locked": layer.locked,
+                    "lock_position": layer.lock_position,
+                    "lock_rotation": layer.lock_rotation,
+                    "lock_transparency": layer.lock_transparency,
                     "blend_mode": &layer.blend_mode,
                     "is_background": layer.is_background,
                     "basic_adjustment": &layer.basic_adjustment,
@@ -182,6 +185,20 @@ impl Agent {
         changes: Value,
     ) -> Result<Value, OperationError> {
         let (_, document) = load(&self.files, path, operation)?;
+        self.unchanged_loaded(operation, document, output, changes)
+    }
+
+    /// Save the snapshot that passed the no-op check. A caller that already
+    /// loaded the input must use this path: reloading could publish a different
+    /// file than the one the condition was checked against, while reporting
+    /// `changed: false`.
+    pub(super) fn unchanged_loaded(
+        &self,
+        operation: &'static str,
+        document: LoadedDocument,
+        output: &Path,
+        changes: Value,
+    ) -> Result<Value, OperationError> {
         let document_id = document.document_id().to_owned();
         let version = document.registry.get_history_version(&document_id);
         let saved = document

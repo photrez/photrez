@@ -275,8 +275,10 @@ The envelope depends on the command family:
   and `error`.
 - A successful `live` command wraps the bridge result in a nested object,
   `{"ok": true, "result": {...}}`. A mutation reply carries `changed` and
-  `document_version`. Only `state` carries `session_generation`; read that
-  field from `state`, not from a mutation reply.
+  `document_version`. An undo or redo reply carries `changed` but omits
+  `document_version`; read `state` for a fresh binding after a history step.
+  Only `state` carries `session_generation`; read that field from `state`, not
+  from a mutation reply.
 - A successful destructive command also uses a nested `result`. For
   `delete-file --json`, `result.entry_id` is the quarantine recovery id that
   `restore_quarantine` needs.

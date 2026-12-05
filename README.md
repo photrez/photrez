@@ -233,7 +233,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime design. The arc
 
 ## Automating Photrez from an AI agent
 
-`photrez-agent` exposes a supported set of document operations through MCP over stdio. An agent can build a document, edit layers and render a PNG without starting GPUI. Add this to the `mcp` block of an OpenCode configuration:
+`photrez-agent` exposes a supported set of document operations through MCP over stdio. An agent can build a document, edit layers and render a PNG without starting GPUI. Merge this example at the top level of an OpenCode configuration. If an `mcp.servers` block already exists, add only the `photrez` entry under it:
 
 ```json
 {

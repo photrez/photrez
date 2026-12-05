@@ -342,7 +342,7 @@ impl Agent {
         if (content.width - width).abs() < f64::EPSILON
             && (content.height - height).abs() < f64::EPSILON
         {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let changes = json!([{"layer_id": null, "field": "canvas", "from": {"width": content.width, "height": content.height}, "to": {"width": width, "height": height}}]);
         self.mutate_loaded(
@@ -399,7 +399,7 @@ impl Agent {
             && (content.height - height).abs() < f64::EPSILON
             && content.selection.is_none()
         {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let mut changes = vec![
             json!({"layer_id": null, "field": "crop", "from": {"x": 0.0, "y": 0.0, "width": content.width, "height": content.height}, "to": {"x": x, "y": y, "width": width, "height": height}}),

@@ -23,6 +23,10 @@ const PADDING: f32 = 2.0;
 /// value would panic here instead of failing as an invalid layer.
 const MAX_TEXT_BITMAP_BYTES: usize = 1_073_741_824;
 
+/// One side of a stroke larger than this cannot fit the bitmap budget even on a
+/// one-pixel other axis, and its doubled pad must stay inside `u32`.
+const MAX_STROKE_PAD: f32 = (MAX_TEXT_BITMAP_BYTES / 8) as f32;
+
 fn text_bitmap_bytes(width: u32, height: u32) -> Option<usize> {
     (width as usize)
         .checked_mul(height as usize)
@@ -292,9 +296,13 @@ pub(crate) fn rasterize_text(
         .as_ref()
         .is_some_and(|stroke| stroke.align == TextStrokeAlign::Outside)
     {
+        let doubled_pad = (stroke_pad.ceil() as u32)
+            .checked_mul(2)
+            .ok_or(TextError::InvalidSize)?;
         let needed = (max_x + 1)
-            .saturating_add(2 * stroke_pad.ceil() as u32)
-            .saturating_add(2 * PADDING as u32);
+            .checked_add(doubled_pad)
+            .and_then(|extent| extent.checked_add(2 * PADDING as u32))
+            .ok_or(TextError::InvalidSize)?;
         width = width.max(needed);
     }
     let mut height = ((line_count as f32 - 1.0) * line_height_px
@@ -513,6 +521,9 @@ impl StrokeSpec {
         let pad = (data.stroke.width * scale) as f32;
         if !pad.is_finite() || pad <= 0.0 {
             return Ok(None);
+        }
+        if pad > MAX_STROKE_PAD {
+            return Err(TextError::InvalidSize);
         }
         let color = parse_hex_color(&data.stroke.color).ok_or(TextError::InvalidColor)?;
         Ok(Some(Self {
@@ -1137,6 +1148,23 @@ mod tests {
                 Err(TextError::InvalidSize)
             ),
             "a line height that rounds to zero must be refused, not panic"
+        );
+    }
+
+    #[test]
+    fn an_oversized_stroke_is_refused_before_doubling() {
+        // RED before fix: the scaled pad was cast to u32 and doubled, which
+        // panicked in an overflow-checked build instead of returning InvalidSize.
+        let (mut data, scale) = advanced_params("area_wrap");
+        data.content = "Ag".to_owned();
+        data.box_height = 100.0;
+        data.stroke.width = 3.0e9;
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), scale),
+                Err(TextError::InvalidSize)
+            ),
+            "an oversized stroke must be refused, not overflow"
         );
     }
 
