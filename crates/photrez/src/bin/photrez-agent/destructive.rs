@@ -664,7 +664,7 @@ fn sync_parent_entry(_dir: &Dir, _relative: &Path) -> std::io::Result<()> {
 /// A recreated parent starts owner-only: the file being restored may have
 /// been private only because its parent was, and a default-mode parent
 /// would publish it to every account that can reach the root.
-fn create_durable_parents(root: &Dir, root_path: &Path, relative: &Path) -> std::io::Result<()> {
+fn create_durable_parents(root: &Dir, _root_path: &Path, relative: &Path) -> std::io::Result<()> {
     let Some(parent) = relative
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -716,7 +716,7 @@ fn create_durable_parents(root: &Dir, root_path: &Path, relative: &Path) -> std:
                     // then restrict it through a WRITE_DAC handle by path,
                     // mirroring secure_private_dir.
                     let _pinned = root.open_dir(&current)?;
-                    let dir_handle = open_for_dacl(&root_path.join(&current))?;
+                    let dir_handle = open_for_dacl(&_root_path.join(&current))?;
                     replacement_dacl::restrict_to_owner(&dir_handle, &root_handle)?;
                 }
                 durable_new_directory(root, &current)?;
