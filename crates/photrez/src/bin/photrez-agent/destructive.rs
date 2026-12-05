@@ -1468,11 +1468,13 @@ mod replacement_dacl {
         // SDK layout: LUID is two 32-bit members (4-byte alignment), so
         // the first LUID_AND_ATTRIBUTES entry starts at offset 4.
         #[repr(C)]
+        #[derive(Clone, Copy)]
         struct Luid {
             low: u32,
             high: i32,
         }
         #[repr(C)]
+        #[derive(Clone, Copy)]
         struct LuidAndAttributes {
             luid: Luid,
             attributes: u32,
@@ -1480,7 +1482,7 @@ mod replacement_dacl {
         #[repr(C)]
         struct TokenPrivileges {
             count: u32,
-            privileges: [LuidAndAttributes; 1],
+            privileges: [LuidAndAttributes; 2],
         }
         let mut token: *mut c_void = ptr::null_mut();
         let opened = unsafe {
@@ -1496,24 +1498,33 @@ mod replacement_dacl {
         let token = Handle(token);
         let wide_text =
             |text: &str| -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() };
-        let mut luid = Luid { low: 0, high: 0 };
-        let privilege_name = wide_text("SeTakeOwnershipPrivilege");
-        if unsafe {
-            LookupPrivilegeValueW(
-                ptr::null(),
-                privilege_name.as_ptr(),
-                &mut luid as *mut Luid as *mut u64,
-            )
-        } == 0
+        // Assigning an arbitrary owner SID needs SeRestorePrivilege;
+        // SeTakeOwnershipPrivilege alone still refuses with 1307.
+        let mut entries = [LuidAndAttributes {
+            luid: Luid { low: 0, high: 0 },
+            attributes: SE_PRIVILEGE_ENABLED,
+        }; 2];
+        for (index, privilege_name) in ["SeTakeOwnershipPrivilege", "SeRestorePrivilege"]
+            .iter()
+            .enumerate()
         {
-            return Err(std::io::Error::last_os_error());
+            let name = wide_text(privilege_name);
+            let mut luid = Luid { low: 0, high: 0 };
+            if unsafe {
+                LookupPrivilegeValueW(
+                    ptr::null(),
+                    name.as_ptr(),
+                    &mut luid as *mut Luid as *mut u64,
+                )
+            } == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            entries[index].luid = luid;
         }
         let privileges = TokenPrivileges {
-            count: 1,
-            privileges: [LuidAndAttributes {
-                luid,
-                attributes: SE_PRIVILEGE_ENABLED,
-            }],
+            count: 2,
+            privileges: entries,
         };
         if unsafe {
             AdjustTokenPrivileges(
