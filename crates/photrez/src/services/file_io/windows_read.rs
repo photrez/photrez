@@ -99,6 +99,7 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[derive(Debug)]
 pub(super) struct DirectoryHandle(OwnedHandle);
 
 // The drive/UNC root is opened once with OBJ_DONT_REPARSE; descendants are
@@ -113,9 +114,43 @@ pub(super) fn open_directory_path(path: &Path) -> Result<DirectoryHandle, Servic
     Ok(DirectoryHandle(current))
 }
 
+pub(super) fn open_beneath(root: &DirectoryHandle, relative: &Path) -> Result<File, ServiceError> {
+    let components: Vec<Component<'_>> = relative.components().collect();
+    let Some((leaf, ancestors)) = components.split_last() else {
+        return Err(ServiceError::Validation(
+            "Read path has no file name".to_owned(),
+        ));
+    };
+    let mut opened: Vec<OwnedHandle> = Vec::with_capacity(ancestors.len());
+    for (index, component) in ancestors.iter().enumerate() {
+        let Component::Normal(name) = component else {
+            return Err(ServiceError::Validation(
+                "Read path is not a normalized relative path".to_owned(),
+            ));
+        };
+        let parent = if index == 0 {
+            &root.0
+        } else {
+            &opened[index - 1]
+        };
+        opened.push(open_directory_at(parent, name)?);
+    }
+    let Component::Normal(name) = leaf else {
+        return Err(ServiceError::Validation(
+            "Read path has no file name".to_owned(),
+        ));
+    };
+    let parent = opened.last().unwrap_or(&root.0);
+    open_file_under(parent, name)
+}
+
 pub(super) fn open_file_at(parent: &DirectoryHandle, name: &OsStr) -> Result<File, ServiceError> {
+    open_file_under(&parent.0, name)
+}
+
+fn open_file_under(parent: &OwnedHandle, name: &OsStr) -> Result<File, ServiceError> {
     validate_leaf(name)?;
-    let handle = open_nt(Some(parent.0.as_raw_handle()), name, false)?;
+    let handle = open_nt(Some(parent.as_raw_handle()), name, false)?;
     Ok(File::from(handle))
 }
 

@@ -1,4 +1,5 @@
 use super::error::ServiceError;
+use cap_std::fs::Dir;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -18,6 +19,22 @@ mod platform_read {
     use std::fs::File;
     use std::path::Path;
 
+    #[derive(Debug)]
+    pub(super) struct DirectoryHandle;
+
+    pub(super) fn open_directory_path(_path: &Path) -> Result<DirectoryHandle, ServiceError> {
+        Ok(DirectoryHandle)
+    }
+
+    pub(super) fn open_beneath(
+        _root: &DirectoryHandle,
+        _relative: &Path,
+    ) -> Result<File, ServiceError> {
+        Err(ServiceError::Validation(
+            "Handle-bound reads are unsupported on this platform".to_owned(),
+        ))
+    }
+
     pub(super) fn open_read_file(_path: &Path) -> Result<File, ServiceError> {
         Err(ServiceError::Validation(
             "Handle-bound reads are unsupported on this platform".to_owned(),
@@ -33,12 +50,24 @@ const TEMP_FILE_ATTEMPTS: usize = 16;
 #[derive(Debug)]
 pub struct SaveTarget {
     path: PathBuf,
+    root_dir: Option<Dir>,
+    relative: Option<PathBuf>,
 }
 
 impl SaveTarget {
     /// Read-only view for the service that consumes the authorized target.
     pub fn as_path(&self) -> &Path {
         &self.path
+    }
+
+    /// A trusted directory handle and the target path beneath it, when the
+    /// authorizer owns roots. Writers resolve every component beneath this
+    /// handle so a swapped ancestor cannot redirect a write.
+    pub(crate) fn capability(&self) -> Option<(&Dir, &Path)> {
+        match (self.root_dir.as_ref(), self.relative.as_ref()) {
+            (Some(dir), Some(relative)) => Some((dir, relative)),
+            _ => None,
+        }
     }
 }
 
@@ -218,7 +247,231 @@ impl FileIo for LocalFileIo {
                 "Save path has not been explicitly approved".to_owned(),
             ));
         }
-        Ok(SaveTarget { path })
+        drop(approved);
+        // Keep the resolved parent handle from authorization. The writer then
+        // resolves only the file name beneath it, so swapping an ancestor for a
+        // symlink after approval cannot redirect a later save.
+        let (root_dir, relative) = match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                let dir = Dir::open_ambient_dir(parent, cap_std::ambient_authority())
+                    .map_err(ServiceError::Io)?;
+                (Some(dir), Some(PathBuf::from(name)))
+            }
+            _ => (None, None),
+        };
+        Ok(SaveTarget {
+            path,
+            root_dir,
+            relative,
+        })
+    }
+}
+
+/// Headless `FileIo` whose entire authority is a set of process roots.
+///
+/// It never reads or writes the UI approval store. A path is usable only when
+/// it resolves inside the matching root, so a file existing somewhere on disk
+/// is not by itself an approval.
+#[derive(Debug)]
+pub struct RootFileIo {
+    read_roots: Vec<PathBuf>,
+    read_dirs: Vec<platform_read::DirectoryHandle>,
+    write_roots: Vec<PathBuf>,
+    write_dirs: Vec<Dir>,
+}
+
+impl RootFileIo {
+    pub fn new(read_roots: &[PathBuf], write_roots: &[PathBuf]) -> Result<Self, ServiceError> {
+        let read_roots = read_roots
+            .iter()
+            .map(|root| canonical_safe_path(root))
+            .collect::<Result<Vec<_>, _>>()?;
+        let write_roots = write_roots
+            .iter()
+            .map(|root| canonical_safe_path(root))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Hold a handle per authorized root from construction time. A writer
+        // resolves the remaining components beneath this handle, so replacing
+        // an ancestor pathname later cannot redirect the write.
+        let write_dirs = write_roots
+            .iter()
+            .map(|root| {
+                Dir::open_ambient_dir(root, cap_std::ambient_authority()).map_err(ServiceError::Io)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // A reader resolves the path beneath the same kind of retained handle.
+        // Without it, a read re-walks the pathname and can land on a directory
+        // swapped into the root after startup.
+        let read_dirs = read_roots
+            .iter()
+            .map(|root| platform_read::open_directory_path(root))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            read_roots,
+            read_dirs,
+            write_roots,
+            write_dirs,
+        })
+    }
+
+    /// Resolve a path only when it sits inside a configured read root.
+    pub fn authorize_input(&self, raw: &Path) -> Result<PathBuf, ServiceError> {
+        let path = canonical_safe_path(raw)?;
+        if !self
+            .read_roots
+            .iter()
+            .any(|root| is_at_or_below(&path, root))
+        {
+            return Err(ServiceError::Validation(
+                "Input path is outside the configured read roots".to_owned(),
+            ));
+        }
+        Ok(path)
+    }
+
+    /// Resolve a non-PTZ output path only when it sits inside a write root.
+    pub fn authorize_output(&self, raw: &Path) -> Result<PathBuf, ServiceError> {
+        Ok(self.authorize_output_target(raw)?.path)
+    }
+
+    /// Resolve a non-PTZ output path with its trusted root handle attached.
+    pub fn authorize_output_target(&self, raw: &Path) -> Result<SaveTarget, ServiceError> {
+        let path = canonical_safe_path(raw)?;
+        let capability = self
+            .write_roots
+            .iter()
+            .zip(self.write_dirs.iter())
+            .find(|(root, _)| is_at_or_below(&path, root))
+            .map(|(root, dir)| {
+                (
+                    dir.try_clone(),
+                    path.strip_prefix(root).ok().map(Path::to_path_buf),
+                )
+            });
+        let (root_dir, relative) = match capability {
+            Some((Ok(dir), Some(relative))) => (Some(dir), Some(relative)),
+            Some((Err(error), _)) => return Err(ServiceError::Io(error)),
+            _ => {
+                return Err(ServiceError::Validation(
+                    "Output path is outside the configured write roots".to_owned(),
+                ));
+            }
+        };
+        Ok(SaveTarget {
+            path,
+            root_dir,
+            relative,
+        })
+    }
+
+    /// The retained read handle for `path` and the path beneath it.
+    fn read_capability(&self, path: &Path) -> Option<(&platform_read::DirectoryHandle, PathBuf)> {
+        self.read_roots
+            .iter()
+            .zip(self.read_dirs.iter())
+            .find(|(root, _)| is_at_or_below(path, root))
+            .and_then(|(root, dir)| {
+                path.strip_prefix(root)
+                    .ok()
+                    .map(|relative| (dir, relative.to_path_buf()))
+            })
+    }
+}
+
+impl FileIo for RootFileIo {
+    fn approve_path(&self, _raw_path: &Path) -> Result<(), ServiceError> {
+        Err(ServiceError::Validation(
+            "The headless adapter does not persist path approvals".to_owned(),
+        ))
+    }
+
+    fn read_approved(&self, raw_path: &Path, max_bytes: u64) -> Result<Vec<u8>, ServiceError> {
+        let path = self.authorize_input(raw_path)?;
+        let (dir, relative) = self.read_capability(&path).ok_or_else(|| {
+            ServiceError::Validation("Input path is outside the configured read roots".to_owned())
+        })?;
+        let file = platform_read::open_beneath(dir, &relative)?;
+        read_bounded_file(file, max_bytes)
+    }
+
+    fn modified_ms(&self, raw_path: &Path) -> Result<u64, ServiceError> {
+        let path = self.authorize_input(raw_path)?;
+        let modified = fs::metadata(&path)
+            .map_err(ServiceError::Io)?
+            .modified()
+            .map_err(ServiceError::Io)?;
+        modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .map_err(|_| ServiceError::Validation("File timestamp predates the epoch".to_owned()))
+    }
+
+    fn authorize_save_target(&self, raw_path: &Path) -> Result<SaveTarget, ServiceError> {
+        validate_ptz_extension(raw_path)?;
+        let path = canonical_safe_path(raw_path)?;
+        let capability = self
+            .write_roots
+            .iter()
+            .zip(self.write_dirs.iter())
+            .find(|(root, _)| is_at_or_below(&path, root))
+            .map(|(root, dir)| {
+                (
+                    dir.try_clone(),
+                    path.strip_prefix(root).ok().map(Path::to_path_buf),
+                )
+            });
+        let (root_dir, relative) = match capability {
+            Some((Ok(dir), Some(relative))) => (Some(dir), Some(relative)),
+            Some((Err(error), _)) => return Err(ServiceError::Io(error)),
+            _ => {
+                return Err(ServiceError::Validation(
+                    "Save path is outside the configured write roots".to_owned(),
+                ));
+            }
+        };
+        Ok(SaveTarget {
+            path,
+            root_dir,
+            relative,
+        })
+    }
+}
+
+/// Identity of an open directory, stable across a rename or move.
+///
+/// A pathname can be repointed after startup; the directory identity cannot.
+/// A platform that cannot report both parts returns `None`, and callers fall
+/// back to the pathname.
+pub(crate) fn dir_identity(dir: &Dir) -> Option<(u64, u64)> {
+    let metadata = dir.dir_metadata().ok()?;
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    // The handle-based volume serial and file index are behind a private
+    // cap-primitives trait, so a Windows reservation keeps the pathname check.
+    // A directory handle also blocks a rename on Windows, so the move case
+    // that motivates the identity key cannot occur there.
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
+/// True when `root` still resolves to the directory opened at startup.
+///
+/// Callers use this before trusting a pathname under a retained handle. A
+/// missing or repointed root fails closed; a platform without directory
+/// identity keeps the checked pathname.
+pub fn root_still_names(root: &Path, dir: &Dir) -> bool {
+    let Ok(current) = Dir::open_ambient_dir(root, cap_std::ambient_authority()) else {
+        return false;
+    };
+    match (dir_identity(dir), dir_identity(&current)) {
+        (Some(opened), Some(current)) => opened == current,
+        _ => true,
     }
 }
 

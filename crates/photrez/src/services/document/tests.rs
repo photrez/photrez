@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 
 use crate::services::error::ServiceError;
-use crate::services::file_io::{FileIo, SaveTarget};
+use crate::services::file_io::{FileIo, RootFileIo, SaveTarget};
 use crate::services::ptz_limits::MAX_STRUCTURAL_ENTRIES;
+use crate::services::save_stream::SaveStream;
 
 use super::{LoadedDocument, load_document_candidate};
 
@@ -638,6 +639,7 @@ fn shape_layers_render_through_the_production_loader() {
             height: 4.0,
             radius: 0.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#ff0000".to_owned(),
             },
@@ -707,6 +709,66 @@ fn text_layers_render_through_the_production_loader() {
         .filter(|pixel| pixel[0] < 100 && pixel[1] < 100 && pixel[2] < 100)
         .count();
     assert!(ink > 0, "text rasterization produced no ink");
+}
+
+#[test]
+fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparseable_color() {
+    // RED before fix: the hidden layer's invalid color was never parsed, so
+    // the save reported success and the file failed to reopen once visible.
+    // GREEN: the no-replace save refuses before publishing, hidden or not;
+    // a parseable color still saves.
+    let background = png_rgba(30, 30, &[0, 0, 255, 255].repeat(900));
+    let load_with_color = |color: &str| {
+        let mut text = typed_layer(
+            "text",
+            LayerType::Text,
+            24.0,
+            24.0,
+            (1.0, 1.0),
+            None,
+            Some(TextData {
+                content: "Ag".to_owned(),
+                font_family: "Arial".to_owned(),
+                font_size: 16.0,
+                line_height: 1.2,
+                color: color.to_owned(),
+                ..Default::default()
+            }),
+        );
+        text["visible"] = json!(false);
+        let metadata = document_json(vec![text, raster_layer("background", 30, 30)], 30, 30);
+        load(archive(&[
+            ("document.json", &metadata),
+            ("layers/background.png", &background),
+        ]))
+        .expect("a hidden text layer loads whatever its color")
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir =
+        std::env::temp_dir().join(format!("photrez-text-color-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("output dir is created");
+    let dir = std::fs::canonicalize(&dir).expect("output dir canonicalizes");
+    let files = RootFileIo::new(&[], std::slice::from_ref(&dir)).expect("root authorizer opens");
+    let stream = SaveStream;
+
+    let invalid = load_with_color("not-a-color");
+    let out = dir.join("invalid.ptz");
+    let error = invalid
+        .save_to_no_replace(&files, &out, &stream)
+        .expect_err("an unparseable hidden text color is refused");
+    assert!(matches!(error, ServiceError::Validation(_)), "{error}");
+    assert!(!out.exists(), "nothing is published for a refused save");
+
+    let valid = load_with_color("#000000");
+    let out = dir.join("valid.ptz");
+    valid
+        .save_to_no_replace(&files, &out, &stream)
+        .expect("a parseable color saves");
+    assert!(out.exists(), "the valid save publishes its file");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

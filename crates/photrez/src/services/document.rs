@@ -8,9 +8,9 @@
 //! Must not own: rendering (`display/`), UI state (`state.rs`), or direct file
 //! access. Project bytes enter only through the approved `FileIo` boundary.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use photrez_core::document::content::{LayerType, PtzDocumentContent};
+use photrez_core::document::content::{LayerType, PtzDocumentContent, PtzLayer};
 use photrez_core::pixel::export::encode_image;
 use photrez_core::ptz::file::PtzDocument;
 use photrez_core::raster::PixelLayer;
@@ -18,7 +18,7 @@ use photrez_core::raster::PixelLayer;
 use crate::services::error::ServiceError;
 use crate::services::file_io::FileIo;
 use crate::services::ptz_limits::{self, MAX_LAYER_DIMENSION};
-use crate::services::save_stream::{SaveHandle, SaveStream};
+use crate::services::save_stream::{PublishMode, SaveHandle, SaveStream};
 
 mod loader;
 
@@ -55,7 +55,70 @@ impl LoadedDocument {
         files: &dyn FileIo,
         path: &Path,
         save_stream: &SaveStream,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<PathBuf, ServiceError> {
+        self.save_to_with_mode(files, path, save_stream, PublishMode::Replace)
+    }
+
+    pub(crate) fn save_to_no_replace(
+        &self,
+        files: &dyn FileIo,
+        path: &Path,
+        save_stream: &SaveStream,
+    ) -> Result<PathBuf, ServiceError> {
+        // The agent reply names the saved file as JSON text. A lossy conversion
+        // would point the caller at a different name, so refuse before
+        // publishing instead of returning a path that does not open.
+        if path.to_str().is_none() {
+            return Err(ServiceError::Validation(
+                "output path must be valid Unicode so the reply can name the saved file".into(),
+            ));
+        }
+        self.validate_text_colors()?;
+        self.save_to_with_mode(files, path, save_stream, PublishMode::NoReplace)
+    }
+
+    /// The compositor skips hidden and zero-opacity layers before parsing
+    /// their colors, so an unparseable text color can ride along in a save
+    /// and only fail when the file is reopened visible. Refuse to publish
+    /// such a document here, whatever the layer's visibility.
+    fn validate_text_colors(&self) -> Result<(), ServiceError> {
+        let content = self
+            .registry
+            .document_content(&self.document_id)
+            .ok_or_else(|| ServiceError::Internal("loaded document content is missing".into()))?;
+        for layer in &content.layers {
+            if layer.layer_type != LayerType::Text {
+                continue;
+            }
+            let Some(data) = &layer.text_data else {
+                continue;
+            };
+            if !renderer_color_parses(&data.color) {
+                return Err(validation(format!(
+                    "text layer {} has a color the renderer cannot parse: {}",
+                    layer.id, data.color
+                )));
+            }
+            if data.stroke.width.is_finite()
+                && data.stroke.width > 0.0
+                && !renderer_color_parses(&data.stroke.color)
+            {
+                return Err(validation(format!(
+                    "text layer {} has a stroke color the renderer cannot parse: {}",
+                    layer.id, data.stroke.color
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn save_to_with_mode(
+        &self,
+        files: &dyn FileIo,
+        path: &Path,
+        save_stream: &SaveStream,
+        mode: PublishMode,
+    ) -> Result<PathBuf, ServiceError> {
         let content = self
             .registry
             .document_content(&self.document_id)
@@ -67,7 +130,24 @@ impl LoadedDocument {
         let layers = self.raster_pngs(content)?;
 
         let target = files.authorize_save_target(path)?;
-        let handle = save_stream.begin(target, document_json.as_bytes())?;
+        // The caller's relative path can be Unicode while the authorized
+        // absolute path is not, for example when the working directory has a
+        // non-Unicode name. The agent reply must name the file it wrote, so
+        // refuse before publishing.
+        if matches!(mode, PublishMode::NoReplace) && target.as_path().to_str().is_none() {
+            return Err(ServiceError::Validation(
+                "output path must be valid Unicode so the reply can name the saved file".into(),
+            ));
+        }
+        // The authorizer normalizes `..` segments; the caller must receive the
+        // path its file actually landed at, not the raw spelling.
+        let authorized_path = target.as_path().to_path_buf();
+        let handle = match mode {
+            PublishMode::Replace => save_stream.begin(target, document_json.as_bytes())?,
+            PublishMode::NoReplace => {
+                save_stream.begin_no_replace(target, document_json.as_bytes())?
+            }
+        };
         for (layer_id, png) in &layers {
             if let Err(error) = save_stream.write_layer(handle, layer_id, png) {
                 return Err(cleanup_failed_save(save_stream, handle, error));
@@ -76,7 +156,7 @@ impl LoadedDocument {
         if let Err(error) = save_stream.end(handle) {
             return Err(cleanup_failed_save(save_stream, handle, error));
         }
-        Ok(())
+        Ok(authorized_path)
     }
 
     /// The file envelope for the live canonical content.
@@ -104,6 +184,12 @@ impl LoadedDocument {
                 return Err(validation(
                     "canonical layer ids must be non-empty and unique",
                 ));
+            }
+            // JSON writes a non-finite number as `null`, and the loader reads
+            // `x`/`y` as f64. Publishing one would produce a file that cannot
+            // be reopened, so refuse it before the write.
+            if !layer_placement_is_finite(layer) {
+                return Err(validation("canonical layer placement must be finite"));
             }
         }
         let original = self.document_snapshot();
@@ -159,6 +245,14 @@ impl LoadedDocument {
                     "canonical pixel dimensions do not match raster metadata",
                 ));
             }
+            // A validated 0x0 raster carries no pixels and no archive entry.
+            // Check it before the decoder limit, which rejects zero dimensions.
+            if width == 0 {
+                if !canonical.pixels.is_empty() {
+                    return Err(validation("an empty raster must not carry pixel bytes"));
+                }
+                continue;
+            }
             let expected_size =
                 ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))?;
             let expected_size = usize::try_from(expected_size)
@@ -168,9 +262,6 @@ impl LoadedDocument {
                     "canonical raster byte count does not match its dimensions",
                 ));
             }
-            if width == 0 {
-                continue;
-            }
             let png = encode_image(width, height, &canonical.pixels, "png", 100)
                 .map_err(|error| validation(format!("cannot encode raster PNG: {error}")))?;
             layers.push((layer.id.clone(), png));
@@ -179,11 +270,38 @@ impl LoadedDocument {
     }
 }
 
+/// A saved placement must round-trip through JSON, which cannot represent a
+/// non-finite number and writes it as `null`.
+fn layer_placement_is_finite(layer: &PtzLayer) -> bool {
+    layer.transform.x.is_finite()
+        && layer.transform.y.is_finite()
+        && layer.transform.scale_x.is_finite()
+        && layer.transform.scale_y.is_finite()
+        && layer.transform.rotation.is_finite()
+        && layer.width.is_finite()
+        && layer.height.is_finite()
+}
+
+/// The renderer's color grammar (`render::text` / `render::shape` share
+/// `parse_hex_color`): a leading `#`, then 3, 4, 6, or 8 ASCII hex digits.
+fn renderer_color_parses(value: &str) -> bool {
+    let Some(digits) = value.strip_prefix('#') else {
+        return false;
+    };
+    matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn cleanup_failed_save(
     save_stream: &SaveStream,
     handle: SaveHandle,
     save_error: ServiceError,
 ) -> ServiceError {
+    // The output is already visible. A cleanup failure must not replace that
+    // result, or the caller is told the write never landed and retries.
+    if matches!(save_error, ServiceError::Published(_)) {
+        let _ = save_stream.cancel(handle);
+        return save_error;
+    }
     match save_stream.cancel(handle) {
         Ok(()) => save_error,
         Err(ServiceError::Conflict(_)) => save_error,

@@ -45,6 +45,17 @@ pub fn rasterize_shape_preview(
         .map(|bitmap| (bitmap.width, bitmap.height, bitmap.pixels))
 }
 
+/// Rasterize a full-canvas gradient for the headless paint operation.
+pub fn rasterize_gradient_preview(
+    width: f64,
+    height: f64,
+    gradient: &photrez_document::layer_params::ShapeGradient,
+) -> Option<(u32, u32, Vec<u8>)> {
+    shape::rasterize_gradient(width, height, gradient)
+        .ok()
+        .map(|bitmap| (bitmap.width, bitmap.height, bitmap.pixels))
+}
+
 /// Return the pixel dimensions of a shape bitmap without allocating its pixels.
 pub fn shape_raster_dimensions(
     params: &photrez_document::layer_params::ShapeParams,

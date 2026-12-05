@@ -67,7 +67,7 @@ fn ref_apply_crop(
 ) -> (f64, f64, f64, f64, f64) {
     let crop_center_x = x + width / 2.0;
     let crop_center_y = y + height / 2.0;
-    let rad = (-rotation * std::f64::consts::PI) / 180.0;
+    let rad = (-rotation / 180.0) * std::f64::consts::PI;
     let cos = rad.cos();
     let sin = rad.sin();
     let export_scale_x = target_w / width;
@@ -240,6 +240,33 @@ fn crop_canvas_non_finite_rejects_before_mutation() {
 }
 
 #[test]
+fn apply_crop_reduces_a_huge_finite_rotation_before_placing_layers() {
+    let apply = |rotation: f64| {
+        let mut e = DocumentCore::new();
+        e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
+        e.apply(env(Command::ApplyCrop {
+            x: 10.0,
+            y: 10.0,
+            width: 50.0,
+            height: 50.0,
+            rotation: Some(rotation),
+            target_width: Some(100.0),
+            target_height: Some(200.0),
+            delete_cropped_pixels: false,
+            fill_background: None,
+        }))
+        .unwrap();
+        let a = layer_by(&e, "A");
+        (a.x, a.y, a.scale_x, a.scale_y, a.rotation)
+    };
+    // Red: `f64::MAX` reached the radian conversion unreduced, so its placement
+    // differed from the equivalent reduced angle.
+    let huge = apply(f64::MAX);
+    let reduced = apply(f64::MAX % 360.0);
+    assert_eq!(huge, reduced);
+}
+
+#[test]
 fn apply_crop_plain_rect_recenters_layer() {
     let mut e = DocumentCore::new();
     e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
@@ -332,6 +359,38 @@ fn apply_crop_rotation_turns_the_layer_the_other_way() {
 }
 
 #[test]
+fn huge_finite_crop_rotation_keeps_layer_transforms_finite() {
+    // RED before fix: (-rot * PI) overflowed to infinity near f64::MAX, so
+    // cos/sin produced NaN and every layer transform became NaN. Green: divide
+    // before multiplying, so a finite degree input stays finite.
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![mk("A", 10.0, 20.0, 40.0, 30.0)], 0);
+
+    e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        rotation: Some(f64::MAX),
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }))
+    .unwrap();
+
+    let a = layer_by(&e, "A");
+    assert!(
+        a.x.is_finite()
+            && a.y.is_finite()
+            && a.scale_x.is_finite()
+            && a.scale_y.is_finite()
+            && a.rotation.is_finite(),
+        "layer transform must stay finite: {a:?}"
+    );
+}
+
+#[test]
 fn apply_crop_half_target_pair_rejects() {
     let mut e = DocumentCore::new();
     e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
@@ -412,6 +471,32 @@ fn apply_crop_non_finite_target_rejects_before_mutation() {
         assert_eq!(e.doc_size(), None);
         assert_eq!(e.snapshot().layers, snap_before.layers);
     }
+}
+
+#[test]
+fn apply_crop_non_finite_placement_rejects_before_mutation() {
+    // RED before fix: the crop scaled a finite but extreme layer position into
+    // infinity, saved it as `null`, and the file could not be reopened.
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![mk("A", 1.0e307, 0.0, 50.0, 50.0)], 0);
+    let snap_before = e.snapshot();
+    let res = e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        rotation: None,
+        target_width: Some(16_384.0),
+        target_height: Some(16_384.0),
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }));
+    assert!(res.is_err(), "a non-finite placement must be refused");
+    assert_eq!(res.unwrap_err().code, "E_INVALID");
+    assert!(e.entries.is_empty());
+    assert_eq!(e.version(), 0);
+    assert_eq!(e.doc_size(), None);
+    assert_eq!(e.snapshot().layers, snap_before.layers);
 }
 
 #[test]

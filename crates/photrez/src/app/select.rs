@@ -2,8 +2,18 @@
 //! closes the panel. Escape closes without changing the value.
 
 use gpui_kit::{Context, Window};
+use photrez_core::document::layer_params::{ShapeFill, ShapeFillKind};
 
 use super::App;
+
+/// A Line renders its stroke, never a gradient. Only a gradient fill needs the
+/// Solid fallback, so an unfilled shape stays unfilled.
+fn line_fill_fallback(fill: &mut ShapeFill) {
+    if fill.kind == ShapeFillKind::Gradient {
+        fill.kind = ShapeFillKind::Solid;
+        fill.gradient = None;
+    }
+}
 
 impl App {
     pub(crate) fn toggle_select(
@@ -111,6 +121,13 @@ impl App {
     }
 
     pub(crate) fn choose_select(&mut self, id: &'static str, index: usize, cx: &mut Context<Self>) {
+        // The setter owns both fill fields, so keep the requested mode local
+        // until its last-paint guard accepts the change.
+        let fill_mode = (id == "opt-fill-mode").then_some(match index {
+            1 => crate::state::ShapeFillMode::Gradient,
+            2 => crate::state::ShapeFillMode::None,
+            _ => crate::state::ShapeFillMode::Solid,
+        });
         self.state.update(cx, |state, _| {
             match id {
                 "opt-gradient-type" => state.gradient_radial = index == 1,
@@ -158,11 +175,40 @@ impl App {
         if id == "opt-shape-kind" && self.state.read(cx).selected_shape.is_some() {
             let kind =
                 crate::app::tool_settings::shape_kind_for_tool(self.state.read(cx).shape_kind);
+            let line = kind == photrez_core::document::layer_params::ShapeKind::Line;
             if let Err(error) = self.edit_selected_shape(cx, |params| {
                 params.kind = kind.clone();
                 params.arrow_head = false;
+                if line {
+                    // A Line renders its stroke, never a gradient fill. Keep
+                    // the same Solid fallback the fill-mode control uses, but
+                    // do not turn a stroke-only shape into a filled one.
+                    line_fill_fallback(&mut params.fill);
+                }
             }) {
                 self.set_status_error(Some(format!("Shape: {error}")), cx);
+            }
+        }
+        if let Some(mode) = fill_mode {
+            self.set_shape_fill_mode(mode, cx);
+        }
+        // The shared gradient ids also drive the raster tool. Only the Shape
+        // tool may edit a selected shape's own gradient; otherwise the paint
+        // defaults set above are the whole change.
+        if matches!(id, "opt-gradient-type" | "opt-gradient-preset")
+            && self.state.read(cx).active_tool == crate::state::ToolId::Shape
+            && self
+                .state
+                .read(cx)
+                .selected_shape
+                .as_ref()
+                .is_some_and(|params| params.fill.kind == ShapeFillKind::Gradient)
+        {
+            let state = self.state.read(cx);
+            if id == "opt-gradient-type" {
+                self.set_shape_gradient_type(state.gradient_radial, cx);
+            } else {
+                self.set_shape_gradient_preset(state.gradient_fg_transparent, cx);
             }
         }
         if id == "resize-unit" {
@@ -222,5 +268,45 @@ impl App {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod gradient_target_tests {
+    /// RED: a selected gradient shape was edited even while the raster
+    /// Gradient tool was active. GREEN: shape setters run only for the Shape
+    /// tool, so a raster selection changes the paint defaults alone.
+    #[test]
+    fn shared_gradient_selectors_edit_shapes_only_for_the_shape_tool() {
+        let source = include_str!("select.rs");
+        let guard = source
+            .split("if matches!(id, \"opt-gradient-type\" | \"opt-gradient-preset\")")
+            .nth(1)
+            .expect("gradient branch")
+            .split("let state = self.state.read(cx);")
+            .next()
+            .expect("gradient guard");
+        assert!(guard.contains("active_tool == crate::state::ToolId::Shape"));
+        assert!(guard.contains("selected_shape"));
+    }
+
+    /// RED: switching a stroke-only shape to Line forced `Solid`, and switching
+    /// back to Rectangle kept it filled. GREEN: only a gradient fill is
+    /// converted, so an empty fill survives the round trip.
+    #[test]
+    fn line_keeps_a_stroke_only_fill_unfilled() {
+        use photrez_core::document::layer_params::{ShapeFill, ShapeFillKind};
+
+        let mut empty = ShapeFill::default();
+        super::line_fill_fallback(&mut empty);
+        assert_eq!(empty.kind, ShapeFillKind::None);
+
+        let mut gradient = ShapeFill {
+            kind: ShapeFillKind::Gradient,
+            ..ShapeFill::default()
+        };
+        super::line_fill_fallback(&mut gradient);
+        assert_eq!(gradient.kind, ShapeFillKind::Solid);
+        assert_eq!(gradient.gradient, None);
     }
 }

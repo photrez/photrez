@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// A live edit during the drag may have replaced the selection. Do not restore
+/// the captured one over it; angle is part of the selection just like the rect.
+fn selection_changed_during_drag(current: &SelectionState, captured: &SelectionState) -> bool {
+    current.x != captured.x
+        || current.y != captured.y
+        || current.width != captured.width
+        || current.height != captured.height
+        || current.angle != captured.angle
+        || current.shape != captured.shape
+        || current.inverted != captured.inverted
+}
+
 impl App {
     /// Start a selection rotation when the press lands on the rotate pin.
     pub(super) fn selection_rotate_start(
@@ -94,6 +106,15 @@ impl App {
         let Some(drag) = self.selection_rotation_drag.take() else {
             return;
         };
+        // A clear (or any other edit) during the drag may have replaced the
+        // selection. Do not restore the captured one over a newer selection.
+        let selection_changed = self
+            .committed_selection()
+            .is_none_or(|current| selection_changed_during_drag(&current, &drag.selection));
+        if selection_changed {
+            cx.notify();
+            return;
+        }
         let selection = SelectionState {
             angle: drag.preview_angle,
             ..drag.selection.clone()
@@ -107,9 +128,38 @@ impl App {
         cx.notify();
     }
 
-    pub(super) fn cancel_selection_rotation(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_selection_rotation(&mut self, cx: &mut Context<Self>) {
         if self.selection_rotation_drag.take().is_some() {
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn angle_only_live_edit_blocks_the_rotation_preview() {
+        // RED before fix: the change check ignored angle, so a live set_selection
+        // that only changed angle during an active drag was silently overwritten
+        // by preview_angle on finish.
+        // GREEN: angle is compared, and an unchanged selection still accepts the
+        // preview angle.
+        let captured = SelectionState {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 20.0,
+            angle: 0.0,
+            shape: None,
+            inverted: None,
+        };
+        let angle_only = SelectionState {
+            angle: 45.0,
+            ..captured.clone()
+        };
+        assert!(selection_changed_during_drag(&angle_only, &captured));
+        assert!(!selection_changed_during_drag(&captured, &captured));
     }
 }

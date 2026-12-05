@@ -16,6 +16,7 @@ use crate::state::{DialogId, NewDocCategory, NewDocField, NewDocumentSession};
 use crate::units::DimensionUnit;
 
 use super::App;
+use super::commands::bridge_consent_is_displaced;
 
 /// Native clicks carry no reliable click count, so a second press landing inside
 /// this window counts as one double click.
@@ -64,6 +65,16 @@ impl App {
     }
 
     pub(crate) fn open_new_document(&mut self, cx: &mut Context<Self>) {
+        // The startup Recovery prompt owns the window until the user chooses.
+        // Opening New Document over it would drop that choice, and any bridge
+        // consent stays deferred until the prompt closes.
+        if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
+            return;
+        }
+        // Any route that opens New Document must not lose the consent prompt.
+        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
+            self.pending_bridge_consent = true;
+        }
         self.state.update(cx, |state, _| {
             state.open_menu = None;
             state.new_document = Some(NewDocumentSession::default());
@@ -78,6 +89,7 @@ impl App {
             state.new_document = None;
             state.active_dialog = None;
         });
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
     }
 
@@ -204,6 +216,7 @@ impl App {
         match result {
             Ok(()) => {
                 self.state.update(cx, |state, _| state.new_document = None);
+                self.maybe_show_pending_bridge_consent(cx);
                 self.set_status_error(None, cx);
             }
             Err(error) => self.set_status_error(Some(format!("New: {error}")), cx),

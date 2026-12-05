@@ -1,8 +1,9 @@
 use super::error::ServiceError;
-use super::file_io::SaveTarget;
+use super::file_io::{SaveTarget, dir_identity};
 use super::ptz_limits::{self, ArchiveBudget};
+use cap_std::fs::{Dir, OpenOptions};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,11 +16,61 @@ static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
 // In-process path exclusion only; cross-process locking is intentionally out of scope.
 static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    // The initializer is already a const block; clippy still reports this
+    // macro span, so the allow sits on the declared static.
+    #[allow(clippy::missing_const_for_thread_local)]
+    static FAIL_PARENT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    #[allow(clippy::missing_const_for_thread_local)]
+    static FAIL_TEMP_REMOVAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    #[allow(clippy::missing_const_for_thread_local)]
+    static FAIL_DURABILITY_HANDLE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 #[derive(Default)]
 struct Registry {
     sessions: HashMap<SaveHandle, Session>,
-    active_paths: Vec<PathBuf>,
+    active_targets: Vec<Reservation>,
+}
+
+/// One active save's reservation of a destination.
+///
+/// A moved directory keeps its identity but not its pathname, so the
+/// reservation keys on the directory identity when the platform reports one.
+/// The pathname stays as a fallback for a platform that cannot.
+#[derive(Clone, Debug)]
+struct Reservation {
+    dir: Option<(u64, u64)>,
+    name: PathBuf,
+    path: PathBuf,
+}
+
+impl Reservation {
+    fn new(dir: &Dir, name: &Path, path: &Path) -> Self {
+        Self {
+            dir: dir_identity(dir),
+            name: name.to_path_buf(),
+            path: path.to_path_buf(),
+        }
+    }
+
+    fn conflicts_with(&self, other: &Self) -> bool {
+        match (self.dir, other.dir) {
+            (Some(left), Some(right)) => left == right && same_name(&self.name, &other.name),
+            _ => same_path(&self.path, &other.path),
+        }
+    }
+}
+
+fn same_name(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
 }
 
 enum SessionState {
@@ -30,14 +81,26 @@ enum SessionState {
 
 struct Session {
     state: SessionState,
-    temp_path: PathBuf,
-    final_path: PathBuf,
+    mode: PublishMode,
+    dir: Dir,
+    temp_name: PathBuf,
+    final_name: PathBuf,
+    reservation: Reservation,
     layer_ids: HashSet<String>,
     budget: ArchiveBudget,
     #[cfg(test)]
     fail_finalize_sync: bool,
     #[cfg(test)]
     fail_remove_attempts: usize,
+}
+
+/// How the finished temp file reaches its destination.
+#[derive(Clone, Copy)]
+pub(crate) enum PublishMode {
+    /// The app's existing behavior: replace an existing regular file.
+    Replace,
+    /// Agent writes: fail when the destination already exists.
+    NoReplace,
 }
 
 /// Incremental PTZ archive writer.
@@ -53,6 +116,23 @@ impl SaveStream {
         target: SaveTarget,
         document_json: &[u8],
     ) -> Result<SaveHandle, ServiceError> {
+        self.begin_with_mode(target, document_json, PublishMode::Replace)
+    }
+
+    pub(crate) fn begin_no_replace(
+        &self,
+        target: SaveTarget,
+        document_json: &[u8],
+    ) -> Result<SaveHandle, ServiceError> {
+        self.begin_with_mode(target, document_json, PublishMode::NoReplace)
+    }
+
+    fn begin_with_mode(
+        &self,
+        target: SaveTarget,
+        document_json: &[u8],
+        mode: PublishMode,
+    ) -> Result<SaveHandle, ServiceError> {
         let mut budget = ArchiveBudget::new();
         let document_size = u64::try_from(document_json.len())
             .map_err(|_| ServiceError::ResourceLimit("document size overflow".into()))?;
@@ -60,22 +140,27 @@ impl SaveStream {
 
         let final_path = target.as_path().to_path_buf();
         ensure_target_replaceable(&final_path)?;
+        // Bind the destination directory before reserving it. Two pathnames
+        // can name one directory after a move, so the reservation uses the
+        // bound identity instead of the pathname.
+        let (dir, final_name) = open_authorized_dir(&final_path, target.capability())?;
+        let reservation = Reservation::new(&dir, &final_name, &final_path);
         {
             let mut registry = registry();
             if registry
-                .active_paths
+                .active_targets
                 .iter()
-                .any(|active| same_path(active, &final_path))
+                .any(|active| active.conflicts_with(&reservation))
             {
                 return Err(ServiceError::Conflict(
                     "A save session already uses this target".into(),
                 ));
             }
-            registry.active_paths.push(final_path.clone());
+            registry.active_targets.push(reservation.clone());
         }
 
         let setup = (|| {
-            let (temp_path, file) = create_temp_file(&final_path)?;
+            let (temp_name, file) = create_temp_file(&dir, &final_name)?;
             let mut writer = ZipWriter::new(file);
             let write_result = writer
                 .start_file("document.json", file_options())
@@ -83,18 +168,18 @@ impl SaveStream {
                 .and_then(|()| writer.write_all(document_json).map_err(ServiceError::Io));
             if let Err(error) = write_result {
                 drop(writer);
-                return match remove_temp_file(&temp_path) {
+                return match dir.remove_file(&temp_name) {
                     Ok(()) => Err(error),
-                    Err(cleanup_error) => Err(cleanup_error),
+                    Err(cleanup_error) => Err(ServiceError::Io(cleanup_error)),
                 };
             }
-            Ok((temp_path, writer))
+            Ok((temp_name, writer))
         })();
 
-        let (temp_path, writer) = match setup {
+        let (temp_name, writer) = match setup {
             Ok(setup) => setup,
             Err(error) => {
-                release_path_lock(&final_path);
+                release_reservation(&reservation);
                 return Err(error);
             }
         };
@@ -110,8 +195,11 @@ impl SaveStream {
             handle,
             Session {
                 state: SessionState::Writing(Box::new(writer)),
-                temp_path,
-                final_path,
+                mode,
+                dir,
+                temp_name,
+                final_name,
+                reservation,
                 layer_ids: HashSet::new(),
                 budget,
                 #[cfg(test)]
@@ -189,12 +277,13 @@ impl SaveStream {
     }
 
     pub fn end(&self, handle: SaveHandle) -> Result<(), ServiceError> {
-        let (writer, temp_path, final_path, fail_sync) = {
+        let (writer, dir, temp_name, final_name, reservation, fail_sync, mode) = {
             let mut registry = registry();
             let session = registry
                 .sessions
                 .get_mut(&handle)
                 .ok_or_else(|| ServiceError::Conflict("Save session is not active".into()))?;
+            let dir = session.dir.try_clone().map_err(ServiceError::Io)?;
             let writer = match std::mem::replace(&mut session.state, SessionState::Finalizing) {
                 SessionState::Writing(writer) => writer,
                 state @ (SessionState::Finalizing | SessionState::CleanupOnly) => {
@@ -210,17 +299,28 @@ impl SaveStream {
             let fail_sync = false;
             (
                 writer,
-                session.temp_path.clone(),
-                session.final_path.clone(),
+                dir,
+                session.temp_name.clone(),
+                session.final_name.clone(),
+                session.reservation.clone(),
                 fail_sync,
+                session.mode,
             )
         };
 
-        match finalize_to_disk(*writer, &temp_path, &final_path, fail_sync) {
+        match finalize_to_disk(
+            *writer,
+            &dir,
+            &temp_name,
+            &final_name,
+            &reservation.path,
+            fail_sync,
+            mode,
+        ) {
             Ok(()) => {
                 let mut registry = registry();
                 registry.sessions.remove(&handle);
-                release_path_lock_from_registry(&mut registry, &final_path);
+                release_reservation_from_registry(&mut registry, &reservation);
                 Ok(())
             }
             Err(error) => {
@@ -234,7 +334,8 @@ impl SaveStream {
 
     pub fn cancel(&self, handle: SaveHandle) -> Result<(), ServiceError> {
         let mut registry = registry();
-        let final_path = {
+        let mut cleanup_error = None;
+        let reservation = {
             let session = registry
                 .sessions
                 .get_mut(&handle)
@@ -249,12 +350,19 @@ impl SaveStream {
                     ));
                 }
             }
-            remove_session_temp_file(session)?;
-            session.final_path.clone()
+            // A failed temp removal still ends the session: keeping the
+            // reservation would block every later save to the same target.
+            if let Err(error) = remove_session_temp_file(session) {
+                cleanup_error = Some(error);
+            }
+            session.reservation.clone()
         };
         registry.sessions.remove(&handle);
-        release_path_lock_from_registry(&mut registry, &final_path);
-        Ok(())
+        release_reservation_from_registry(&mut registry, &reservation);
+        match cleanup_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -273,25 +381,63 @@ fn file_options() -> SimpleFileOptions {
         .external_attributes(0o600 << 16)
 }
 
-fn create_temp_file(destination: &Path) -> Result<(PathBuf, File), ServiceError> {
-    let parent = destination
-        .parent()
-        .ok_or_else(|| ServiceError::Validation("Destination path has no parent".into()))?;
-    let filename = destination
+/// Open the authorized parent once and keep a handle to it. Every later write
+/// stays relative to this handle, so a swapped pathname cannot redirect it.
+fn open_authorized_dir(
+    path: &Path,
+    capability: Option<(&Dir, &Path)>,
+) -> Result<(Dir, PathBuf), ServiceError> {
+    let name = path
         .file_name()
         .ok_or_else(|| ServiceError::Validation("Destination path has no file name".into()))?;
+    if let Some((root_dir, relative)) = capability {
+        // The destination name must come from the authorized relative path.
+        // When the caller targets the write root itself, `relative` is empty:
+        // refuse it instead of opening "." and naming the file after the root.
+        let relative_name = relative
+            .file_name()
+            .ok_or_else(|| ServiceError::Validation("Destination path has no file name".into()))?;
+        // The root handle was opened while the root was being authorized.
+        // Every remaining component is resolved beneath it, so replacing an
+        // ancestor pathname with a symlink cannot redirect the write.
+        let parent = relative
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let dir = root_dir.open_dir(parent).map_err(ServiceError::Io)?;
+        return Ok((dir, PathBuf::from(relative_name)));
+    }
+    // Approval canonicalizes the path before it reaches this branch, so a
+    // symlink chosen by the user is already resolved. Resolve the parent
+    // through its grandparent: a symlink swapped in after approval is then
+    // refused, matching the capability branch's confinement.
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (anchor, parent_name) = match parent.parent() {
+        Some(anchor) if !anchor.as_os_str().is_empty() => (anchor, parent.file_name()),
+        _ => (parent, None),
+    };
+    let anchor_dir =
+        Dir::open_ambient_dir(anchor, cap_std::ambient_authority()).map_err(ServiceError::Io)?;
+    let dir = match parent_name {
+        Some(name) => anchor_dir.open_dir(name).map_err(ServiceError::Io)?,
+        None => anchor_dir,
+    };
+    Ok((dir, PathBuf::from(name)))
+}
 
+fn create_temp_file(dir: &Dir, final_name: &Path) -> Result<(PathBuf, File), ServiceError> {
     for _ in 0..TEMP_FILE_ATTEMPTS {
         let id = NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
-        let mut temp_name = filename.to_os_string();
+        let mut temp_name = final_name.as_os_str().to_os_string();
         temp_name.push(format!(".{}.{}.tmp", std::process::id(), id));
-        let temp_path = parent.join(temp_name);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-        {
-            Ok(file) => return Ok((temp_path, file)),
+        let temp_name = PathBuf::from(temp_name);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        match dir.open_with(&temp_name, &options) {
+            Ok(file) => return Ok((temp_name, file.into_std())),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(ServiceError::Io(error)),
         }
@@ -315,8 +461,25 @@ fn ensure_target_replaceable(path: &Path) -> Result<(), ServiceError> {
     }
 }
 
-fn remove_temp_file(path: &Path) -> Result<(), ServiceError> {
-    match fs::remove_file(path) {
+/// Repeat the replace check through the bound directory handle. The pathname
+/// can point at a recreated directory after the original was moved, while the
+/// rename lands in the directory this handle keeps.
+fn ensure_bound_target_replaceable(dir: &Dir, name: &Path) -> Result<(), ServiceError> {
+    match dir.symlink_metadata(name) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(ServiceError::Validation(
+            "Save target must not be a symbolic link".into(),
+        )),
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(_) => Err(ServiceError::Validation(
+            "Existing save target must be a regular file".into(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(ServiceError::Io(error)),
+    }
+}
+
+fn remove_temp_file(dir: &Dir, name: &Path) -> Result<(), ServiceError> {
+    match dir.remove_file(name) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(ServiceError::Io(error)),
@@ -324,7 +487,8 @@ fn remove_temp_file(path: &Path) -> Result<(), ServiceError> {
 }
 
 fn abort_session(registry: &mut Registry, handle: SaveHandle) -> Result<(), ServiceError> {
-    let final_path = {
+    let mut cleanup_error = None;
+    let reservation = {
         let session = registry
             .sessions
             .get_mut(&handle)
@@ -339,15 +503,27 @@ fn abort_session(registry: &mut Registry, handle: SaveHandle) -> Result<(), Serv
                 ));
             }
         }
-        remove_session_temp_file(session)?;
-        session.final_path.clone()
+        // Report the cleanup failure, but always release the reservation.
+        if let Err(error) = remove_session_temp_file(session) {
+            cleanup_error = Some(error);
+        }
+        session.reservation.clone()
     };
     registry.sessions.remove(&handle);
-    release_path_lock_from_registry(registry, &final_path);
-    Ok(())
+    release_reservation_from_registry(registry, &reservation);
+    match cleanup_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 fn remove_session_temp_file(session: &mut Session) -> Result<(), ServiceError> {
+    #[cfg(test)]
+    if FAIL_TEMP_REMOVAL.with(|flag| flag.replace(false)) {
+        return Err(ServiceError::Io(std::io::Error::other(
+            "injected temp file removal failure",
+        )));
+    }
     #[cfg(test)]
     if session.fail_remove_attempts > 0 {
         session.fail_remove_attempts -= 1;
@@ -355,14 +531,41 @@ fn remove_session_temp_file(session: &mut Session) -> Result<(), ServiceError> {
             "injected temp file removal failure",
         )));
     }
-    remove_temp_file(&session.temp_path)
+    remove_temp_file(&session.dir, &session.temp_name)
+}
+
+/// Inject one temp-removal failure. A caller in another module needs this to
+/// prove that a published result survives the cleanup attempt.
+#[cfg(test)]
+pub(crate) fn fail_next_temp_removal(handle: SaveHandle) {
+    registry()
+        .sessions
+        .get_mut(&handle)
+        .expect("save session exists")
+        .fail_remove_attempts = 1;
+}
+
+/// Inject one temp-removal failure for the next session that cleans up. The
+/// save path owns its handle, so a caller outside this module cannot name it.
+#[cfg(test)]
+pub(crate) fn fail_next_temp_removal_on_any_session() {
+    FAIL_TEMP_REMOVAL.with(|flag| flag.set(true));
+}
+
+/// Inject one post-publication directory-sync failure.
+#[cfg(test)]
+pub(crate) fn fail_next_parent_sync() {
+    FAIL_PARENT_SYNC.with(|flag| flag.set(true));
 }
 
 fn finalize_to_disk(
     writer: ZipWriter<File>,
-    temp_path: &Path,
-    final_path: &Path,
+    dir: &Dir,
+    temp_name: &Path,
+    final_name: &Path,
+    reported_path: &Path,
     fail_sync: bool,
+    mode: PublishMode,
 ) -> Result<(), ServiceError> {
     let file = writer.finish().map_err(map_zip_error)?;
     if fail_sync {
@@ -373,19 +576,160 @@ fn finalize_to_disk(
     }
     file.sync_all().map_err(ServiceError::Io)?;
     drop(file);
-    sync_parent(final_path);
-    ensure_target_replaceable(final_path)?;
-    fs::rename(temp_path, final_path).map_err(ServiceError::Io)
+    // Derive the durability target from the bound directory handle.
+    let parent_dir = durability_handle(dir);
+    match mode {
+        PublishMode::Replace => {
+            ensure_bound_target_replaceable(dir, final_name)?;
+            dir.rename(temp_name, dir, final_name)
+                .map_err(ServiceError::Io)?;
+        }
+        PublishMode::NoReplace => publish_no_replace(dir, temp_name, final_name)?,
+    }
+    // The published name is live; flush it after the link or rename so a crash
+    // keeps the directory entry. A failure here is post-publication, not a
+    // write that never happened.
+    let parent_dir = parent_dir?;
+    sync_parent(parent_dir.as_ref())?;
+    verify_reported_path(dir, final_name, reported_path)
 }
 
-fn release_path_lock(path: &Path) {
-    release_path_lock_from_registry(&mut registry(), path);
+/// True when `reported` still names the file published as `final_name`
+/// inside the retained directory. A directory moved during the save keeps
+/// its identity but not its pathname, so the reported path can come to
+/// name a different directory's file (or nothing). On Windows the open
+/// handle blocks the rename itself, so no identity check is available
+/// there and the pathname stands.
+fn reported_path_names_published(dir: &Dir, final_name: &Path, reported: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let published = dir.symlink_metadata(final_name).ok();
+        let reported_meta = std::fs::metadata(reported).ok();
+        match (published, reported_meta) {
+            (Some(published), Some(reported)) => {
+                (published.dev(), published.ino()) == (reported.dev(), reported.ino())
+            }
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dir, final_name, reported);
+        true
+    }
 }
 
-fn release_path_lock_from_registry(registry: &mut Registry, path: &Path) {
+fn verify_reported_path(dir: &Dir, final_name: &Path, reported: &Path) -> Result<(), ServiceError> {
+    if reported_path_names_published(dir, final_name, reported) {
+        Ok(())
+    } else {
+        Err(ServiceError::Published(format!(
+            "published file cannot be reported at {}: the destination directory moved during the save",
+            reported.display()
+        )))
+    }
+}
+
+/// Publish a completed temp file without replacing anything at the destination.
+///
+/// Both names are resolved through the open directory handle, so the link
+/// cannot land in a directory swapped in after authorization. `create_new`
+/// semantics make a concurrent claimant fail. Filesystems without hard links
+/// refuse the write instead of falling back to replace.
+pub(crate) fn publish_no_replace(
+    dir: &Dir,
+    temp_name: &Path,
+    final_name: &Path,
+) -> Result<(), ServiceError> {
+    match dir.symlink_metadata(final_name) {
+        Ok(_) => {
+            return Err(ServiceError::Conflict(
+                "Destination already exists".to_owned(),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ServiceError::Io(error)),
+    }
+    dir.hard_link(temp_name, dir, final_name)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                ServiceError::Conflict("Destination already exists".to_owned())
+            }
+            _ => ServiceError::Io(error),
+        })?;
+    // The destination is live once the link exists. A failed temp cleanup must
+    // not turn a successful publication into a reported write failure.
+    let _ = dir.remove_file(temp_name);
+    Ok(())
+}
+
+/// Write one authorized file through a directory-handle-scoped temp file.
+pub(crate) fn write_file_atomic(
+    target: &SaveTarget,
+    bytes: &[u8],
+    no_replace: bool,
+) -> Result<(), ServiceError> {
+    write_file_atomic_inner(target.as_path(), target.capability(), bytes, no_replace)
+}
+
+/// Same write for callers that only hold a path, such as the GUI export dialog.
+pub(crate) fn write_file_atomic_path(
+    path: &Path,
+    bytes: &[u8],
+    no_replace: bool,
+) -> Result<(), ServiceError> {
+    write_file_atomic_inner(path, None, bytes, no_replace)
+}
+
+fn write_file_atomic_inner(
+    path: &Path,
+    capability: Option<(&Dir, &Path)>,
+    bytes: &[u8],
+    no_replace: bool,
+) -> Result<(), ServiceError> {
+    let (dir, final_name) = open_authorized_dir(path, capability)?;
+    let (temp_name, mut file) = create_temp_file(&dir, &final_name)?;
+    let write_result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = write_result {
+        let _ = dir.remove_file(&temp_name);
+        return Err(ServiceError::Io(error));
+    }
+    // Derive the durability target from the handle that owns the temp file.
+    // A directory that grants write and search but not read cannot be reopened;
+    // publication still proceeds, and the flush failure is then reported as
+    // post-publication instead of skipped silently.
+    let parent_dir = durability_handle(&dir);
+    let publish = if no_replace {
+        publish_no_replace(&dir, &temp_name, &final_name)
+    } else {
+        dir.rename(&temp_name, &dir, &final_name)
+            .map_err(ServiceError::Io)
+    };
+    if let Err(error) = publish {
+        let _ = dir.remove_file(&temp_name);
+        return Err(error);
+    }
+    // Durability follows publication: a crash here must keep the destination
+    // entry, and a sync failure is reported as post-publication.
+    let parent_dir = parent_dir?;
+    sync_parent(parent_dir.as_ref())?;
+    verify_reported_path(&dir, &final_name, path)
+}
+
+fn release_reservation(reservation: &Reservation) {
+    release_reservation_from_registry(&mut registry(), reservation);
+}
+
+/// Release only the matching reservation. A directory that was moved away and
+/// re-created at the same pathname binds a different identity, so a pathname
+/// comparison would also drop the newer session's reservation.
+fn release_reservation_from_registry(registry: &mut Registry, reservation: &Reservation) {
     registry
-        .active_paths
-        .retain(|active| !same_path(active, path));
+        .active_targets
+        .retain(|active| !active.conflicts_with(reservation));
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
@@ -400,11 +744,56 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn sync_parent(path: &Path) {
-    if let Some(parent) = path.parent()
-        && let Ok(directory) = File::open(parent)
+fn sync_parent(directory: Option<&File>) -> Result<(), ServiceError> {
+    // The published name is already live, so a sync failure is reported as
+    // post-publication instead of a write that never landed.
+    #[cfg(test)]
+    if FAIL_PARENT_SYNC.with(|flag| flag.replace(false)) {
+        return Err(ServiceError::Published(
+            "the directory sync was injected to fail".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    if let Some(directory) = directory {
+        directory.sync_all().map_err(|error| {
+            ServiceError::Published(format!("could not sync its directory: {error}"))
+        })?;
+    }
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
+}
+
+/// Derive the durability handle from the retained directory handle. The flush
+/// then follows the directory that owns the new entry, not a pathname that a
+/// swap can retarget. A directory that cannot be reopened for a flush (for
+/// example, write and search access without read access) is an error the
+/// caller reports as `Published` after the entry lands: publication still
+/// proceeds, but the result is never indistinguishable from a completed
+/// flush.
+fn durability_handle(dir: &Dir) -> Result<Option<File>, ServiceError> {
+    #[cfg(test)]
+    if FAIL_DURABILITY_HANDLE.with(|flag| flag.replace(false)) {
+        return Err(ServiceError::Published(
+            "injected durability handle failure".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
     {
-        let _ = directory.sync_all();
+        // Reopen through the retained handle: cap-std directory handles use
+        // `O_PATH` on Linux, and `fsync` on that descriptor returns `EBADF`.
+        // A reopen failure is reported after publication as `Published` by
+        // the caller, never silently treated as a completed flush.
+        dir.open(Path::new("."))
+            .map(|file| Some(file.into_std()))
+            .map_err(|error| {
+                ServiceError::Published(format!("could not reopen its directory: {error}"))
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(None)
     }
 }
 
@@ -413,6 +802,40 @@ fn map_zip_error(error: zip::result::ZipError) -> ServiceError {
         zip::result::ZipError::Io(error) => ServiceError::Io(error),
         error => ServiceError::Internal(format!("ZIP archive write failed: {error}")),
     }
+}
+
+/// RED proof: `open_authorized_dir` took the destination name from `path` and
+/// opened `"."`, so a target equal to the write root created `/root/root`
+/// while the caller reported `/root` as written. Green: the name comes from
+/// the authorized relative path and the root directory itself is refused.
+#[cfg(test)]
+#[test]
+fn authorized_root_directory_is_not_a_writable_destination() {
+    use crate::services::file_io::RootFileIo;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = std::env::temp_dir().join(format!(
+        "photrez-root-target-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&base).expect("root directory is created");
+    let base = std::fs::canonicalize(&base).expect("root canonicalizes");
+    let target = RootFileIo::new(&[], std::slice::from_ref(&base))
+        .expect("root authorizer opens")
+        .authorize_output_target(&base)
+        .expect("the root path itself is authorized");
+
+    let result = write_file_atomic(&target, b"payload", false);
+    assert!(result.is_err(), "the root directory is refused as a file");
+    assert!(
+        !base
+            .join(base.file_name().expect("root has a name"))
+            .exists(),
+        "no file named after the root was created inside it"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[cfg(test)]

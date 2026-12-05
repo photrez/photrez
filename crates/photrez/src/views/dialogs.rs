@@ -82,6 +82,7 @@
 
 use gpui_kit::base::{FocusTrapElement, h_flex, v_flex};
 use gpui_kit::component::Icon;
+use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnimationExt, BoxShadow, Div, Entity, FontWeight, Hsla, TestSupportExt, div, hsla, px, relative,
@@ -407,6 +408,73 @@ fn settings_body_live(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::ap
 
 /// Render a production dialog over the live shell.
 ///
+/// The agent-consent overlay has two states: a modal prompt before access is
+/// granted and a non-modal Revoke control after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConsentControls {
+    Prompt,
+    Revoke,
+}
+
+fn consent_controls(granted: bool) -> ConsentControls {
+    if granted {
+        ConsentControls::Revoke
+    } else {
+        ConsentControls::Prompt
+    }
+}
+
+/// A consent action that is a real keyboard target. `Button` carries focus
+/// and Enter/Space activation; the label names the control for assistive tech.
+fn consent_button(id: &'static str, label: &str, primary: bool) -> Button {
+    Button::new(id)
+        .h(px(BTN_H))
+        .min_w(px(BTN_MIN_W))
+        .px(px(BAR_PX))
+        .rounded(px(BTN_R))
+        .border_1()
+        .border_color(if primary {
+            color::ACCENT
+        } else {
+            color::FIELD_BORDER
+        })
+        .bg(if primary { color::ACCENT } else { color::FIELD })
+        .text_color(if primary { color::BG } else { color::TEXT })
+        .label(label)
+        .accessibility_label(label.to_owned())
+}
+
+/// Non-modal control shown while access is granted. It stays mounted after
+/// the consent dialog closes so the user can revoke without reopening it.
+pub fn bridge_granted_bar(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
+    div()
+        .id("bridge-granted-bar")
+        .test_support()
+        .absolute()
+        .bottom(px(16.0))
+        .left(px(16.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .rounded(px(SHELL_R))
+        .border_1()
+        .border_color(color::FIELD_BORDER)
+        .bg(color::PANEL)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(div().child(t("dialogs.agentConsent.granted")))
+                .child(
+                    consent_button("bridge-revoke", &t("dialogs.agentConsent.revoke"), false)
+                        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            app.revoke_bridge(cx);
+                        }))
+                        .into_any_element(),
+                ),
+        )
+}
+
 /// The overlay is transparent (the dialog has no scrim) and ignores a
 /// click outside; the framed shell is centred in the window at its measured
 /// size.
@@ -420,6 +488,7 @@ pub fn render_dialog(
     resize_focus: &gpui_kit::FocusHandle,
     new_document_focus: &gpui_kit::FocusHandle,
     dialog_focus: &gpui_kit::FocusHandle,
+    bridge_granted: bool,
     window: &mut gpui_kit::Window,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
@@ -551,6 +620,57 @@ pub fn render_dialog(
                     Some((cx, dialog)),
                 ))
                 .into_any_element()
+        }
+        DialogId::AgentConsent => {
+            if consent_controls(bridge_granted) == ConsentControls::Revoke {
+                bridge_granted_bar(cx).into_any_element()
+            } else {
+                let read = consent_button(
+                    "bridge-allow-read",
+                    &t("dialogs.agentConsent.allowRead"),
+                    false,
+                )
+                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.allow_bridge_read(cx);
+                }))
+                .into_any_element();
+                let write = consent_button(
+                    "bridge-allow-write",
+                    &t("dialogs.agentConsent.allowWrite"),
+                    true,
+                )
+                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.allow_bridge_write(cx);
+                }))
+                .into_any_element();
+                let deny = consent_button("bridge-deny", &t("dialogs.agentConsent.deny"), false)
+                    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        app.deny_bridge(cx);
+                    }))
+                    .into_any_element();
+                div()
+                    .id("dialog-agent-consent")
+                    .test_support()
+                    .child(chrome::dialog_shell_auto_actions(
+                        &t("dialogs.agentConsent.title"),
+                        420.0,
+                        div()
+                            .child(t("dialogs.agentConsent.request"))
+                            .child(div().child(t("dialogs.agentConsent.scope"))),
+                        vec![deny, read, write],
+                        chrome::dialog_close_button(cx.listener(
+                            |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                app.deny_bridge(cx);
+                            },
+                        )),
+                        Some((cx, dialog)),
+                    ))
+                    .into_any_element()
+            }
         }
         DialogId::Settings => {
             let Some((_, title, _, _, w, _h)) =
@@ -806,10 +926,99 @@ fn positioned(x: f32, y: f32, dialog: Div) -> Div {
     dialog.absolute().left(px(x)).top(px(y))
 }
 
+#[cfg(test)]
+mod consent_tests {
+    use super::*;
+
+    /// RED: the granted state reused the modal prompt and its Deny button, so
+    /// Allow left the user behind a modal with no distinct Revoke control.
+    /// GREEN: granting shows only the non-modal Revoke state; the ungranted
+    /// state keeps the modal prompt whose Deny button fails closed.
+    #[test]
+    fn granting_replaces_the_modal_prompt_with_the_revoke_control() {
+        assert_eq!(consent_controls(true), ConsentControls::Revoke);
+        assert_eq!(consent_controls(false), ConsentControls::Prompt);
+    }
+}
+
 mod about;
 mod chrome;
 mod content;
 mod drag;
+#[cfg(test)]
+mod consent_button_tests {
+    /// RED: consent labels were fixed English strings, so id and bjn users saw
+    /// untranslated actions. GREEN: every action and prompt reads the locale
+    /// catalog, each Button uses the same translated visible and a11y label,
+    /// and every catalog carries the consent entries without a fallback. The
+    /// production slice keeps this test from matching its own assertions.
+    #[test]
+    fn consent_prompt_and_actions_use_locale_labels() {
+        let source = include_str!("dialogs.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        for (id, key) in [
+            ("bridge-revoke", "dialogs.agentConsent.revoke"),
+            ("bridge-deny", "dialogs.agentConsent.deny"),
+            ("bridge-allow-read", "dialogs.agentConsent.allowRead"),
+            ("bridge-allow-write", "dialogs.agentConsent.allowWrite"),
+        ] {
+            assert!(source.contains(id), "missing consent action {id}");
+            assert!(source.contains(key), "missing locale key {key}");
+        }
+        assert!(source.contains(".accessibility_label(label.to_owned())"));
+        for key in [
+            "dialogs.agentConsent.title",
+            "dialogs.agentConsent.request",
+            "dialogs.agentConsent.scope",
+            "dialogs.agentConsent.granted",
+        ] {
+            assert!(source.contains(key), "missing locale key {key}");
+        }
+        assert!(source.contains("app.revoke_bridge(cx)"));
+        assert!(source.contains("app.deny_bridge(cx)"));
+        assert!(source.contains("app.allow_bridge_read(cx)"));
+        assert!(source.contains("app.allow_bridge_write(cx)"));
+
+        let keys = [
+            "dialogs.agentConsent.title",
+            "dialogs.agentConsent.request",
+            "dialogs.agentConsent.scope",
+            "dialogs.agentConsent.granted",
+            "dialogs.agentConsent.allowRead",
+            "dialogs.agentConsent.allowWrite",
+            "dialogs.agentConsent.deny",
+            "dialogs.agentConsent.revoke",
+        ];
+        let en = crate::i18n::catalog_snapshot::load(crate::i18n::Locale::En).entries;
+        for locale in [
+            crate::i18n::Locale::En,
+            crate::i18n::Locale::Id,
+            crate::i18n::Locale::Bjn,
+        ] {
+            // The snapshot loader reads this locale only: a missing entry
+            // stays missing instead of resolving through the English fallback.
+            let entries = crate::i18n::catalog_snapshot::load(locale).entries;
+            for key in keys {
+                let label = entries
+                    .get(key)
+                    .unwrap_or_else(|| panic!("{key} is absent from the {locale:?} catalog"));
+                assert!(
+                    !label.trim().is_empty() && *label != key,
+                    "missing {key} for {locale:?}"
+                );
+                if locale != crate::i18n::Locale::En {
+                    assert_ne!(
+                        label, &en[key],
+                        "{key} is still English in the {locale:?} catalog"
+                    );
+                }
+            }
+        }
+    }
+}
+
 mod export;
 mod new_document;
 mod print;
