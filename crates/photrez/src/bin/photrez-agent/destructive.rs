@@ -1465,9 +1465,16 @@ mod replacement_dacl {
     pub(super) fn set_foreign_owner_for_test(path: &Path) -> std::io::Result<()> {
         const TOKEN_ADJUST_PRIVILEGES: u32 = 0x20;
         const SE_PRIVILEGE_ENABLED: u32 = 0x2;
+        // SDK layout: LUID is two 32-bit members (4-byte alignment), so
+        // the first LUID_AND_ATTRIBUTES entry starts at offset 4.
+        #[repr(C)]
+        struct Luid {
+            low: u32,
+            high: i32,
+        }
         #[repr(C)]
         struct LuidAndAttributes {
-            luid: u64,
+            luid: Luid,
             attributes: u32,
         }
         #[repr(C)]
@@ -1489,9 +1496,16 @@ mod replacement_dacl {
         let token = Handle(token);
         let wide_text =
             |text: &str| -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() };
-        let mut luid = 0u64;
+        let mut luid = Luid { low: 0, high: 0 };
         let privilege_name = wide_text("SeTakeOwnershipPrivilege");
-        if unsafe { LookupPrivilegeValueW(ptr::null(), privilege_name.as_ptr(), &mut luid) } == 0 {
+        if unsafe {
+            LookupPrivilegeValueW(
+                ptr::null(),
+                privilege_name.as_ptr(),
+                &mut luid as *mut Luid as *mut u64,
+            )
+        } == 0
+        {
             return Err(std::io::Error::last_os_error());
         }
         let privileges = TokenPrivileges {
@@ -1513,6 +1527,12 @@ mod replacement_dacl {
         } == 0
         {
             return Err(std::io::Error::last_os_error());
+        }
+        // AdjustTokenPrivileges also returns success when the privilege is
+        // not assigned to the token (ERROR_NOT_ALL_ASSIGNED = 1300); only
+        // that outcome means this host cannot run the fixture.
+        if std::io::Error::last_os_error().raw_os_error() == Some(1300) {
+            return Err(std::io::Error::from_raw_os_error(1300));
         }
         let mut foreign: Sid = ptr::null_mut();
         let sid_text = wide_text("S-1-5-21-1111111111-2222222222-3333333333-1001");
@@ -3561,7 +3581,15 @@ mod tests {
                         replacement_dacl::require_path_agent_owner(target).is_err(),
                         "the fixture target must start foreign-owned"
                     ),
-                    Err(error) => fixture_error = Some(error.to_string()),
+                    // 1300 = ERROR_NOT_ALL_ASSIGNED: the privilege is absent
+                    // from this token (non-admin host), so the fixture
+                    // cannot be built here. Every other failure is real.
+                    Err(error) if error.raw_os_error() == Some(1300) => {
+                        fixture_error = Some(error.to_string())
+                    }
+                    Err(error) => {
+                        panic!("foreign-owner fixture must succeed on this host: {error}")
+                    }
                 }
             });
         if let Some(error) = fixture_error {

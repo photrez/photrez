@@ -66,10 +66,35 @@ struct HandshakeFile {
 
 impl Drop for HandshakeFile {
     fn drop(&mut self) {
-        // Remove only our own bytes: another session may already own the path.
-        if std::fs::read_to_string(&self.path).is_ok_and(|text| text == self.written) {
-            let _ = std::fs::remove_file(&self.path);
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_TRASH: AtomicU64 = AtomicU64::new(0);
+
+        let Some(file_name) = self.path.file_name() else {
+            return;
+        };
+        let trash = self.path.with_file_name(format!(
+            ".{}.stale-{}.{}.tmp",
+            file_name.to_string_lossy(),
+            std::process::id(),
+            NEXT_TRASH.fetch_add(1, Ordering::Relaxed)
+        ));
+        // Claim the current entry atomically: renaming moves whichever
+        // file is at the path right now, so the ownership check below
+        // runs on the claimed file, not on a pathname a later launch may
+        // have replaced after a separate read.
+        if std::fs::rename(&self.path, &trash).is_err() {
+            return;
         }
+        if std::fs::read_to_string(&trash).is_ok_and(|text| text == self.written) {
+            let _ = std::fs::remove_file(&trash);
+        } else if !self.path.exists() {
+            // Not ours: put it back only while the path is still free.
+            // A newer session's handshake is never overwritten.
+            let _ = std::fs::rename(&trash, &self.path);
+        }
+        // Otherwise a newer session owns the path; leave the claimed copy
+        // under its stale name rather than clobbering the new handshake.
     }
 }
 

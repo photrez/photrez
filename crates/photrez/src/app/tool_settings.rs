@@ -272,32 +272,23 @@ impl App {
     /// Rewrite the selected shape's gradient controls. Draw mode only changes
     /// the next-shape defaults, so there is no core edit.
     fn apply_shape_gradient(&mut self, cx: &mut Context<Self>, edit: GradientEdit) {
-        if self.shape_fill_mode(cx) != ShapeFillMode::Gradient {
-            return;
-        }
-        // Line geometry has no gradient stroke; keep its foreground fill.
-        if self
-            .state
-            .read(cx)
-            .selected_shape
-            .as_ref()
-            .is_some_and(|params| params.kind == ShapeKind::Line)
-        {
-            return;
-        }
-        let ((width, height), stored) = {
-            let state = self.state.read(cx);
-            let shape = state.selected_shape.as_ref();
-            (
-                shape.map_or((1.0, 1.0), |params| (params.width, params.height)),
-                shape.and_then(|params| params.fill.gradient.clone()),
-            )
-        };
-        let gradient = {
-            let state = self.state.read(cx);
-            shape_gradient_for_edit(state, width, height, stored.as_ref(), edit)
-        };
+        // Derive the gradient from the layer the edit actually lands on.
+        // The selected_shape projection can still describe the previously
+        // selected layer, so reading it here once copied another layer's
+        // gradient onto this one.
+        let paint_state = self.state.read(cx).clone();
         self.apply_shape_edit(cx, |params| {
+            // Line geometry has no gradient stroke; keep its foreground fill.
+            if params.kind == ShapeKind::Line || params.fill.kind != ShapeFillKind::Gradient {
+                return;
+            }
+            let gradient = shape_gradient_for_edit(
+                &paint_state,
+                params.width,
+                params.height,
+                params.fill.gradient.as_ref(),
+                edit,
+            );
             params.fill.kind = ShapeFillKind::Gradient;
             params.fill.gradient = Some(gradient);
         });
@@ -411,46 +402,30 @@ impl App {
             state.shape_fill_mode = mode;
             state.shape_fill = mode != ShapeFillMode::None;
         });
-        let (width, height) = self
-            .state
-            .read(cx)
-            .selected_shape
-            .as_ref()
-            .map_or((1.0, 1.0), |params| (params.width, params.height));
-        let stored = self
-            .state
-            .read(cx)
-            .selected_shape
-            .as_ref()
-            .and_then(|params| params.fill.gradient.clone());
-        // Re-selecting Gradient on an existing shape keeps its stops; only a
-        // newly created gradient is built from the shared paint flags.
-        let gradient = {
-            let state = self.state.read(cx);
-            match stored.as_ref() {
-                Some(existing) => {
-                    shape_gradient_from_stored(state, existing, GradientEdit::SelectMode)
-                }
-                None => shape_gradient_from_paint(state, width, height, None),
-            }
-        };
-        let selected_line = self
-            .state
-            .read(cx)
-            .selected_shape
-            .as_ref()
-            .is_some_and(|params| params.kind == ShapeKind::Line);
+        // Derive from the target layer's own params inside the mutation:
+        // the selected_shape projection can still describe the previous
+        // selection. Re-selecting Gradient on an existing shape keeps its
+        // stops; only a newly created gradient is built from paint flags.
+        let paint_state = self.state.read(cx).clone();
         self.apply_shape_edit(cx, |params| match mode {
             ShapeFillMode::Solid => {
                 params.fill.kind = ShapeFillKind::Solid;
                 params.fill.gradient = None;
             }
-            ShapeFillMode::Gradient if selected_line => {
+            ShapeFillMode::Gradient if params.kind == ShapeKind::Line => {
                 // Line strokes have no gradient fill; keep the foreground.
                 params.fill.kind = ShapeFillKind::Solid;
                 params.fill.gradient = None;
             }
             ShapeFillMode::Gradient => {
+                let gradient = match params.fill.gradient.as_ref() {
+                    Some(existing) => {
+                        shape_gradient_from_stored(&paint_state, existing, GradientEdit::SelectMode)
+                    }
+                    None => {
+                        shape_gradient_from_paint(&paint_state, params.width, params.height, None)
+                    }
+                };
                 params.fill.kind = ShapeFillKind::Gradient;
                 params.fill.gradient = Some(gradient);
             }

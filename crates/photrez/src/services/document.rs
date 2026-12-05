@@ -178,6 +178,21 @@ impl LoadedDocument {
             .registry
             .document_content(&self.document_id)
             .ok_or_else(|| ServiceError::Internal("loaded document content is missing".into()))?;
+        // A gradient fill without its definition would serialize as solid
+        // and silently change kind on reload. The no-replace path refuses
+        // it in validate_renderable_layers; refuse here too so both save
+        // modes publish the same document.
+        for layer in &content.layers {
+            if let Some(params) = &layer.shape_params
+                && params.fill.kind == photrez_core::document::layer_params::ShapeFillKind::Gradient
+                && params.fill.gradient.is_none()
+            {
+                return Err(validation(format!(
+                    "shape layer {} has a gradient fill without a gradient definition",
+                    layer.id
+                )));
+            }
+        }
         let document = self.live_document(content)?;
         let document_json = document
             .to_json()
@@ -355,8 +370,12 @@ fn validate_shape_rasterizable(layer: &PtzLayer) -> Result<(), ServiceError> {
     let is_line = params.kind == ShapeKind::Line;
     let dims_valid = params.width.is_finite()
         && params.height.is_finite()
+        && (params.width as f32).is_finite()
+        && (params.height as f32).is_finite()
         && params.radius.is_finite()
+        && (params.radius as f32).is_finite()
         && params.stroke.width.is_finite()
+        && (params.stroke.width as f32).is_finite()
         && if is_line {
             params.width > 0.0 || params.height > 0.0
         } else {

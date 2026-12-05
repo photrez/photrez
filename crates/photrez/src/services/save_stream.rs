@@ -139,6 +139,12 @@ impl SaveStream {
         budget.reserve_document_json(document_size)?;
 
         let final_path = target.as_path().to_path_buf();
+        if verbatim_segment_is_unstable(&final_path) {
+            return Err(ServiceError::Validation(
+                "verbatim save path has a segment ending in '.' or space that Win32 would resolve to a different file"
+                    .into(),
+            ));
+        }
         ensure_target_replaceable(&final_path)?;
         // Bind the destination directory before reserving it. Two pathnames
         // can name one directory after a move, so the reservation uses the
@@ -731,6 +737,12 @@ fn write_file_atomic_inner(
     bytes: &[u8],
     no_replace: bool,
 ) -> Result<(), ServiceError> {
+    if verbatim_segment_is_unstable(path) {
+        return Err(ServiceError::Validation(
+            "verbatim save path has a segment ending in '.' or space that Win32 would resolve to a different file"
+                .into(),
+        ));
+    }
     let (dir, final_name) = open_authorized_dir(path, capability)?;
     let (temp_name, mut file) = create_temp_file(&dir, &final_name)?;
     let write_result = file.write_all(bytes).and_then(|()| file.sync_all());
@@ -758,6 +770,42 @@ fn write_file_atomic_inner(
     // Durability follows publication: a crash here must keep the destination
     // entry, and a sync failure is reported as post-publication.
     finish_publication(parent_dir, published_identity, path)
+}
+
+/// True when `path` is a verbatim (`\\?\`) path with a segment ending in
+/// '.' or a space. Publication through the root handle lands in the
+/// literal segment, but Win32 normalization would resolve the reported
+/// string to a different name, so the save is refused instead. Ordinary
+/// drive and UNC paths are unaffected.
+#[cfg(windows)]
+fn verbatim_segment_is_unstable(path: &Path) -> bool {
+    use std::path::{Component, PrefixComponentKind};
+    let mut verbatim = false;
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                verbatim = matches!(
+                    prefix.kind(),
+                    PrefixComponentKind::Verbatim
+                        | PrefixComponentKind::VerbatimUNC
+                        | PrefixComponentKind::VerbatimDisk
+                );
+            }
+            Component::Normal(name) if verbatim => {
+                let name = name.to_string_lossy();
+                if name.ends_with('.') || name.ends_with(' ') {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn verbatim_segment_is_unstable(_path: &Path) -> bool {
+    false
 }
 
 fn release_reservation(reservation: &Reservation) {

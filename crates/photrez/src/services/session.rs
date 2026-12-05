@@ -173,7 +173,17 @@ impl DocumentSession {
     ) -> Result<SaveReceipt, ServiceError> {
         self.ensure_open()?;
         let revision = self.revision;
-        self.loaded.save_to(files, path, save_stream)?;
+        // A confirmed publication whose flush failed still adopts the new
+        // source path, but the revision stays unsaved: the next save must
+        // target the new path without claiming confirmed durability.
+        match self.loaded.save_to(files, path, save_stream) {
+            Ok(_) => {}
+            Err(ServiceError::Published(message)) => {
+                self.source_path = Some(path.to_path_buf());
+                return Err(ServiceError::Published(message));
+            }
+            Err(error) => return Err(error),
+        }
         self.source_path = Some(path.to_path_buf());
         self.saved_revision = revision;
         let marker = self.current_marker();

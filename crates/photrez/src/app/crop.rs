@@ -644,6 +644,16 @@ impl App {
     pub(crate) fn invalidate_crop_frame(&mut self, cx: &mut Context<Self>) {
         self.cancel_transform_drag(cx);
         self.crop_drag = None;
+        // A pending Crop gesture still holds the pre-crop frame snapshot;
+        // Escape would restore it against the shifted origin. Discard the
+        // gesture without restoring.
+        if self
+            .pending_gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.crop_start.is_some())
+        {
+            self.pending_gesture = None;
+        }
         self.crop_straighten_document_id = None;
         self.state.update(cx, |state, _| {
             state.crop_rect = None;
