@@ -240,6 +240,29 @@ fn crop_canvas_non_finite_rejects_before_mutation() {
 }
 
 #[test]
+fn crop_canvas_overflowed_position_rejects_before_mutation() {
+    // RED before fix: the first crop moved the layer to a finite 1e308 and
+    // the second identical crop overflowed it to infinity and committed.
+    // GREEN: the overflow rejects with E_INVALID and nothing mutates.
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    let crop = || {
+        env(Command::CropCanvas {
+            x: -1e308,
+            y: 0.0,
+            width: 2.0,
+            height: 2.0,
+        })
+    };
+    e.apply(crop()).expect("the first crop lands finite");
+    let snap_before = e.snapshot();
+    let res = e.apply(crop());
+    assert!(res.is_err(), "the overflowing crop must be refused");
+    assert_eq!(res.unwrap_err().code, "E_INVALID");
+    assert_eq!(e.snapshot().layers, snap_before.layers);
+}
+
+#[test]
 fn apply_crop_reduces_a_huge_finite_rotation_before_placing_layers() {
     let apply = |rotation: f64| {
         let mut e = DocumentCore::new();

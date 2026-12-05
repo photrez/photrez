@@ -1060,6 +1060,17 @@ impl Agent {
             strikethrough: Some(strikethrough.unwrap_or(false)),
             uppercase: Some(uppercase.unwrap_or(false)),
         };
+        // Content that shapes to no ink (for example only U+200B, which
+        // the bundled font has no glyph for) passes the trim check but
+        // fails the load composite with EmptyInk. Refuse it here through
+        // the same production rasterizer the composite uses.
+        if photrez_core::render::rasterize_text_preview(&text_data, Some(crate::INTER)).is_none() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: text produces no visible ink"),
+                next_action: next_action("invalid_input"),
+            });
+        }
         let document_id = document.document_id().to_owned();
         document
             .registry
@@ -2315,6 +2326,41 @@ mod tests {
             .expect_err("200 to 201 is refused");
         assert_eq!(error.code, "resource_limit");
         assert!(!rejected.exists(), "the refused layer wrote no output");
+    }
+
+    #[test]
+    fn add_text_layer_refuses_content_that_shapes_to_no_ink() {
+        // RED before fix: U+200B passed the trim check, saved, and failed
+        // the load composite with EmptyInk. GREEN: refused at add time
+        // through the production rasterizer; ordinary text still adds.
+        let root = temp_root();
+        let input = root.0.join("seed.ptz");
+        let output = root.0.join("zw.ptz");
+        let accepted = root.0.join("accepted.ptz");
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let document = one_layer_document();
+        document
+            .save_to_no_replace(&agent.files, &input, &agent.save_stream)
+            .expect("seed saves");
+
+        let error = agent
+            .add_text_layer(
+                &input, "zw", "ZW", 24.0, 24.0, 0.0, 0.0, "\u{200b}", "Inter", 16.0, "#000000",
+                None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+                &output,
+            )
+            .expect_err("zero-width-only content shapes to no ink");
+        assert_eq!(error.code, "invalid_input");
+        assert!(!output.exists(), "no output is published");
+
+        agent
+            .add_text_layer(
+                &input, "a", "A", 24.0, 24.0, 0.0, 0.0, "A", "Inter", 16.0, "#000000", None, None,
+                None, None, None, None, None, None, None, None, None, None, None, None, &accepted,
+            )
+            .expect("ordinary text still adds");
+        assert!(accepted.exists());
     }
 
     #[test]

@@ -772,6 +772,49 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
     assert!(matches!(error, ServiceError::Validation(_)), "{error}");
     assert!(!out.exists(), "nothing is published for refused metrics");
 
+    // A hidden shape with an unparseable solid fill is refused the same
+    // way; a parseable fill saves.
+    let load_with_shape_color = |color: &str| {
+        let mut shape = typed_layer(
+            "shape",
+            LayerType::Shape,
+            24.0,
+            24.0,
+            (1.0, 1.0),
+            Some(ShapeParams {
+                width: 24.0,
+                height: 24.0,
+                fill: ShapeFill {
+                    kind: ShapeFillKind::Solid,
+                    color: color.to_owned(),
+                    gradient: None,
+                },
+                ..Default::default()
+            }),
+            None,
+        );
+        shape["visible"] = json!(false);
+        let metadata = document_json(vec![shape, raster_layer("background", 30, 30)], 30, 30);
+        load(archive(&[
+            ("document.json", &metadata),
+            ("layers/background.png", &background),
+        ]))
+        .expect("a hidden shape loads whatever its fill color")
+    };
+    let bad_shape = load_with_shape_color("not-a-color");
+    let out = dir.join("bad-shape.ptz");
+    let error = bad_shape
+        .save_to_no_replace(&files, &out, &stream)
+        .expect_err("an unparseable hidden shape fill is refused");
+    assert!(matches!(error, ServiceError::Validation(_)), "{error}");
+    assert!(!out.exists(), "nothing is published for a refused shape");
+    let good_shape = load_with_shape_color("#FF0000");
+    let out = dir.join("good-shape.ptz");
+    good_shape
+        .save_to_no_replace(&files, &out, &stream)
+        .expect("a parseable shape fill saves");
+    assert!(out.exists(), "the valid shape save publishes its file");
+
     let valid = load_with_color("#000000", 16.0);
     let out = dir.join("valid.ptz");
     valid
