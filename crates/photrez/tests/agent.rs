@@ -3865,12 +3865,17 @@ fn launch_live_with_shot(
     let workspace = Workspace::new()?;
     let handshake_path = workspace.path("handshake.json");
     let cache = workspace.path("cache");
+    let config = workspace.path("config");
     fs::create_dir_all(&cache)?;
+    fs::create_dir_all(&config)?;
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_photrez"));
     command
         .env("PHOTREZ_AGENT_BRIDGE_FILE", &handshake_path)
         .env("LOCALAPPDATA", &cache)
+        .env("APPDATA", &config)
+        .env("XDG_CACHE_HOME", &cache)
+        .env("XDG_CONFIG_HOME", &config)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if let Some(shot) = shot {

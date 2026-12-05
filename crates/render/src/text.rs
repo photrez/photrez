@@ -23,10 +23,6 @@ const PADDING: f32 = 2.0;
 /// value would panic here instead of failing as an invalid layer.
 const MAX_TEXT_BITMAP_BYTES: usize = 1_073_741_824;
 
-/// The saved layer dimension limit: a bitmap wider or taller than this
-/// cannot be written to or reopened from a document file.
-const MAX_TEXT_BITMAP_DIMENSION: u32 = 16_384;
-
 /// One side of a stroke larger than this cannot fit the bitmap budget even on a
 /// one-pixel other axis, and its doubled pad must stay inside `u32`.
 const MAX_STROKE_PAD: f32 = (MAX_TEXT_BITMAP_BYTES / 8) as f32;
@@ -318,9 +314,6 @@ pub(crate) fn rasterize_text(
     if area {
         width = width.min(box_width_px.ceil().max(1.0) as u32);
         height = height.min(box_height_px.ceil().max(1.0) as u32);
-    }
-    if width > MAX_TEXT_BITMAP_DIMENSION || height > MAX_TEXT_BITMAP_DIMENSION {
-        return Err(TextError::InvalidSize);
     }
     let pixel_bytes = text_bitmap_bytes(width, height).ok_or(TextError::InvalidSize)?;
     let mut pixels = vec![0u8; pixel_bytes];
@@ -1184,23 +1177,19 @@ mod tests {
     }
 
     #[test]
-    fn oversized_area_bitmap_is_refused() {
-        // RED before fix: a centered line in a 20,000px-wide box returned a
-        // 20,000px bitmap the save path then rejected as a raster layer.
-        // GREEN: the final bitmap dimensions are refused up front.
+    fn wide_area_text_still_rasterizes_for_the_composite() {
+        // The per-side layer limit is enforced where a bitmap becomes a
+        // saved raster layer (core RasterizeLayer), not here: loaded
+        // documents with wide text must still composite.
         let mut data = params();
         data.content = "A".to_owned();
         data.box_mode = TextBoxMode::Area;
         data.box_width = 20_000.0;
         data.box_height = 100.0;
         data.align = TextAlign::Center;
-        assert!(
-            matches!(
-                rasterize_text(&data, Some(TEST_FONT), 1.0),
-                Err(TextError::InvalidSize)
-            ),
-            "an oversized area bitmap must be refused"
-        );
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("wide loaded text still rasterizes for the composite");
+        assert_eq!(result.width, 20_000);
     }
 
     #[test]

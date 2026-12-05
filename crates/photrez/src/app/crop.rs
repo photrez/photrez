@@ -637,6 +637,26 @@ impl App {
         Ok(())
     }
 
+    /// A live crop accepted by core shifts the document origin, so any
+    /// Crop-tool frame drawn against the old origin is stale. Discard the
+    /// frame, its gesture history, and any pending Move drag; a refused
+    /// crop keeps all of them.
+    pub(crate) fn invalidate_crop_frame(&mut self, cx: &mut Context<Self>) {
+        self.cancel_transform_drag(cx);
+        self.crop_drag = None;
+        self.crop_straighten_document_id = None;
+        self.state.update(cx, |state, _| {
+            state.crop_rect = None;
+            state.crop_hidden_preview = None;
+            state.crop_history.clear();
+            state.crop_redo.clear();
+            state.crop_offset = (0.0, 0.0);
+            state.crop_rotation = 0.0;
+            state.selection_drag = None;
+        });
+        cx.notify();
+    }
+
     /// Crop-tool Cancel: discard the frame and its step history.
     pub(crate) fn cancel_crop(&mut self, cx: &mut Context<Self>) {
         self.crop_straighten_document_id = None;
