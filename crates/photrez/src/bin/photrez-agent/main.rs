@@ -2227,8 +2227,13 @@ fn documents_resource(read_roots: &[PathBuf], read_dirs: &[Dir]) -> Value {
             if !metadata.file_type().is_file() {
                 continue;
             }
-            documents
-                .push(json!({"path": root.join(&name).to_string_lossy(), "bytes": metadata.len()}));
+            // A lossy path can name a different file, so only a path that
+            // round-trips through JSON is listed.
+            let path = root.join(&name);
+            let Some(path) = path.to_str() else {
+                continue;
+            };
+            documents.push(json!({"path": path, "bytes": metadata.len()}));
         }
     }
     documents.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));

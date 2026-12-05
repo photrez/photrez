@@ -278,9 +278,9 @@ fn validate_text_render_budget(
         .max()
         .unwrap_or(1)
         .max(1) as f64;
-    let lines = content.lines().count().max(1) as f64;
+    let source_lines = content.lines().count().max(1) as f64;
     let width = (font_size + spacing) * widest + 2.0 * stroke;
-    let height = font_size * line_height.unwrap_or(1.2) * lines + 2.0 * stroke;
+    let height = font_size * line_height.unwrap_or(1.2) * source_lines + 2.0 * stroke;
     if let Some((box_width, box_height, uses_box_width)) = area_box {
         // The renderer casts both box sides to f32 and requires them positive,
         // so a zero or overflowing side is refused before publication.
@@ -298,8 +298,21 @@ fn validate_text_render_budget(
         } else {
             width.min(box_width)
         };
+        // Area mode wraps inside the box, so one source line can become many
+        // laid-out lines. The character count is the largest possible count:
+        // every visual line holds at least one character. Count the uppercased
+        // form too, because the renderer uppercases before layout and that
+        // expansion can only add characters. Budget the scratch bitmap from
+        // that bound so a wrapped layout the renderer refuses is refused here
+        // instead of after the layer is saved.
+        let laid_out_lines = content
+            .chars()
+            .map(|ch| ch.to_uppercase().count())
+            .sum::<usize>()
+            .max(1) as f64;
+        let wrapped_height = font_size * line_height.unwrap_or(1.2) * laid_out_lines + 2.0 * stroke;
         let scratch_width = layout_width + RENDER_PADDING * 2.0 + font_size.max(8.0);
-        let scratch_height = height + RENDER_PADDING * 2.0 + 8.0;
+        let scratch_height = wrapped_height + RENDER_PADDING * 2.0 + 8.0;
         let bytes = scratch_width * scratch_height * 4.0;
         if !bytes.is_finite()
             || bytes > crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES as f64
@@ -383,6 +396,10 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
+        // The editor validates the stored id before it opens the document, so
+        // an id it rejects must not be published here.
+        crate::services::ptz_limits::validate_layer_id(document_id)
+            .map_err(|error| map_error(&error, OP, "invalid_input"))?;
         self.validated_layer_size(OP, width, height)?;
         let document_json = PtzDocument {
             id: document_id.to_owned(),
@@ -405,6 +422,18 @@ impl Agent {
             .files
             .authorize_save_target(output)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;
+        // The authorized absolute path can be non-Unicode even when the
+        // caller's relative path is not, for example under a non-Unicode working
+        // directory. Refuse before publishing so the reply can name the file.
+        if target.as_path().to_str().is_none() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!(
+                    "{OP}: output path must be valid Unicode so the reply can name the created file"
+                ),
+                next_action: next_action("invalid_input"),
+            });
+        }
         let saved = target.as_path().to_path_buf();
         let handle = self
             .save_stream
@@ -1559,7 +1588,7 @@ impl Agent {
                 next_action: next_action("unknown_layer"),
             })?;
         if !matches!(layer.layer_type, LayerType::Shape | LayerType::Text) {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let rendered = match layer.layer_type {
             LayerType::Text => match layer.text_data.as_ref() {
@@ -1629,7 +1658,7 @@ impl Agent {
                 next_action: next_action("unknown_layer"),
             })?;
         let Some(adjustment) = layer.basic_adjustment.clone() else {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         };
         let all_zero = adjustment.brightness == 0.0
             && adjustment.contrast == 0.0
@@ -2418,6 +2447,76 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// RED: the area budget counted source lines, so a wrapped layout passed
+    /// here and the renderer refused the 1 GiB scratch allocation at load.
+    /// GREEN: the character count bounds the laid-out lines, so the wrapped
+    /// bitmap is budgeted before the layer is saved.
+    #[test]
+    fn area_text_budget_counts_wrapped_lines_not_source_lines() {
+        let content = "A ".repeat(128);
+        let area = Some((2048.0, 300000.0, true));
+        assert!(
+            validate_text_render_budget("test", &content, 24.0, Some(4166.67), None, None, area)
+                .is_err(),
+            "a wrapped scratch bitmap above the renderer budget must be refused"
+        );
+        assert!(
+            validate_text_render_budget(
+                "test",
+                "Ag",
+                24.0,
+                Some(1.2),
+                None,
+                None,
+                Some((2048.0, 300.0, true))
+            )
+            .is_ok(),
+            "ordinary area text stays accepted"
+        );
+    }
+
+    /// RED: an id with a space was saved here and refused by the editor on
+    /// open. GREEN: the editor's id rule refuses it before anything is
+    /// written, and a hyphenated id still creates.
+    #[test]
+    fn create_document_refuses_an_id_the_editor_cannot_open() {
+        let root = temp_root();
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let output = root.0.join("poster.ptz");
+        let error = agent
+            .create_document("poster draft", "Poster", 640.0, 360.0, &output)
+            .expect_err("an id with a space is refused");
+        assert_eq!(error.code, "invalid_input");
+        assert!(!output.exists(), "no file is written for a refused id");
+        agent
+            .create_document("poster-draft", "Poster", 640.0, 360.0, &output)
+            .expect("a hyphenated id still creates");
+        assert!(output.exists(), "the valid create publishes its file");
+    }
+
+    /// RED: the authorized absolute path was published even when a non-Unicode
+    /// component made the reply path lossy. GREEN: the create is refused before
+    /// anything is written.
+    #[cfg(unix)]
+    #[test]
+    fn create_document_refuses_a_non_unicode_output_path_before_writing() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let root = temp_root();
+        let output = root
+            .0
+            .join(OsString::from_vec(b"created-\xff.ptz".to_vec()));
+        let roots = std::slice::from_ref(&root.0);
+        let agent = Agent::new(roots, roots).expect("valid roots");
+        let error = agent
+            .create_document("doc", "Doc", 640.0, 360.0, &output)
+            .expect_err("a lossy reply path is refused");
+        assert_eq!(error.code, "invalid_input");
+        assert!(!output.exists(), "no file is written under a lossy name");
     }
 
     #[test]

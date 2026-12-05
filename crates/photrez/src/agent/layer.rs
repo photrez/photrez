@@ -229,7 +229,7 @@ impl Agent {
         // Exact equality only. An epsilon window silently keeps a tiny nonzero
         // opacity when the caller asks for full transparency.
         if current == opacity {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         self.mutate_loaded(
             OP,
@@ -263,7 +263,7 @@ impl Agent {
         // Core's Rename arm also clears the Background flag and both locks.
         // A Background with an unchanged name must still take that path.
         if current.name == name && current.is_background != Some(true) {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let changes = rename_changes(layer_id, &current, name);
         self.mutate_loaded(
@@ -323,7 +323,7 @@ impl Agent {
             .map(|layer| layer.id.as_str())
             .collect();
         if current == projected {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let changes = json!(reorder_changes(&current, &projected));
         self.mutate_loaded(
@@ -368,7 +368,7 @@ impl Agent {
         }
         .unwrap_or(false);
         if current == locked {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let field = match kind {
             LockKind::Base => "locked",
@@ -411,7 +411,7 @@ impl Agent {
             next_action: next_action("unknown_layer"),
         })?;
         if layer.blend_mode == target {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let from = blend_name(&layer.blend_mode);
         self.mutate_loaded(
@@ -447,7 +447,7 @@ impl Agent {
             && layer.lock_position == Some(true)
             && layer.lock_rotation == Some(true)
         {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let changes = background_flag_changes(layer_id, &layer);
         self.mutate_loaded(
@@ -510,7 +510,7 @@ impl Agent {
             flip_v,
         };
         if current == target {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         self.mutate_loaded(
             OP,
@@ -567,7 +567,7 @@ impl Agent {
             || adjustment.contrast != 0.0
             || adjustment.saturation != 0.0;
         if adjustment_unchanged(current.as_ref(), current_flag, Some(&adjustment), adjusted) {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let mut changes = vec![change(
             "basic_adjustment",
@@ -613,7 +613,7 @@ impl Agent {
         let current = layer.basic_adjustment.clone();
         let current_flag = layer.has_adjustments;
         if adjustment_unchanged(current.as_ref(), current_flag, None, false) {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let mut changes = vec![change(
             "basic_adjustment",

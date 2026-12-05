@@ -36,7 +36,7 @@ impl Agent {
             is_full_rect_selection(selection, content.width, content.height)
         });
         if full {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         let changes = json!([{"layer_id": null, "field": "selection", "from": content.selection, "to": "all"}]);
         self.mutate_loaded(OP, document, output, Command::SelectAll, changes)
@@ -49,7 +49,7 @@ impl Agent {
             .content_snapshot()
             .and_then(|content| content.selection.clone());
         if current.is_none() {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         self.mutate_loaded(
             OP,
@@ -105,7 +105,7 @@ impl Agent {
             current == selection
         });
         if same_mask {
-            return self.unchanged(OP, path, output, json!([]));
+            return self.unchanged_loaded(OP, document, output, json!([]));
         }
         self.mutate_loaded(
             OP,
