@@ -712,7 +712,7 @@ fn text_layers_render_through_the_production_loader() {
 }
 
 #[test]
-fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparseable_color() {
+fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
     // RED before fix: the hidden layer's invalid color was never parsed, so
     // the save reported success and the file failed to reopen once visible.
     // GREEN: the no-replace save refuses before publishing, hidden or not;
@@ -758,7 +758,7 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparseable_color() {
     let out = dir.join("invalid.ptz");
     let error = invalid
         .save_to_no_replace(&files, &out, &stream)
-        .expect_err("an unparseable hidden text color is refused");
+        .expect_err("an unparsable hidden text color is refused");
     assert!(matches!(error, ServiceError::Validation(_)), "{error}");
     assert!(!out.exists(), "nothing is published for a refused save");
 
