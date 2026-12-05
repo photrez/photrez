@@ -432,6 +432,25 @@ fn state_layers_in_radians(layers: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// True when renaming `layer_id` to `name` keeps the serialized document
+/// metadata within the loader's budget. The content serialization is the
+/// bulk of document.json; a small slack covers the file envelope fields
+/// it does not include.
+fn rename_metadata_fits(
+    content: &photrez_core::document::content::PtzDocumentContent,
+    layer_id: &str,
+    name: &str,
+) -> bool {
+    let mut draft = content.clone();
+    let Some(layer) = draft.layers.iter_mut().find(|layer| layer.id == layer_id) else {
+        return true;
+    };
+    layer.name = name.to_owned();
+    serde_json::to_vec(&draft).is_ok_and(|bytes| {
+        bytes.len() as u64 + 4096 <= crate::services::ptz_limits::MAX_DOCUMENT_JSON_BYTES
+    })
+}
+
 fn state_selection_in_radians(selection: &Option<SelectionState>) -> Value {
     let mut value = serde_json::to_value(selection).unwrap_or(Value::Null);
     if let Some(slot) = value.pointer_mut("/angle")
@@ -1892,6 +1911,18 @@ impl PhotrezApp {
                     })
                     .unwrap_or(false);
                 let unchanged = rename_is_unchanged(layer, name, is_background);
+                if !unchanged
+                    && let Some(content) = self
+                        .sessions
+                        .get(&doc_id)
+                        .and_then(|session| session.loaded_document().content_snapshot())
+                    && !rename_metadata_fits(content, layer_id, name)
+                {
+                    return error(
+                        "resource_limit",
+                        "renaming would exceed the document metadata limit; use a shorter name",
+                    );
+                }
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -2700,8 +2731,8 @@ mod tests {
         document_binding_mismatch, error, integral_pixel_dimensions, is_selection_only_command,
         live_angle_degrees, live_crop_options, normalized_adjustment, ordered_state_binding,
         preview_within_budget, projected_reorder_order, read_request_line, rename_is_unchanged,
-        state_layers_in_radians, state_selection_in_radians, visibility_is_unchanged,
-        wants_render_bytes, write_binding_error, write_handshake,
+        rename_metadata_fits, state_layers_in_radians, state_selection_in_radians,
+        visibility_is_unchanged, wants_render_bytes, write_binding_error, write_handshake,
     };
     use photrez_core::document::content::SelectionState;
     use photrez_core::protocol::Command;
@@ -3713,6 +3744,48 @@ mod tests {
             .expect("crossing check");
         let apply = crop.find("self.apply_layer_command(").expect("apply");
         assert!(check < apply, "the crossing check runs before dispatch");
+    }
+
+    #[test]
+    fn rename_metadata_budget_counts_the_projected_names() {
+        // RED before fix: repeated live renames could push document.json
+        // past the loader limit, after which no save could write the
+        // edited document. GREEN: the projection refuses over-budget
+        // renames and allows ordinary ones.
+        use photrez_core::document::content::{PtzDocumentContent, PtzLayer};
+        let layer = |id: &str, name: String| {
+            serde_json::from_value::<PtzLayer>(json!({
+                "id": id,
+                "name": name,
+                "type": "raster",
+                "visible": true,
+                "opacity": 1.0,
+                "locked": false,
+                "blendMode": "normal",
+                "transform": {"x": 0.0, "y": 0.0, "scaleX": 1.0, "scaleY": 1.0, "rotation": 0.0, "flipH": false, "flipV": false},
+                "width": 1.0,
+                "height": 1.0,
+            }))
+            .expect("layer parses")
+        };
+        let mut content: PtzDocumentContent = serde_json::from_value(json!({
+            "id": "doc", "name": "Doc", "width": 1.0, "height": 1.0,
+            "layers": [], "selection": null,
+        }))
+        .expect("content parses");
+        assert!(
+            rename_metadata_fits(&content, "missing", "Whatever"),
+            "an unknown layer keeps the existing dispatch error"
+        );
+        content.layers = vec![layer("a", "A".to_owned())];
+        assert!(rename_metadata_fits(&content, "a", "Shorter"));
+        content.layers = (0..18)
+            .map(|i| layer(&format!("l{i}"), "A".repeat(60_000)))
+            .collect();
+        assert!(
+            !rename_metadata_fits(&content, "l0", &"B".repeat(60_000)),
+            "eighteen 60,000-byte names exceed the metadata budget"
+        );
     }
 
     #[test]

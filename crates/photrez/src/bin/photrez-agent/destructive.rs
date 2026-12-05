@@ -466,6 +466,14 @@ fn write_failed(
                 .and_then(|error| error.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("unknown recovery error");
+            if code == "published_unconfirmed" {
+                // The rollback published the original through the rename
+                // fallback but its path could not be confirmed, so the
+                // staged name is already gone: preserve that outcome and
+                // its guidance instead of telling the caller to retry
+                // recovery by id.
+                return value;
+            }
             if code == "restored_not_durable" {
                 // The original is back at its path, so this is not a failed
                 // rollback: only the flush is missing. Keep the record and tell
@@ -3896,6 +3904,21 @@ mod tests {
         assert!(message.contains("rollback failed"));
         let action = value["error"]["next_action"].as_str().expect("next action");
         assert!(action.contains("restore_quarantine"));
+    }
+
+    #[test]
+    fn write_failed_preserves_an_unconfirmed_rollback_outcome() {
+        // RED before fix: an unconfirmed rollback was rewritten as a
+        // rollback failure telling the caller to retry restore by id,
+        // although the staged name had already moved. GREEN: the
+        // unconfirmed outcome and its guidance pass through intact.
+        let rollback = Err(published_unconfirmed("entry-1", Path::new("target.ptz")));
+        let value = write_failed(&std::io::Error::other("disk full"), rollback, "entry-1");
+        assert_eq!(value["error"]["code"], "published_unconfirmed");
+        assert_eq!(value["error"]["entry_id"], "entry-1");
+        let action = value["error"]["next_action"].as_str().expect("next action");
+        assert!(action.contains("locate the moved"), "{action}");
+        assert!(!action.contains("retry recovery"), "{action}");
     }
 
     /// RED: a rollback that put the original back but failed its flush was

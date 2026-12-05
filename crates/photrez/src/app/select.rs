@@ -197,6 +197,14 @@ impl App {
         // defaults set above are the whole change.
         if matches!(id, "opt-gradient-type" | "opt-gradient-preset")
             && self.state.read(cx).active_tool == crate::state::ToolId::Shape
+        {
+            // The layer-row handler changes selection ids without
+            // refreshing the projection; refresh so the guard below reads
+            // the layer actually being edited.
+            self.project_layers(cx);
+        }
+        if matches!(id, "opt-gradient-type" | "opt-gradient-preset")
+            && self.state.read(cx).active_tool == crate::state::ToolId::Shape
             && self
                 .state
                 .read(cx)

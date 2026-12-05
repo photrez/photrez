@@ -130,6 +130,18 @@ fn rendered_layer_size(layer: &PtzLayer) -> (f64, f64) {
 /// Quarter turns must be exact. `cos(-90°)` is about 6.1e-17, which moves a
 /// corner that sits exactly on the crop edge far enough to fail the bounds
 /// check at large coordinates.
+/// Normalize to (-180, 180], mirroring core's normalize_rotation.
+fn normalize_degrees(mut degrees: f64) -> f64 {
+    degrees %= 360.0;
+    if degrees > 180.0 {
+        degrees -= 360.0;
+    }
+    if degrees < -180.0 {
+        degrees += 360.0;
+    }
+    degrees
+}
+
 fn cos_sin_degrees(degrees: f64) -> (f64, f64) {
     match degrees.rem_euclid(360.0) {
         0.0 => (1.0, 0.0),
@@ -173,6 +185,48 @@ pub(crate) fn reject_destructive_parametric_crossings(
     // rounds a real layer rotation away in the subtraction below.
     let reduced_rotation = rotation % 360.0;
     let (crop_cos, crop_sin) = cos_sin_degrees(-reduced_rotation);
+    // A locked raster keeps its placement and pixels under a destructive
+    // crop (the bake skips it), so pixels outside the output would
+    // survive a crop that asked to discard them. Refuse those here.
+    let locked_raster_outside = layers.iter().any(|layer| {
+        if !layer.locked || layer.layer_type != LayerType::Raster {
+            return false;
+        }
+        let (bitmap_width, bitmap_height) = rendered_layer_size(layer);
+        let transform = &layer.transform;
+        let signed_scale_x = transform.scale_x * if transform.flip_h { -1.0 } else { 1.0 };
+        let signed_scale_y = transform.scale_y * if transform.flip_v { -1.0 } else { 1.0 };
+        let center_x = transform.x + (bitmap_width * transform.scale_x.abs()) / 2.0;
+        let center_y = transform.y + (bitmap_height * transform.scale_y.abs()) / 2.0;
+        let theta = transform.rotation.to_radians();
+        let (cos, sin) = (theta.cos(), theta.sin());
+        [
+            (0.0, 0.0),
+            (bitmap_width, 0.0),
+            (0.0, bitmap_height),
+            (bitmap_width, bitmap_height),
+        ]
+        .into_iter()
+        .any(|(corner_x, corner_y)| {
+            let local_x = (corner_x - bitmap_width / 2.0) * signed_scale_x;
+            let local_y = (corner_y - bitmap_height / 2.0) * signed_scale_y;
+            let final_x = center_x + local_x * cos - local_y * sin;
+            let final_y = center_y + local_x * sin + local_y * cos;
+            final_x < -f64::EPSILON
+                || final_y < -f64::EPSILON
+                || final_x > final_width + f64::EPSILON
+                || final_y > final_height + f64::EPSILON
+        })
+    });
+    if locked_raster_outside {
+        return Err(OperationError {
+            code: "invalid_input",
+            message: format!(
+                "{operation}: a destructive crop cannot discard pixels from a locked raster layer outside the output; unlock it, crop around it, or set delete_cropped_pixels to false"
+            ),
+            next_action: next_action("invalid_input"),
+        });
+    }
     let crossing = layers.iter().any(|layer| {
         if !matches!(layer.layer_type, LayerType::Shape | LayerType::Text) {
             return false;
@@ -225,7 +279,10 @@ pub(crate) fn reject_destructive_parametric_crossings(
                 (
                     final_scale_x * if transform.flip_h { -1.0 } else { 1.0 },
                     final_scale_y * if transform.flip_v { -1.0 } else { 1.0 },
-                    transform.rotation - reduced_rotation,
+                    // Normalize the layer angle first, as core does:
+                    // subtracting from a huge finite angle rounds in
+                    // binary64 and changes the placed angle.
+                    normalize_degrees(transform.rotation) - reduced_rotation,
                     mapped_center_x + (bitmap_width - metadata_width) * final_scale_x.abs() / 2.0,
                     mapped_center_y + (bitmap_height - metadata_height) * final_scale_y.abs() / 2.0,
                 )
@@ -1194,6 +1251,99 @@ mod tests {
             )
             .is_err(),
             "the compositor-effective placement crosses the bottom edge"
+        );
+    }
+
+    #[test]
+    fn unlocked_crop_bounds_normalize_the_layer_rotation_first() {
+        // RED before fix: subtracting the crop rotation from 2^60 rounded
+        // to an 8-degree placement that fit; core normalizes first and
+        // places the rectangle at 16 degrees, crossing the output.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        shape.shape_params = Some(ShapeParams {
+            width: 16.0,
+            height: 8.0,
+            ..Default::default()
+        });
+        shape.width = 16.0;
+        shape.height = 8.0;
+        shape.transform.x = 1.0;
+        shape.transform.y = 1.5;
+        shape.transform.rotation = (1u64 << 60) as f64;
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[shape],
+                true,
+                0.0,
+                0.0,
+                18.0,
+                11.0,
+                120.0,
+                None,
+                None,
+                "test"
+            )
+            .is_err(),
+            "the normalized 16-degree placement crosses the crop"
+        );
+    }
+
+    #[test]
+    fn destructive_crop_refuses_pixels_left_in_a_locked_raster() {
+        // RED before fix: the bake skips locked rasters, so a destructive
+        // crop reported success while keeping pixels it was asked to cut.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut raster = document.content_snapshot().unwrap().layers[0].clone();
+        raster.width = 64.0;
+        raster.height = 64.0;
+        raster.locked = true;
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[raster.clone()],
+                true,
+                0.0,
+                0.0,
+                32.0,
+                64.0,
+                0.0,
+                None,
+                None,
+                "test"
+            )
+            .is_err(),
+            "half the locked raster lies outside the output"
+        );
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[raster],
+                true,
+                0.0,
+                0.0,
+                64.0,
+                64.0,
+                0.0,
+                None,
+                None,
+                "test"
+            )
+            .is_ok(),
+            "a locked raster fully inside the output still passes"
         );
     }
 

@@ -299,7 +299,7 @@ pub(crate) fn rasterize_text(
     // any measured overhang beyond that reserve. Upright ink stays inside the
     // reserve, so its dimensions are unchanged.
     let allowed_right = width as i64 - stroke_pad as i64 - PADDING as i64;
-    let overhang = (i64::from(max_x) + 1 - allowed_right).max(0) as u32;
+    let overhang = (i64::from(max_x) + i64::from(left_extent) + 1 - allowed_right).max(0) as u32;
     width = width.saturating_add(overhang);
     // The final fill is drawn one pad in, and an outside stroke adds another
     // pad beyond it. The bitmap must hold that full extent, else the outline

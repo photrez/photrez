@@ -644,14 +644,17 @@ impl App {
     pub(crate) fn invalidate_crop_frame(&mut self, cx: &mut Context<Self>) {
         self.cancel_transform_drag(cx);
         self.crop_drag = None;
-        // A pending Crop gesture still holds the pre-crop frame snapshot;
-        // Escape would restore it against the shifted origin. Discard the
-        // gesture without restoring.
-        if self
-            .pending_gesture
-            .as_ref()
-            .is_some_and(|gesture| gesture.crop_start.is_some())
-        {
+        // A pending Crop or Selection gesture still holds pre-crop
+        // coordinates; pointer-up or Escape would commit them against the
+        // shifted origin. Discard by tool, not by snapshot presence: a
+        // Crop gesture creating a fresh frame has no crop_start yet but
+        // can already hold a modern preview in old coordinates.
+        if self.pending_gesture.as_ref().is_some_and(|gesture| {
+            matches!(
+                gesture.tool,
+                crate::state::ToolId::Crop | crate::state::ToolId::Selection
+            )
+        }) {
             self.pending_gesture = None;
         }
         self.crop_straighten_document_id = None;
