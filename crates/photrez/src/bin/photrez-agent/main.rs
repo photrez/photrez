@@ -346,7 +346,7 @@ static SPECS: &[Spec] = &[
             Field {
                 name: "rotation",
                 kind: FieldKind::Num,
-                desc: "Rotation in radians",
+                desc: "Rotation in degrees",
                 optional: false,
             },
             Field {
@@ -497,7 +497,7 @@ static SPECS: &[Spec] = &[
             Field {
                 name: "angle",
                 kind: FieldKind::Num,
-                desc: "Selection angle in radians",
+                desc: "Selection angle in degrees",
                 optional: false,
             },
             OUTPUT,
