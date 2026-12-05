@@ -662,9 +662,8 @@ fn reported_names_published(reported: &Path, identity: Option<(u64, u64)>) -> bo
     {
         use std::os::unix::fs::MetadataExt as _;
         match identity {
-            Some(identity) => std::fs::metadata(reported).map_or(false, |metadata| {
-                (metadata.dev(), metadata.ino()) == identity
-            }),
+            Some(identity) => std::fs::metadata(reported)
+                .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == identity),
             None => false,
         }
     }
