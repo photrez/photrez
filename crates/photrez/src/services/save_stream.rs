@@ -576,6 +576,10 @@ fn finalize_to_disk(
     }
     file.sync_all().map_err(ServiceError::Io)?;
     drop(file);
+    // Capture this save's file identity before publication, so the receipt
+    // check compares the reported path against the temp file this save
+    // wrote, not whatever later occupies the destination name.
+    let published_identity = temp_file_identity(dir, temp_name);
     // Derive the durability target from the bound directory handle.
     let parent_dir = durability_handle(dir);
     match mode {
@@ -589,46 +593,85 @@ fn finalize_to_disk(
     // The published name is live; flush it after the link or rename so a crash
     // keeps the directory entry. A failure here is post-publication, not a
     // write that never happened.
-    let parent_dir = parent_dir?;
-    sync_parent(parent_dir.as_ref())?;
-    verify_reported_path(dir, final_name, reported_path)
+    finish_publication(parent_dir, published_identity, reported_path)
 }
 
-/// True when `reported` still names the file published as `final_name`
-/// inside the retained directory. A directory moved during the save keeps
-/// its identity but not its pathname, so the reported path can come to
-/// name a different directory's file (or nothing). On Windows the open
-/// handle blocks the rename itself, so no identity check is available
-/// there and the pathname stands.
-fn reported_path_names_published(dir: &Dir, final_name: &Path, reported: &Path) -> bool {
+/// Flush the directory after publication and confirm the reported path
+/// still names this save's file. A confirmed path with a failed flush is
+/// `Published` (the caller may record it and warn); a path that no longer
+/// names the published file is `PublishedUnconfirmed`.
+fn finish_publication(
+    parent_dir: Result<Option<File>, ServiceError>,
+    published_identity: Option<(u64, u64)>,
+    reported_path: &Path,
+) -> Result<(), ServiceError> {
+    let warning = match parent_dir {
+        Ok(Some(file)) => match sync_parent(Some(&file)) {
+            Ok(()) => None,
+            Err(ServiceError::Published(message)) => Some(message),
+            Err(error) => return Err(error),
+        },
+        Ok(None) => match sync_parent(None) {
+            Ok(()) => None,
+            Err(ServiceError::Published(message)) => Some(message),
+            Err(error) => return Err(error),
+        },
+        Err(ServiceError::Published(message)) => Some(message),
+        Err(error) => return Err(error),
+    };
+    if !reported_names_published(reported_path, published_identity) {
+        let also = warning
+            .map(|message| format!("; durability also failed: {message}"))
+            .unwrap_or_default();
+        return Err(ServiceError::PublishedUnconfirmed(format!(
+            "published file cannot be reported at {}: the destination directory moved during the save{also}",
+            reported_path.display()
+        )));
+    }
+    match warning {
+        None => Ok(()),
+        Some(message) => Err(ServiceError::Published(message)),
+    }
+}
+
+/// Identity (device, inode) of the temp file this save wrote, captured
+/// before publication. `None` on platforms without identity reporting,
+/// where the retained handle also blocks the rename itself.
+fn temp_file_identity(dir: &Dir, temp_name: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         use cap_std::fs::MetadataExt as _;
+        dir.symlink_metadata(temp_name)
+            .ok()
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dir, temp_name);
+        None
+    }
+}
+
+/// True when `reported` still names the file with `identity`. A directory
+/// moved during the save keeps its identity but not its pathname, so the
+/// reported path can come to name a different directory's file (or
+/// nothing). On Windows the open handle blocks the rename itself, so the
+/// pathname stands without an identity check.
+fn reported_names_published(reported: &Path, identity: Option<(u64, u64)>) -> bool {
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::MetadataExt as _;
-        let published = dir.symlink_metadata(final_name).ok();
-        let reported_meta = std::fs::metadata(reported).ok();
-        match (published, reported_meta) {
-            (Some(published), Some(reported)) => {
-                (published.dev(), published.ino()) == (reported.dev(), reported.ino())
-            }
-            _ => false,
+        match identity {
+            Some(identity) => std::fs::metadata(reported).map_or(false, |metadata| {
+                (metadata.dev(), metadata.ino()) == identity
+            }),
+            None => false,
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (dir, final_name, reported);
+        let _ = (reported, identity);
         true
-    }
-}
-
-fn verify_reported_path(dir: &Dir, final_name: &Path, reported: &Path) -> Result<(), ServiceError> {
-    if reported_path_names_published(dir, final_name, reported) {
-        Ok(())
-    } else {
-        Err(ServiceError::Published(format!(
-            "published file cannot be reported at {}: the destination directory moved during the save",
-            reported.display()
-        )))
     }
 }
 
@@ -701,6 +744,7 @@ fn write_file_atomic_inner(
     // A directory that grants write and search but not read cannot be reopened;
     // publication still proceeds, and the flush failure is then reported as
     // post-publication instead of skipped silently.
+    let published_identity = temp_file_identity(&dir, &temp_name);
     let parent_dir = durability_handle(&dir);
     let publish = if no_replace {
         publish_no_replace(&dir, &temp_name, &final_name)
@@ -714,9 +758,7 @@ fn write_file_atomic_inner(
     }
     // Durability follows publication: a crash here must keep the destination
     // entry, and a sync failure is reported as post-publication.
-    let parent_dir = parent_dir?;
-    sync_parent(parent_dir.as_ref())?;
-    verify_reported_path(&dir, &final_name, path)
+    finish_publication(parent_dir, published_identity, path)
 }
 
 fn release_reservation(reservation: &Reservation) {
