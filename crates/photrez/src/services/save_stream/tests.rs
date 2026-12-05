@@ -369,11 +369,16 @@ fn durability_flush_follows_the_bound_directory_not_the_pathname() {
     let error = stream
         .end(handle)
         .expect_err("a moved destination cannot be reported at the old path");
-    assert!(matches!(error, ServiceError::Published(_)), "{error}");
+    assert!(
+        matches!(error, ServiceError::PublishedUnconfirmed(_)),
+        "{error}"
+    );
+    assert_eq!(error.code(), "E_PUBLISHED_UNCONFIRMED");
     assert!(
         moved.join("bound.ptz").is_file(),
         "the archive lands in the directory the handle owns"
     );
+    let _ = stream.cancel(handle);
     drop(renamed);
 }
 
@@ -481,8 +486,11 @@ fn save_reports_published_when_the_destination_directory_moves() {
     let error = stream
         .end(handle)
         .expect_err("a moved destination cannot be reported at the old path");
-    assert!(matches!(error, ServiceError::Published(_)), "{error}");
-    assert_eq!(error.code(), "E_PUBLISHED");
+    assert!(
+        matches!(error, ServiceError::PublishedUnconfirmed(_)),
+        "{error}"
+    );
+    assert_eq!(error.code(), "E_PUBLISHED_UNCONFIRMED");
     assert!(
         moved.join("doc.ptz").exists(),
         "the file lands in the moved directory through the retained handle"

@@ -53,6 +53,9 @@ pub(super) fn next_action(code: &'static str) -> &'static str {
         }
         "write_failed" => "Check that the write root exists and is writable, then retry.",
         "published" => "The output file is already written; verify it before retrying.",
+        "published_unconfirmed" => {
+            "The file was written, but the reported path may no longer name it; locate the moved destination before retrying."
+        }
         "invalid_input" => "Correct the input named in the message, then retry.",
         _ => "Report this failure with the operation and input path.",
     }
@@ -75,6 +78,7 @@ pub(super) fn map_error(
         ServiceError::Validation(_) => "invalid_input",
         ServiceError::Io(_) => io_code,
         ServiceError::Published(_) => "published",
+        ServiceError::PublishedUnconfirmed(_) => "published_unconfirmed",
         ServiceError::Internal(_) => "internal",
     };
     OperationError {

@@ -720,6 +720,10 @@ impl App {
                 "Export written to {} but its directory sync failed, so durability is not confirmed: {message}",
                 path.display()
             ),
+            ServiceError::PublishedUnconfirmed(message) => format!(
+                "Export written, but {} may no longer name it after the destination moved: {message}",
+                path.display()
+            ),
             other => format!("Export failed ({}): {other}", other.code()),
         })?;
         self.state.update(cx, |state, _| state.status_error = None);
