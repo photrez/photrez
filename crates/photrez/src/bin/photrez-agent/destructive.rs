@@ -394,9 +394,7 @@ fn published_not_durable(cause: &std::io::Error, entry_id: &str, target: &Path) 
 /// reported target path no longer names it (the destination directory
 /// moved during the overwrite). No rollback runs: the previous file stays
 /// staged under `entry_id`, and the caller must locate the moved
-/// destination instead of retrying at the stale path. The identity
-/// check that produces it is Unix-only; tests exercise it everywhere.
-#[cfg(any(unix, test))]
+/// destination instead of retrying at the stale path.
 fn published_unconfirmed(entry_id: &str, target: &Path) -> Value {
     let mut response = error(
         "published_unconfirmed",
@@ -602,6 +600,20 @@ fn quarantine_root_for(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, Value>
 /// filesystem call uses a path relative to this handle, so a symlink cannot
 /// redirect a write outside the root.
 fn root_dir_for(path: &Path, roots: &[PathBuf]) -> Result<(Arc<Dir>, PathBuf, PathBuf), Value> {
+    // Exclude quarantine subtrees of every configured root before the
+    // deepest root wins: a root configured inside another root's
+    // quarantine would otherwise reframe a recovery file as ordinary.
+    for root in roots {
+        if let Ok(canonical) = fs::canonicalize(root) {
+            let quarantine = canonical.join(QUARANTINE_DIR);
+            if path.starts_with(&quarantine) {
+                return Err(error(
+                    "invalid_input",
+                    "quarantine files cannot be destructive targets".to_owned(),
+                ));
+            }
+        }
+    }
     let root = write_root_for(path, roots)?;
     let relative = path.strip_prefix(&root).map_err(|_| {
         error(
@@ -1603,6 +1615,7 @@ fn finish_publication(
     from: &Path,
     parent_dir: &Dir,
     file_name: &Path,
+    remove_source: bool,
 ) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_PUBLISH_SYNC.swap(false, Ordering::SeqCst) {
@@ -1610,17 +1623,40 @@ fn finish_publication(
     }
     sync_parent_entry(parent_dir, file_name)?;
     // The destination is live once the link exists. A failed cleanup of the
-    // source temp must not be reported as a publication failure.
-    #[cfg(test)]
-    let cleanup = if FAIL_PUBLISH_CLEANUP.swap(false, Ordering::SeqCst) {
-        Err(std::io::Error::other("injected publish cleanup failure"))
-    } else {
-        from_dir.remove_file(from)
-    };
-    #[cfg(not(test))]
-    let cleanup = from_dir.remove_file(from);
-    let _ = cleanup;
+    // source temp must not be reported as a publication failure. Restore
+    // keeps the source name until the reported path is confirmed, so its
+    // caller passes remove_source=false and cleans up itself.
+    if remove_source {
+        #[cfg(test)]
+        let cleanup = if FAIL_PUBLISH_CLEANUP.swap(false, Ordering::SeqCst) {
+            Err(std::io::Error::other("injected publish cleanup failure"))
+        } else {
+            from_dir.remove_file(from)
+        };
+        #[cfg(not(test))]
+        let cleanup = from_dir.remove_file(from);
+        let _ = cleanup;
+    }
     Ok(())
+}
+
+/// True when `path` still names the file with `identity`. A parent moved
+/// during publication keeps the file's identity but not its pathname.
+fn path_names_identity(path: &Path, identity: Option<(u64, u64)>) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        match identity {
+            Some(identity) => std::fs::metadata(path)
+                .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == identity),
+            None => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, identity);
+        true
+    }
 }
 
 /// Outcome of a publication attempt. `NotDurable` means this call linked or
@@ -1645,6 +1681,7 @@ fn publish_no_replace(
     from: &Path,
     to_dir: &Dir,
     to: &Path,
+    keep_source: bool,
 ) -> std::io::Result<Publish> {
     #[cfg(test)]
     if FAIL_RESTORE_PUBLISH.swap(false, Ordering::SeqCst) {
@@ -1656,7 +1693,7 @@ fn publish_no_replace(
     }
     let (parent_dir, file_name) = open_destination_parent(to_dir, to)?;
     match link_no_replace(from_dir, from, &parent_dir, &file_name) {
-        Ok(()) => match finish_publication(from_dir, from, &parent_dir, &file_name) {
+        Ok(()) => match finish_publication(from_dir, from, &parent_dir, &file_name, !keep_source) {
             Ok(()) => Ok(Publish::Durable),
             Err(cause) => Ok(Publish::NotDurable(cause)),
         },
@@ -2726,7 +2763,8 @@ pub fn execute(
             // The link is the publication. Only a failed link rolls back; a
             // failed directory sync leaves the replacement visible, so the
             // caller must not be told the write never happened.
-            if let Err(cause) = finish_publication(&quarantine_dir, &temp, &parent_dir, &file_name)
+            if let Err(cause) =
+                finish_publication(&quarantine_dir, &temp, &parent_dir, &file_name, true)
             {
                 let _ = quarantine_dir.remove_file(&temp);
                 return published_not_durable(&cause, &entry_id, &target);
@@ -2832,9 +2870,26 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // linked or moved the bytes but could not flush the entry is reported as
     // visible-but-not-durable, not as a failed restore; the record stays for
     // crash safety.
-    match publish_no_replace(&entry.quarantine, &entry.staged, dir, relative) {
-        Ok(Publish::Durable) => {}
+    #[cfg(unix)]
+    let staged_identity = {
+        use cap_std::fs::MetadataExt as _;
+        Some((staged_kind.dev(), staged_kind.ino()))
+    };
+    #[cfg(not(unix))]
+    let staged_identity: Option<(u64, u64)> = None;
+    // Publication, path confirmation, and recovery cleanup stay separate:
+    // the staged name is kept until the original path is confirmed to
+    // name the published file, and only then is recovery state dropped.
+    match publish_no_replace(&entry.quarantine, &entry.staged, dir, relative, true) {
+        Ok(Publish::Durable) => {
+            if !path_names_identity(original, staged_identity) {
+                return Err(published_unconfirmed(entry_id, original));
+            }
+        }
         Ok(Publish::NotDurable(cause)) => {
+            if !path_names_identity(original, staged_identity) {
+                return Err(published_unconfirmed(entry_id, original));
+            }
             return Err(restored_not_durable(&cause, entry_id, original));
         }
         Err(cause) => {
@@ -2849,10 +2904,16 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
             return Err(with_recovery_id(value, entry_id));
         }
     }
-    // A failed cleanup of the staged name leaves a second hard link. Keep the
-    // record so that link stays discoverable. The restored original now
-    // occupies `relative`, so a retry is refused instead of republished.
-    if entry.quarantine.symlink_metadata(&entry.staged).is_ok() {
+    // Confirmed: drop the kept staged name. A failed cleanup leaves a
+    // second hard link; keep the record so that link stays discoverable.
+    // The restored original now occupies `relative`, so a retry is
+    // refused instead of republished.
+    #[cfg(test)]
+    let cleanup_failed = FAIL_PUBLISH_CLEANUP.swap(false, Ordering::SeqCst);
+    #[cfg(not(test))]
+    let cleanup_failed = false;
+    let removed = !cleanup_failed && entry.quarantine.remove_file(&entry.staged).is_ok();
+    if !removed && entry.quarantine.symlink_metadata(&entry.staged).is_ok() {
         return Ok(original.clone());
     }
     let _ = entry.quarantine.remove_file(&entry.metadata);
@@ -2958,6 +3019,16 @@ mod tests {
         call.insert("confirmation_token".to_owned(), Value::from(token));
         let deleted = execute("delete_file", &call, true, &[], roots);
         assert_ne!(deleted["ok"], true, "quarantine path cannot be deleted");
+        assert_eq!(fs::read(&inside).expect("quarantine file kept"), b"keep me");
+
+        // With the quarantine directory itself also configured as a root,
+        // the deepest root must not reframe the recovery file as ordinary.
+        let nested_roots = [root.clone(), quarantine.clone()];
+        let issued = execute("prepare_destructive", &prepare, true, &[], &nested_roots);
+        assert_ne!(
+            issued["ok"], true,
+            "preparation refuses a quarantine path under a nested root"
+        );
         assert_eq!(fs::read(&inside).expect("quarantine file kept"), b"keep me");
         let _ = fs::remove_dir_all(&base);
     }
@@ -3900,7 +3971,7 @@ mod tests {
         fs::write(base.join(to), b"other writer").expect("other writer publishes first");
 
         assert!(
-            publish_no_replace(&dir, from, &dir, to).is_err(),
+            publish_no_replace(&dir, from, &dir, to, false).is_err(),
             "occupied destination is refused"
         );
         assert_eq!(
@@ -3911,7 +3982,7 @@ mod tests {
 
         fs::remove_file(base.join(to)).expect("remove the other writer's file");
         assert!(matches!(
-            publish_no_replace(&dir, from, &dir, to).expect("publish once the path is free"),
+            publish_no_replace(&dir, from, &dir, to, false).expect("publish once the path is free"),
             Publish::Durable
         ));
         assert_eq!(
@@ -3940,8 +4011,8 @@ mod tests {
             .expect("temp is created");
         FAIL_HARD_LINK_TRANSIENT.with(|flag| flag.set(true));
 
-        let error =
-            publish_no_replace(&dir, from, &dir, to).expect_err("a transient failure is reported");
+        let error = publish_no_replace(&dir, from, &dir, to, false)
+            .expect_err("a transient failure is reported");
 
         assert_eq!(error.kind(), std::io::ErrorKind::Other);
         assert!(
@@ -3968,7 +4039,8 @@ mod tests {
             .expect("temp is created");
         FAIL_HARD_LINK_PERMISSION.with(|flag| flag.set(true));
 
-        let error = publish_no_replace(&dir, from, &dir, to).expect_err("the denial is reported");
+        let error =
+            publish_no_replace(&dir, from, &dir, to, false).expect_err("the denial is reported");
 
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(!HARD_LINK_FALLBACK_USED.with(Cell::get));
@@ -4327,7 +4399,7 @@ mod tests {
             .expect("temp created");
 
         assert!(matches!(
-            publish_no_replace(&dir, from, &dir, to)
+            publish_no_replace(&dir, from, &dir, to, false)
                 .expect("publication succeeds despite cleanup failure"),
             Publish::Durable
         ));

@@ -151,6 +151,18 @@ impl LoadedDocument {
                     )));
                 }
             }
+            // Nonempty content that shapes to no ink (zero-width-only
+            // runs the bundled font has no glyphs for) fails the load
+            // composite. Empty content stays valid: the compositor
+            // renders it as a transparent layer.
+            if !data.content.is_empty()
+                && photrez_core::render::rasterize_text_preview(data, Some(crate::INTER)).is_none()
+            {
+                return Err(validation(format!(
+                    "text layer {} produces no visible ink the renderer can composite",
+                    layer.id
+                )));
+            }
         }
         Ok(())
     }

@@ -2232,7 +2232,7 @@ impl PhotrezApp {
                     cx,
                 );
                 if !unchanged && result["ok"] == json!(true) {
-                    self.cancel_transform_drag(cx);
+                    self.invalidate_crop_frame(cx);
                 }
                 result
             }
@@ -2393,7 +2393,7 @@ impl PhotrezApp {
                     cx,
                 );
                 if result["ok"] == json!(true) {
-                    self.cancel_transform_drag(cx);
+                    self.invalidate_crop_frame(cx);
                 }
                 result
             }

@@ -772,7 +772,7 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
     assert!(matches!(error, ServiceError::Validation(_)), "{error}");
     assert!(!out.exists(), "nothing is published for refused metrics");
 
-    // A hidden shape with an unparseable solid fill is refused the same
+    // A hidden shape with an unparsable solid fill is refused the same
     // way; a parseable fill saves.
     let load_with_shape_color = |color: &str| {
         let mut shape = typed_layer(
@@ -805,7 +805,7 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
     let out = dir.join("bad-shape.ptz");
     let error = bad_shape
         .save_to_no_replace(&files, &out, &stream)
-        .expect_err("an unparseable hidden shape fill is refused");
+        .expect_err("an unparsable hidden shape fill is refused");
     assert!(matches!(error, ServiceError::Validation(_)), "{error}");
     assert!(!out.exists(), "nothing is published for a refused shape");
     let good_shape = load_with_shape_color("#FF0000");
