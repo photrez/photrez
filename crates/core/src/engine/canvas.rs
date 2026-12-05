@@ -186,16 +186,27 @@ impl DocumentCore {
                 "applyCrop output dimensions must not exceed 16384 pixels",
             ));
         }
+        let crop_center_x = x + width / 2.0;
+        let crop_center_y = y + height / 2.0;
+        // Divide before multiplying so |rot| up to f64::MAX stays finite.
+        let rad = (-rot / 180.0) * std::f64::consts::PI;
+        let cos = rad.cos();
+        let sin = rad.sin();
+        let export_scale_x = final_w / width;
+        let export_scale_y = final_h / height;
         // The destructive bake keeps or clears a source pixel by its
         // center's mapped position. Under a scaled, rotated, or flipped
-        // raster that test discards pixels that still paint inside the
-        // crop, so refuse transformed rasters instead of losing them.
+        // final placement that test discards pixels that still paint
+        // inside the crop, so refuse those rasters instead of losing
+        // them. Locked rasters are neither moved nor baked, so they
+        // cannot lose pixels here.
         if delete_cropped_pixels {
             let transformed_raster = self.layers.0.iter().any(|layer| {
                 layer.layer_type == Some(LayerType::Raster)
-                    && (layer.scale_x != 1.0
-                        || layer.scale_y != 1.0
-                        || normalize_rotation(layer.rotation) != 0.0
+                    && layer.locked != Some(true)
+                    && ((layer.scale_x * export_scale_x).abs() != 1.0
+                        || (layer.scale_y * export_scale_y).abs() != 1.0
+                        || normalize_rotation(normalize_rotation(layer.rotation) - rot) != 0.0
                         || layer.flip_h == Some(true)
                         || layer.flip_v == Some(true))
             });
@@ -205,14 +216,6 @@ impl DocumentCore {
                 ));
             }
         }
-        let crop_center_x = x + width / 2.0;
-        let crop_center_y = y + height / 2.0;
-        // Divide before multiplying so |rot| up to f64::MAX stays finite.
-        let rad = (-rot / 180.0) * std::f64::consts::PI;
-        let cos = rad.cos();
-        let sin = rad.sin();
-        let export_scale_x = final_w / width;
-        let export_scale_y = final_h / height;
 
         // Existing Background content is sampled after the crop transform. If
         // no Background exists, the fill creates one at the end of layer order.

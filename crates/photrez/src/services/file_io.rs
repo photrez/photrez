@@ -471,7 +471,9 @@ pub fn root_still_names(root: &Path, dir: &Dir) -> bool {
     };
     match (dir_identity(dir), dir_identity(&current)) {
         (Some(opened), Some(current)) => opened == current,
-        _ => true,
+        // On Unix identity is available; a lookup failure must fail closed
+        // rather than trust the pathname that may have been repointed.
+        _ => !cfg!(unix),
     }
 }
 

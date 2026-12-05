@@ -286,7 +286,9 @@ For control of the document currently open in the editor, launch Photrez with
 `PHOTREZ_AGENT_BRIDGE_FILE` set to a handshake path. The path must be inside a
 configured read root, for example `D:/photrez/work/handshake.json` under the
 `D:/photrez/work` read root, and the MCP server must be started with that root
-in `--read-root`. The editor writes a session id, token and loopback port there.
+in `--read-root`. Use a fresh path no editor is using: the editor refuses to
+replace an existing handshake file, so remove a stale one only after the
+previous editor has exited. The editor writes a session id, token and loopback port there.
 Pass that path to the `live_call` MCP tool with a `method` and `params`; it uses
 the same consent rules as `photrez-agent live` and adds no listener or file
 write. Allow Read and Allow Write close the consent dialog. To revoke a live

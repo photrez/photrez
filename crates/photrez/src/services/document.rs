@@ -241,10 +241,14 @@ impl LoadedDocument {
                 "canonical content id no longer matches the loaded document",
             ));
         }
+        // The loader accepts a 0x0 canvas (both dimensions zero) and
+        // rejects mixed-zero; mirror that rule so a document the loader
+        // accepted can be copied back out.
+        let both_zero = content.width == 0.0 && content.height == 0.0;
+        let both_positive = content.width > 0.0 && content.height > 0.0;
         if !content.width.is_finite()
             || !content.height.is_finite()
-            || content.width <= 0.0
-            || content.height <= 0.0
+            || !(both_zero || both_positive)
         {
             return Err(validation("canonical document dimensions are invalid"));
         }

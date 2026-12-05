@@ -751,6 +751,15 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
         std::env::temp_dir().join(format!("photrez-text-color-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("output dir is created");
     let dir = std::fs::canonicalize(&dir).expect("output dir canonicalizes");
+    // Declared before `files` so the authorizer's handles drop first on
+    // unwinding; the explicit removal below checks its own result.
+    struct CleanupGuard(std::path::PathBuf);
+    impl Drop for CleanupGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupGuard(dir.clone());
     let files = RootFileIo::new(&[], std::slice::from_ref(&dir)).expect("root authorizer opens");
     let stream = SaveStream;
 
@@ -815,13 +824,23 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
         .expect("a parseable shape fill saves");
     assert!(out.exists(), "the valid shape save publishes its file");
 
+    // A 0x0 canvas the loader accepts copies back out; a mixed-zero
+    // canvas is refused by the loader before it can be saved.
+    let zero = load(archive(&[("document.json", &document_json(vec![], 0, 0))]))
+        .expect("a 0x0 document loads");
+    let out = dir.join("zero.ptz");
+    zero.save_to_no_replace(&files, &out, &stream)
+        .expect("a 0x0 document copies back out");
+    assert!(out.exists(), "the 0x0 copy is published");
+
     let valid = load_with_color("#000000", 16.0);
     let out = dir.join("valid.ptz");
     valid
         .save_to_no_replace(&files, &out, &stream)
         .expect("a parseable color saves");
     assert!(out.exists(), "the valid save publishes its file");
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(files);
+    std::fs::remove_dir_all(&dir).expect("test directory removes once authorizer handles drop");
 }
 
 #[test]
