@@ -655,11 +655,17 @@ fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
             .iter()
             .filter(|row| row.name == "Shape")
             .count();
-        drag_doc(window, (w, h), (0.2, 0.2), (0.6, 0.6), cx);
+        // Drag outside the first shape (doc x 0.1..0.9): starting over it
+        // would move it instead of creating a new one. Escape first so no
+        // option popover intercepts the drag.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        drag_doc(window, (w, h), (1.1, 0.1), (1.9, 0.9), cx);
         // New shapes are inserted at index 0, so the second draw is the first
         // "Shape" row. RED: rfind selected the original shape and checked its
         // fill. GREEN: find checks the shape this drag just created, proven
-        // by a new id and an increased shape count (not the original reused).
+        // by the increased shape count (row ids are positional, so only the
+        // count distinguishes creation from reuse of the original).
         let drawn = content
             .read(cx)
             .state_for_test()
@@ -669,7 +675,6 @@ fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
             .find(|row| row.name == "Shape")
             .expect("a second shape")
             .id;
-        assert_ne!(drawn, first_shape, "the second drag created a new shape");
         let shapes_after = content
             .read(cx)
             .state_for_test()
