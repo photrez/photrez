@@ -73,28 +73,36 @@ impl Drop for HandshakeFile {
         let Some(file_name) = self.path.file_name() else {
             return;
         };
-        let trash = self.path.with_file_name(format!(
-            ".{}.stale-{}.{}.tmp",
-            file_name.to_string_lossy(),
-            std::process::id(),
-            NEXT_TRASH.fetch_add(1, Ordering::Relaxed)
-        ));
-        // Claim the current entry atomically: renaming moves whichever
-        // file is at the path right now, so the ownership check below
-        // runs on the claimed file, not on a pathname a later launch may
-        // have replaced after a separate read.
-        if std::fs::rename(&self.path, &trash).is_err() {
+        // Claim the current entry with a no-replace hard link: the link
+        // snapshots whichever inode the path names right now, fails
+        // instead of replacing an occupied stale name, and the content
+        // checks below run on that claimed inode.
+        let mut claimed = None;
+        for _ in 0..16 {
+            let trash = self.path.with_file_name(format!(
+                ".{}.stale-{}.{}.tmp",
+                file_name.to_string_lossy(),
+                std::process::id(),
+                NEXT_TRASH.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::hard_link(&self.path, &trash) {
+                Ok(()) => {
+                    claimed = Some(trash);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return,
+            }
+        }
+        let Some(trash) = claimed else {
             return;
+        };
+        if std::fs::read_to_string(&trash).is_ok_and(|text| text == self.written)
+            && std::fs::read_to_string(&self.path).is_ok_and(|text| text == self.written)
+        {
+            let _ = std::fs::remove_file(&self.path);
         }
-        if std::fs::read_to_string(&trash).is_ok_and(|text| text == self.written) {
-            let _ = std::fs::remove_file(&trash);
-        } else if !self.path.exists() {
-            // Not ours: put it back only while the path is still free.
-            // A newer session's handshake is never overwritten.
-            let _ = std::fs::rename(&trash, &self.path);
-        }
-        // Otherwise a newer session owns the path; leave the claimed copy
-        // under its stale name rather than clobbering the new handshake.
+        let _ = std::fs::remove_file(&trash);
     }
 }
 
