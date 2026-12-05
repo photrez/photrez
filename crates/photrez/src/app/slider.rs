@@ -204,13 +204,30 @@ impl App {
         if !opacity_drag_covers(self.slider_drag_opacity, same_layer) {
             return;
         }
+        self.discard_slider_drag(cx);
+    }
+
+    /// A live adjustment write supersedes an open adjustment drag on the
+    /// same layer: the write sets every channel, so releasing the slider
+    /// afterwards would restore the drag's retained values over it.
+    pub(crate) fn cancel_adjustment_drag_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
+        let same_layer = self
+            .selected_layer(cx)
+            .is_ok_and(|(_, layer)| layer.id == layer_id);
+        if !self.slider_dragging || self.slider_drag_opacity || !same_layer {
+            return;
+        }
+        self.discard_slider_drag(cx);
+    }
+
+    fn discard_slider_drag(&mut self, cx: &mut Context<Self>) {
         self.last_slider_preview_update = None;
         self.slider_preview_next = None;
         if self.slider_preview.take().is_some() {
             self.discard_slider_preview_patches(cx);
         }
         self.clear_queued_slider_update();
-        // The running job still holds the pre-write opacity. Invalidate it so
+        // The running job still holds the pre-write value. Invalidate it so
         // a failed composite cannot apply that value to core.
         invalidate_slider_preview_job(
             &mut self.slider_preview_job_active,

@@ -18,7 +18,8 @@ pub(crate) use input::parse_rgba_hex;
 // The live crop path runs the same budgets as the headless adapter, so both
 // refuse a stack the PTZ loader would reject.
 pub(crate) use canvas::{
-    validate_crop_decoded_bytes, validate_crop_layer_count, validate_crop_output_size,
+    reject_destructive_parametric_crossings, validate_crop_decoded_bytes,
+    validate_crop_layer_count, validate_crop_output_size,
 };
 mod layer;
 mod operation;

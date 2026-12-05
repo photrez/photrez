@@ -389,6 +389,34 @@ fn live_angle_degrees(radians: f64) -> Option<f64> {
     degrees.is_finite().then_some(degrees)
 }
 
+/// State replies speak the same radians as requests. Core stores degrees,
+/// so convert only the serialized copy; internal no-op comparisons keep
+/// using the stored degrees.
+fn state_layers_in_radians(layers: &[Value]) -> Vec<Value> {
+    layers
+        .iter()
+        .map(|layer| {
+            let mut layer = layer.clone();
+            if let Some(slot) = layer.pointer_mut("/transform/rotation")
+                && let Some(rotation) = slot.as_f64()
+            {
+                *slot = json!(rotation.to_radians());
+            }
+            layer
+        })
+        .collect()
+}
+
+fn state_selection_in_radians(selection: &Option<SelectionState>) -> Value {
+    let mut value = serde_json::to_value(selection).unwrap_or(Value::Null);
+    if let Some(slot) = value.pointer_mut("/angle")
+        && let Some(angle) = slot.as_f64()
+    {
+        *slot = json!(angle.to_radians());
+    }
+    value
+}
+
 /// Final pixel dimensions must be whole numbers. Fractional crop origins stay
 /// valid, so only the size is checked here.
 fn integral_pixel_dimensions(width: f64, height: f64) -> bool {
@@ -1730,6 +1758,8 @@ impl PhotrezApp {
                 } else {
                     0
                 };
+                let layers = state_layers_in_radians(&layers);
+                let selection = state_selection_in_radians(&selection);
                 json!({
                     "ok": true,
                     "result": {
@@ -1989,6 +2019,9 @@ impl PhotrezApp {
                     || adjustment.saturation != 0.0;
                 let unchanged = layer["basic_adjustment"] == json!(adjustment)
                     && layer["has_adjustments"] == json!(adjusted);
+                if !unchanged {
+                    self.cancel_adjustment_drag_for(layer_id, cx);
+                }
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -2012,6 +2045,9 @@ impl PhotrezApp {
                 };
                 let unchanged =
                     layer["basic_adjustment"].is_null() && layer["has_adjustments"] == json!(false);
+                if !unchanged {
+                    self.cancel_adjustment_drag_for(layer_id, cx);
+                }
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -2225,6 +2261,20 @@ impl PhotrezApp {
                         "apply_crop",
                     )
                 })
+                .and_then(|()| {
+                    crate::agent::reject_destructive_parametric_crossings(
+                        &content.layers,
+                        delete_cropped_pixels,
+                        x,
+                        y,
+                        width,
+                        height,
+                        crop.rotation.unwrap_or(0.0),
+                        crop.target_width,
+                        crop.target_height,
+                        "apply_crop",
+                    )
+                })
                 .map_err(operation_error)
                 {
                     return value;
@@ -2305,6 +2355,9 @@ impl PhotrezApp {
                     && same("rotation", rotation)
                     && current["flipH"].as_bool() == Some(flip_h)
                     && current["flipV"].as_bool() == Some(flip_v);
+                if !unchanged {
+                    self.cancel_transform_drag(cx);
+                }
                 self.apply_layer_command(
                     &doc_id,
                     version,
@@ -2517,11 +2570,12 @@ mod tests {
         document_binding_mismatch, error, integral_pixel_dimensions, is_selection_only_command,
         live_angle_degrees, live_crop_options, normalized_adjustment, ordered_state_binding,
         preview_within_budget, projected_reorder_order, read_request_line, rename_is_unchanged,
-        visibility_is_unchanged, wants_render_bytes, write_binding_error, write_handshake,
+        state_layers_in_radians, state_selection_in_radians, visibility_is_unchanged,
+        wants_render_bytes, write_binding_error, write_handshake,
     };
     use photrez_core::document::content::SelectionState;
     use photrez_core::protocol::Command;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
@@ -3437,6 +3491,98 @@ mod tests {
             .find("let unchanged")
             .expect("selection no-op compare");
         assert!(converted < compared);
+    }
+
+    #[test]
+    fn state_angles_are_returned_in_radians() {
+        // Red: state returned core's stored degrees, but requests take
+        // radians, so copying state.rotation (90) into a later request
+        // rotated by 90 radians instead. Green: only the serialized state
+        // copy converts back to radians.
+        let layers = vec![json!({"layer_id": "ink", "transform": {"rotation": 90.0}})];
+        let converted = state_layers_in_radians(&layers);
+        let rotation = converted[0]["transform"]["rotation"]
+            .as_f64()
+            .expect("rotation");
+        assert!(
+            (rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-12,
+            "{rotation}"
+        );
+        assert_eq!(layers[0]["transform"]["rotation"], json!(90.0));
+        let selection = Some(SelectionState {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            angle: 180.0,
+            shape: None,
+            inverted: None,
+        });
+        let angle = state_selection_in_radians(&selection)["angle"]
+            .as_f64()
+            .expect("angle");
+        assert!((angle - std::f64::consts::PI).abs() < 1e-12, "{angle}");
+        assert_eq!(state_selection_in_radians(&None), Value::Null);
+    }
+
+    #[test]
+    fn live_adjustment_and_transform_writes_cancel_open_drags() {
+        // Red: releasing a slider or Move drag after a live write committed
+        // the drag's retained pre-write value over the live result. Green:
+        // each changed live write cancels the covering drag before applying,
+        // mirroring the opacity drag guard.
+        let source = include_str!("agent_bridge.rs");
+        for (arm, next) in [
+            (
+                "\"set_layer_adjustment\" | \"set-layer-adjustment\" =>",
+                "\"clear_layer_adjustment\" | \"clear-layer-adjustment\" =>",
+            ),
+            (
+                "\"clear_layer_adjustment\" | \"clear-layer-adjustment\" =>",
+                "\"rasterize_layer\" | \"rasterize-layer\" =>",
+            ),
+        ] {
+            let body = source
+                .split(arm)
+                .nth(1)
+                .expect("adjustment arm")
+                .split(next)
+                .next()
+                .expect("arm body");
+            let guard = body
+                .find("if !unchanged {")
+                .expect("only a changed write cancels the drag");
+            let cancel = body
+                .find("self.cancel_adjustment_drag_for(layer_id, cx)")
+                .expect("drag cancellation");
+            let apply = body.find("self.apply_layer_command(").expect("apply");
+            assert!(guard < cancel && cancel < apply, "{arm}");
+        }
+        let transform = source
+            .split("\"transform_layer\" | \"transform-layer\" => {")
+            .nth(1)
+            .expect("transform arm")
+            .split("\"viewport_state\" | \"viewport-state\" => {")
+            .next()
+            .expect("arm body");
+        let guard = transform.find("if !unchanged {").expect("changed guard");
+        let cancel = transform
+            .find("self.cancel_transform_drag(cx)")
+            .expect("drag cancellation");
+        let apply = transform.find("self.apply_layer_command(").expect("apply");
+        assert!(guard < cancel && cancel < apply);
+        let crop = source
+            .split("\"apply_crop\" | \"apply-crop\" => {")
+            .nth(1)
+            .expect("crop arm")
+            .split("\"transform_layer\" | \"transform-layer\" => {")
+            .next()
+            .expect("crop body");
+        let check = crop
+            .find("reject_destructive_parametric_crossings(")
+            .expect("crossing check");
+        let apply = crop.find("self.apply_layer_command(").expect("apply");
+        assert!(check < apply, "the crossing check runs before dispatch");
     }
 
     #[test]
