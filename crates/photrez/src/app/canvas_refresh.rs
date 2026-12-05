@@ -680,8 +680,8 @@ impl App {
         let id: &String = match command {
             Command::SetLocked { .. }
             | Command::Rename { .. }
-            | Command::SetBackgroundFlag { .. } => return EditRefresh::None,
-            Command::SetLayersLocked { ids, .. } if ids.len() == 1 => return EditRefresh::None,
+            | Command::SetBackgroundFlag { .. }
+            | Command::SetLayersLocked { .. } => return EditRefresh::None,
             Command::SetVisible { id, .. }
             | Command::SetOpacity { id, .. }
             | Command::SetBlendMode { id, .. }

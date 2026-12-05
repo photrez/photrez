@@ -712,8 +712,16 @@ impl App {
         bytes: &[u8],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        image_files::write_export(path, bytes)
-            .map_err(|error| format!("Export failed ({}): {error}", error.code()))?;
+        image_files::write_export(path, bytes).map_err(|error| match error {
+            // The file is already published; only its directory entry is not
+            // durable. Saying "Export failed" would deny bytes that are on
+            // disk.
+            ServiceError::Published(message) => format!(
+                "Export written to {} but its directory sync failed, so durability is not confirmed: {message}",
+                path.display()
+            ),
+            other => format!("Export failed ({}): {other}", other.code()),
+        })?;
         self.state.update(cx, |state, _| state.status_error = None);
         cx.notify();
         Ok(())

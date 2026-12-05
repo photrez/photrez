@@ -43,9 +43,10 @@ fn retained_handle_keeps_dir(error: &std::io::Error) -> bool {
 }
 
 /// Windows needs a privilege for directory symlinks; without it the redirect
-/// cannot be staged. On other hosts a creation failure is a fixture failure.
-fn host_lacks_dir_symlink() -> bool {
-    cfg!(windows)
+/// cannot be staged. `ERROR_PRIVILEGE_NOT_HELD` (1314) is the only skip. Any
+/// other creation error is a fixture failure.
+fn host_lacks_dir_symlink(error: &std::io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(1314)
 }
 
 fn target(directory: &Path, name: &str) -> SaveTarget {
@@ -680,7 +681,7 @@ fn a_parent_swapped_for_a_symlink_cannot_redirect_the_write() {
         }
     };
     if let Err(error) = linked {
-        if host_lacks_dir_symlink() {
+        if host_lacks_dir_symlink(&error) {
             eprintln!("SKIP parent symlink: host cannot create a directory symlink");
             return;
         }
@@ -744,7 +745,7 @@ fn an_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
         }
     };
     if let Err(error) = linked {
-        if host_lacks_dir_symlink() {
+        if host_lacks_dir_symlink(&error) {
             eprintln!("SKIP ancestor symlink: host cannot create a directory symlink");
             return;
         }
@@ -800,7 +801,7 @@ fn an_approved_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
         }
     };
     if let Err(error) = linked {
-        if host_lacks_dir_symlink() {
+        if host_lacks_dir_symlink(&error) {
             eprintln!("SKIP ancestor symlink: host cannot create a directory symlink");
             return;
         }
