@@ -303,9 +303,11 @@ fn with_recovery_id(mut response: Value, entry_id: &str) -> Value {
 }
 
 /// Quote a path for display inside a shell command. Paths made only of
-/// shell-safe characters stay bare; anything else is single-quoted with
-/// embedded quotes escaped. A non-UTF-8 root cannot be named exactly in
-/// UTF-8 text and falls back to the lossy display form.
+/// shell-safe characters stay bare. POSIX shells get single quotes with
+/// embedded quotes escaped. Windows shells (`cmd.exe`, PowerShell) get
+/// double quotes following the C runtime argument rules, where an
+/// apostrophe needs no escaping. A non-UTF-8 root cannot be named exactly
+/// in UTF-8 text and falls back to the lossy display form.
 fn shell_quote_path(path: &Path) -> String {
     let owned;
     let text: &str = match path.to_str() {
@@ -322,7 +324,26 @@ fn shell_quote_path(path: &Path) -> String {
     if bare {
         return text.to_owned();
     }
-    format!("'{}'", text.replace('\'', "'\\''"))
+    #[cfg(windows)]
+    {
+        let mut quoted = String::with_capacity(text.len() + 2);
+        quoted.push('"');
+        for ch in text.chars() {
+            if ch == '"' {
+                quoted.push('\\');
+            }
+            quoted.push(ch);
+        }
+        if text.ends_with('\\') {
+            quoted.push('\\');
+        }
+        quoted.push('"');
+        quoted
+    }
+    #[cfg(not(windows))]
+    {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
 }
 
 /// A post-stage failure leaves the original in quarantine under `entry_id`.
@@ -3359,7 +3380,8 @@ mod tests {
         // reach `next_action` as well as `entry_id`. The command must also
         // carry `--allow-destructive` and the applicable `--write-root`, or
         // a fresh CLI process rejects it or cannot find the record. A root
-        // with a space is single-quoted so the printed command stays valid.
+        // with a space is quoted for the platform shell so the printed
+        // command stays valid.
         let value = post_stage_failed(
             error("write_failed", "denied".to_owned()),
             "entry-7",
@@ -3370,11 +3392,24 @@ mod tests {
         assert!(action.contains("restore-quarantine"), "{action}");
         assert!(action.contains("--entry-id entry-7"), "{action}");
         assert!(action.contains("--allow-destructive"), "{action}");
+        #[cfg(windows)]
+        assert!(
+            action.contains("--write-root \"/tmp/root with space\""),
+            "{action}"
+        );
+        #[cfg(not(windows))]
         assert!(
             action.contains("--write-root '/tmp/root with space'"),
             "{action}"
         );
         assert_eq!(shell_quote_path(Path::new("/tmp/plain")), "/tmp/plain");
+        #[cfg(windows)]
+        assert_eq!(
+            shell_quote_path(Path::new(r"C:\work files\it's")),
+            "\"C:\\work files\\it's\""
+        );
+        #[cfg(not(windows))]
+        assert_eq!(shell_quote_path(Path::new("/tmp/it's")), "'/tmp/it'\\''s'");
     }
 
     #[test]

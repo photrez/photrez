@@ -302,10 +302,16 @@ fn validate_text_render_budget(
         // laid-out lines. The character count is the largest possible count:
         // every visual line holds at least one character. Count the uppercased
         // form too, because the renderer uppercases before layout and that
-        // expansion can only add characters. The renderer also stops laying
-        // out lines once their tops pass the box height, so the box can hold
-        // at most floor(box_height / line_height) + 1 lines. Cap the count at
-        // that bound too, so renderable long text stays accepted while a
+        // expansion can only add characters.
+        //
+        // The renderer stops laying out runs once a line's top (adjusted by
+        // half the line-height/glyph-height difference) passes the box
+        // height, which it casts to f32 like the line height. Reproduce
+        // those effective values: glyph height is at most the font's
+        // ascent plus descent (1.21em for the bundled Inter, 1.43em in its
+        // win metrics; 2em covers either with margin), and one extra run
+        // covers f32 accumulation in the renderer's line tops. Cap the
+        // count there too, so renderable long text stays accepted while a
         // wrapped layout the renderer refuses is refused here instead of
         // after the layer is saved.
         let char_bound = content
@@ -313,8 +319,10 @@ fn validate_text_render_budget(
             .map(|ch| ch.to_uppercase().count())
             .sum::<usize>()
             .max(1) as f64;
-        let line_height_px = font_size * line_height.unwrap_or(1.2);
-        let box_line_bound = (box_height / line_height_px).floor() + 1.0;
+        let line_height_px = (line_height.unwrap_or(1.2) * font_size) as f32 as f64;
+        let box_height_px = box_height as f32 as f64;
+        let glyph_extra = ((2.0 * (font_size as f32 as f64) - line_height_px) / 2.0).max(0.0);
+        let box_line_bound = ((box_height_px + glyph_extra) / line_height_px).floor() + 2.0;
         let laid_out_lines = char_bound.min(box_line_bound).max(1.0);
         let wrapped_height = line_height_px * laid_out_lines + 2.0 * stroke;
         let scratch_width = layout_width + RENDER_PADDING * 2.0 + font_size.max(8.0);
@@ -2480,6 +2488,38 @@ mod tests {
             )
             .is_ok(),
             "ordinary area text stays accepted"
+        );
+        // The renderer casts the box height to f32 (99.9999999 becomes
+        // 100.0) and yields a third run at line top 100; budgeting with f64
+        // values accepted a scratch bitmap above the limit.
+        assert!(
+            validate_text_render_budget(
+                "test",
+                "A\nA\nA",
+                100.0,
+                Some(0.5),
+                None,
+                None,
+                Some((1_800_000.0, 99.999_999_9, true))
+            )
+            .is_err(),
+            "the f32-rounded box height must budget the third run"
+        );
+        // Glyph height above the line height shifts visible runs past the
+        // box: Inter glyphs at font size 10000 with line height 1000 still
+        // yield seven runs in a 1000-high box, not two.
+        assert!(
+            validate_text_render_budget(
+                "test",
+                &"A ".repeat(128),
+                10_000.0,
+                Some(0.1),
+                None,
+                None,
+                Some((30_000.0, 1_000.0, true))
+            )
+            .is_err(),
+            "the glyph-height offset must budget the extra visible runs"
         );
         // The renderer stops at the box height, so a long paragraph whose
         // character bound alone would exceed the byte budget stays accepted
