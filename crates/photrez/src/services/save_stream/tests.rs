@@ -420,10 +420,12 @@ fn failed_directory_sync_reports_post_publication_failure() {
     );
 }
 
-/// A directory that grants write and search but not read cannot be reopened for
-/// a directory flush. The export must still publish, and only the flush is
-/// skipped. RED before fix: the export returned an error and discarded the
-/// completed temp, so a save that worked before the durability change failed.
+/// A directory that grants write and search but not read cannot be reopened
+/// for a directory flush. The export must still publish, but the skipped
+/// flush is reported as `Published`, never as a completed save. RED before
+/// fix: the export returned an error and discarded the completed temp, so a
+/// save that worked before the durability change failed; then the opposite
+/// fix discarded the reopen error and reported silent success.
 #[cfg(unix)]
 #[test]
 fn export_publishes_when_the_durability_handle_is_unavailable() {
@@ -431,7 +433,10 @@ fn export_publishes_when_the_durability_handle_is_unavailable() {
     let final_path = directory.path().join("export.png");
     FAIL_DURABILITY_HANDLE.with(|flag| flag.set(true));
 
-    write_file_atomic_path(&final_path, b"image bytes", true).expect("the export still publishes");
+    let error = write_file_atomic_path(&final_path, b"image bytes", true)
+        .expect_err("a skipped flush is reported, not hidden");
+    assert!(matches!(error, ServiceError::Published(_)), "{error}");
+    assert_eq!(error.code(), "E_PUBLISHED");
 
     assert_eq!(
         fs::read(&final_path).expect("published bytes remain"),
@@ -444,6 +449,42 @@ fn export_publishes_when_the_durability_handle_is_unavailable() {
         1,
         "only the published file remains"
     );
+}
+
+/// RED before fix: the retained handle published into the moved directory
+/// while the caller was told the file landed at the old pathname, which no
+/// longer named it. GREEN: publication stays bound to the directory handle
+/// and the outcome is a distinct post-publication error naming the stale
+/// report path; the bytes remain at the moved location.
+#[cfg(unix)]
+#[test]
+fn save_reports_published_when_the_destination_directory_moves() {
+    let directory = TestDir::new("moved-report");
+    let holder = TestDir::new("moved-holder");
+    let reported = directory.path().join("doc.ptz");
+    let stream = SaveStream;
+    let handle = stream
+        .begin(target(directory.path(), "doc.ptz"), br#"{"moved":true}"#)
+        .expect("session begins");
+    stream
+        .write_layer(handle, "paint", &png())
+        .expect("layer writes");
+
+    let moved = holder.path().join("moved-in");
+    fs::rename(directory.path(), &moved).expect("destination directory moves");
+
+    let error = stream
+        .end(handle)
+        .expect_err("a moved destination cannot be reported at the old path");
+    assert!(matches!(error, ServiceError::Published(_)), "{error}");
+    assert_eq!(error.code(), "E_PUBLISHED");
+    assert!(
+        moved.join("doc.ptz").exists(),
+        "the file lands in the moved directory through the retained handle"
+    );
+    assert!(!reported.exists(), "nothing lands at the stale pathname");
+    let _ = stream.cancel(handle);
+    let _ = fs::remove_dir_all(&moved);
 }
 
 #[test]
