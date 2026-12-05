@@ -287,10 +287,16 @@ mod gradient_target_tests {
     #[test]
     fn shared_gradient_selectors_edit_shapes_only_for_the_shape_tool() {
         let source = include_str!("select.rs");
-        let guard = source
-            .split("if matches!(id, \"opt-gradient-type\" | \"opt-gradient-preset\")")
-            .nth(1)
-            .expect("gradient branch")
+        let mut segments =
+            source.split("if matches!(id, \"opt-gradient-type\" | \"opt-gradient-preset\")");
+        let refresh = segments.nth(1).expect("gradient refresh branch");
+        assert!(
+            refresh.contains("project_layers(cx)"),
+            "the projection refreshes before the gradient guard reads it"
+        );
+        let guard = segments
+            .next()
+            .expect("gradient dispatch branch")
             .split("let state = self.state.read(cx);")
             .next()
             .expect("gradient guard");

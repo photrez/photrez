@@ -201,14 +201,30 @@ impl DocumentCore {
         // them. Locked rasters are neither moved nor baked, so they
         // cannot lose pixels here.
         if delete_cropped_pixels {
+            // Grid-aligned final placements keep or discard exactly the
+            // pixels the center test should: every source pixel whose
+            // footprint overlaps the output has its center inside it.
+            // Anything else (non-aligned offset, rotation, or flip) can
+            // discard a pixel that still paints inside the crop.
+            let grid_aligned = |offset: f64, final_scale: f64| {
+                final_scale == 0.0
+                    || (offset % final_scale).abs() < 1e-9
+                    || (final_scale - (offset % final_scale)).abs() < 1e-9
+            };
             let transformed_raster = self.layers.0.iter().any(|layer| {
-                layer.layer_type == Some(LayerType::Raster)
-                    && layer.locked != Some(true)
-                    && ((layer.scale_x * export_scale_x).abs() != 1.0
-                        || (layer.scale_y * export_scale_y).abs() != 1.0
-                        || normalize_rotation(normalize_rotation(layer.rotation) - rot) != 0.0
-                        || layer.flip_h == Some(true)
-                        || layer.flip_v == Some(true))
+                if layer.layer_type != Some(LayerType::Raster) || layer.locked == Some(true) {
+                    return false;
+                }
+                let final_scale_x = (layer.scale_x * export_scale_x).abs();
+                let final_scale_y = (layer.scale_y * export_scale_y).abs();
+                let final_rotation = normalize_rotation(normalize_rotation(layer.rotation) - rot);
+                let final_x = (layer.x - x) * export_scale_x;
+                let final_y = (layer.y - y) * export_scale_y;
+                final_rotation != 0.0
+                    || layer.flip_h == Some(true)
+                    || layer.flip_v == Some(true)
+                    || !grid_aligned(final_x, final_scale_x)
+                    || !grid_aligned(final_y, final_scale_y)
             });
             if transformed_raster {
                 return Err(e_invalid(
