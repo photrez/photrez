@@ -2279,6 +2279,18 @@ impl PhotrezApp {
                 {
                     return value;
                 }
+                if crop.fill_background.is_some()
+                    && !delete_cropped_pixels
+                    && content
+                        .layers
+                        .iter()
+                        .any(|layer| layer.is_background == Some(true))
+                {
+                    return error(
+                        "invalid_input",
+                        "fill_background with delete_cropped_pixels=false would replace the existing Background pixels; set delete_cropped_pixels=true or omit fill_background",
+                    );
+                }
                 // A full-frame destructive crop can still discard pixels
                 // outside the canvas. Let core decide whether it changes data.
                 self.apply_layer_command(

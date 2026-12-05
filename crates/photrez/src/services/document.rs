@@ -73,7 +73,43 @@ impl LoadedDocument {
                 "output path must be valid Unicode so the reply can name the saved file".into(),
             ));
         }
+        self.validate_text_colors()?;
         self.save_to_with_mode(files, path, save_stream, PublishMode::NoReplace)
+    }
+
+    /// The compositor skips hidden and zero-opacity layers before parsing
+    /// their colors, so an unparseable text color can ride along in a save
+    /// and only fail when the file is reopened visible. Refuse to publish
+    /// such a document here, whatever the layer's visibility.
+    fn validate_text_colors(&self) -> Result<(), ServiceError> {
+        let content = self
+            .registry
+            .document_content(&self.document_id)
+            .ok_or_else(|| ServiceError::Internal("loaded document content is missing".into()))?;
+        for layer in &content.layers {
+            if layer.layer_type != LayerType::Text {
+                continue;
+            }
+            let Some(data) = &layer.text_data else {
+                continue;
+            };
+            if !renderer_color_parses(&data.color) {
+                return Err(validation(format!(
+                    "text layer {} has a color the renderer cannot parse: {}",
+                    layer.id, data.color
+                )));
+            }
+            if data.stroke.width.is_finite()
+                && data.stroke.width > 0.0
+                && !renderer_color_parses(&data.stroke.color)
+            {
+                return Err(validation(format!(
+                    "text layer {} has a stroke color the renderer cannot parse: {}",
+                    layer.id, data.stroke.color
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn save_to_with_mode(
@@ -244,6 +280,15 @@ fn layer_placement_is_finite(layer: &PtzLayer) -> bool {
         && layer.transform.rotation.is_finite()
         && layer.width.is_finite()
         && layer.height.is_finite()
+}
+
+/// The renderer's color grammar (`render::text` / `render::shape` share
+/// `parse_hex_color`): a leading `#`, then 3, 4, 6, or 8 ASCII hex digits.
+fn renderer_color_parses(value: &str) -> bool {
+    let Some(digits) = value.strip_prefix('#') else {
+        return false;
+    };
+    matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn cleanup_failed_save(

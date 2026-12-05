@@ -99,8 +99,15 @@ impl DocumentCore {
             }
             Command::TransformLayer { id, transform } => {
                 if let Some(pos) = self.layers.position_by_id(&id) {
-                    let _e = self.begin_forward("Transform Layer", std::slice::from_ref(&id));
                     let mut layer = self.layers.get(pos).expect("layer present").clone();
+                    if let Some(reason) = super::batch::transform_lock_violation(&layer, &transform)
+                    {
+                        return Err(ProtocolError {
+                            code: "E_INVALID".to_string(),
+                            message: format!("TransformLayer on {id}: {reason}"),
+                        });
+                    }
+                    let _e = self.begin_forward("Transform Layer", std::slice::from_ref(&id));
                     layer.x = transform.x;
                     layer.y = transform.y;
                     layer.scale_x = transform.scale_x;

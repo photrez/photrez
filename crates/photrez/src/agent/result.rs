@@ -132,18 +132,6 @@ impl Agent {
     }
 }
 impl Agent {
-    pub(super) fn mutate(
-        &self,
-        operation: &'static str,
-        path: &Path,
-        output: &Path,
-        command: Command,
-        changes: Value,
-    ) -> Result<Value, OperationError> {
-        let (_, document) = load(&self.files, path, operation)?;
-        self.mutate_loaded(operation, document, output, command, changes)
-    }
-
     /// Apply a command to an already loaded snapshot. Callers that baked pixels
     /// from that snapshot must use this path so the saved document matches.
     pub(super) fn mutate_loaded(
