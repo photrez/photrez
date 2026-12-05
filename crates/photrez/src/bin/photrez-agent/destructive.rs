@@ -390,6 +390,32 @@ fn published_not_durable(cause: &std::io::Error, entry_id: &str, target: &Path) 
     response
 }
 
+/// The replacement was published through the bound parent handle, but the
+/// reported target path no longer names it (the destination directory
+/// moved during the overwrite). No rollback runs: the previous file stays
+/// staged under `entry_id`, and the caller must locate the moved
+/// destination instead of retrying at the stale path. The identity
+/// check that produces it is Unix-only; tests exercise it everywhere.
+#[cfg(any(unix, test))]
+fn published_unconfirmed(entry_id: &str, target: &Path) -> Value {
+    let mut response = error(
+        "published_unconfirmed",
+        format!(
+            "the replacement was published, but {target:?} may no longer name it after the destination directory moved"
+        ),
+    );
+    if let Some(object) = response.get_mut("error").and_then(Value::as_object_mut) {
+        object.insert("entry_id".to_owned(), Value::from(entry_id));
+        object.insert(
+            "next_action".to_owned(),
+            Value::from(format!(
+                "Do not retry the write; locate the moved destination directory to find the replacement. The previous file stays recoverable with entry_id {entry_id}."
+            )),
+        );
+    }
+    response
+}
+
 /// The staged file reached its original name but the destination entry could
 /// not be flushed. The bytes are at the original path, so report that state
 /// instead of a failed restore, and keep the record so a crash that drops the
@@ -692,39 +718,26 @@ fn create_durable_parents(root: &Dir, _root_path: &Path, relative: &Path) -> std
                     "restore parent name is not valid Unicode",
                 )
             })?;
-            // An existing component is left alone; only a directory this
-            // call creates gets its inherited ACL cleared. Checking first
-            // also refuses a file occupant by name instead of by the
-            // mkdirat error kind, which differs by platform.
-            match root.symlink_metadata(&current) {
-                Ok(metadata) => {
-                    if !metadata.file_type().is_dir() {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::AlreadyExists,
-                            format!("{} is not a directory", current.display()),
-                        ));
-                    }
-                }
-                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => {
-                    crate::unix_policy::create_private_dir(&handle, name)?;
-                    // A writer may have claimed the name between the check
-                    // and the create; verify it is a directory before
-                    // clearing or descending into it.
-                    if !root.symlink_metadata(&current)?.file_type().is_dir() {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::AlreadyExists,
-                            format!("{} is not a directory", current.display()),
-                        ));
-                    }
-                    // A default ACL on the parent copies to the new entry
-                    // and outranks the 0700 mode on macOS, so clear any
-                    // inherited access before the directory is used.
-                    let created = handle.open(name)?;
-                    crate::unix_policy::clear_access_acl(&created)?;
-                    durable_new_directory(root, &current)?;
-                }
-                Err(cause) => return Err(cause),
+            // create_private_dir distinguishes a fresh directory from an
+            // existing entry. Only a fresh one gets its inherited ACL
+            // cleared; an existing component is left alone apart from the
+            // durability flush, which a retry may still owe from the
+            // attempt that created it.
+            let created = crate::unix_policy::create_private_dir(&handle, name)?;
+            if !root.symlink_metadata(&current)?.file_type().is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("{} is not a directory", current.display()),
+                ));
             }
+            if created {
+                // A default ACL on the parent copies to the new entry
+                // and outranks the 0700 mode on macOS, so clear any
+                // inherited access before the directory is used.
+                let fresh = handle.open(name)?;
+                crate::unix_policy::clear_access_acl(&fresh)?;
+            }
+            durable_new_directory(root, &current)?;
             handle = handle.open_dir(name)?;
             continue;
         }
@@ -799,7 +812,7 @@ fn secure_private_dir(dir: &Dir, _root: &Path, name: &str, create: bool) -> std:
         ));
     }
     if create {
-        crate::unix_policy::create_private_dir(dir, name)?;
+        let _created = crate::unix_policy::create_private_dir(dir, name)?;
     }
     let private = open_dir_nofollow(dir, name)?;
     let handle = private.open(Path::new("."))?;
@@ -1564,15 +1577,38 @@ fn link_no_replace(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std:
     from_dir.hard_link(from, to_dir, to)
 }
 
+/// Resolve the destination parent directory handle and file name for a
+/// publication. The same handle is retained for the link and the flush,
+/// so a parent renamed between the two cannot redirect either operation
+/// to a different directory that took its pathname.
+fn open_destination_parent(to_dir: &Dir, to: &Path) -> std::io::Result<(Dir, PathBuf)> {
+    let parent = to
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = to.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "destination has no file name",
+        )
+    })?;
+    Ok((to_dir.open_dir(parent)?, PathBuf::from(file_name)))
+}
+
 /// Make the published name durable before the source link is removed. A crash
 /// after this returns cannot lose the name the caller was told exists, and a
 /// failed sync keeps the source link and recovery record available.
-fn finish_publication(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std::io::Result<()> {
+fn finish_publication(
+    from_dir: &Dir,
+    from: &Path,
+    parent_dir: &Dir,
+    file_name: &Path,
+) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_PUBLISH_SYNC.swap(false, Ordering::SeqCst) {
         return Err(std::io::Error::other("injected publication sync failure"));
     }
-    sync_parent_entry(to_dir, to)?;
+    sync_parent_entry(parent_dir, file_name)?;
     // The destination is live once the link exists. A failed cleanup of the
     // source temp must not be reported as a publication failure.
     #[cfg(test)]
@@ -1618,13 +1654,14 @@ fn publish_no_replace(
             .write(to, b"other writer")
             .expect("test hook publishes a sentinel");
     }
-    match link_no_replace(from_dir, from, to_dir, to) {
-        Ok(()) => match finish_publication(from_dir, from, to_dir, to) {
+    let (parent_dir, file_name) = open_destination_parent(to_dir, to)?;
+    match link_no_replace(from_dir, from, &parent_dir, &file_name) {
+        Ok(()) => match finish_publication(from_dir, from, &parent_dir, &file_name) {
             Ok(()) => Ok(Publish::Durable),
             Err(cause) => Ok(Publish::NotDurable(cause)),
         },
         Err(cause) if cause.kind() == std::io::ErrorKind::Unsupported => {
-            rename_fallback(from_dir, from, to_dir, to)
+            rename_fallback(from_dir, from, &parent_dir, &file_name)
         }
         // Any other link failure, including a permission denial that a
         // link-capable volume or a host policy can produce, is ambiguous. The
@@ -2658,16 +2695,52 @@ pub fn execute(
                 }
             }
             drop(temp_file);
-            if let Err(write_error) = link_no_replace(&quarantine_dir, &temp, &dir, &relative) {
+            // Retain the destination parent handle for both the link and
+            // the flush, so a parent renamed in between cannot redirect
+            // either operation to a different directory.
+            let (parent_dir, file_name) = match open_destination_parent(&dir, &relative) {
+                Ok(parts) => parts,
+                Err(cause) => {
+                    let _ = quarantine_dir.remove_file(&temp);
+                    let response = error(
+                        "write_failed",
+                        format!("cannot open destination directory: {cause}"),
+                    );
+                    return post_stage_failed(response, &entry_id, &write_root);
+                }
+            };
+            #[cfg(unix)]
+            let published_identity = {
+                use cap_std::fs::MetadataExt as _;
+                quarantine_dir
+                    .symlink_metadata(&temp)
+                    .ok()
+                    .map(|metadata| (metadata.dev(), metadata.ino()))
+            };
+            if let Err(write_error) =
+                link_no_replace(&quarantine_dir, &temp, &parent_dir, &file_name)
+            {
                 let _ = quarantine_dir.remove_file(&temp);
                 return write_failed(&write_error, recover(&entry_id, write_roots), &entry_id);
             }
             // The link is the publication. Only a failed link rolls back; a
             // failed directory sync leaves the replacement visible, so the
             // caller must not be told the write never happened.
-            if let Err(cause) = finish_publication(&quarantine_dir, &temp, &dir, &relative) {
+            if let Err(cause) = finish_publication(&quarantine_dir, &temp, &parent_dir, &file_name)
+            {
                 let _ = quarantine_dir.remove_file(&temp);
                 return published_not_durable(&cause, &entry_id, &target);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                let still_names = published_identity.is_some_and(|identity| {
+                    std::fs::metadata(&target)
+                        .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == identity)
+                });
+                if !still_names {
+                    return published_unconfirmed(&entry_id, &target);
+                }
             }
             ok(
                 tool,
@@ -3674,6 +3747,19 @@ mod tests {
         );
         #[cfg(not(windows))]
         assert_eq!(shell_quote_path(Path::new("/tmp/it's")), "'/tmp/it'\\''s'");
+    }
+
+    #[test]
+    fn published_unconfirmed_names_the_recovery_entry() {
+        let value = published_unconfirmed("entry-9", Path::new("/root/doc.ptz"));
+        assert_eq!(value["error"]["code"], "published_unconfirmed");
+        assert_eq!(value["error"]["entry_id"], "entry-9");
+        let action = value["error"]["next_action"].as_str().expect("next action");
+        assert!(action.contains("entry-9"), "{action}");
+        assert!(
+            value["error"].get("output_path").is_none(),
+            "a stale path is never reported as the output: {value}"
+        );
     }
 
     #[test]

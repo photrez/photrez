@@ -37,7 +37,12 @@ pub(super) fn effective_uid() -> u32 {
 /// Create a working directory with owner-only access from its first instant.
 /// `Dir::create_dir` uses the process umask, so another account could write a
 /// record during the interval before the mode is corrected.
-pub(super) fn create_private_dir(dir: &cap_std::fs::Dir, name: &str) -> io::Result<()> {
+///
+/// Returns whether this call created the directory (`true`) or the name was
+/// already taken (`false`). mkdirat reports an occupied name as EEXIST on
+/// Linux and ENOTDIR on macOS when the occupant is not a directory; both
+/// count as existing here, and callers verify the entry is a directory.
+pub(super) fn create_private_dir(dir: &cap_std::fs::Dir, name: &str) -> io::Result<bool> {
     use std::ffi::CString;
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
@@ -52,11 +57,14 @@ pub(super) fn create_private_dir(dir: &cap_std::fs::Dir, name: &str) -> io::Resu
     // SAFETY: the descriptor is open for the call and `name` is a live C string.
     let created = unsafe { mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) };
     if created == 0 {
-        return Ok(());
+        return Ok(true);
     }
     let error = io::Error::last_os_error();
-    if error.kind() == io::ErrorKind::AlreadyExists {
-        Ok(())
+    if matches!(
+        error.kind(),
+        io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory
+    ) {
+        Ok(false)
     } else {
         Err(error)
     }

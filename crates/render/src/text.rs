@@ -23,6 +23,10 @@ const PADDING: f32 = 2.0;
 /// value would panic here instead of failing as an invalid layer.
 const MAX_TEXT_BITMAP_BYTES: usize = 1_073_741_824;
 
+/// The saved layer dimension limit: a bitmap wider or taller than this
+/// cannot be written to or reopened from a document file.
+const MAX_TEXT_BITMAP_DIMENSION: u32 = 16_384;
+
 /// One side of a stroke larger than this cannot fit the bitmap budget even on a
 /// one-pixel other axis, and its doubled pad must stay inside `u32`.
 const MAX_STROKE_PAD: f32 = (MAX_TEXT_BITMAP_BYTES / 8) as f32;
@@ -315,6 +319,9 @@ pub(crate) fn rasterize_text(
         width = width.min(box_width_px.ceil().max(1.0) as u32);
         height = height.min(box_height_px.ceil().max(1.0) as u32);
     }
+    if width > MAX_TEXT_BITMAP_DIMENSION || height > MAX_TEXT_BITMAP_DIMENSION {
+        return Err(TextError::InvalidSize);
+    }
     let pixel_bytes = text_bitmap_bytes(width, height).ok_or(TextError::InvalidSize)?;
     let mut pixels = vec![0u8; pixel_bytes];
     // Top-baseline mode places the ink top at the padding. cosmic-text's line
@@ -341,6 +348,14 @@ pub(crate) fn rasterize_text(
     };
     let draw_x = (PADDING + stroke_pad - area_shift).max(0.0);
     let draw_y = PADDING + stroke_pad - (font_px / 8.0 + 1.0);
+    // The area cap can shrink the bitmap below the stroke-shifted draw
+    // origin. When every opaque glyph would land outside it, refuse
+    // instead of returning a blank raster. Intentionally transparent
+    // text keeps its empty bitmap.
+    let ink_top = min_y as f32 + (draw_y - PADDING);
+    if color[3] > 0 && ink_top >= height as f32 {
+        return Err(TextError::InvalidSize);
+    }
     // Outside alignment strokes before filling, so the fill covers the inner
     // half of the doubled line; center and inside alignments fill first.
     if let Some(stroke) = stroke
@@ -1165,6 +1180,55 @@ mod tests {
                 Err(TextError::InvalidSize)
             ),
             "an oversized stroke must be refused, not overflow"
+        );
+    }
+
+    #[test]
+    fn oversized_area_bitmap_is_refused() {
+        // RED before fix: a centered line in a 20,000px-wide box returned a
+        // 20,000px bitmap the save path then rejected as a raster layer.
+        // GREEN: the final bitmap dimensions are refused up front.
+        let mut data = params();
+        data.content = "A".to_owned();
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 20_000.0;
+        data.box_height = 100.0;
+        data.align = TextAlign::Center;
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), 1.0),
+                Err(TextError::InvalidSize)
+            ),
+            "an oversized area bitmap must be refused"
+        );
+    }
+
+    #[test]
+    fn stroke_pushing_ink_outside_the_area_box_is_refused() {
+        // RED before fix: a 100px inside stroke moved the draw origin past
+        // the 40px-tall capped bitmap, so opaque text rasterized blank and
+        // could replace the editable layer. GREEN: refused; transparent
+        // text keeps its intentionally empty bitmap.
+        let mut data = params();
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 400.0;
+        data.box_height = 40.0;
+        data.stroke.width = 100.0;
+        data.stroke.align = Some(TextStrokeAlign::Inside);
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), 1.0),
+                Err(TextError::InvalidSize)
+            ),
+            "opaque ink pushed outside the capped bitmap must be refused"
+        );
+        data.color = "#00000000".to_owned();
+        data.stroke.color = "#00000000".to_owned();
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("intentionally transparent text still rasterizes");
+        assert!(
+            result.pixels.iter().all(|byte| *byte == 0),
+            "transparent text stays an empty bitmap"
         );
     }
 

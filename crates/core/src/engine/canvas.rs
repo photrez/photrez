@@ -65,9 +65,11 @@ impl DocumentCore {
             return Ok(Vec::new());
         }
         let affected: Vec<String> = self.layers.0.iter().map(|l| l.id.clone()).collect();
-        let _e = self.begin_forward("Crop Canvas", &affected);
-        // Offset every unlocked layer. COW: only changed (unlocked) layers get a
-        // fresh Arc; locked layers keep their shared Arc pointer.
+        // Compute every derived position before touching any layer: a
+        // finite offset can still overflow a layer's finite position to
+        // infinity (1e308 - -1e308), and that must reject the whole crop
+        // instead of committing an unrenderable placement.
+        let mut updates = Vec::new();
         let mut i = 0;
         while i < self.layers.0.len() {
             let layer = self.layers.get(i).expect("layer present").clone();
@@ -75,15 +77,26 @@ impl DocumentCore {
                 let mut changed = layer;
                 changed.x -= x;
                 changed.y -= y;
+                if !changed.x.is_finite() || !changed.y.is_finite() {
+                    return Err(e_invalid(
+                        "cropCanvas would place a layer at a non-finite coordinate",
+                    ));
+                }
                 changed.dirty_rect = Some(Rect {
                     x: 0,
                     y: 0,
                     width: 1,
                     height: 1,
                 });
-                self.layers = self.layers.replaced(i, changed);
+                updates.push((i, changed));
             }
             i += 1;
+        }
+        let _e = self.begin_forward("Crop Canvas", &affected);
+        // Offset every unlocked layer. COW: only changed (unlocked) layers get a
+        // fresh Arc; locked layers keep their shared Arc pointer.
+        for (i, changed) in updates {
+            self.layers = self.layers.replaced(i, changed);
         }
         // Document size becomes the crop rect; keep the canonical shadow coherent.
         self.doc_size = Some((width, height));

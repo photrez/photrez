@@ -73,7 +73,7 @@ impl LoadedDocument {
                 "output path must be valid Unicode so the reply can name the saved file".into(),
             ));
         }
-        self.validate_text_colors()?;
+        self.validate_renderable_layers()?;
         self.save_to_with_mode(files, path, save_stream, PublishMode::NoReplace)
     }
 
@@ -82,12 +82,16 @@ impl LoadedDocument {
     /// a metric that rounds to zero as f32 can ride along in a save and
     /// only fail when the file is reopened visible. Refuse to publish
     /// such a document here, whatever the layer's visibility.
-    fn validate_text_colors(&self) -> Result<(), ServiceError> {
+    fn validate_renderable_layers(&self) -> Result<(), ServiceError> {
         let content = self
             .registry
             .document_content(&self.document_id)
             .ok_or_else(|| ServiceError::Internal("loaded document content is missing".into()))?;
         for layer in &content.layers {
+            if layer.layer_type == LayerType::Shape {
+                validate_shape_rasterizable(layer)?;
+                continue;
+            }
             if layer.layer_type != LayerType::Text {
                 continue;
             }
@@ -319,6 +323,72 @@ fn layer_placement_is_finite(layer: &PtzLayer) -> bool {
         && layer.transform.rotation.is_finite()
         && layer.width.is_finite()
         && layer.height.is_finite()
+}
+
+/// Mirror the shape rasterizer's refusal conditions without allocating
+/// its bitmap: finite positive dimensions, parseable fill/stroke/gradient
+/// colors, and a usable gradient definition.
+fn validate_shape_rasterizable(layer: &PtzLayer) -> Result<(), ServiceError> {
+    use photrez_core::document::layer_params::{ShapeFillKind, ShapeGradientKind, ShapeKind};
+
+    let Some(params) = &layer.shape_params else {
+        return Ok(());
+    };
+    let refuse = |reason: &str| {
+        Err(validation(format!(
+            "shape layer {} has {reason} the renderer cannot rasterize",
+            layer.id
+        )))
+    };
+    let is_line = params.kind == ShapeKind::Line;
+    let dims_valid = params.width.is_finite()
+        && params.height.is_finite()
+        && params.radius.is_finite()
+        && params.stroke.width.is_finite()
+        && if is_line {
+            params.width > 0.0 || params.height > 0.0
+        } else {
+            params.width > 0.0 && params.height > 0.0
+        };
+    if !dims_valid {
+        return refuse("dimensions");
+    }
+    // The rasterizer parses the stroke color unconditionally, except for
+    // a solid-filled line, which strokes with its fill color instead.
+    let stroke_color_ok =
+        if is_line && !params.stroke.enabled && params.fill.kind == ShapeFillKind::Solid {
+            renderer_color_parses(&params.fill.color)
+        } else {
+            renderer_color_parses(&params.stroke.color)
+        };
+    if !stroke_color_ok {
+        return refuse("a stroke color");
+    }
+    if params.fill.kind == ShapeFillKind::Solid
+        && (!is_line || params.arrow_head)
+        && !renderer_color_parses(&params.fill.color)
+    {
+        return refuse("a fill color");
+    }
+    if !is_line && params.fill.kind == ShapeFillKind::Gradient {
+        let Some(gradient) = &params.fill.gradient else {
+            return refuse("a missing gradient");
+        };
+        let gradient_ok = gradient.stops.len() >= 2
+            && gradient.start.iter().all(|value| value.is_finite())
+            && gradient.end.iter().all(|value| value.is_finite())
+            && gradient.radius.is_finite()
+            && !(gradient.kind == ShapeGradientKind::Radial && gradient.radius <= 0.0)
+            && gradient.stops.iter().all(|stop| {
+                stop.position.is_finite()
+                    && (0.0..=1.0).contains(&stop.position)
+                    && renderer_color_parses(&stop.color)
+            });
+        if !gradient_ok {
+            return refuse("an unusable gradient");
+        }
+    }
+    Ok(())
 }
 
 /// The renderer's f32 size rule: the cast must stay finite and positive.

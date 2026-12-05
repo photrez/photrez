@@ -230,7 +230,16 @@ pub(crate) fn reject_destructive_parametric_crossings(
                     mapped_center_y + (bitmap_height - metadata_height) * final_scale_y.abs() / 2.0,
                 )
             };
-        let (final_cos, final_sin) = cos_sin_degrees(final_rotation);
+        // Locked layers keep their raw rotation, and the compositor
+        // converts that raw value with to_radians. Reducing it modulo
+        // 360 here would disagree for huge finite angles, whose radian
+        // conversion loses the whole turns.
+        let (final_cos, final_sin) = if layer.locked {
+            let theta = transform.rotation.to_radians();
+            (theta.cos(), theta.sin())
+        } else {
+            cos_sin_degrees(final_rotation)
+        };
         [
             (0.0, 0.0),
             (bitmap_width, 0.0),
@@ -1088,6 +1097,68 @@ mod tests {
                 "test"
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn locked_crop_bounds_use_the_compositor_angle_conversion() {
+        // RED before fix: the guard reduced the locked layer's huge angle
+        // modulo 360 (to zero), while the compositor converts the raw
+        // angle to radians, so the placement disagreed and a crossing
+        // corner passed. GREEN: locked layers use the raw conversion.
+        let document = LoadedDocument::seeded_background(
+            "doc".to_owned(),
+            "Background".to_owned(),
+            1,
+            1,
+            vec![255; 4],
+        )
+        .unwrap();
+        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        shape.layer_type = LayerType::Shape;
+        shape.shape_params = Some(ShapeParams {
+            width: 16.0,
+            height: 8.0,
+            ..Default::default()
+        });
+        shape.width = 16.0;
+        shape.height = 8.0;
+        shape.locked = true;
+
+        shape.transform.rotation = 0.0;
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[shape.clone()],
+                true,
+                0.0,
+                0.0,
+                16.0,
+                8.0,
+                0.0,
+                None,
+                None,
+                "test"
+            )
+            .is_ok(),
+            "a locked rectangle at zero rotation that fits still passes"
+        );
+
+        shape.transform.rotation = 360.0 * (1u64 << 50) as f64;
+        assert!(
+            reject_destructive_parametric_crossings(
+                &[shape],
+                true,
+                0.0,
+                0.0,
+                16.0,
+                8.0,
+                0.0,
+                None,
+                None,
+                "test"
+            )
+            .is_err(),
+            "the compositor-effective placement crosses the bottom edge"
         );
     }
 
