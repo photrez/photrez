@@ -639,20 +639,27 @@ impl App {
 
     /// A live crop accepted by core shifts the document origin, so any
     /// Crop-tool frame drawn against the old origin is stale. Discard the
-    /// frame, its gesture history, and any pending Move drag; a refused
-    /// crop keeps all of them.
+    /// frame, its gesture history, any pending Move drag, and pending
+    /// drawing gestures holding pre-crop coordinates; a refused crop, or
+    /// one that leaves coordinates unchanged, keeps all of them.
     pub(crate) fn invalidate_crop_frame(&mut self, cx: &mut Context<Self>) {
         self.cancel_transform_drag(cx);
         self.crop_drag = None;
-        // A pending Crop or Selection gesture still holds pre-crop
-        // coordinates; pointer-up or Escape would commit them against the
-        // shifted origin. Discard by tool, not by snapshot presence: a
-        // Crop gesture creating a fresh frame has no crop_start yet but
-        // can already hold a modern preview in old coordinates.
+        // A pending Crop, Selection, Shape, Gradient, or Text gesture
+        // still holds pre-crop coordinates; pointer-up or Escape would
+        // commit them against the shifted origin (a Shape drag's start
+        // stays in old coordinates while its endpoint maps to the new
+        // canvas). Discard by tool, not by snapshot presence: a Crop
+        // gesture creating a fresh frame has no crop_start yet but can
+        // already hold a modern preview in old coordinates.
         if self.pending_gesture.as_ref().is_some_and(|gesture| {
             matches!(
                 gesture.tool,
-                crate::state::ToolId::Crop | crate::state::ToolId::Selection
+                crate::state::ToolId::Crop
+                    | crate::state::ToolId::Selection
+                    | crate::state::ToolId::Shape
+                    | crate::state::ToolId::Gradient
+                    | crate::state::ToolId::Text
             )
         }) {
             self.pending_gesture = None;

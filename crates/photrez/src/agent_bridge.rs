@@ -2463,7 +2463,14 @@ impl PhotrezApp {
                     },
                     cx,
                 );
-                if result["ok"] == json!(true) {
+                // Only a crop that actually shifts coordinates invalidates
+                // pending gestures; an identity crop leaves them valid.
+                let coordinates_changed = x != 0.0
+                    || y != 0.0
+                    || crop.rotation.unwrap_or(0.0) != 0.0
+                    || crop.target_width.unwrap_or(width) != width
+                    || crop.target_height.unwrap_or(height) != height;
+                if result["ok"] == json!(true) && coordinates_changed {
                     self.invalidate_crop_frame(cx);
                 }
                 result
