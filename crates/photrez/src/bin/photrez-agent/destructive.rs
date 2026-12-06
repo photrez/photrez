@@ -1623,6 +1623,54 @@ mod replacement_dacl {
         Ok(unsafe { std::slice::from_raw_parts(dacl.cast::<u8>(), size) }.to_vec())
     }
 
+    /// Volume serial + 64-bit file index of an open file, for confirming a
+    /// published destination still names the replacement this call wrote.
+    /// FILETIME fields are two DWORDs each in the SDK layout.
+    pub(super) fn handle_file_identity(file: &std::fs::File) -> Option<(u32, u32, u32)> {
+        #[repr(C)]
+        struct ByHandleFileInformation {
+            file_attributes: u32,
+            creation_time: [u32; 2],
+            last_access_time: [u32; 2],
+            last_write_time: [u32; 2],
+            volume_serial_number: u32,
+            file_size_high: u32,
+            file_size_low: u32,
+            number_of_links: u32,
+            file_index_high: u32,
+            file_index_low: u32,
+        }
+        unsafe extern "system" {
+            fn GetFileInformationByHandle(
+                handle: *mut c_void,
+                information: *mut ByHandleFileInformation,
+            ) -> i32;
+        }
+        let mut info = ByHandleFileInformation {
+            file_attributes: 0,
+            creation_time: [0; 2],
+            last_access_time: [0; 2],
+            last_write_time: [0; 2],
+            volume_serial_number: 0,
+            file_size_high: 0,
+            file_size_low: 0,
+            number_of_links: 0,
+            file_index_high: 0,
+            file_index_low: 0,
+        };
+        // SAFETY: the handle is live for the call and `info` outlives it.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle().cast::<c_void>(), &mut info) }
+            == 0
+        {
+            return None;
+        }
+        Some((
+            info.volume_serial_number,
+            info.file_index_high,
+            info.file_index_low,
+        ))
+    }
+
     pub(super) fn copy_dacl(from: &Path, to: &Path) -> std::io::Result<()> {
         let (_descriptor, dacl) = read_dacl(from)?;
         // The mandatory integrity label travels with the DACL: copying
@@ -3178,6 +3226,11 @@ pub fn execute(
                     return post_stage_failed(response, &entry_id, &write_root);
                 }
             }
+            #[cfg(windows)]
+            let overwrite_identity = temp_file
+                .try_clone()
+                .ok()
+                .and_then(|cloned| replacement_dacl::handle_file_identity(&cloned.into_std()));
             drop(temp_file);
             // Retain the destination parent handle for both the link and
             // the flush, so a parent renamed in between cannot redirect
@@ -3222,6 +3275,21 @@ pub fn execute(
                 let still_names = published_identity.is_some_and(|identity| {
                     std::fs::metadata(&target)
                         .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == identity)
+                });
+                if !still_names {
+                    return published_unconfirmed(&entry_id, &target);
+                }
+            }
+            #[cfg(windows)]
+            {
+                // The parent handle binds the directory, not the file at
+                // the name: confirm the destination still identifies the
+                // replacement captured from the temp handle before
+                // reporting committed.
+                let still_names = overwrite_identity.is_some_and(|expected| {
+                    parent_dir.open(&file_name).ok().and_then(|opened| {
+                        replacement_dacl::handle_file_identity(&opened.into_std())
+                    }) == Some(expected)
                 });
                 if !still_names {
                     return published_unconfirmed(&entry_id, &target);
@@ -3301,6 +3369,13 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // When the name still refers to the staged file, a retry must finish
     // that restore (sync, then cleanup) instead of refusing the name as
     // occupied by another writer. Any other occupant stays refused.
+    #[cfg(unix)]
+    let staged_identity = {
+        use cap_std::fs::MetadataExt as _;
+        Some((staged_kind.dev(), staged_kind.ino()))
+    };
+    #[cfg(not(unix))]
+    let staged_identity: Option<(u64, u64)> = None;
     let mut already_linked = false;
     if dir.symlink_metadata(relative).is_ok() {
         // One parent handle serves both the identity check and the flush,
@@ -3320,7 +3395,15 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
         match linked_parent {
             Some((parent_dir, _file_name)) => match sync_dir_handle(&parent_dir) {
                 Ok(()) => already_linked = true,
-                Err(cause) => return Err(restored_not_durable(&cause, entry_id, original)),
+                Err(cause) => {
+                    // The parent may have moved since the handle check:
+                    // confirm the pathname still names the staged file
+                    // before reporting the old path as holding it.
+                    if !path_names_identity(original, staged_identity) {
+                        return Err(published_unconfirmed(entry_id, original));
+                    }
+                    return Err(restored_not_durable(&cause, entry_id, original));
+                }
             },
             None => {
                 return Err(with_recovery_id(
@@ -3345,13 +3428,6 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // linked or moved the bytes but could not flush the entry is reported as
     // visible-but-not-durable, not as a failed restore; the record stays for
     // crash safety.
-    #[cfg(unix)]
-    let staged_identity = {
-        use cap_std::fs::MetadataExt as _;
-        Some((staged_kind.dev(), staged_kind.ino()))
-    };
-    #[cfg(not(unix))]
-    let staged_identity: Option<(u64, u64)> = None;
     // Publication, path confirmation, and recovery cleanup stay separate:
     // the staged name is kept until the original path is confirmed to
     // name the published file, and only then is recovery state dropped.
