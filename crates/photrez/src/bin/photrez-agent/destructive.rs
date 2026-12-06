@@ -988,6 +988,19 @@ fn read_replacement_policy(
         ));
     }
     let acl = crate::unix_policy::read_access_acl(&file)?;
+    // The mode, owner, and ACL must come from one coherent state: a
+    // writer with the file open can change the mode and remove the ACL
+    // between reads, and combining the old mode with the new (absent)
+    // ACL would widen access. Re-read the metadata and refuse when it
+    // moved; the staged original stays recoverable by ID.
+    let after = file.metadata()?;
+    if (after.mode(), after.uid(), after.gid()) != (metadata.mode(), metadata.uid(), metadata.gid())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "target policy changed while it was being read",
+        ));
+    }
     Ok((metadata.mode(), metadata.uid(), metadata.gid(), acl))
 }
 
@@ -1015,9 +1028,12 @@ fn preserve_replacement_policy(
     if (current.uid(), current.gid()) != (uid, gid) {
         crate::unix_policy::apply_owner(file.as_raw_fd(), uid, gid)?;
     }
+    // Set-user-ID/set-group-ID bits belong to the original executable,
+    // not to these replacement bytes, so they never carry over.
+    let mode = mode & 0o777;
     match acl {
         Some(acl) => {
-            file.set_permissions(cap_std::fs::Permissions::from_mode(mode & 0o7777))?;
+            file.set_permissions(cap_std::fs::Permissions::from_mode(mode))?;
             crate::unix_policy::apply_access_acl(file, acl)?;
         }
         None => {
@@ -1025,7 +1041,7 @@ fn preserve_replacement_policy(
             // inherit a default ACL from the quarantine directory, and mode
             // bits only change its mask, not its named entries.
             crate::unix_policy::clear_access_acl(file)?;
-            file.set_permissions(cap_std::fs::Permissions::from_mode(mode & 0o7777))?;
+            file.set_permissions(cap_std::fs::Permissions::from_mode(mode))?;
         }
     }
     Ok(())
@@ -1055,6 +1071,7 @@ mod replacement_dacl {
     const SE_FILE_OBJECT: u32 = 1;
     const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
     const DACL_SECURITY_INFORMATION: u32 = 0x0004;
+    const LABEL_SECURITY_INFORMATION: u32 = 0x10;
     const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
     const TOKEN_QUERY: u32 = 0x0008;
     // `TokenOwner` and `TokenUser` information classes.
@@ -1115,6 +1132,12 @@ mod replacement_dacl {
         ) -> u32;
         #[cfg(test)]
         fn ConvertStringSidToSidW(value: *const u16, sid: *mut Sid) -> i32;
+        fn GetSecurityDescriptorSacl(
+            security_descriptor: *const c_void,
+            present: *mut i32,
+            sacl: *mut *mut c_void,
+            defaulted: *mut i32,
+        ) -> i32;
         #[cfg(test)]
         fn LookupPrivilegeValueW(system: *const u16, name: *const u16, luid: *mut u64) -> i32;
         #[cfg(test)]
@@ -1200,17 +1223,64 @@ mod replacement_dacl {
         Ok((Descriptor(descriptor), dacl))
     }
 
-    fn write_dacl(path: &Path, dacl: *const c_void) -> std::io::Result<()> {
+    /// Read `path`'s mandatory integrity label ACL into a descriptor that
+    /// must stay alive while the returned pointer is used. The label is
+    /// the SACL of the returned descriptor: the ppSacl slot itself is
+    /// only filled for SACL_SECURITY_INFORMATION, which needs a
+    /// privilege the agent does not hold.
+    fn read_label(path: &Path) -> std::io::Result<(Descriptor, *mut c_void)> {
         let mut name = wide(path);
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                name.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(error(status));
+        }
+        let mut present: i32 = 0;
+        let mut sacl: *mut c_void = ptr::null_mut();
+        let mut defaulted: i32 = 0;
+        if unsafe { GetSecurityDescriptorSacl(descriptor, &mut present, &mut sacl, &mut defaulted) }
+            == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let label = if present != 0 && !sacl.is_null() {
+            sacl
+        } else {
+            ptr::null_mut()
+        };
+        Ok((Descriptor(descriptor), label))
+    }
+
+    fn write_dacl(
+        path: &Path,
+        dacl: *const c_void,
+        label: Option<*mut c_void>,
+    ) -> std::io::Result<()> {
+        let mut name = wide(path);
+        let mut security_info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        if label.is_some() {
+            security_info |= LABEL_SECURITY_INFORMATION;
+        }
         let status = unsafe {
             SetNamedSecurityInfoW(
                 name.as_mut_ptr(),
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                security_info,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 dacl,
-                ptr::null(),
+                label.unwrap_or(ptr::null_mut()),
             )
         };
         if status == ERROR_SUCCESS {
@@ -1424,7 +1494,13 @@ mod replacement_dacl {
 
     pub(super) fn copy_dacl(from: &Path, to: &Path) -> std::io::Result<()> {
         let (_descriptor, dacl) = read_dacl(from)?;
-        write_dacl(to, dacl)
+        // The mandatory integrity label travels with the DACL: copying
+        // only the DACL would publish the replacement under the temp
+        // file's default label. A label read failure fails closed here,
+        // like a DACL failure.
+        let (_label_descriptor, label) = read_label(from)?;
+        let label = (!label.is_null()).then_some(label);
+        write_dacl(to, dacl, label)
     }
 
     /// Refuse when `path` is owned by another principal. The replacement
@@ -1581,6 +1657,72 @@ mod replacement_dacl {
             return Err(error(status));
         }
         Ok(())
+    }
+
+    /// Stamp `path` with the HIGH mandatory integrity label (test setup).
+    #[cfg(test)]
+    pub(super) fn set_high_label_for_test(path: &Path) -> std::io::Result<()> {
+        // S-1-16-12288 (WinMandatoryLevelHighSid) as raw SID bytes:
+        // revision 1, one sub-authority, authority 16, RID 12288. The
+        // sub-authority count must be 1: a count of 2 makes the kernel
+        // store an empty SACL instead of the label.
+        let sid_storage: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 16, 0x00, 0x30, 0, 0];
+        let size = sid_storage.len() as u32;
+        // ACL { Revision, Sbz1, AclSize, AceCount, Sbz2 } holding one
+        // SYSTEM_MANDATORY_LABEL_ACE { AceType, AceFlags, AceSize, Mask, Sid }.
+        const ACL_REVISION: u8 = 2;
+        const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
+        const SYSTEM_MANDATORY_LABEL_NO_WRITE_UP: u32 = 0x1;
+        let ace_size = 8 + size as usize;
+        let acl_size = 8 + ace_size;
+        let mut acl = vec![0u8; acl_size];
+        acl[0] = ACL_REVISION;
+        acl[2..4].copy_from_slice(&(acl_size as u16).to_le_bytes());
+        acl[4..6].copy_from_slice(&1u16.to_le_bytes());
+        acl[8] = SYSTEM_MANDATORY_LABEL_ACE_TYPE;
+        acl[9] = 0;
+        acl[10..12].copy_from_slice(&(ace_size as u16).to_le_bytes());
+        acl[12..16].copy_from_slice(&SYSTEM_MANDATORY_LABEL_NO_WRITE_UP.to_le_bytes());
+        acl[16..16 + size as usize].copy_from_slice(unsafe {
+            std::slice::from_raw_parts(sid_storage.as_ptr().cast::<u8>(), size as usize)
+        });
+        let ace = acl;
+        let mut name = wide(path);
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                name.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+                ace.as_ptr().cast::<c_void>(),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(error(status));
+        }
+        Ok(())
+    }
+
+    /// The integrity level RID of `path`'s mandatory label, if it has one.
+    #[cfg(test)]
+    pub(super) fn mandatory_label_rid(path: &Path) -> Option<u32> {
+        let (_descriptor, label) = read_label(path).ok()?;
+        if label.is_null() {
+            return None;
+        }
+        // SAFETY: label is an ACL whose first ACE is the mandatory label;
+        // its Sid starts after the 8-byte ACL header and the 8-byte ACE
+        // header. The last sub-authority is the integrity RID.
+        let sid = unsafe { label.cast::<u8>().add(16) };
+        let count = unsafe { *sid.add(1) } as usize;
+        if count == 0 {
+            return None;
+        }
+        let rid_at = 8 + 4 * (count - 1);
+        let rid = unsafe { (sid.add(rid_at) as *const u32).read_unaligned() };
+        Some(rid)
     }
 
     #[cfg(test)]
@@ -2254,10 +2396,15 @@ fn entry_owner_matches(_dir: &Dir, _entry: &std::fs::File) -> std::io::Result<bo
     Ok(false)
 }
 
+/// Largest supported token/recovery record. Legitimate records are a few
+/// hundred bytes; the bound is on the read itself so a file that grows
+/// after its metadata check still cannot exhaust memory.
+const MAX_RECORD_BYTES: u64 = 64 * 1024;
+
 /// Read a record through the directory handle, rejecting symlinks, non-regular
 /// entries, and entries another principal left behind.
 fn read_regular_file(dir: &Dir, name: &Path) -> Result<String, std::io::Error> {
-    let mut entry = open_entry_nofollow(dir, name)?.into_std();
+    let entry = open_entry_nofollow(dir, name)?.into_std();
     let metadata = entry.metadata()?;
     if !metadata.is_file() {
         return Err(std::io::Error::new(
@@ -2272,7 +2419,13 @@ fn read_regular_file(dir: &Dir, name: &Path) -> Result<String, std::io::Error> {
         ));
     }
     let mut bytes = Vec::new();
-    entry.read_to_end(&mut bytes)?;
+    entry.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "record exceeds the maximum supported size",
+        ));
+    }
     String::from_utf8(bytes)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "record is not UTF-8"))
 }
@@ -3329,6 +3482,8 @@ mod tests {
         fs::write(&source, b"new bytes").expect("source exists");
         fs::write(&target, b"old bytes").expect("target exists");
         restrict(&target);
+        #[cfg(windows)]
+        let label_before = replacement_dacl::mandatory_label_rid(&target);
 
         let mut prepare = serde_json::Map::new();
         prepare.insert("operation".to_owned(), Value::from("overwrite_file"));
@@ -3376,7 +3531,8 @@ mod tests {
                 == 0o600
         };
         #[cfg(windows)]
-        let kept = replacement_dacl::dacl_is_protected(&target).unwrap_or(false);
+        let kept = replacement_dacl::dacl_is_protected(&target).unwrap_or(false)
+            && replacement_dacl::mandatory_label_rid(&target) == label_before;
         let target_bytes = fs::read(&target).unwrap_or_default();
         let _ = fs::remove_dir_all(&base);
         (result, kept, target_bytes)
@@ -3581,6 +3737,38 @@ mod tests {
 
         assert_eq!(result["ok"], true);
         assert!(kept, "the replacement must keep the target DACL");
+    }
+
+    /// RED before fix: overwrite copied only the DACL, so a HIGH-labeled
+    /// target was replaced by a temp carrying the default (medium) label.
+    /// GREEN: the staged file's mandatory label rides along with the DACL.
+    #[cfg(windows)]
+    #[test]
+    fn overwrite_keeps_the_target_mandatory_label() {
+        // A medium-integrity shell cannot raise a label to HIGH (OS error
+        // 1299); the admin CI runner proves the full path, like the
+        // foreign-owner fixture skips on error 1300.
+        let stamped = std::cell::Cell::new(true);
+        let (result, kept, _bytes) = overwrite_a_restricted_target("overwrite-label", |target| {
+            replacement_dacl::copy_dacl(target, target).expect("protect the target dacl");
+            match replacement_dacl::set_high_label_for_test(target) {
+                Ok(()) => assert_eq!(
+                    replacement_dacl::mandatory_label_rid(target),
+                    Some(12_288),
+                    "the fixture target starts HIGH"
+                ),
+                Err(error) if matches!(error.raw_os_error(), Some(1299 | 1314)) => {
+                    stamped.set(false);
+                }
+                Err(error) => panic!("stamp the target HIGH: {error}"),
+            }
+        });
+        if !stamped.get() {
+            return;
+        }
+
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(kept, "the replacement keeps the target DACL and label");
     }
 
     /// RED before fix: the replacement temp kept the agent's owner, so
