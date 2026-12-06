@@ -125,23 +125,9 @@ impl Agent {
         let current = document
             .content_snapshot()
             .and_then(|content| content.selection.clone());
-        // A fresh load seeds the canonical shadow but not the engine's local
-        // selection field, which is the one InvertSelection reads.
-        if let Some(selection) = &current {
-            document
-                .registry
-                .apply_command(
-                    &document_id,
-                    envelope(Command::SetSelection {
-                        selection: selection.clone(),
-                    }),
-                )
-                .map_err(|error| OperationError {
-                    code: "internal",
-                    message: format!("{OP}: core rejected the selection seed: {error:?}"),
-                    next_action: next_action("internal"),
-                })?;
-        }
+        // The load seeds the engine-local selection from the document
+        // (seed_ptz), which is the field InvertSelection reads, so no
+        // SetSelection replay is needed before inverting.
         let to = match &current {
             Some(selection) => {
                 let mut inverted = selection.clone();

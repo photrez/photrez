@@ -600,6 +600,15 @@ impl Agent {
                 .iter()
                 .find(|layer| layer.is_background == Some(true))
         {
+            if background.locked {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!(
+                        "{OP}: fill_background cannot replace a locked Background; unlock it or omit fill_background"
+                    ),
+                    next_action: next_action("invalid_input"),
+                });
+            }
             if !background.visible || background.opacity == 0.0 {
                 return Err(OperationError {
                     code: "invalid_input",
