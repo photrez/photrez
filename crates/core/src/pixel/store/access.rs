@@ -40,6 +40,7 @@ fn validate_seed_document(
         // one would fail composition on reopen, so refuse it at seed.
         if matches!(&layer.layer_type, LayerType::Text)
             && let Some(data) = &layer.text_data
+            && !data.content.is_empty()
         {
             let font_px = data.font_size as f32;
             if font_px > crate::render::MAX_GLYPH_FONT_PX {
