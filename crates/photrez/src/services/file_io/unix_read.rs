@@ -99,25 +99,64 @@ mod supported {
                 "Read path has no file name".to_owned(),
             ));
         };
-        // Keep only the descriptor for the directory just opened, so a deep
-        // path does not hold one descriptor per ancestor.
-        let mut opened: Option<DirectoryHandle> = None;
+        // Keep every ancestor descriptor until the leaf is opened and the
+        // chain verified, so a nested directory renamed outside the root
+        // during the walk cannot smuggle the leaf outside with it.
+        let mut opened: Vec<(std::ffi::OsString, DirectoryHandle)> = Vec::new();
         for component in ancestors {
             let Component::Normal(name) = component else {
                 return Err(ServiceError::Validation(
                     "Read path is not a normalized relative path".to_owned(),
                 ));
             };
-            let next = open_directory_at(opened.as_ref().unwrap_or(root), name)?;
-            opened = Some(next);
+            let parent = opened.last().map(|(_, dir)| dir).unwrap_or(root);
+            let next = open_directory_at(parent, name)?;
+            opened.push((name.to_os_string(), next));
         }
         let Component::Normal(name) = leaf else {
             return Err(ServiceError::Validation(
                 "Read path has no file name".to_owned(),
             ));
         };
-        let parent = opened.as_ref().unwrap_or(root);
-        open_file_under(&parent.0, name)
+        let parent = opened.last().map(|(_, dir)| dir).unwrap_or(root);
+        let file = open_file_under(&parent.0, name)?;
+        verify_open_chain(root, &opened, name, &file)?;
+        Ok(file)
+    }
+
+    /// Re-resolve every ancestor entry beneath the retained root handle and
+    /// compare identities with the descriptors the leaf was opened through.
+    /// A mismatch (or a vanished entry) means a directory moved during the
+    /// walk; the already-open leaf is dropped un-read by the caller error.
+    fn verify_open_chain(
+        root: &DirectoryHandle,
+        ancestors: &[(std::ffi::OsString, DirectoryHandle)],
+        leaf: &OsStr,
+        opened_leaf: &File,
+    ) -> Result<(), ServiceError> {
+        use std::os::unix::fs::MetadataExt as _;
+        let identity = |file: &File| {
+            file.metadata()
+                .map(|metadata| (metadata.dev(), metadata.ino()))
+                .map_err(ServiceError::Io)
+        };
+        let mut parent = root;
+        for (name, handle) in ancestors {
+            let fresh = open_directory_at(parent, name)?;
+            if identity(&fresh.0)? != identity(&handle.0)? {
+                return Err(ServiceError::Validation(
+                    "Read path ancestor changed during open".to_owned(),
+                ));
+            }
+            parent = handle;
+        }
+        let fresh_leaf = open_file_under(&parent.0, leaf)?;
+        if identity(&fresh_leaf)? != identity(opened_leaf)? {
+            return Err(ServiceError::Validation(
+                "Read path changed during open".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn open_file_at(
@@ -141,6 +180,15 @@ mod supported {
             ));
         }
         Ok(file)
+    }
+
+    pub(crate) fn directory_identity(handle: &DirectoryHandle) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt as _;
+        handle
+            .0
+            .metadata()
+            .ok()
+            .map(|metadata| (metadata.dev(), metadata.ino()))
     }
 
     pub(crate) fn open_read_file(path: &Path) -> Result<File, ServiceError> {
@@ -205,7 +253,9 @@ mod supported {
         any(target_arch = "aarch64", target_arch = "x86_64")
     )
 ))]
-pub(super) use supported::{DirectoryHandle, open_beneath, open_directory_path, open_read_file};
+pub(super) use supported::{
+    DirectoryHandle, directory_identity, open_beneath, open_directory_path, open_read_file,
+};
 
 /// The parent-handle helper exists so the race-resistance tests can hold a
 /// directory handle across an ancestor swap. It is re-exported for exactly that
@@ -242,6 +292,10 @@ mod unsupported {
         Ok(DirectoryHandle)
     }
 
+    pub(crate) fn directory_identity(_handle: &DirectoryHandle) -> Option<(u64, u64)> {
+        None
+    }
+
     pub(crate) fn open_beneath(
         _root: &DirectoryHandle,
         _relative: &Path,
@@ -266,4 +320,6 @@ mod unsupported {
         any(target_arch = "aarch64", target_arch = "x86_64")
     )
 )))]
-pub(super) use unsupported::{DirectoryHandle, open_beneath, open_directory_path, open_read_file};
+pub(super) use unsupported::{
+    DirectoryHandle, directory_identity, open_beneath, open_directory_path, open_read_file,
+};

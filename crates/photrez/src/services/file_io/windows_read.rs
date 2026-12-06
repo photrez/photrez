@@ -105,6 +105,12 @@ pub(super) struct DirectoryHandle(OwnedHandle);
 // The drive/UNC root is opened once with OBJ_DONT_REPARSE; descendants are
 // always opened relative to that handle. DOS-device and UNC-provider root
 // resolution itself is performed by the Windows I/O manager.
+pub(super) fn directory_identity(_handle: &DirectoryHandle) -> Option<(u64, u64)> {
+    // The component-wise OBJ_DONT_REPARSE traversal from the canonical root
+    // is the binding on Windows; no stable handle identity is exposed here.
+    None
+}
+
 pub(super) fn open_directory_path(path: &Path) -> Result<DirectoryHandle, ServiceError> {
     let (root_path, names) = root_and_components(path)?;
     let mut current = open_nt(None, &root_path, true)?;
