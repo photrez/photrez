@@ -708,6 +708,20 @@ fn sync_parent_entry(_dir: &Dir, _relative: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Flush the directory behind one already-open handle. The restore retry
+/// uses this instead of reopening the parent by pathname, so a parent
+/// renamed during the check cannot redirect the flush to a different
+/// directory than the one that was identity-checked.
+#[cfg(unix)]
+fn sync_dir_handle(dir: &Dir) -> std::io::Result<()> {
+    dir.open(Path::new("."))?.into_std().sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir_handle(_dir: &Dir) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Recreate the parent chain for a restore and flush each new directory's own
 /// entry in its parent. Flushing a directory does not make that directory's
 /// entry durable in its parent, so a crash could lose a recreated ancestor
@@ -915,10 +929,11 @@ fn secure_private_dir(dir: &Dir, root: &Path, name: &str, create: bool) -> std::
     let root_handle = dir.try_clone()?.into_std_file();
     // A foreign root must not gain a working directory it later refuses. Check
     // the root through its handle before creating anything.
+    let mut just_created = false;
     if create {
         replacement_dacl::require_agent_owner(&root_handle)?;
         match dir.create_dir(name) {
-            Ok(()) => {}
+            Ok(()) => just_created = true,
             Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(cause) => return Err(cause),
         }
@@ -928,7 +943,20 @@ fn secure_private_dir(dir: &Dir, root: &Path, name: &str, create: bool) -> std::
     // the security handle resolves it.
     let private = open_dir_nofollow(dir, name)?;
     let target = open_for_dacl(&root.join(name))?;
-    replacement_dacl::restrict_to_owner(&target, &root_handle)?;
+    if just_created {
+        // No staged entries can exist in a directory this call created, so
+        // setting its DACL propagates nothing.
+        replacement_dacl::restrict_to_owner(&target, &root_handle)?;
+    } else if !replacement_dacl::is_owner_only_protected(&target, &root_handle)? {
+        // An existing directory is verified, never re-secured: setting its
+        // inheritable ACE would propagate to the staged originals inside
+        // and rewrite their inherited ACEs, changing the access policy a
+        // later restore publishes. Refuse instead.
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "existing working directory is not owner-only protected; refusing to change staged entries",
+        ));
+    }
     Ok(private)
 }
 
@@ -1091,7 +1119,6 @@ mod replacement_dacl {
     // One access-allowed ACE plus the ACL header fits well inside this buffer.
     const ACL_STORAGE_WORDS: usize = 128;
     // `SE_DACL_PROTECTED` bit of `SECURITY_DESCRIPTOR.Control`.
-    #[cfg(test)]
     const SE_DACL_PROTECTED: u16 = 0x1000;
 
     #[link(name = "kernel32")]
@@ -1498,6 +1525,104 @@ mod replacement_dacl {
         }
     }
 
+    /// True when `target` already carries exactly the protected
+    /// owner-only DACL `restrict_to_owner` would set. Used for existing
+    /// working directories: re-setting the DACL on a directory that
+    /// already holds staged entries propagates its inheritable ACE to
+    /// those children and rewrites their inherited ACEs, changing the
+    /// staged original's access policy. Verification changes nothing.
+    pub(super) fn is_owner_only_protected(
+        target: &std::fs::File,
+        root: &std::fs::File,
+    ) -> std::io::Result<bool> {
+        let target_handle = target.as_raw_handle().cast::<c_void>();
+        let root_handle = root.as_raw_handle().cast::<c_void>();
+        let (_target_descriptor, owner) = read_handle_owner(target_handle, SE_FILE_OBJECT)?;
+        let (_root_descriptor, root_owner) = read_handle_owner(root_handle, SE_FILE_OBJECT)?;
+        let agent_owner = process_owner()?;
+        if unsafe { EqualSid(owner, root_owner) } == 0
+            || unsafe { EqualSid(owner, agent_owner.as_ptr()) } == 0
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "working directory or write root is owned by another principal",
+            ));
+        }
+        let mut dacl: *mut c_void = ptr::null_mut();
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                target_handle,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut dacl,
+                ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(error(status));
+        }
+        let _descriptor_guard = Descriptor(descriptor);
+        if dacl.is_null() {
+            return Ok(false);
+        }
+        // `SECURITY_DESCRIPTOR.Control` is the `u16` at offset 2.
+        let control = unsafe { (descriptor.cast::<u8>().add(2) as *const u16).read_unaligned() };
+        if control & SE_DACL_PROTECTED == 0 {
+            return Ok(false);
+        }
+        // The kernel stores the owner-only grant restrict_to_owner sets as
+        // two ACEs: an explicit access-allowed ACE (mask mapped from
+        // GENERIC_ALL) plus an inherit-only ACE carrying GENERIC_ALL.
+        // Owner-only therefore means: protected, at least one ACE, and
+        // every ACE an access-allowed grant to the owner SID with no
+        // flags outside the explicit/inherit-only pair just described.
+        let bytes = dacl.cast::<u8>();
+        let acl_size = unsafe { (bytes.add(2) as *const u16).read_unaligned() } as usize;
+        let ace_count = unsafe { (bytes.add(4) as *const u16).read_unaligned() } as usize;
+        if ace_count == 0 || acl_size < 8 {
+            return Ok(false);
+        }
+        let mut offset = 8usize;
+        for _ in 0..ace_count {
+            if offset + 12 > acl_size {
+                return Ok(false);
+            }
+            let ace_type = unsafe { *bytes.add(offset) };
+            let ace_flags = unsafe { *bytes.add(offset + 1) } as u32;
+            let ace_size =
+                unsafe { (bytes.add(offset + 2) as *const u16).read_unaligned() } as usize;
+            if ace_size < 12 || offset + ace_size > acl_size {
+                return Ok(false);
+            }
+            // ACCESS_ALLOWED_ACE_TYPE; flags are either none (explicit) or
+            // OBJECT_INHERIT|CONTAINER_INHERIT|INHERIT_ONLY (0x0B).
+            if ace_type != 0 || (ace_flags != 0 && ace_flags != 0x0B) {
+                return Ok(false);
+            }
+            let ace_sid = unsafe { bytes.add(offset + 8).cast::<c_void>() };
+            if unsafe { EqualSid(ace_sid, owner) } == 0 {
+                return Ok(false);
+            }
+            offset += ace_size;
+        }
+        Ok(offset == acl_size)
+    }
+
+    /// Raw DACL bytes of `path` (test helper for propagation checks).
+    #[cfg(test)]
+    pub(super) fn dacl_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+        let (_descriptor, dacl) = read_dacl(path)?;
+        if dacl.is_null() {
+            return Ok(Vec::new());
+        }
+        let size = unsafe { (dacl.cast::<u8>().add(2) as *const u16).read_unaligned() } as usize;
+        Ok(unsafe { std::slice::from_raw_parts(dacl.cast::<u8>(), size) }.to_vec())
+    }
+
     pub(super) fn copy_dacl(from: &Path, to: &Path) -> std::io::Result<()> {
         let (_descriptor, dacl) = read_dacl(from)?;
         // The mandatory integrity label travels with the DACL: copying
@@ -1852,6 +1977,14 @@ fn destination_names_staged(
     }
     #[cfg(windows)]
     {
+        // A symbolic-link occupant opens onto its target's identity, so it
+        // would look like our own link; refuse it before opening anything.
+        if dest_dir
+            .symlink_metadata(relative)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            return false;
+        }
         // `MetadataExt::file_index` is unstable, so read the volume serial
         // and 64-bit file index through a handle instead. FILETIME is two
         // DWORDs in the SDK layout; u64 fields would shift every later
@@ -3157,19 +3290,34 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // occupied by another writer. Any other occupant stays refused.
     let mut already_linked = false;
     if dir.symlink_metadata(relative).is_ok() {
-        if destination_names_staged(dir, relative, &entry.quarantine, &entry.staged) {
-            match sync_parent_entry(dir, relative) {
+        // One parent handle serves both the identity check and the flush,
+        // so a parent renamed in between cannot split them across two
+        // different directories.
+        let linked_parent =
+            open_destination_parent(dir, relative)
+                .ok()
+                .filter(|(parent_dir, file_name)| {
+                    destination_names_staged(
+                        parent_dir,
+                        file_name,
+                        &entry.quarantine,
+                        &entry.staged,
+                    )
+                });
+        match linked_parent {
+            Some((parent_dir, _file_name)) => match sync_dir_handle(&parent_dir) {
                 Ok(()) => already_linked = true,
                 Err(cause) => return Err(restored_not_durable(&cause, entry_id, original)),
+            },
+            None => {
+                return Err(with_recovery_id(
+                    error(
+                        "output_exists",
+                        "the original path is occupied; refusing to overwrite it".to_owned(),
+                    ),
+                    entry_id,
+                ));
             }
-        } else {
-            return Err(with_recovery_id(
-                error(
-                    "output_exists",
-                    "the original path is occupied; refusing to overwrite it".to_owned(),
-                ),
-                entry_id,
-            ));
         }
     }
     create_durable_parents(dir, &entry.root, relative).map_err(|cause| {
@@ -4961,7 +5109,8 @@ mod tests {
         fs::write(&target, b"original bytes").expect("original file");
         let roots = std::slice::from_ref(&base);
         let quarantine = Path::new(QUARANTINE_DIR);
-        fs::create_dir_all(base.join(quarantine)).expect("quarantine dir");
+        let dir = Dir::open_ambient_dir(&base, ambient_authority()).expect("dir handle");
+        secure_private_dir(&dir, &base, QUARANTINE_DIR, true).expect("secure quarantine");
         let id = "occupied-bin";
         let fresh = "fresh-bin";
         let staged = quarantine.join(format!("{id}.bin"));
@@ -5007,7 +5156,7 @@ mod tests {
         let name = PathBuf::from(token_name(token).expect("token name"));
         let path = base.join("target.ptz");
         fs::write(&path, b"old bytes").expect("path exists");
-        dir.create_dir_all(TOKEN_DIR).expect("token dir");
+        secure_private_dir(&dir, &base, TOKEN_DIR, true).expect("secure token dir");
         let record = base.join(TOKEN_DIR).join(&name);
 
         fs::write(&record, b"existing").expect("another call owns the name");
@@ -5221,6 +5370,33 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// RED before fix: a cold `secure_private_dir` call re-set the
+    /// quarantine DACL, and Windows propagated its inheritable ACE into
+    /// the staged original, replacing the inherited ACEs it carried in.
+    /// GREEN: an existing directory is only verified, so the staged
+    /// file's DACL bytes are unchanged across a cold access.
+    #[cfg(windows)]
+    #[test]
+    fn securing_an_existing_quarantine_leaves_staged_dacls_unchanged() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let (_workspace, base, dir) = test_dir();
+        secure_private_dir(&dir, &base, QUARANTINE_DIR, true).expect("create quarantine");
+        let outside = base.join("orig.ptz");
+        fs::write(&outside, b"original bytes").expect("outside original");
+        let staged = base.join(QUARANTINE_DIR).join("staged.bin");
+        fs::rename(&outside, &staged).expect("move into quarantine");
+        let before = replacement_dacl::dacl_bytes(&staged).expect("dacl before");
+
+        secure_private_dir(&dir, &base, QUARANTINE_DIR, false).expect("verify quarantine");
+
+        let after = replacement_dacl::dacl_bytes(&staged).expect("dacl after");
+        assert_eq!(
+            before, after,
+            "securing must not propagate into staged entries"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// RED proof: `create_new_file(...).and_then(write_all)` treated an
     /// exclusive-create collision as a write failure and deleted the colliding
     /// sidecar, destroying another call's recovery record. Green: a collision
@@ -5235,8 +5411,8 @@ mod tests {
         let roots = std::slice::from_ref(&base);
         let quarantine = Path::new(QUARANTINE_DIR);
         let dir = Dir::open_ambient_dir(&base, ambient_authority()).expect("dir handle");
-        dir.create_dir_all(quarantine).expect("quarantine dir");
-        let quarantine_dir = dir.open_dir(quarantine).expect("quarantine handle");
+        let quarantine_dir =
+            secure_private_dir(&dir, &base, QUARANTINE_DIR, true).expect("secure quarantine");
 
         // A record from an earlier stage, with its staged bytes still present.
         let prior = "prior-entry";
