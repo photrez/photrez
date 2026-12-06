@@ -85,6 +85,17 @@ fn catalog_matches_reference_plus_named_deltas() {
         "crop.guidesGrid",
         "crop.guidesNone",
         "crop.guidesThirds",
+        // The agent live-access consent prompt is native-only.
+        "dialogs.agentConsent.allowRead",
+        "dialogs.agentConsent.allowWrite",
+        "dialogs.agentConsent.deny",
+        "dialogs.agentConsent.expired",
+        "dialogs.agentConsent.granted",
+        "dialogs.agentConsent.renewAccess",
+        "dialogs.agentConsent.request",
+        "dialogs.agentConsent.revoke",
+        "dialogs.agentConsent.scope",
+        "dialogs.agentConsent.title",
         // The release hardcoded both of these in the inspector instead of
         // putting them in its catalog. The native Paper Size row reads them,
         // because it answers what the driver reported rather than asserting the
@@ -103,6 +114,10 @@ fn catalog_matches_reference_plus_named_deltas() {
         "properties.alignCenter",
         "properties.alignLeft",
         "properties.alignRight",
+        "tools.options.fillGradient",
+        "tools.options.fillNone",
+        "tools.options.fillSolid",
+        "tools.options.none",
         // In the fixture `tools.text` is an object, so it has no leaf for the
         // tool's own name; the two action strings move to `tools.textActions`.
         "tools.text",
@@ -421,7 +436,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            474,
+            489,
             "{} leaf count",
             locale.code()
         );

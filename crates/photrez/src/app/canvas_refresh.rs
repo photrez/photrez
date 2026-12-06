@@ -98,6 +98,13 @@ const LARGE_CANVAS_PIXELS: u64 = 2_500_000;
 /// copy; a larger edit takes the projection path instead.
 const MAX_REGION_REFRESH_PIXELS: u64 = 2_000_000;
 
+/// A command that advances the document version without changing pixels
+/// (selection, rename, lock) must replace an in-flight refresh instead of
+/// letting its completion discard itself as stale.
+fn unchanged_pixels_replace_pending_refresh(pixels_unchanged: bool, active: bool) -> bool {
+    pixels_unchanged && active
+}
+
 fn region_refresh_fits(region_area: u64) -> bool {
     region_area <= MAX_REGION_REFRESH_PIXELS
 }
@@ -612,6 +619,16 @@ impl App {
             Command::AddLayer { id, .. } => Some(id.clone()),
             _ => None,
         };
+        let pixels_unchanged = matches!(
+            command,
+            Command::SelectAll
+                | Command::ClearSelection
+                | Command::SetSelection { .. }
+                | Command::InvertSelection
+                | Command::Rename { .. }
+                | Command::SetLocked { .. }
+                | Command::SetLayersLocked { .. }
+        );
         let edit_refresh = self.command_edit_refresh(doc_id, &command);
         let envelope = CommandEnvelope {
             contract_version: CONTRACT_VERSION,
@@ -628,6 +645,12 @@ impl App {
                 .registry
                 .apply_command(doc_id, envelope)
                 .map_err(|error| format!("{}: {}", error.code, error.message))?;
+        }
+        if unchanged_pixels_replace_pending_refresh(pixels_unchanged, self.canvas_refresh_active) {
+            // A selection bump advances document_version without changing
+            // pixels, so replace the in-flight composite at the new version
+            // instead of letting the completion discard itself as stale.
+            let _ = self.refresh_active_canvas_async(cx);
         }
         if mark_dirty {
             self.sessions
@@ -657,8 +680,8 @@ impl App {
         let id: &String = match command {
             Command::SetLocked { .. }
             | Command::Rename { .. }
-            | Command::SetBackgroundFlag { .. } => return EditRefresh::None,
-            Command::SetLayersLocked { ids, .. } if ids.len() == 1 => return EditRefresh::None,
+            | Command::SetBackgroundFlag { .. }
+            | Command::SetLayersLocked { .. } => return EditRefresh::None,
             Command::SetVisible { id, .. }
             | Command::SetOpacity { id, .. }
             | Command::SetBlendMode { id, .. }
@@ -819,8 +842,13 @@ impl App {
                     .get(&document.doc_id)
                     .and_then(|session| session.loaded_document().content_snapshot())
                     .map(|content| (content.width as u32, content.height as u32));
+                let display_pixels = u64::from(width) * u64::from(height);
+                // A resize chooses its rebuild path by the target it is moving
+                // to, so a small-to-large resize never rebuilds in the foreground.
+                let target_pixels = core_dims.map(|(w, h)| u64::from(w) * u64::from(h));
                 (
-                    u64::from(width) * u64::from(height) >= LARGE_CANVAS_PIXELS,
+                    display_pixels >= LARGE_CANVAS_PIXELS
+                        || target_pixels.is_some_and(|pixels| pixels >= LARGE_CANVAS_PIXELS),
                     core_dims == Some((width, height)),
                 )
             })
@@ -1106,6 +1134,13 @@ impl App {
         };
         self.canvas_refresh_generation = self.canvas_refresh_generation.wrapping_add(1);
         self.canvas_refresh_active = true;
+        // The base still holds the pre-resize pixels. A reader that runs before
+        // this composite lands must rebuild the base, not read that stale one.
+        if let Some(active) = self.active_document.as_mut()
+            && active.doc_id == doc_id
+        {
+            active.canvas_stale = true;
+        }
         let generation = self.canvas_refresh_generation;
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -1130,7 +1165,7 @@ impl App {
         Ok(())
     }
 
-    fn finish_canvas_refresh_async(
+    pub(crate) fn finish_canvas_refresh_async(
         &mut self,
         doc_id: &str,
         version: u64,
@@ -1138,10 +1173,12 @@ impl App {
         result: Result<CanvasImage, String>,
         cx: &mut Context<Self>,
     ) {
-        self.canvas_refresh_active = false;
+        // A stale completion must not clear the flag for the refresh that
+        // replaced it; only the current generation owns it.
         if generation != self.canvas_refresh_generation {
             return;
         }
+        self.canvas_refresh_active = false;
         let active = match self.active_document.as_mut() {
             Some(active) if active.doc_id == doc_id => active,
             _ => return,
@@ -1243,6 +1280,17 @@ mod tests {
             region_refresh_fits(120_000),
             "a small document stays inline"
         );
+    }
+
+    #[test]
+    fn a_selection_bump_replaces_an_in_flight_refresh() {
+        // RED before fix: a selection-only command advanced document_version,
+        // so the pending composite discarded itself as stale and the canvas
+        // stayed behind. Green: the pending refresh is replaced at the new
+        // version, while a pixel edit or an idle refresh leaves the path alone.
+        assert!(unchanged_pixels_replace_pending_refresh(true, true));
+        assert!(!unchanged_pixels_replace_pending_refresh(false, true));
+        assert!(!unchanged_pixels_replace_pending_refresh(true, false));
     }
 
     #[test]

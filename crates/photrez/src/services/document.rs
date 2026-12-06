@@ -8,9 +8,9 @@
 //! Must not own: rendering (`display/`), UI state (`state.rs`), or direct file
 //! access. Project bytes enter only through the approved `FileIo` boundary.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use photrez_core::document::content::{LayerType, PtzDocumentContent};
+use photrez_core::document::content::{LayerType, PtzDocumentContent, PtzLayer};
 use photrez_core::pixel::export::encode_image;
 use photrez_core::ptz::file::PtzDocument;
 use photrez_core::raster::PixelLayer;
@@ -18,7 +18,7 @@ use photrez_core::raster::PixelLayer;
 use crate::services::error::ServiceError;
 use crate::services::file_io::FileIo;
 use crate::services::ptz_limits::{self, MAX_LAYER_DIMENSION};
-use crate::services::save_stream::{SaveHandle, SaveStream};
+use crate::services::save_stream::{PublishMode, SaveHandle, SaveStream};
 
 mod loader;
 
@@ -55,11 +55,145 @@ impl LoadedDocument {
         files: &dyn FileIo,
         path: &Path,
         save_stream: &SaveStream,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<PathBuf, ServiceError> {
+        self.save_to_with_mode(files, path, save_stream, PublishMode::Replace)
+    }
+
+    pub(crate) fn save_to_no_replace(
+        &self,
+        files: &dyn FileIo,
+        path: &Path,
+        save_stream: &SaveStream,
+    ) -> Result<PathBuf, ServiceError> {
+        // The agent reply names the saved file as JSON text. A lossy conversion
+        // would point the caller at a different name, so refuse before
+        // publishing instead of returning a path that does not open.
+        if path.to_str().is_none() {
+            return Err(ServiceError::Validation(
+                "output path must be valid Unicode so the reply can name the saved file".into(),
+            ));
+        }
+        self.validate_renderable_layers()?;
+        self.save_to_with_mode(files, path, save_stream, PublishMode::NoReplace)
+    }
+
+    /// The compositor skips hidden and zero-opacity layers before parsing
+    /// their colors or measuring their metrics, so an unparsable color or
+    /// a metric that rounds to zero as f32 can ride along in a save and
+    /// only fail when the file is reopened visible. Refuse to publish
+    /// such a document here, whatever the layer's visibility.
+    fn validate_renderable_layers(&self) -> Result<(), ServiceError> {
         let content = self
             .registry
             .document_content(&self.document_id)
             .ok_or_else(|| ServiceError::Internal("loaded document content is missing".into()))?;
+        for layer in &content.layers {
+            if layer.layer_type == LayerType::Shape {
+                validate_shape_rasterizable(layer)?;
+                continue;
+            }
+            if layer.layer_type != LayerType::Text {
+                continue;
+            }
+            let Some(data) = &layer.text_data else {
+                continue;
+            };
+            if !renderer_color_parses(&data.color) {
+                return Err(validation(format!(
+                    "text layer {} has a color the renderer cannot parse: {}",
+                    layer.id, data.color
+                )));
+            }
+            if data.stroke.width.is_finite()
+                && data.stroke.width > 0.0
+                && !renderer_color_parses(&data.stroke.color)
+            {
+                return Err(validation(format!(
+                    "text layer {} has a stroke color the renderer cannot parse: {}",
+                    layer.id, data.stroke.color
+                )));
+            }
+            // Same reasoning for metrics: the renderer casts font size
+            // and line height to f32 and refuses values that round to
+            // zero or overflow there, so a hidden layer with tiny metrics
+            // must not publish either.
+            let font_px = data.font_size as f32;
+            let line_height_px = (data.font_size * data.line_height) as f32;
+            if !font_px.is_finite()
+                || font_px <= 0.0
+                || (!data.content.is_empty() && font_px > photrez_core::render::MAX_GLYPH_FONT_PX)
+                || !line_height_px.is_finite()
+                || line_height_px <= 0.0
+                || !data.font_weight.is_finite()
+            {
+                return Err(validation(format!(
+                    "text layer {} has metrics the renderer cannot rasterize",
+                    layer.id
+                )));
+            }
+            if data.box_mode == photrez_core::document::layer_params::TextBoxMode::Area
+                && !(valid_renderer_f32_size(data.box_width)
+                    && valid_renderer_f32_size(data.box_height))
+            {
+                return Err(validation(format!(
+                    "text layer {} has an area box the renderer cannot rasterize",
+                    layer.id
+                )));
+            }
+            // The renderer refuses a scaled stroke pad above
+            // MAX_TEXT_BITMAP_BYTES / 8 (its doubled extent must fit);
+            // a non-finite or non-positive pad simply means no stroke.
+            if data.stroke.width.is_finite() && data.stroke.width > 0.0 {
+                let pad = data.stroke.width as f32;
+                if pad.is_finite() && pad > (1_073_741_824.0f32 / 8.0) {
+                    return Err(validation(format!(
+                        "text layer {} has a stroke the renderer cannot rasterize",
+                        layer.id
+                    )));
+                }
+            }
+            // Nonempty content that shapes to no ink (zero-width-only
+            // runs the bundled font has no glyphs for) fails the load
+            // composite. Empty content stays valid: the compositor
+            // renders it as a transparent layer.
+            if !data.content.is_empty()
+                && photrez_core::render::rasterize_text_preview(data, Some(crate::INTER)).is_none()
+            {
+                return Err(validation(format!(
+                    "text layer {} produces no visible ink the renderer can composite",
+                    layer.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn save_to_with_mode(
+        &self,
+        files: &dyn FileIo,
+        path: &Path,
+        save_stream: &SaveStream,
+        mode: PublishMode,
+    ) -> Result<PathBuf, ServiceError> {
+        let content = self
+            .registry
+            .document_content(&self.document_id)
+            .ok_or_else(|| ServiceError::Internal("loaded document content is missing".into()))?;
+        // A gradient fill without its definition would serialize as solid
+        // and silently change kind on reload. The no-replace path refuses
+        // it in validate_renderable_layers; refuse here too so both save
+        // modes publish the same document.
+        for layer in &content.layers {
+            if let Some(params) = &layer.shape_params
+                && params.fill.kind == photrez_core::document::layer_params::ShapeFillKind::Gradient
+                && params.fill.gradient.is_none()
+            {
+                return Err(validation(format!(
+                    "shape layer {} has a gradient fill without a gradient definition",
+                    layer.id
+                )));
+            }
+        }
         let document = self.live_document(content)?;
         let document_json = document
             .to_json()
@@ -67,7 +201,24 @@ impl LoadedDocument {
         let layers = self.raster_pngs(content)?;
 
         let target = files.authorize_save_target(path)?;
-        let handle = save_stream.begin(target, document_json.as_bytes())?;
+        // The caller's relative path can be Unicode while the authorized
+        // absolute path is not, for example when the working directory has a
+        // non-Unicode name. The agent reply must name the file it wrote, so
+        // refuse before publishing.
+        if matches!(mode, PublishMode::NoReplace) && target.as_path().to_str().is_none() {
+            return Err(ServiceError::Validation(
+                "output path must be valid Unicode so the reply can name the saved file".into(),
+            ));
+        }
+        // The authorizer normalizes `..` segments; the caller must receive the
+        // path its file actually landed at, not the raw spelling.
+        let authorized_path = target.as_path().to_path_buf();
+        let handle = match mode {
+            PublishMode::Replace => save_stream.begin(target, document_json.as_bytes())?,
+            PublishMode::NoReplace => {
+                save_stream.begin_no_replace(target, document_json.as_bytes())?
+            }
+        };
         for (layer_id, png) in &layers {
             if let Err(error) = save_stream.write_layer(handle, layer_id, png) {
                 return Err(cleanup_failed_save(save_stream, handle, error));
@@ -76,7 +227,7 @@ impl LoadedDocument {
         if let Err(error) = save_stream.end(handle) {
             return Err(cleanup_failed_save(save_stream, handle, error));
         }
-        Ok(())
+        Ok(authorized_path)
     }
 
     /// The file envelope for the live canonical content.
@@ -91,10 +242,14 @@ impl LoadedDocument {
                 "canonical content id no longer matches the loaded document",
             ));
         }
+        // The loader accepts a 0x0 canvas (both dimensions zero) and
+        // rejects mixed-zero; mirror that rule so a document the loader
+        // accepted can be copied back out.
+        let both_zero = content.width == 0.0 && content.height == 0.0;
+        let both_positive = content.width > 0.0 && content.height > 0.0;
         if !content.width.is_finite()
             || !content.height.is_finite()
-            || content.width <= 0.0
-            || content.height <= 0.0
+            || !(both_zero || both_positive)
         {
             return Err(validation("canonical document dimensions are invalid"));
         }
@@ -104,6 +259,12 @@ impl LoadedDocument {
                 return Err(validation(
                     "canonical layer ids must be non-empty and unique",
                 ));
+            }
+            // JSON writes a non-finite number as `null`, and the loader reads
+            // `x`/`y` as f64. Publishing one would produce a file that cannot
+            // be reopened, so refuse it before the write.
+            if !layer_placement_is_finite(layer) {
+                return Err(validation("canonical layer placement must be finite"));
             }
         }
         let original = self.document_snapshot();
@@ -159,6 +320,14 @@ impl LoadedDocument {
                     "canonical pixel dimensions do not match raster metadata",
                 ));
             }
+            // A validated 0x0 raster carries no pixels and no archive entry.
+            // Check it before the decoder limit, which rejects zero dimensions.
+            if width == 0 {
+                if !canonical.pixels.is_empty() {
+                    return Err(validation("an empty raster must not carry pixel bytes"));
+                }
+                continue;
+            }
             let expected_size =
                 ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))?;
             let expected_size = usize::try_from(expected_size)
@@ -168,9 +337,6 @@ impl LoadedDocument {
                     "canonical raster byte count does not match its dimensions",
                 ));
             }
-            if width == 0 {
-                continue;
-            }
             let png = encode_image(width, height, &canonical.pixels, "png", 100)
                 .map_err(|error| validation(format!("cannot encode raster PNG: {error}")))?;
             layers.push((layer.id.clone(), png));
@@ -179,11 +345,118 @@ impl LoadedDocument {
     }
 }
 
+/// A saved placement must round-trip through JSON, which cannot represent a
+/// non-finite number and writes it as `null`.
+fn layer_placement_is_finite(layer: &PtzLayer) -> bool {
+    layer.transform.x.is_finite()
+        && layer.transform.y.is_finite()
+        && layer.transform.scale_x.is_finite()
+        && layer.transform.scale_y.is_finite()
+        && layer.transform.rotation.is_finite()
+        && layer.width.is_finite()
+        && layer.height.is_finite()
+}
+
+/// Mirror the shape rasterizer's refusal conditions without allocating
+/// its bitmap: finite positive dimensions, parseable fill/stroke/gradient
+/// colors, and a usable gradient definition.
+fn validate_shape_rasterizable(layer: &PtzLayer) -> Result<(), ServiceError> {
+    use photrez_core::document::layer_params::{ShapeFillKind, ShapeGradientKind, ShapeKind};
+
+    let Some(params) = &layer.shape_params else {
+        return Ok(());
+    };
+    let refuse = |reason: &str| {
+        Err(validation(format!(
+            "shape layer {} has {reason} the renderer cannot rasterize",
+            layer.id
+        )))
+    };
+    let is_line = params.kind == ShapeKind::Line;
+    let dims_valid = params.width.is_finite()
+        && params.height.is_finite()
+        && (params.width as f32).is_finite()
+        && (params.height as f32).is_finite()
+        && params.radius.is_finite()
+        && (params.radius as f32).is_finite()
+        && params.stroke.width.is_finite()
+        && (params.stroke.width as f32).is_finite()
+        && if is_line {
+            params.width > 0.0 || params.height > 0.0
+        } else {
+            params.width > 0.0 && params.height > 0.0
+        };
+    if !dims_valid {
+        return refuse("dimensions");
+    }
+    // The rasterizer parses the stroke color unconditionally, except for
+    // a solid-filled line, which strokes with its fill color instead.
+    let stroke_color_ok =
+        if is_line && !params.stroke.enabled && params.fill.kind == ShapeFillKind::Solid {
+            renderer_color_parses(&params.fill.color)
+        } else {
+            renderer_color_parses(&params.stroke.color)
+        };
+    if !stroke_color_ok {
+        return refuse("a stroke color");
+    }
+    if params.fill.kind == ShapeFillKind::Solid
+        && (!is_line || params.arrow_head)
+        && !renderer_color_parses(&params.fill.color)
+    {
+        return refuse("a fill color");
+    }
+    if !is_line && params.fill.kind == ShapeFillKind::Gradient {
+        let Some(gradient) = &params.fill.gradient else {
+            return refuse("a missing gradient");
+        };
+        let gradient_ok = gradient.stops.len() >= 2
+            && gradient.start.iter().all(|value| value.is_finite())
+            && gradient.end.iter().all(|value| value.is_finite())
+            && gradient.radius.is_finite()
+            && (gradient.kind != ShapeGradientKind::Radial
+                || valid_renderer_f32_size(gradient.radius))
+            && gradient.stops.iter().all(|stop| {
+                stop.position.is_finite()
+                    && (0.0..=1.0).contains(&stop.position)
+                    && renderer_color_parses(&stop.color)
+            });
+        if !gradient_ok {
+            return refuse("an unusable gradient");
+        }
+    }
+    Ok(())
+}
+
+/// The renderer's f32 size rule: the cast must stay finite and positive.
+fn valid_renderer_f32_size(value: f64) -> bool {
+    let converted = value as f32;
+    converted.is_finite() && converted > 0.0
+}
+
+/// The renderer's color grammar (`render::text` / `render::shape` share
+/// `parse_hex_color`): a leading `#`, then 3, 4, 6, or 8 ASCII hex digits.
+fn renderer_color_parses(value: &str) -> bool {
+    let Some(digits) = value.strip_prefix('#') else {
+        return false;
+    };
+    matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn cleanup_failed_save(
     save_stream: &SaveStream,
     handle: SaveHandle,
     save_error: ServiceError,
 ) -> ServiceError {
+    // The output is already visible. A cleanup failure must not replace that
+    // result, or the caller is told the write never landed and retries.
+    if matches!(
+        save_error,
+        ServiceError::Published(_) | ServiceError::PublishedUnconfirmed(_)
+    ) {
+        let _ = save_stream.cancel(handle);
+        return save_error;
+    }
     match save_stream.cancel(handle) {
         Ok(()) => save_error,
         Err(ServiceError::Conflict(_)) => save_error,

@@ -17,6 +17,7 @@ pub(crate) mod text;
 mod test_input;
 
 pub use input::{RenderInput, RenderLayerPixels};
+pub use text::MAX_GLYPH_FONT_PX;
 
 /// Rasterize one text layer for the editor's live typing preview.
 ///
@@ -41,6 +42,17 @@ pub fn rasterize_shape_preview(
     params: &photrez_document::layer_params::ShapeParams,
 ) -> Option<(u32, u32, Vec<u8>)> {
     shape::rasterize_shape(params)
+        .ok()
+        .map(|bitmap| (bitmap.width, bitmap.height, bitmap.pixels))
+}
+
+/// Rasterize a full-canvas gradient for the headless paint operation.
+pub fn rasterize_gradient_preview(
+    width: f64,
+    height: f64,
+    gradient: &photrez_document::layer_params::ShapeGradient,
+) -> Option<(u32, u32, Vec<u8>)> {
+    shape::rasterize_gradient(width, height, gradient)
         .ok()
         .map(|bitmap| (bitmap.width, bitmap.height, bitmap.pixels))
 }

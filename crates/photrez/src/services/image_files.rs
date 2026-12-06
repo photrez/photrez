@@ -99,12 +99,37 @@ pub(crate) fn decode_import(
     file_io: &dyn FileIo,
     path: &Path,
 ) -> Result<DecodedImport, ServiceError> {
-    let format = ImageFormat::from_import_path(path)?;
+    // Reject an unsupported extension before the path becomes a persisted
+    // approval, so a bad pick leaves no lasting grant behind.
+    ImageFormat::from_import_path(path)?;
     file_io.approve_path(path)?;
+    decode_import_authorized(file_io, path)
+}
+
+/// Same decode as [`decode_import`] for a path the caller already authorized
+/// through its own boundary. The headless agent uses this because
+/// `RootFileIo` refuses to persist UI-style path approvals; it authorizes the
+/// path with `authorize_input` before calling here.
+pub(crate) fn decode_import_authorized(
+    file_io: &dyn FileIo,
+    path: &Path,
+) -> Result<DecodedImport, ServiceError> {
+    decode_import_authorized_with_budget(file_io, path, |_| Ok(()))
+}
+
+/// Same decode, with a caller budget checked after the header probe and before
+/// the pixel buffer is allocated. The closure receives the decoded byte count.
+pub(crate) fn decode_import_authorized_with_budget(
+    file_io: &dyn FileIo,
+    path: &Path,
+    budget: impl FnOnce(u64) -> Result<(), ServiceError>,
+) -> Result<DecodedImport, ServiceError> {
+    let format = ImageFormat::from_import_path(path)?;
     let bytes = file_io.read_approved(path, MAX_IMAGE_FILE_BYTES)?;
     let meta = image_dimensions(&bytes, format.image_format())
         .map_err(|error| ServiceError::Validation(format!("image probe failed: {error}")))?;
     let dimensions = check_dimensions(&meta)?;
+    budget(dimensions as u64)?;
     let mut rgba = vec![0; dimensions];
     let decoded = decode_image_into(&bytes, format.image_format(), &mut rgba)
         .map_err(|error| ServiceError::Validation(format!("image decode failed: {error}")))?;
@@ -154,43 +179,20 @@ pub(crate) fn encode_export(
 /// write still lands through a temp file and rename so a partial encode never
 /// replaces an existing image.
 pub(crate) fn write_export(path: &Path, bytes: &[u8]) -> Result<(), ServiceError> {
-    use std::fs::{self, OpenOptions};
-    use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    write_export_with(path, bytes, false)
+}
 
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
+fn write_export_with(path: &Path, bytes: &[u8], no_replace: bool) -> Result<(), ServiceError> {
+    super::save_stream::write_file_atomic_path(path, bytes, no_replace)
+}
 
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .ok_or_else(|| ServiceError::Validation("export path has no file name".into()))?;
-    let mut temp_name = name.to_os_string();
-    temp_name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temp_path = parent.join(temp_name);
-
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp_path)
-        .map_err(ServiceError::Io)?;
-    let write_result = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&temp_path);
-        return Err(ServiceError::Io(error));
-    }
-    if let Err(error) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(ServiceError::Io(error));
-    }
-    Ok(())
+/// Agent export: the target carries the trusted root handle acquired during
+/// authorization, so ancestor pathnames cannot redirect this write.
+pub(crate) fn write_export_new_target(
+    target: &crate::services::file_io::SaveTarget,
+    bytes: &[u8],
+) -> Result<(), ServiceError> {
+    super::save_stream::write_file_atomic(target, bytes, true)
 }
 
 #[cfg(test)]
@@ -199,7 +201,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use crate::services::file_io::LocalFileIo;
+    use crate::services::file_io::{FileIo, LocalFileIo};
     use crate::services::image_files::{ImageFormat, decode_import, encode_export, write_export};
     use crate::services::ptz_limits::MAX_LAYER_DIMENSION;
 
@@ -293,6 +295,11 @@ mod tests {
         let gif = directory.write("source.gif", b"GIF89a");
         let error = decode_import(&files, &gif).expect_err("GIF is not an import format");
         assert_eq!(error.code(), "E_VALIDATION");
+        // A rejected format must not leave a persisted approval behind.
+        assert!(
+            files.read_approved(&gif, 64).is_err(),
+            "the rejected path was never approved"
+        );
 
         let wide = encode_export(
             MAX_LAYER_DIMENSION as u32 + 1,

@@ -2,6 +2,39 @@
 //! gradient, bucket and eyedropper, through the one region helper.
 
 use super::*;
+use crate::app::tool_settings::shape_gradient_from_paint;
+use crate::state::ShapeFillMode;
+use photrez_core::document::layer_params::ShapeGradient;
+
+/// A Line has no interior, so a gradient has nothing to paint. Keep the
+/// foreground fallback there; closed shapes keep the requested gradient.
+fn shape_fill_for_kind(
+    kind: &ShapeKind,
+    mode: ShapeFillMode,
+    fill_enabled: bool,
+    gradient: Option<ShapeGradient>,
+    color: String,
+) -> ShapeFill {
+    if mode == ShapeFillMode::Gradient
+        && kind != &ShapeKind::Line
+        && let Some(gradient) = gradient
+    {
+        return ShapeFill {
+            kind: ShapeFillKind::Gradient,
+            color: gradient.stops[0].color.clone(),
+            gradient: Some(gradient),
+        };
+    }
+    ShapeFill {
+        gradient: None,
+        kind: if fill_enabled {
+            ShapeFillKind::Solid
+        } else {
+            ShapeFillKind::None
+        },
+        color,
+    }
+}
 
 impl App {
     pub(super) fn apply_selection(
@@ -54,6 +87,13 @@ impl App {
                 .iter()
                 .find(|layer| layer.id == id)
                 .ok_or_else(|| "the selected layer is missing from the document".to_string())?;
+            // Core rejects a move patch that changes a locked layer; send
+            // nothing for it instead of failing the gesture.
+            if (end.0 - start.0 != 0.0 || end.1 - start.1 != 0.0)
+                && (layer.locked || layer.lock_position == Some(true))
+            {
+                return Ok(());
+            }
             let transform = TransformPatch {
                 x: layer.transform.x + end.0 - start.0,
                 y: layer.transform.y + end.1 - start.1,
@@ -77,6 +117,13 @@ impl App {
                     .layers
                     .iter()
                     .find(|layer| layer.id == id)
+                    // Core rejects the whole batch when any patch violates
+                    // a lock, so locked members send no patch at all and
+                    // cannot block the eligible layers from moving.
+                    .filter(|layer| {
+                        !((end.0 - start.0 != 0.0 || end.1 - start.1 != 0.0)
+                            && (layer.locked || layer.lock_position == Some(true)))
+                    })
                     .map(|layer| {
                         let transform = TransformPatch {
                             x: layer.transform.x + end.0 - start.0,
@@ -107,6 +154,7 @@ impl App {
         let (doc_w, doc_h) = self.active_document_size()?;
         let (
             kind,
+            fill_mode,
             fill_enabled,
             stroke_enabled,
             stroke_width,
@@ -118,6 +166,7 @@ impl App {
             let state = self.state.read(cx);
             (
                 shape_tool_kind(state.shape_kind),
+                state.shape_fill_mode,
                 state.shape_fill,
                 state.shape_stroke,
                 state.shape_stroke_width,
@@ -127,19 +176,23 @@ impl App {
                 hex_color(state.fg_color),
             )
         };
+        let gradient = if fill_mode == ShapeFillMode::Gradient && kind != ShapeKind::Line {
+            Some(shape_gradient_from_paint(
+                self.state.read(cx),
+                width,
+                height,
+                None,
+            ))
+        } else {
+            None
+        };
+        let fill = shape_fill_for_kind(&kind, fill_mode, fill_enabled, gradient, color);
         let params = ShapeParams {
             kind,
             width,
             height,
             radius: radius.clamp(0.0, width.min(height) / 2.0),
-            fill: ShapeFill {
-                kind: if fill_enabled {
-                    ShapeFillKind::Solid
-                } else {
-                    ShapeFillKind::None
-                },
-                color,
-            },
+            fill,
             stroke: ShapeStroke {
                 enabled: stroke_enabled,
                 color: stroke_color,
@@ -462,5 +515,50 @@ impl App {
                 .set_history_label(&doc_id, label);
         }
         self.refresh_after_edit(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photrez_core::document::layer_params::ShapeGradientStop;
+
+    fn gradient() -> ShapeGradient {
+        ShapeGradient {
+            stops: vec![ShapeGradientStop {
+                position: 0.0,
+                color: "#112233".to_owned(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn line_shape_keeps_the_foreground_fill_instead_of_a_gradient() {
+        // RED before fix: Gradient mode stored ShapeFillKind::Gradient on a
+        // Line, which the shape rasterizer cannot paint.
+        // GREEN: a Line keeps the foreground solid fill; closed shapes keep
+        // the gradient and its first stop color.
+        let line = shape_fill_for_kind(
+            &ShapeKind::Line,
+            ShapeFillMode::Gradient,
+            true,
+            Some(gradient()),
+            "#abcdef".to_owned(),
+        );
+        assert_eq!(line.kind, ShapeFillKind::Solid);
+        assert_eq!(line.color, "#abcdef");
+        assert!(line.gradient.is_none());
+
+        let rect = shape_fill_for_kind(
+            &ShapeKind::Rect,
+            ShapeFillMode::Gradient,
+            true,
+            Some(gradient()),
+            "#abcdef".to_owned(),
+        );
+        assert_eq!(rect.kind, ShapeFillKind::Gradient);
+        assert_eq!(rect.color, "#112233");
+        assert!(rect.gradient.is_some());
     }
 }

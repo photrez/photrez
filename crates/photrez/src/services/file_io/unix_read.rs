@@ -65,6 +65,7 @@ mod supported {
         fn openat(dirfd: i32, pathname: *const std::ffi::c_char, flags: i32, ...) -> i32;
     }
 
+    #[derive(Debug)]
     pub(crate) struct DirectoryHandle(File);
 
     pub(crate) fn open_directory_path(path: &Path) -> Result<DirectoryHandle, ServiceError> {
@@ -88,15 +89,89 @@ mod supported {
         Ok(current)
     }
 
+    pub(crate) fn open_beneath(
+        root: &DirectoryHandle,
+        relative: &Path,
+    ) -> Result<File, ServiceError> {
+        let components: Vec<Component<'_>> = relative.components().collect();
+        let Some((leaf, ancestors)) = components.split_last() else {
+            return Err(ServiceError::Validation(
+                "Read path has no file name".to_owned(),
+            ));
+        };
+        // Keep every ancestor descriptor until the leaf is opened and the
+        // chain verified, so a nested directory renamed outside the root
+        // during the walk cannot smuggle the leaf outside with it.
+        let mut opened: Vec<(std::ffi::OsString, DirectoryHandle)> = Vec::new();
+        for component in ancestors {
+            let Component::Normal(name) = component else {
+                return Err(ServiceError::Validation(
+                    "Read path is not a normalized relative path".to_owned(),
+                ));
+            };
+            let parent = opened.last().map(|(_, dir)| dir).unwrap_or(root);
+            let next = open_directory_at(parent, name)?;
+            opened.push((name.to_os_string(), next));
+        }
+        let Component::Normal(name) = leaf else {
+            return Err(ServiceError::Validation(
+                "Read path has no file name".to_owned(),
+            ));
+        };
+        let parent = opened.last().map(|(_, dir)| dir).unwrap_or(root);
+        let file = open_file_under(&parent.0, name)?;
+        verify_open_chain(root, &opened, name, &file)?;
+        Ok(file)
+    }
+
+    /// Re-resolve every ancestor entry beneath the retained root handle and
+    /// compare identities with the descriptors the leaf was opened through.
+    /// A mismatch (or a vanished entry) means a directory moved during the
+    /// walk; the already-open leaf is dropped un-read by the caller error.
+    fn verify_open_chain(
+        root: &DirectoryHandle,
+        ancestors: &[(std::ffi::OsString, DirectoryHandle)],
+        leaf: &OsStr,
+        opened_leaf: &File,
+    ) -> Result<(), ServiceError> {
+        use std::os::unix::fs::MetadataExt as _;
+        let identity = |file: &File| {
+            file.metadata()
+                .map(|metadata| (metadata.dev(), metadata.ino()))
+                .map_err(ServiceError::Io)
+        };
+        let mut parent = root;
+        for (name, handle) in ancestors {
+            let fresh = open_directory_at(parent, name)?;
+            if identity(&fresh.0)? != identity(&handle.0)? {
+                return Err(ServiceError::Validation(
+                    "Read path ancestor changed during open".to_owned(),
+                ));
+            }
+            parent = handle;
+        }
+        let fresh_leaf = open_file_under(&parent.0, leaf)?;
+        if identity(&fresh_leaf)? != identity(opened_leaf)? {
+            return Err(ServiceError::Validation(
+                "Read path changed during open".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn open_file_at(
         parent: &DirectoryHandle,
         name: &OsStr,
     ) -> Result<File, ServiceError> {
+        open_file_under(&parent.0, name)
+    }
+
+    fn open_file_under(parent: &File, name: &OsStr) -> Result<File, ServiceError> {
         validate_leaf(name)?;
         let name = CString::new(name.as_bytes()).map_err(|_| {
             ServiceError::Validation("Read path contains an invalid component".to_owned())
         })?;
-        let fd = open_at(parent.0.as_raw_fd(), &name, FILE_FLAGS)?;
+        let fd = open_at(parent.as_raw_fd(), &name, FILE_FLAGS)?;
         // SAFETY: openat returned a new, exclusively owned descriptor; File takes ownership once.
         let file = unsafe { File::from_raw_fd(fd) };
         if !file.metadata().map_err(ServiceError::Io)?.is_file() {
@@ -105,6 +180,15 @@ mod supported {
             ));
         }
         Ok(file)
+    }
+
+    pub(crate) fn directory_identity(handle: &DirectoryHandle) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt as _;
+        handle
+            .0
+            .metadata()
+            .ok()
+            .map(|metadata| (metadata.dev(), metadata.ino()))
     }
 
     pub(crate) fn open_read_file(path: &Path) -> Result<File, ServiceError> {
@@ -169,12 +253,14 @@ mod supported {
         any(target_arch = "aarch64", target_arch = "x86_64")
     )
 ))]
-pub(super) use supported::open_read_file;
+pub(super) use supported::{
+    DirectoryHandle, directory_identity, open_beneath, open_directory_path, open_read_file,
+};
 
-/// The production path opens by absolute path only; the parent-handle helpers
-/// exist so the race-resistance tests can hold a directory handle across an
-/// ancestor swap. They are re-exported for exactly that build, and only the two
-/// functions the tests name - the handle type stays private to this module.
+/// The parent-handle helper exists so the race-resistance tests can hold a
+/// directory handle across an ancestor swap. It is re-exported for exactly that
+/// build, and only the function the tests name; `DirectoryHandle` is exported
+/// separately for the retained read roots.
 #[cfg(all(
     any(
         all(target_os = "linux", target_arch = "x86_64"),
@@ -185,7 +271,7 @@ pub(super) use supported::open_read_file;
     ),
     test
 ))]
-pub(super) use supported::{open_directory_path, open_file_at};
+pub(super) use supported::open_file_at;
 
 #[cfg(not(any(
     all(target_os = "linux", target_arch = "x86_64"),
@@ -199,8 +285,28 @@ mod unsupported {
     use std::fs::File;
     use std::path::Path;
 
+    #[derive(Debug)]
+    pub(crate) struct DirectoryHandle;
+
+    pub(crate) fn open_directory_path(_path: &Path) -> Result<DirectoryHandle, ServiceError> {
+        Ok(DirectoryHandle)
+    }
+
+    pub(crate) fn directory_identity(_handle: &DirectoryHandle) -> Option<(u64, u64)> {
+        None
+    }
+
+    pub(crate) fn open_beneath(
+        _root: &DirectoryHandle,
+        _relative: &Path,
+    ) -> Result<File, ServiceError> {
+        Err(ServiceError::Validation(
+            "Handle-bound reads are unsupported on this Unix platform".to_owned(),
+        ))
+    }
+
     // Fail closed rather than guess ABI constants outside a verified target.
-    pub(super) fn open_read_file(_path: &Path) -> Result<File, ServiceError> {
+    pub(crate) fn open_read_file(_path: &Path) -> Result<File, ServiceError> {
         Err(ServiceError::Validation(
             "Handle-bound reads are unsupported on this Unix platform".to_owned(),
         ))
@@ -214,4 +320,6 @@ mod unsupported {
         any(target_arch = "aarch64", target_arch = "x86_64")
     )
 )))]
-pub(super) use unsupported::open_read_file;
+pub(super) use unsupported::{
+    DirectoryHandle, directory_identity, open_beneath, open_directory_path, open_read_file,
+};

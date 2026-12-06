@@ -228,4 +228,15 @@ fn set_selection_rejects_nonfinite_or_negative_dims_with_e_invalid() {
         shape: None,
         inverted: None,
     });
+    // Each field is finite, but `x + width` overflows, so the rotated corners
+    // the selection mask needs are not representable.
+    bad(SelectionState {
+        x: f64::MAX,
+        y: 0.0,
+        width: f64::MAX,
+        height: 1.0,
+        angle: 0.0,
+        shape: None,
+        inverted: None,
+    });
 }

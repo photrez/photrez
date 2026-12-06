@@ -136,7 +136,16 @@ impl AutosaveStore {
         let mut manifest = self.read_manifest()?;
         fs::create_dir_all(&self.autosave_dir).map_err(ServiceError::Io)?;
         let path = self.archive_path(doc_id)?;
-        loaded.save_to(files, &path, save_stream)?;
+        // An archive confirmed at the expected path is recorded even when
+        // its directory flush failed, so startup recovery can offer it;
+        // the durability warning is returned after the manifest lands. An
+        // unconfirmed location is never recorded.
+        let mut published_warning: Option<String> = None;
+        match loaded.save_to(files, &path, save_stream) {
+            Ok(_) => {}
+            Err(ServiceError::Published(message)) => published_warning = Some(message),
+            Err(error) => return Err(error),
+        }
         manifest.entries.insert(
             doc_id.to_owned(),
             AutosaveEntry {
@@ -146,7 +155,10 @@ impl AutosaveStore {
             },
         );
         self.write_manifest(&manifest)?;
-        Ok(true)
+        match published_warning {
+            Some(message) => Err(ServiceError::Published(message)),
+            None => Ok(true),
+        }
     }
 
     pub(crate) fn list(&self) -> Result<Vec<AutosaveEntry>, ServiceError> {

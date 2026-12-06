@@ -614,7 +614,7 @@ impl App {
             x: gx + gw / 2.0,
             y: gy + gh / 2.0,
         };
-        let previews: Vec<(String, Transform2D)> = match drag.mode {
+        let mut previews: Vec<(String, Transform2D)> = match drag.mode {
             TransformMode::Move => {
                 let dx = doc.x - drag.start_doc.x;
                 let dy = doc.y - drag.start_doc.y;
@@ -696,6 +696,19 @@ impl App {
                     .collect()
             }
         };
+        // Position-locked members stay in Rotate and Resize gestures (only
+        // Move excludes them up front), but their x/y must not change or
+        // core rejects the whole batch on pointer-up. Clamp the preview
+        // (and therefore the commit, which replays it) to their start
+        // position, mirroring core's transform_lock_violation.
+        for (id, transform) in &mut previews {
+            if let Some(member) = drag.members.iter().find(|member| &member.id == id)
+                && member.lock_position
+            {
+                transform.x = member.start.x;
+                transform.y = member.start.y;
+            }
+        }
         let hud = match drag.mode {
             TransformMode::Move => Some(crate::state::HudInfo {
                 mode: crate::state::HudMode::Move,
@@ -924,6 +937,20 @@ impl App {
             true,
             cx,
         )
+    }
+
+    /// True when an active transform drag (single or group) targets
+    /// `layer_id`. The live bridge uses this to decide whether a crop
+    /// fill that resets the Background placement also invalidates the
+    /// drag, whose preview still holds the pre-fill placement.
+    pub(crate) fn transform_drag_targets(&self, layer_id: &str) -> bool {
+        self.transform_drag
+            .as_ref()
+            .is_some_and(|drag| drag.layer_id == layer_id)
+            || self
+                .group_transform_drag
+                .as_ref()
+                .is_some_and(|drag| drag.members.iter().any(|member| member.id == layer_id))
     }
 
     /// Drop the preview without committing.

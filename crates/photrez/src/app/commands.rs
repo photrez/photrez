@@ -33,6 +33,11 @@ use crate::state::DialogId;
 
 static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Whether a new dialog replaces a bridge-consent prompt.
+pub(super) fn bridge_consent_is_displaced(current: Option<&DialogId>) -> bool {
+    current == Some(&DialogId::AgentConsent)
+}
+
 impl App {
     fn save_active_document(&mut self) -> Result<(), ServiceError> {
         let doc_id = self
@@ -76,6 +81,9 @@ impl App {
             return true;
         }
         self.pending_close = Some(super::CloseIntent::Window { doc_id });
+        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
+            self.pending_bridge_consent = true;
+        }
         self.state.update(cx, |state, _| {
             state.active_dialog = Some(DialogId::DirtyClose);
         });
@@ -136,6 +144,10 @@ impl App {
     }
 
     pub(crate) fn close_document_action(&mut self, _: &CloseDocument, cx: &mut Context<Self>) {
+        // The startup Recovery prompt owns the window until the user chooses.
+        if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
+            return;
+        }
         self.pending_close = None;
         let Some(doc_id) = self
             .active_document
@@ -150,11 +162,19 @@ impl App {
             .is_some_and(|session| session.is_dirty());
         if dirty {
             self.pending_close = Some(super::CloseIntent::Document { doc_id });
+            if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
+                self.pending_bridge_consent = true;
+            }
             self.state.update(cx, |state, _| {
                 state.active_dialog = Some(DialogId::DirtyClose);
             });
             cx.notify();
             return;
+        }
+        // A clean close also replaces the consent prompt. Record it before
+        // the document state clears the dialog.
+        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
+            self.pending_bridge_consent = true;
         }
         self.close_active_document(cx);
     }
@@ -199,6 +219,7 @@ impl App {
             state.layer_flags.clear();
             state.history.clear();
         });
+        self.maybe_show_pending_bridge_consent(cx);
         self.document_tabs.retain(|open| open != doc_id);
         self.tab_cameras.remove(doc_id);
         self.project_tabs(cx);
@@ -212,6 +233,9 @@ impl App {
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
         });
+        // A consent prompt DirtyClose replaced goes back up on Cancel. A
+        // confirmed quit never reaches this path, so consent stays retired.
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
     }
 
@@ -239,11 +263,15 @@ impl App {
             state.clear_dialog_transient_selectors();
         });
         match intent {
-            super::CloseIntent::Document { doc_id } => self.close_document_by_id(&doc_id, cx),
+            super::CloseIntent::Document { doc_id } => {
+                self.close_document_by_id(&doc_id, cx);
+                self.maybe_show_pending_bridge_consent(cx);
+            }
             super::CloseIntent::Tab { doc_id } => {
                 self.close_document_tab_unchecked(&doc_id, cx);
             }
             super::CloseIntent::Window { doc_id } => {
+                self.pending_bridge_consent = false;
                 self.close_document_by_id(&doc_id, cx);
                 self.pending_window_close = true;
             }
@@ -266,6 +294,8 @@ impl App {
                     .map(|document| document.doc_id.clone())
             })
         else {
+            self.pending_close = None;
+            self.maybe_show_pending_bridge_consent(cx);
             self.set_status_error(Some("Save failed: no document to close".into()), cx);
             return;
         };
@@ -287,6 +317,7 @@ impl App {
                 && let Err(error) = self.activate_document(&doc_id, cx)
             {
                 self.pending_close = None;
+                self.maybe_show_pending_bridge_consent(cx);
                 self.set_status_error(Some(format!("Save As failed: {error}")), cx);
                 return;
             }
@@ -297,6 +328,7 @@ impl App {
             Ok(()) => self.finish_pending_close(cx),
             Err(error) => {
                 self.pending_close = None;
+                self.maybe_show_pending_bridge_consent(cx);
                 let status = format!("Save failed ({}): {error}", error.code());
                 self.set_status_error(Some(status), cx);
             }
@@ -332,10 +364,14 @@ impl App {
             .as_ref()
             .map(|document| document.doc_id.clone())
         else {
+            self.pending_close = None;
+            self.maybe_show_pending_bridge_consent(cx);
             self.set_status_error(Some("Save As failed: no active document".into()), cx);
             return;
         };
         let Some((directory, suggested)) = self.save_as_prompt() else {
+            self.pending_close = None;
+            self.maybe_show_pending_bridge_consent(cx);
             self.set_status_error(Some("Save As failed: no active document".into()), cx);
             return;
         };
@@ -348,14 +384,16 @@ impl App {
             let selected = match receiver.await {
                 Ok(Ok(Some(path))) => path,
                 Ok(Ok(None)) => {
-                    this.update(cx, |app, _| app.clear_close_intent(close_intent.as_ref()))
-                        .ok();
+                    this.update(cx, |app, cx| {
+                        app.clear_close_intent(close_intent.as_ref(), cx)
+                    })
+                    .ok();
                     return;
                 }
                 Ok(Err(error)) => {
                     let status = format!("Save As failed: {error:?}");
                     this.update(cx, |app, cx| {
-                        app.clear_close_intent(close_intent.as_ref());
+                        app.clear_close_intent(close_intent.as_ref(), cx);
                         app.set_status_error(Some(status), cx);
                     })
                     .ok();
@@ -364,7 +402,7 @@ impl App {
                 Err(error) => {
                     let status = format!("Save As dialog failed: {error:?}");
                     this.update(cx, |app, cx| {
-                        app.clear_close_intent(close_intent.as_ref());
+                        app.clear_close_intent(close_intent.as_ref(), cx);
                         app.set_status_error(Some(status), cx);
                     })
                     .ok();
@@ -390,9 +428,10 @@ impl App {
         ))
     }
 
-    fn clear_close_intent(&mut self, intent: Option<&super::CloseIntent>) {
+    fn clear_close_intent(&mut self, intent: Option<&super::CloseIntent>, cx: &mut Context<Self>) {
         if intent.is_some_and(|intent| self.pending_close.as_ref() == Some(intent)) {
             self.pending_close = None;
+            self.maybe_show_pending_bridge_consent(cx);
         }
     }
 
@@ -415,7 +454,7 @@ impl App {
             Ok(())
         })();
         if let Err(error) = result {
-            self.clear_close_intent(close_intent);
+            self.clear_close_intent(close_intent, cx);
             return Err(error);
         }
         self.state.update(cx, |state, _| state.status_error = None);
@@ -425,6 +464,8 @@ impl App {
         {
             self.pending_close = None;
             self.finish_close_intent(intent.clone(), cx);
+        } else if close_intent.is_some() {
+            self.maybe_show_pending_bridge_consent(cx);
         }
         Ok(())
     }
@@ -517,9 +558,16 @@ impl App {
     }
 
     pub(crate) fn export_document_action(&mut self, _: &ExportDocument, cx: &mut Context<Self>) {
+        // The startup Recovery prompt owns the window until the user chooses.
+        if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
+            return;
+        }
         if self.active_document.is_none() {
             self.set_status_error(Some("Export failed: no active document".into()), cx);
             return;
+        }
+        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
+            self.pending_bridge_consent = true;
         }
         self.state.update(cx, |state, _| {
             state.active_dialog = Some(DialogId::Export);
@@ -534,6 +582,7 @@ impl App {
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
         });
+        self.maybe_show_pending_bridge_consent(cx);
         let Some((directory, suggested)) = self.export_prompt(cx) else {
             self.set_status_error(Some("Export failed: no active document".into()), cx);
             return;
@@ -663,8 +712,20 @@ impl App {
         bytes: &[u8],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        image_files::write_export(path, bytes)
-            .map_err(|error| format!("Export failed ({}): {error}", error.code()))?;
+        image_files::write_export(path, bytes).map_err(|error| match error {
+            // The file is already published; only its directory entry is not
+            // durable. Saying "Export failed" would deny bytes that are on
+            // disk.
+            ServiceError::Published(message) => format!(
+                "Export written to {} but its directory sync failed, so durability is not confirmed: {message}",
+                path.display()
+            ),
+            ServiceError::PublishedUnconfirmed(message) => format!(
+                "Export written, but {} may no longer name it after the destination moved: {message}",
+                path.display()
+            ),
+            other => format!("Export failed ({}): {other}", other.code()),
+        })?;
         self.state.update(cx, |state, _| state.status_error = None);
         cx.notify();
         Ok(())
@@ -714,6 +775,10 @@ impl App {
     }
 
     pub(crate) fn print_document_action(&mut self, _: &PrintDocument, cx: &mut Context<Self>) {
+        // The startup Recovery prompt owns the window until the user chooses.
+        if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
+            return;
+        }
         if self.active_document.is_none() {
             self.set_status_error(
                 Some("Print failed (E_CONFLICT): no active document".into()),
@@ -730,6 +795,9 @@ impl App {
         printers: Result<Vec<String>, PrintError>,
         cx: &mut Context<Self>,
     ) {
+        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
+            self.pending_bridge_consent = true;
+        }
         let (printers, print_error) = printer_list_result(printers);
         self.state.update(cx, |state, _| {
             state.clear_dialog_transient_selectors();
@@ -801,6 +869,7 @@ impl App {
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
         });
+        self.maybe_show_pending_bridge_consent(cx);
         let (copies, landscape, paper_index, printer) = {
             let state = self.state.read(cx);
             (
@@ -862,12 +931,44 @@ impl App {
         Ok(())
     }
 
+    /// Put the startup Recovery dialog back over a consent prompt the bridge
+    /// installed. The prompt waits for the dialog-close path.
+    pub(crate) fn defer_bridge_consent(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).active_dialog != Some(DialogId::AgentConsent) {
+            return;
+        }
+        self.state.update(cx, |state, cx| {
+            state.active_dialog = Some(DialogId::Recovery);
+            cx.notify();
+        });
+        self.pending_bridge_consent = true;
+    }
+
+    /// Show a deferred bridge consent prompt once no dialog covers the shell.
+    pub(crate) fn maybe_show_pending_bridge_consent(&mut self, cx: &mut Context<Self>) {
+        if self.bridge_consent() != crate::agent_bridge::BridgeConsent::None {
+            // A granted bridge must never reopen as a modal prompt; the
+            // non-modal Revoke bar already covers the granted state.
+            self.pending_bridge_consent = false;
+            return;
+        }
+        if !self.pending_bridge_consent || self.state.read(cx).active_dialog.is_some() {
+            return;
+        }
+        self.pending_bridge_consent = false;
+        self.state.update(cx, |state, cx| {
+            state.active_dialog = Some(DialogId::AgentConsent);
+            cx.notify();
+        });
+    }
+
     /// Clear the active dialog ID; each caller owns any session cleanup.
     pub(crate) fn close_active_dialog(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
         });
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
     }
 
@@ -895,5 +996,351 @@ fn printer_list_result(result: Result<Vec<String>, PrintError>) -> (Vec<String>,
     match result {
         Ok(printers) => (printers, None),
         Err(error) => (Vec::new(), Some(error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mount_commands_test_app(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        gpui_kit::WindowHandle<gpui_kit::base::Root>,
+        gpui_kit::Entity<App>,
+    ) {
+        use gpui_kit::base::Root;
+        use gpui_kit::{AppContext, Bounds, Point, WindowBounds, WindowOptions, px, size};
+
+        cx.update(|cx| {
+            crate::init_gpui_host(cx, None);
+            cx.set_reduce_motion(true);
+            crate::views::title_bar::init(&cx.svg_renderer());
+            crate::app::load_fonts(cx);
+        });
+        cx.update(|cx| {
+            let bounds = Bounds {
+                origin: Point::default(),
+                size: size(px(1366.), px(820.)),
+            };
+            let (window, content) = gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| App::new(window, None, None, cx)),
+            )
+            .expect("open test window");
+            (window.downcast::<Root>().expect("base root"), content)
+        })
+    }
+
+    /// RED: after autosave restore, DirtyClose overwrote a deferred AgentConsent
+    /// prompt; Cancel cleared the dialog without restoring consent, leaving the
+    /// bridge with no control to reopen it. GREEN: the displacement is recorded
+    /// and Cancel releases the prompt again.
+    #[test]
+    fn dirty_close_preserves_a_displaced_consent_prompt() {
+        assert!(bridge_consent_is_displaced(Some(&DialogId::AgentConsent)));
+        assert!(!bridge_consent_is_displaced(None));
+        assert!(!bridge_consent_is_displaced(Some(&DialogId::Recovery)));
+        let cancel = include_str!("commands.rs")
+            .split("fn dirty_close_cancel(")
+            .nth(1)
+            .expect("cancel body")
+            .split("\n    pub(crate) fn ")
+            .next()
+            .expect("cancel fn only");
+        assert!(
+            cancel.contains("self.maybe_show_pending_bridge_consent(cx)"),
+            "Cancel must release the consent prompt DirtyClose displaced"
+        );
+    }
+
+    /// RED: Save As cancel or failure cleared `pending_close` but left consent
+    /// pending with no open dialog. GREEN: every failed close releases consent,
+    /// document-only close restores it, and confirmed window quit retires it.
+    #[test]
+    fn close_attempts_release_or_retire_deferred_consent() {
+        let source = include_str!("commands.rs");
+        let clear = source
+            .split("fn clear_close_intent(")
+            .nth(1)
+            .expect("clear close intent")
+            .split("\n    fn save_document_to")
+            .next()
+            .expect("clear close intent body");
+        assert!(clear.contains("self.maybe_show_pending_bridge_consent(cx)"));
+
+        let dirty_save = source
+            .split("pub(crate) fn dirty_close_save(")
+            .nth(1)
+            .expect("dirty close save")
+            .split("\n    pub(crate) fn save_document_action")
+            .next()
+            .expect("dirty close save body");
+        assert!(dirty_save.contains("self.maybe_show_pending_bridge_consent(cx)"));
+
+        let finish = source
+            .split("fn finish_close_intent(")
+            .nth(1)
+            .expect("finish close intent")
+            .split("\n    /// Save then close.")
+            .next()
+            .expect("finish close intent body");
+        assert!(finish.contains("CloseIntent::Document"));
+        assert!(finish.contains("self.maybe_show_pending_bridge_consent(cx)"));
+        assert!(finish.contains("self.pending_bridge_consent = false"));
+    }
+
+    /// RED: clean close replaced AgentConsent without recording its displacement.
+    /// GREEN: the document closes, then the pending consent prompt returns.
+    #[gpui_kit::test]
+    fn clean_close_closes_document_and_restores_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
+        let source = include_str!("commands.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let clean_close = source
+            .split("pub(crate) fn close_document_action(")
+            .nth(1)
+            .expect("close action")
+            .split("\n    fn close_active_document(")
+            .next()
+            .expect("close action body");
+        let clean_branch = clean_close
+            .split("// A clean close also replaces the consent prompt.")
+            .nth(1)
+            .expect("clean close branch")
+            .split("self.close_active_document(cx);")
+            .next()
+            .expect("clean close displacement check");
+        assert!(
+            clean_branch.contains("bridge_consent_is_displaced("),
+            "the clean branch must record a displaced consent prompt"
+        );
+        let by_id = source
+            .split("fn close_document_by_id(")
+            .nth(1)
+            .expect("close by id")
+            .split("\n    /// Cancel the dirty-close prompt")
+            .next()
+            .expect("close by id body");
+        assert!(by_id.contains("self.maybe_show_pending_bridge_consent(cx)"));
+        let quit = source
+            .split("super::CloseIntent::Window { doc_id } => {")
+            .nth(1)
+            .expect("window intent")
+            .split("\n        }")
+            .next()
+            .expect("window intent body");
+        assert!(quit.contains("self.pending_bridge_consent = false"));
+
+        let print_open = source
+            .split("pub(crate) fn open_print_dialog_with_printers(")
+            .nth(1)
+            .expect("print dialog open")
+            .split("\n    /// Re-list the platform printers")
+            .next()
+            .expect("print dialog open body");
+        assert!(print_open.contains("bridge_consent_is_displaced("));
+        let print_now = source
+            .split("pub(crate) fn print_now(")
+            .nth(1)
+            .expect("print action")
+            .split("\n    #[cfg(test)]")
+            .next()
+            .expect("print action body");
+        assert!(print_now.contains("self.maybe_show_pending_bridge_consent(cx)"));
+
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.install_shot_document(cx);
+                let doc_id = app
+                    .active_document
+                    .as_ref()
+                    .expect("the test document is installed")
+                    .doc_id
+                    .clone();
+                assert!(
+                    !app.sessions
+                        .get(&doc_id)
+                        .expect("the test session is registered")
+                        .is_dirty(),
+                    "the test document must take the clean-close branch"
+                );
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+
+                app.close_document_action(&CloseDocument, cx);
+
+                assert!(app.active_document.is_none(), "the document must close");
+                assert!(!app.state.read(cx).has_document);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent)
+                );
+
+                app.open_print_dialog_with_printers(Ok(Vec::new()), cx);
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::Print));
+                app.close_active_dialog(cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "closing Print must restore the displaced consent prompt"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// RED: Export replaced AgentConsent without recording or restoring it.
+    /// GREEN: closing or confirming Export releases the pending prompt.
+    #[gpui_kit::test]
+    fn export_dialog_restores_displaced_consent(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.install_shot_document(cx);
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+
+                app.export_document_action(&ExportDocument, cx);
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::Export));
+                app.close_active_dialog(cx);
+                let restored_on_close =
+                    app.state.read(cx).active_dialog == Some(DialogId::AgentConsent);
+
+                app.export_document_action(&ExportDocument, cx);
+                app.export_now(cx);
+                let restored_on_confirm =
+                    app.state.read(cx).active_dialog == Some(DialogId::AgentConsent);
+
+                assert!(
+                    restored_on_close,
+                    "closing Export restores the displaced consent prompt"
+                );
+                assert!(
+                    restored_on_confirm,
+                    "confirming Export restores the displaced consent prompt"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// RED: Ctrl+N replaced AgentConsent, and Cancel cleared the dialog without
+    /// restoring it. Green: Cancel and Create both release the deferred prompt.
+    #[gpui_kit::test]
+    fn new_document_restores_displaced_consent(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+
+                app.new_document_action(&NewDocumentAction, cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::NewDocument)
+                );
+                app.close_new_document(cx);
+                let restored_on_cancel =
+                    app.state.read(cx).active_dialog == Some(DialogId::AgentConsent);
+
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+                app.new_document_action(&NewDocumentAction, cx);
+                app.create_new_document(cx);
+                let restored_on_create =
+                    app.state.read(cx).active_dialog == Some(DialogId::AgentConsent);
+
+                assert!(
+                    restored_on_cancel,
+                    "cancelling New Document restores the displaced consent prompt"
+                );
+                assert!(
+                    restored_on_create,
+                    "creating a document restores the displaced consent prompt"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// RED: Ctrl+N replaced the startup Recovery prompt, so the user lost the
+    /// recovery choice. Green: Recovery keeps the window until the user picks.
+    #[gpui_kit::test]
+    fn new_document_does_not_replace_the_recovery_prompt(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::Recovery);
+                    cx.notify();
+                });
+
+                app.new_document_action(&NewDocumentAction, cx);
+
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::Recovery),
+                    "Ctrl+N must not cover the recovery choice"
+                );
+                assert!(
+                    app.state.read(cx).new_document.is_none(),
+                    "no New Document session starts while Recovery is open"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// RED: Print, Export and Close replaced the startup Recovery prompt, so
+    /// the user lost the recovery choice. Green: Recovery keeps the window.
+    #[gpui_kit::test]
+    fn global_shortcuts_do_not_replace_the_recovery_prompt(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.install_shot_document(cx);
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::Recovery);
+                    cx.notify();
+                });
+
+                app.export_document_action(&ExportDocument, cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::Recovery),
+                    "Ctrl+Alt+E must not cover the recovery choice"
+                );
+
+                app.print_document_action(&PrintDocument, cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::Recovery),
+                    "Ctrl+P must not cover the recovery choice"
+                );
+
+                app.close_document_action(&CloseDocument, cx);
+                assert!(
+                    app.active_document.is_some(),
+                    "Ctrl+W must not close the startup document while Recovery is open"
+                );
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::Recovery));
+            });
+        })
+        .expect("test window remains open");
     }
 }
