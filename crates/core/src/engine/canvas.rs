@@ -194,45 +194,6 @@ impl DocumentCore {
         let sin = rad.sin();
         let export_scale_x = final_w / width;
         let export_scale_y = final_h / height;
-        // The destructive bake keeps or clears a source pixel by its
-        // center's mapped position. Under a scaled, rotated, or flipped
-        // final placement that test discards pixels that still paint
-        // inside the crop, so refuse those rasters instead of losing
-        // them. Locked rasters are neither moved nor baked, so they
-        // cannot lose pixels here.
-        if delete_cropped_pixels {
-            // Grid-aligned final placements keep or discard exactly the
-            // pixels the center test should: every source pixel whose
-            // footprint overlaps the output has its center inside it.
-            // Anything else (non-aligned offset, rotation, or flip) can
-            // discard a pixel that still paints inside the crop.
-            let grid_aligned = |offset: f64, final_scale: f64| {
-                final_scale == 0.0
-                    || (offset % final_scale).abs() < 1e-9
-                    || (final_scale - (offset % final_scale)).abs() < 1e-9
-            };
-            let transformed_raster = self.layers.0.iter().any(|layer| {
-                if layer.layer_type != Some(LayerType::Raster) || layer.locked == Some(true) {
-                    return false;
-                }
-                let final_scale_x = (layer.scale_x * export_scale_x).abs();
-                let final_scale_y = (layer.scale_y * export_scale_y).abs();
-                let final_rotation = normalize_rotation(normalize_rotation(layer.rotation) - rot);
-                let final_x = (layer.x - x) * export_scale_x;
-                let final_y = (layer.y - y) * export_scale_y;
-                final_rotation != 0.0
-                    || layer.flip_h == Some(true)
-                    || layer.flip_v == Some(true)
-                    || !grid_aligned(final_x, final_scale_x)
-                    || !grid_aligned(final_y, final_scale_y)
-            });
-            if transformed_raster {
-                return Err(e_invalid(
-                    "applyCrop cannot destructively crop a transformed raster layer without losing visible pixels; use delete_cropped_pixels=false",
-                ));
-            }
-        }
-
         // Existing Background content is sampled after the crop transform. If
         // no Background exists, the fill creates one at the end of layer order.
         let existing_background_id = fill_background.and_then(|_| {
@@ -302,6 +263,31 @@ impl DocumentCore {
                     return Err(e_invalid(
                         "applyCrop would place a layer at a non-finite coordinate",
                     ));
+                }
+                // The destructive bake keeps or clears a source pixel by
+                // its mapped center. Only a grid-aligned final placement
+                // (no net rotation or flip) keeps exactly the pixels the
+                // center test should; anything else can discard a pixel
+                // whose footprint still paints inside the output, as when
+                // equal layer and crop rotations cancel but the mapped
+                // center lands on a half-pixel. Locked layers never reach
+                // here (skipped above) and preserve their pixels.
+                if delete_cropped_pixels && layer.layer_type == Some(LayerType::Raster) {
+                    let grid_aligned = |offset: f64, final_scale: f64| {
+                        final_scale == 0.0
+                            || (offset % final_scale).abs() < 1e-9
+                            || (final_scale - (offset % final_scale)).abs() < 1e-9
+                    };
+                    if final_rotation != 0.0
+                        || layer.flip_h == Some(true)
+                        || layer.flip_v == Some(true)
+                        || !grid_aligned(new_x, final_scale_x.abs())
+                        || !grid_aligned(new_y, final_scale_y.abs())
+                    {
+                        return Err(e_invalid(
+                            "applyCrop cannot destructively crop a raster layer whose final placement is not grid-aligned without losing visible pixels; use delete_cropped_pixels=false",
+                        ));
+                    }
                 }
                 let mut changed = layer;
                 changed.x = new_x;

@@ -341,6 +341,31 @@ fn destructive_crop_refuses_a_transformed_raster() {
     assert_eq!(rejected.unwrap_err().code, "E_INVALID");
     e.apply(crop(false))
         .expect("the non-destructive crop keeps working");
+
+    // Cancelling rotations: layer and crop both at 90 degrees leave a
+    // net-zero rotation but a half-pixel final placement (x = 0.5),
+    // whose only pixel center maps outside the 1px-tall output.
+    let mut e = DocumentCore::new();
+    let mut rotated = mk("A", 0.0, 0.0, 1.0, 1.0);
+    rotated.layer_type = Some(LayerType::Raster);
+    rotated.rotation = 90.0;
+    e.seed_layers(vec![rotated], 0);
+    let rejected = e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 2.0,
+        height: 1.0,
+        rotation: Some(90.0),
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }));
+    assert_eq!(
+        rejected.unwrap_err().code,
+        "E_INVALID",
+        "cancelling rotations still land off-grid"
+    );
 }
 
 #[test]
