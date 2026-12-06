@@ -214,6 +214,7 @@ impl DocumentSession {
             || receipt.doc_id != self.doc_id
             || receipt.revision != self.revision
             || receipt.revision != self.saved_revision
+            || self.is_dirty()
         {
             return Err(ServiceError::Conflict(
                 "Save receipt does not match the current document revision".into(),
@@ -505,6 +506,14 @@ mod tests {
         // adopted, the session stays dirty even if history returns to the
         // old saved marker, and only a confirmed save clears it.
         let (directory, files, mut registry, _source) = session_fixture();
+        let earlier_receipt = registry
+            .save(
+                "bounded-raster-doc",
+                &files,
+                &directory.path().join("first.ptz"),
+                &SaveStream,
+            )
+            .expect("the first save confirms");
         crate::services::save_stream::fail_next_parent_sync();
         let target = directory.path().join("saveas.ptz");
         let error = registry
@@ -515,6 +524,20 @@ mod tests {
         let session = registry.get("bounded-raster-doc").unwrap();
         assert_eq!(session.source_path(), Some(target.as_path()));
         assert!(session.is_dirty(), "unconfirmed durability stays dirty");
+
+        // RED before fix: the earlier receipt still matched identity and
+        // revision, so it closed the dirty session without a confirmed
+        // save of the new destination.
+        assert!(
+            registry
+                .close_after_save("bounded-raster-doc", &earlier_receipt)
+                .is_err(),
+            "an earlier receipt cannot close a session with a pending warning"
+        );
+        assert!(
+            registry.get("bounded-raster-doc").is_some(),
+            "the refused close keeps the session open"
+        );
 
         registry.sync_dirty_to_marker("bounded-raster-doc").unwrap();
         assert!(

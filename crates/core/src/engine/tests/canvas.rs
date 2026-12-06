@@ -366,6 +366,36 @@ fn destructive_crop_refuses_a_transformed_raster() {
         "E_INVALID",
         "cancelling rotations still land off-grid"
     );
+
+    // Sampling footprint: a 3x1 raster at scale 2 cropped to 4x1 is
+    // grid-aligned, but the compositor blends the third column (center
+    // x=5, cleared by the bake) into the last retained pixel at 25%.
+    let mut e = DocumentCore::new();
+    let mut scaled = mk("A", 0.0, 0.0, 3.0, 1.0);
+    scaled.layer_type = Some(LayerType::Raster);
+    scaled.scale_x = 2.0;
+    e.seed_layers(vec![scaled], 0);
+    let crop = |delete: bool| {
+        env(Command::ApplyCrop {
+            x: 0.0,
+            y: 0.0,
+            width: 4.0,
+            height: 1.0,
+            rotation: None,
+            target_width: None,
+            target_height: None,
+            delete_cropped_pixels: delete,
+            fill_background: None,
+        })
+    };
+    let rejected = e.apply(crop(true));
+    assert_eq!(
+        rejected.unwrap_err().code,
+        "E_INVALID",
+        "a cleared texel still sampled by the edge pixel must refuse"
+    );
+    e.apply(crop(false))
+        .expect("the non-destructive crop keeps working");
 }
 
 #[test]
