@@ -337,17 +337,28 @@ mod imp {
     }
 
     /// Remove a POSIX access ACL inherited from the creating directory.
+    /// Refuses when an NFSv4 ACL remains afterwards: POSIX cleanup cannot
+    /// remove those grants, and reporting success while they persist
+    /// would leave the directory writable by their principals. Callers
+    /// (working-directory securing, restore parents, replacement temps)
+    /// must fail closed instead.
     pub(crate) fn clear_access_acl(file: &cap_std::fs::File) -> io::Result<()> {
         // SAFETY: the name is a static NUL-terminated string.
         let removed = unsafe { fremovexattr(file.as_raw_fd(), ACL_NAME.as_ptr()) };
-        if removed == 0 {
-            return Ok(());
+        if removed != 0 {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(ENODATA) | Some(EOPNOTSUPP) => {}
+                _ => return Err(error),
+            }
         }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(ENODATA) | Some(EOPNOTSUPP) => Ok(()),
-            _ => Err(error),
+        if has_nfs4_acl(file.as_raw_fd())? {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "directory still carries an NFSv4 ACL that cannot be removed",
+            ));
         }
+        Ok(())
     }
 
     // ERANGE is the same value on every Linux ABI with a verified xattr call.

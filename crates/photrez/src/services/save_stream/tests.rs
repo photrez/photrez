@@ -373,6 +373,10 @@ fn durability_flush_follows_the_bound_directory_not_the_pathname() {
         matches!(error, ServiceError::PublishedUnconfirmed(_)),
         "{error}"
     );
+    assert!(
+        !error.to_string().contains("durability also failed"),
+        "the retained handle must flush cleanly: {error}"
+    );
     assert_eq!(error.code(), "E_PUBLISHED_UNCONFIRMED");
     assert!(
         moved.join("bound.ptz").is_file(),
@@ -489,6 +493,10 @@ fn save_reports_published_when_the_destination_directory_moves() {
     assert!(
         matches!(error, ServiceError::PublishedUnconfirmed(_)),
         "{error}"
+    );
+    assert!(
+        !error.to_string().contains("durability also failed"),
+        "the retained handle must flush cleanly: {error}"
     );
     assert_eq!(error.code(), "E_PUBLISHED_UNCONFIRMED");
     assert!(

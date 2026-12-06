@@ -289,6 +289,12 @@ impl App {
                 params.fill.gradient.as_ref(),
                 edit,
             );
+            // Keep the solid fallback color in sync with the first stop:
+            // the Line conversion reads fill.color, so a reversed or
+            // newly selected gradient must move it along.
+            if let Some(first) = gradient.stops.first() {
+                params.fill.color = first.color.clone();
+            }
             params.fill.kind = ShapeFillKind::Gradient;
             params.fill.gradient = Some(gradient);
         });
@@ -414,6 +420,9 @@ impl App {
                         shape_gradient_from_paint(&paint_state, params.width, params.height, None)
                     }
                 };
+                if let Some(first) = gradient.stops.first() {
+                    params.fill.color = first.color.clone();
+                }
                 params.fill.kind = ShapeFillKind::Gradient;
                 params.fill.gradient = Some(gradient);
             }

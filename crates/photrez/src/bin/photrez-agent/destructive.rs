@@ -3402,12 +3402,9 @@ pub fn execute(
             }
             #[cfg(unix)]
             {
-                use std::os::unix::fs::MetadataExt as _;
-                let still_names = published_identity.is_some_and(|identity| {
-                    std::fs::metadata(&target)
-                        .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == identity)
-                });
-                if !still_names {
+                // Non-following check, same as restore: a symlink at the
+                // target name must not confirm publication.
+                if !path_names_identity(&target, published_identity) {
                     return published_unconfirmed(&entry_id, &target);
                 }
             }

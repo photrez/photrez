@@ -13,11 +13,6 @@ reviews:
     - "!crates/photrez/tests/fixtures/**"
     - "!crates/format/tests/fixtures/**"
     - "!media/**"
-    # Generated lockfile and test-pinned locale catalogs: contents are
-    # pinned by the i18n catalog test, and excluding them keeps this
-    # pull request's review within CodeRabbit's 100-file limit.
-    - "!Cargo.lock"
-    - "!crates/photrez/locales/**"
   path_instructions:
     - path: "crates/core/**/*.rs"
       instructions: |
