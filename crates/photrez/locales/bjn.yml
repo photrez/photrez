@@ -78,7 +78,7 @@
 "dialogs.agentConsent.renewAccess": "Hanyari izin"
 "dialogs.agentConsent.request": "Saurang agen maminta akses langsung."
 "dialogs.agentConsent.revoke": "Cabut"
-"dialogs.agentConsent.scope": "Baca mangaukan pamariksaan kadaan. Tulis mangaukan parubahan luas pada dokumen aktip, tamasuk parubahan nang mambuang piksel. Izin ditarapakan pada dokumen mana pun nang aktip, bukan sangaja dokumen nang dibuka wayah izin dibari. Izin ditahan sampai habis atawa Anda mancabutnya. Jambatan kada manulis barkas."
+"dialogs.agentConsent.scope": "Baca mangaukan pamariksaan kadaan. Tulis mangaukan parubahan luas pada dokumen aktip, tamasuk parubahan nang mambuang piksel. Parubahan langsung kada langsung manulis barkas sumber, tagal kawa maulah dokumen kotor wan editor kawa manulisnya ka cache autosave. Izin ditarapakan pada dokumen mana pun nang aktip, bukan sangaja dokumen nang dibuka wayah izin dibari. Izin ditahan sampai habis atawa Anda mancabutnya. Jambatan kada manulis barkas."
 "dialogs.agentConsent.title": "Akses langsung agen"
 "dialogs.export.exportBtn": "Ekspor"
 "dialogs.export.exporting": "Mengekspor..."
