@@ -413,7 +413,8 @@ fn validate_shape_rasterizable(layer: &PtzLayer) -> Result<(), ServiceError> {
             && gradient.start.iter().all(|value| value.is_finite())
             && gradient.end.iter().all(|value| value.is_finite())
             && gradient.radius.is_finite()
-            && !(gradient.kind == ShapeGradientKind::Radial && gradient.radius <= 0.0)
+            && (gradient.kind != ShapeGradientKind::Radial
+                || valid_renderer_f32_size(gradient.radius))
             && gradient.stops.iter().all(|stop| {
                 stop.position.is_finite()
                     && (0.0..=1.0).contains(&stop.position)

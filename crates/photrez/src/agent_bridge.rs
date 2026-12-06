@@ -2444,6 +2444,27 @@ impl PhotrezApp {
                         );
                     }
                 }
+                // A fill resets the Background placement to identity; when
+                // that Background is the target of an active transform
+                // drag, the drag must not survive an accepted crop even at
+                // unchanged request coordinates. Computed from the
+                // pre-crop snapshot before dispatch borrows the app.
+                let fill_resets_dragged = crop.fill_background.is_some()
+                    && content
+                        .layers
+                        .iter()
+                        .find(|layer| layer.is_background == Some(true))
+                        .is_some_and(|background| {
+                            let transform = &background.transform;
+                            (transform.x != 0.0
+                                || transform.y != 0.0
+                                || transform.scale_x != 1.0
+                                || transform.scale_y != 1.0
+                                || transform.rotation != 0.0
+                                || transform.flip_h
+                                || transform.flip_v)
+                                && self.transform_drag_targets(&background.id)
+                        });
                 // A full-frame destructive crop can still discard pixels
                 // outside the canvas. Let core decide whether it changes data.
                 let result = self.apply_layer_command(
@@ -2464,13 +2485,16 @@ impl PhotrezApp {
                     cx,
                 );
                 // Only a crop that actually shifts coordinates invalidates
-                // pending gestures; an identity crop leaves them valid.
+                // pending gestures; an identity crop leaves them valid. A
+                // fill also invalidates when it resets a dragged
+                // Background's placement to identity, even at unchanged
+                // request coordinates.
                 let coordinates_changed = x != 0.0
                     || y != 0.0
                     || crop.rotation.unwrap_or(0.0) != 0.0
                     || crop.target_width.unwrap_or(width) != width
                     || crop.target_height.unwrap_or(height) != height;
-                if result["ok"] == json!(true) && coordinates_changed {
+                if result["ok"] == json!(true) && (coordinates_changed || fill_resets_dragged) {
                     self.invalidate_crop_frame(cx);
                 }
                 result
