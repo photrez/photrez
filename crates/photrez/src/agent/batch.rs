@@ -327,6 +327,21 @@ impl Agent {
         }
         let (_, mut document) = load(&self.files, path, OP)?;
         for id in layer_ids {
+            // A raster carrying text data cannot be represented by core's
+            // replica (typed_layer skips it), so the copy would silently
+            // vanish from the save while the reply reports it added.
+            if let Some(source) = layer_by_id(&document, id)
+                && source.layer_type == LayerType::Raster
+                && source.text_data.is_some()
+            {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!(
+                        "{OP}: source layer {id} is a raster carrying text data, which a duplicate cannot persist"
+                    ),
+                    next_action: next_action("invalid_input"),
+                });
+            }
             if layer_by_id(&document, id).is_none() {
                 return Err(OperationError {
                     code: "unknown_layer",

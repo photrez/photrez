@@ -87,6 +87,13 @@ impl App {
                 .iter()
                 .find(|layer| layer.id == id)
                 .ok_or_else(|| "the selected layer is missing from the document".to_string())?;
+            // Core rejects a move patch that changes a locked layer; send
+            // nothing for it instead of failing the gesture.
+            if (end.0 - start.0 != 0.0 || end.1 - start.1 != 0.0)
+                && (layer.locked || layer.lock_position == Some(true))
+            {
+                return Ok(());
+            }
             let transform = TransformPatch {
                 x: layer.transform.x + end.0 - start.0,
                 y: layer.transform.y + end.1 - start.1,
@@ -110,6 +117,13 @@ impl App {
                     .layers
                     .iter()
                     .find(|layer| layer.id == id)
+                    // Core rejects the whole batch when any patch violates
+                    // a lock, so locked members send no patch at all and
+                    // cannot block the eligible layers from moving.
+                    .filter(|layer| {
+                        !((end.0 - start.0 != 0.0 || end.1 - start.1 != 0.0)
+                            && (layer.locked || layer.lock_position == Some(true)))
+                    })
                     .map(|layer| {
                         let transform = TransformPatch {
                             x: layer.transform.x + end.0 - start.0,

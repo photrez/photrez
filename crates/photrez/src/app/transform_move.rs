@@ -614,7 +614,7 @@ impl App {
             x: gx + gw / 2.0,
             y: gy + gh / 2.0,
         };
-        let previews: Vec<(String, Transform2D)> = match drag.mode {
+        let mut previews: Vec<(String, Transform2D)> = match drag.mode {
             TransformMode::Move => {
                 let dx = doc.x - drag.start_doc.x;
                 let dy = doc.y - drag.start_doc.y;
@@ -696,6 +696,19 @@ impl App {
                     .collect()
             }
         };
+        // Position-locked members stay in Rotate and Resize gestures (only
+        // Move excludes them up front), but their x/y must not change or
+        // core rejects the whole batch on pointer-up. Clamp the preview
+        // (and therefore the commit, which replays it) to their start
+        // position, mirroring core's transform_lock_violation.
+        for (id, transform) in &mut previews {
+            if let Some(member) = drag.members.iter().find(|member| &member.id == id)
+                && member.lock_position
+            {
+                transform.x = member.start.x;
+                transform.y = member.start.y;
+            }
+        }
         let hud = match drag.mode {
             TransformMode::Move => Some(crate::state::HudInfo {
                 mode: crate::state::HudMode::Move,
