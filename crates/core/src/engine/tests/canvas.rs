@@ -369,6 +369,101 @@ fn destructive_crop_refuses_a_transformed_raster() {
 }
 
 #[test]
+fn destructive_crop_allows_a_grid_aligned_flipped_raster() {
+    // RED before fix: every flip was refused, even an integer-aligned one
+    // whose pixels all stay inside the crop. GREEN: a flip mirrors pixel
+    // centers onto the same grid, so alignment is the only test.
+    let mut e = DocumentCore::new();
+    let mut flipped = mk("A", 10.0, 10.0, 50.0, 50.0);
+    flipped.layer_type = Some(LayerType::Raster);
+    flipped.flip_h = Some(true);
+    e.seed_layers(vec![flipped], 0);
+    e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }))
+    .expect("an aligned flipped raster keeps every pixel");
+
+    // The same flip half a pixel off-grid is still refused.
+    let mut e = DocumentCore::new();
+    let mut flipped = mk("A", 10.5, 10.0, 50.0, 50.0);
+    flipped.layer_type = Some(LayerType::Raster);
+    flipped.flip_h = Some(true);
+    e.seed_layers(vec![flipped], 0);
+    let rejected = e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }));
+    assert_eq!(rejected.unwrap_err().code, "E_INVALID");
+}
+
+#[test]
+fn destructive_crop_exempts_the_fill_reset_background() {
+    // RED before fix: an off-grid flipped Background refused the crop
+    // even though the fill samples it through its placement and resets
+    // it to identity, so the deletion bake clears nothing from it.
+    let background = |locked: bool| {
+        let mut layer = mk("BG", 0.5, 0.5, 1.0, 1.0);
+        layer.layer_type = Some(LayerType::Raster);
+        layer.is_background = Some(true);
+        layer.flip_h = Some(true);
+        layer.locked = Some(locked);
+        layer
+    };
+    let crop = |fill: Option<[u8; 4]>| {
+        env(Command::ApplyCrop {
+            x: 0.0,
+            y: 0.0,
+            width: 2.0,
+            height: 2.0,
+            rotation: None,
+            target_width: None,
+            target_height: None,
+            delete_cropped_pixels: true,
+            fill_background: fill,
+        })
+    };
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![background(false)], 0);
+    assert_eq!(
+        e.apply(crop(None)).unwrap_err().code,
+        "E_INVALID",
+        "without the fill reset the off-grid flip is refused"
+    );
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![background(false)], 0);
+    e.apply(crop(Some([0, 0, 255, 255])))
+        .expect("the fill reset exempts the Background");
+
+    // A base-locked Background is not exempt: the fill would replace its
+    // pixels, so the crop is refused before mutation.
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![background(true)], 0);
+    let version = e.version();
+    assert_eq!(
+        e.apply(crop(Some([0, 0, 255, 255]))).unwrap_err().code,
+        "E_INVALID",
+        "fill cannot replace a locked Background"
+    );
+    assert_eq!(e.version(), version, "the refusal mutates nothing");
+    assert_eq!(layer_by(&e, "BG").x, 0.5);
+}
+
+#[test]
 fn apply_crop_plain_rect_recenters_layer() {
     let mut e = DocumentCore::new();
     e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);

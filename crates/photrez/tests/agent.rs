@@ -1465,6 +1465,50 @@ fn apply_crop_fill_is_not_a_noop() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn apply_crop_fill_refuses_a_locked_background() -> Result<(), Box<dyn Error>> {
+    // RED before fix: the fill replaced a base-locked Background's pixels
+    // even though the crop loop leaves locked layers untouched. GREEN:
+    // refused as invalid_input naming the lock, before any mutation.
+    let workspace = Workspace::new()?;
+    let input = workspace.fixture("input.ptz")?;
+    let agent = agent(&workspace)?;
+    let out = |name: &str| workspace.path(name);
+
+    agent.run(Operation::SetBackgroundFlag {
+        path: input.clone(),
+        layer_id: "raster-1".into(),
+        output: out("background.ptz"),
+    })?;
+    agent.run(Operation::SetLayerLocked {
+        path: out("background.ptz"),
+        layer_id: "raster-1".into(),
+        lock: "base".into(),
+        locked: true,
+        output: out("locked-background.ptz"),
+    })?;
+
+    let error = agent
+        .run(Operation::ApplyCrop {
+            path: out("locked-background.ptz"),
+            x: 0.0,
+            y: 0.0,
+            width: 2.0,
+            height: 1.0,
+            rotation: None,
+            target_width: None,
+            target_height: None,
+            delete_cropped_pixels: None,
+            fill_background: Some("#FF000080".into()),
+            output: out("filled-locked.ptz"),
+        })
+        .map_err(|error| error.to_result("apply_crop"))
+        .unwrap_err();
+    assert_eq!(error_code(&error), "invalid_input", "{error}");
+    assert!(error.to_string().contains("locked"), "{error}");
+    Ok(())
+}
+
+#[test]
 fn advanced_crop_options_round_trip() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let input = workspace.fixture("input.ptz")?;

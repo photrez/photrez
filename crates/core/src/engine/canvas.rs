@@ -216,6 +216,20 @@ impl DocumentCore {
             None
         };
         let background_id = existing_background_id.or_else(|| new_background_id.clone());
+        // The fill replaces the existing Background's pixels and resets
+        // its placement, which the locked-layer skip above must not let
+        // through silently: a base-locked Background is untouched by a
+        // crop, fill included. Refuse before anything mutates.
+        if fill_background.is_some()
+            && let Some(background) = background_id
+                .as_ref()
+                .and_then(|id| self.layers.0.iter().find(|layer| &layer.id == id))
+            && background.locked == Some(true)
+        {
+            return Err(e_invalid(
+                "applyCrop cannot fill a locked Background layer; unlock it or omit fill_background",
+            ));
+        }
 
         let mut affected: Vec<String> = self.layers.0.iter().map(|l| l.id.clone()).collect();
         if let Some(id) = &new_background_id {
@@ -266,21 +280,31 @@ impl DocumentCore {
                 }
                 // The destructive bake keeps or clears a source pixel by
                 // its mapped center. Only a grid-aligned final placement
-                // (no net rotation or flip) keeps exactly the pixels the
-                // center test should; anything else can discard a pixel
-                // whose footprint still paints inside the output, as when
-                // equal layer and crop rotations cancel but the mapped
-                // center lands on a half-pixel. Locked layers never reach
-                // here (skipped above) and preserve their pixels.
-                if delete_cropped_pixels && layer.layer_type == Some(LayerType::Raster) {
+                // (no net rotation) keeps exactly the pixels the center
+                // test should; anything else can discard a pixel whose
+                // footprint still paints inside the output, as when equal
+                // layer and crop rotations cancel but the mapped center
+                // lands on a half-pixel. A flip mirrors centers onto the
+                // same grid, so an aligned flipped placement is safe. The
+                // Background a fill resets to identity is exempt: the
+                // fill samples it through its placement and the bake then
+                // runs at the reset placement, clearing nothing. Locked
+                // layers never reach here (skipped above) and preserve
+                // their pixels.
+                let fill_resets_background = fill_background.is_some()
+                    && background_id.as_deref() == Some(layer.id.as_str())
+                    && layer.width.is_some()
+                    && layer.height.is_some();
+                if delete_cropped_pixels
+                    && layer.layer_type == Some(LayerType::Raster)
+                    && !fill_resets_background
+                {
                     let grid_aligned = |offset: f64, final_scale: f64| {
                         final_scale == 0.0
                             || (offset % final_scale).abs() < 1e-9
                             || (final_scale - (offset % final_scale)).abs() < 1e-9
                     };
                     if final_rotation != 0.0
-                        || layer.flip_h == Some(true)
-                        || layer.flip_v == Some(true)
                         || !grid_aligned(new_x, final_scale_x.abs())
                         || !grid_aligned(new_y, final_scale_y.abs())
                     {
