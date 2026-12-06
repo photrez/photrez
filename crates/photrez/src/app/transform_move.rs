@@ -939,6 +939,20 @@ impl App {
         )
     }
 
+    /// True when an active transform drag (single or group) targets
+    /// `layer_id`. The live bridge uses this to decide whether a crop
+    /// fill that resets the Background placement also invalidates the
+    /// drag, whose preview still holds the pre-fill placement.
+    pub(crate) fn transform_drag_targets(&self, layer_id: &str) -> bool {
+        self.transform_drag
+            .as_ref()
+            .is_some_and(|drag| drag.layer_id == layer_id)
+            || self
+                .group_transform_drag
+                .as_ref()
+                .is_some_and(|drag| drag.members.iter().any(|member| member.id == layer_id))
+    }
+
     /// Drop the preview without committing.
     pub(crate) fn cancel_transform_drag(&mut self, cx: &mut Context<Self>) -> bool {
         self.clear_queued_transform_drag_update();

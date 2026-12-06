@@ -30,6 +30,15 @@ fn valid_renderer_color(value: &str) -> bool {
     matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Mirror the renderer's radial shader rule: the radius is cast to f32,
+/// and the shader constructor rejects a zero or non-finite result. A tiny
+/// positive f64 such as 1e-50 casts to f32 zero and must be refused here,
+/// before a shape that cannot reopen is saved.
+fn radial_radius_renderable(radius: f64) -> bool {
+    let converted = radius as f32;
+    converted.is_finite() && converted > 0.0
+}
+
 /// The text rasterizer paints no glyph for whitespace-only content.
 fn has_visible_ink(content: &str) -> bool {
     !content.trim().is_empty()
@@ -659,6 +668,8 @@ impl Agent {
         if !gradient.start.iter().all(|value| value.is_finite())
             || !gradient.end.iter().all(|value| value.is_finite())
             || !gradient.radius.is_finite()
+            || (gradient.kind == ShapeGradientKind::Radial
+                && !radial_radius_renderable(gradient.radius))
             || !gradient
                 .stops
                 .iter()
@@ -1215,7 +1226,8 @@ impl Agent {
                         }
                     })?;
                 if parsed.stops.len() < 2
-                    || (parsed.kind == ShapeGradientKind::Radial && parsed.radius <= 0.0)
+                    || (parsed.kind == ShapeGradientKind::Radial
+                        && !radial_radius_renderable(parsed.radius))
                     || !parsed.start.iter().all(|value| value.is_finite())
                     || !parsed.end.iter().all(|value| value.is_finite())
                     || !parsed.radius.is_finite()
@@ -1371,6 +1383,19 @@ impl Agent {
             (current, added)
         };
         require_duplicate_decoded_bytes(current_bytes, added_bytes, OP)?;
+        // Mirror the batch guard: a raster carrying text data cannot be
+        // reconstructed by core's replica, so the copy would vanish from
+        // the save while the reply reports it added. Rasters carrying
+        // only unused shapeParams persist fine (typed_layer keeps them).
+        if source.layer_type == LayerType::Raster && source.text_data.is_some() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!(
+                    "{OP}: source layer is a raster carrying text data, which a duplicate cannot persist"
+                ),
+                next_action: next_action("invalid_input"),
+            });
+        }
         if source.layer_type == LayerType::Raster {
             let canonical = document
                 .registry

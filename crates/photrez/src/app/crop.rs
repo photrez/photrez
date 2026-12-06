@@ -644,6 +644,13 @@ impl App {
     /// one that leaves coordinates unchanged, keeps all of them.
     pub(crate) fn invalidate_crop_frame(&mut self, cx: &mut Context<Self>) {
         self.cancel_transform_drag(cx);
+        // An active brush stroke captured the pre-crop canvas dimensions;
+        // committing it against the resized buffer would index out of
+        // bounds. Discard the stroke and its axis-lock preview with it.
+        self.input.cancel();
+        self.brush_axis_lock = None;
+        self.brush_stroke_start = None;
+        self.brush_stroke_start_screen = None;
         self.crop_drag = None;
         // A pending Crop, Selection, Shape, Gradient, or Text gesture
         // still holds pre-crop coordinates; pointer-up or Escape would
