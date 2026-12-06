@@ -1233,7 +1233,9 @@ mod replacement_dacl {
     }
 
     /// Read `path`'s DACL into a descriptor that must stay alive while the
-    /// returned pointer is used.
+    /// returned pointer is used. Test-only: production reads go through
+    /// `read_handle_dacl` on an already-open file.
+    #[cfg(test)]
     fn read_dacl(path: &Path) -> std::io::Result<(Descriptor, *mut c_void)> {
         let mut name = wide(path);
         let mut dacl: *mut c_void = ptr::null_mut();
@@ -1260,7 +1262,9 @@ mod replacement_dacl {
     /// must stay alive while the returned pointer is used. The label is
     /// the SACL of the returned descriptor: the ppSacl slot itself is
     /// only filled for SACL_SECURITY_INFORMATION, which needs a
-    /// privilege the agent does not hold.
+    /// privilege the agent does not hold. Test-only: production reads go
+    /// through `read_handle_label`.
+    #[cfg(test)]
     fn read_label(path: &Path) -> std::io::Result<(Descriptor, *mut c_void)> {
         let mut name = wide(path);
         let mut descriptor: *mut c_void = ptr::null_mut();
@@ -1671,6 +1675,77 @@ mod replacement_dacl {
         ))
     }
 
+    /// Read `file`'s DACL through its handle. The returned descriptor must
+    /// stay alive while the DACL pointer is used.
+    fn read_handle_dacl(file: &std::fs::File) -> std::io::Result<(Descriptor, *mut c_void)> {
+        let mut dacl: *mut c_void = ptr::null_mut();
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle().cast::<c_void>(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut dacl,
+                ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(error(status));
+        }
+        Ok((Descriptor(descriptor), dacl))
+    }
+
+    /// Read `file`'s mandatory integrity label ACL through its handle.
+    fn read_handle_label(file: &std::fs::File) -> std::io::Result<(Descriptor, *mut c_void)> {
+        let mut descriptor: *mut c_void = ptr::null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle().cast::<c_void>(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(error(status));
+        }
+        let mut present: i32 = 0;
+        let mut sacl: *mut c_void = ptr::null_mut();
+        let mut defaulted: i32 = 0;
+        if unsafe { GetSecurityDescriptorSacl(descriptor, &mut present, &mut sacl, &mut defaulted) }
+            == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let label = if present != 0 && !sacl.is_null() {
+            sacl
+        } else {
+            ptr::null_mut()
+        };
+        Ok((Descriptor(descriptor), label))
+    }
+
+    /// Copy the opened `source` file's DACL and mandatory label onto the
+    /// file at `to`. The source side is bound to the handle the caller
+    /// opened through the retained quarantine directory, so a swapped
+    /// directory entry cannot substitute a different staged original
+    /// between staging and the copy; the target is the exclusive temp
+    /// this call created inside that same owner-only directory.
+    pub(super) fn copy_dacl_from_handle(source: &std::fs::File, to: &Path) -> std::io::Result<()> {
+        let (_dacl_descriptor, dacl) = read_handle_dacl(source)?;
+        let (_label_descriptor, label) = read_handle_label(source)?;
+        let label = (!label.is_null()).then_some(label);
+        write_dacl(to, dacl.cast_const(), label)
+    }
+
+    #[cfg(test)]
     pub(super) fn copy_dacl(from: &Path, to: &Path) -> std::io::Result<()> {
         let (_descriptor, dacl) = read_dacl(from)?;
         // The mandatory integrity label travels with the DACL: copying
@@ -3185,11 +3260,25 @@ pub fn execute(
             // the original then stays recoverable by id.
             #[cfg(windows)]
             {
-                let staged_path = write_root
-                    .join(QUARANTINE_DIR)
-                    .join(format!("{entry_id}.bin"));
-                let temp_path = write_root.join(QUARANTINE_DIR).join(&temp);
-                if let Err(cause) = replacement_dacl::copy_dacl(&staged_path, &temp_path) {
+                // Bind the policy source to the staged original opened
+                // through the retained quarantine handle, so a swapped
+                // entry cannot substitute a different displaced file. The
+                // target is the exclusive temp this call created in that
+                // same owner-only directory.
+                let staged_name = PathBuf::from(format!("{entry_id}.bin"));
+                let applied = quarantine_dir.open(&staged_name).and_then(|staged_file| {
+                    let staged_std = staged_file.into_std();
+                    use std::os::windows::fs::MetadataExt as _;
+                    if staged_std.metadata()?.file_attributes() & 0x400 != 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "staged original is a reparse point",
+                        ));
+                    }
+                    let temp_path = write_root.join(QUARANTINE_DIR).join(&temp);
+                    replacement_dacl::copy_dacl_from_handle(&staged_std, &temp_path)
+                });
+                if let Err(cause) = applied {
                     drop(temp_file);
                     let _ = quarantine_dir.remove_file(&temp);
                     let response = error(
@@ -4134,6 +4223,38 @@ mod tests {
 
         assert_eq!(result["ok"], true, "{result}");
         assert!(kept, "the replacement keeps the target DACL and label");
+    }
+
+    /// The handle-bound copy must transfer the opened source file's DACL
+    /// to the target: protecting the source, then copying from its open
+    /// handle, leaves the target protected without resolving the source
+    /// pathname again.
+    #[cfg(windows)]
+    #[test]
+    fn copy_dacl_from_handle_binds_the_opened_source() {
+        let (_workspace, base, _dir) = test_dir();
+        let source = base.join("source.ptz");
+        let dest = base.join("dest.ptz");
+        fs::write(&source, b"source bytes").expect("source exists");
+        fs::write(&dest, b"dest bytes").expect("dest exists");
+        replacement_dacl::copy_dacl(&source, &source).expect("protect the source dacl");
+        assert!(
+            replacement_dacl::dacl_is_protected(&source).expect("read source dacl"),
+            "the fixture source must start protected"
+        );
+        assert!(
+            !replacement_dacl::dacl_is_protected(&dest).unwrap_or(true),
+            "the fixture dest must start unprotected"
+        );
+
+        let source_file = fs::File::open(&source).expect("open source");
+        replacement_dacl::copy_dacl_from_handle(&source_file, &dest)
+            .expect("handle-bound copy succeeds");
+        assert!(
+            replacement_dacl::dacl_is_protected(&dest).expect("read dest dacl"),
+            "the dest keeps the opened source's DACL"
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// RED before fix: the replacement temp kept the agent's owner, so
