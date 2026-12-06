@@ -2977,9 +2977,10 @@ fn consume(
     let _ = dir.remove_file(&claim);
     // Persist the consumption before authorizing staging: without the
     // flush a crash could lose both removals and revive a spent token
-    // whose record was already durable.
+    // whose record was already durable. Flush the very handle the
+    // removals went through, not a pathname reopening of it.
     #[cfg(unix)]
-    if let Err(cause) = sync_directory(&root.join(TOKEN_DIR)) {
+    if let Err(cause) = sync_dir_handle(&dir) {
         return Err(error(
             "internal",
             format!("cannot persist confirmation consumption: {cause}"),

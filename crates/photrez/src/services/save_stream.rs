@@ -83,6 +83,8 @@ struct Session {
     state: SessionState,
     mode: PublishMode,
     dir: Dir,
+    root_dir: Option<Dir>,
+    root_relative: PathBuf,
     temp_name: PathBuf,
     final_name: PathBuf,
     reservation: Reservation,
@@ -149,6 +151,17 @@ impl SaveStream {
         // Bind the destination directory before reserving it. Two pathnames
         // can name one directory after a move, so the reservation uses the
         // bound identity instead of the pathname.
+        let session_root = target
+            .capability()
+            .map(
+                |(root_dir, relative)| -> Result<(Dir, PathBuf), ServiceError> {
+                    Ok((
+                        root_dir.try_clone().map_err(ServiceError::Io)?,
+                        relative.to_path_buf(),
+                    ))
+                },
+            )
+            .transpose()?;
         let (dir, final_name) = open_authorized_dir(&final_path, target.capability())?;
         let reservation = Reservation::new(&dir, &final_name, &final_path);
         {
@@ -197,12 +210,18 @@ impl SaveStream {
                 break handle;
             }
         };
+        let (session_root_dir, session_root_relative) = session_root
+            .map_or((None, PathBuf::new()), |(dir, relative)| {
+                (Some(dir), relative)
+            });
         registry.sessions.insert(
             handle,
             Session {
                 state: SessionState::Writing(Box::new(writer)),
                 mode,
                 dir,
+                root_dir: session_root_dir,
+                root_relative: session_root_relative,
                 temp_name,
                 final_name,
                 reservation,
@@ -283,7 +302,17 @@ impl SaveStream {
     }
 
     pub fn end(&self, handle: SaveHandle) -> Result<(), ServiceError> {
-        let (writer, dir, temp_name, final_name, reservation, fail_sync, mode) = {
+        let (
+            writer,
+            dir,
+            root_dir,
+            root_relative,
+            temp_name,
+            final_name,
+            reservation,
+            fail_sync,
+            mode,
+        ) = {
             let mut registry = registry();
             let session = registry
                 .sessions
@@ -306,6 +335,13 @@ impl SaveStream {
             (
                 writer,
                 dir,
+                session
+                    .root_dir
+                    .as_ref()
+                    .map(|root| root.try_clone())
+                    .transpose()
+                    .map_err(ServiceError::Io)?,
+                session.root_relative.clone(),
                 session.temp_name.clone(),
                 session.final_name.clone(),
                 session.reservation.clone(),
@@ -322,6 +358,9 @@ impl SaveStream {
             &reservation.path,
             fail_sync,
             mode,
+            root_dir
+                .as_ref()
+                .map(|root| (root, root_relative.as_path())),
         ) {
             Ok(()) => {
                 let mut registry = registry();
@@ -564,6 +603,26 @@ pub(crate) fn fail_next_parent_sync() {
     FAIL_PARENT_SYNC.with(|flag| flag.set(true));
 }
 
+/// True when the retained parent handle still names the directory that
+/// `relative`'s parent resolves to beneath the approved root right now.
+/// Write authority is containment-based: a destination directory renamed
+/// out of the root mid-save must not receive the publication. Platforms
+/// without directory identity keep the handle-only behavior.
+fn parent_still_beneath_root(root_dir: &Dir, relative: &Path, parent_dir: &Dir) -> bool {
+    let Some(identity) = dir_identity(parent_dir) else {
+        return true;
+    };
+    let parent_rel = relative
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    match root_dir.open_dir(parent_rel) {
+        Ok(fresh) => dir_identity(&fresh) == Some(identity),
+        Err(_) => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn finalize_to_disk(
     writer: ZipWriter<File>,
     dir: &Dir,
@@ -572,6 +631,7 @@ fn finalize_to_disk(
     reported_path: &Path,
     fail_sync: bool,
     mode: PublishMode,
+    containment: Option<(&Dir, &Path)>,
 ) -> Result<(), ServiceError> {
     let file = writer.finish().map_err(map_zip_error)?;
     let opened_identity = opened_file_identity(&file);
@@ -597,6 +657,16 @@ fn finalize_to_disk(
         }
         None => temp_file_identity(dir, temp_name),
     };
+    // Containment is rechecked at publication time, before anything is
+    // written at the destination: the retained parent handle alone would
+    // happily publish into a directory renamed out of the approved root.
+    if let Some((root_dir, relative)) = containment
+        && !parent_still_beneath_root(root_dir, relative, dir)
+    {
+        return Err(ServiceError::Conflict(
+            "Destination directory is no longer beneath the approved root".to_owned(),
+        ));
+    }
     // Derive the durability target from the bound directory handle.
     let parent_dir = durability_handle(dir);
     match mode {
@@ -827,6 +897,15 @@ fn write_file_atomic_inner(
         }
         None => temp_file_identity(&dir, &temp_name),
     };
+    // Same publication-time containment recheck as the streaming path.
+    if let Some((root_dir, relative)) = capability
+        && !parent_still_beneath_root(root_dir, relative, &dir)
+    {
+        let _ = dir.remove_file(&temp_name);
+        return Err(ServiceError::Conflict(
+            "Destination directory is no longer beneath the approved root".to_owned(),
+        ));
+    }
     let parent_dir = durability_handle(&dir);
     let publish = if no_replace {
         publish_no_replace(&dir, &temp_name, &final_name, opened_identity)

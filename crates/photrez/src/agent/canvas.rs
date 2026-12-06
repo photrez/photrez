@@ -600,6 +600,23 @@ impl Agent {
                 .iter()
                 .find(|layer| layer.is_background == Some(true))
         {
+            // The fill bakes an opaque bitmap into the Background's own
+            // layer; anywhere but the bottom of the stack that would hide
+            // every layer beneath it in the exported result.
+            if content
+                .layers
+                .iter()
+                .position(|layer| layer.is_background == Some(true))
+                != Some(0)
+            {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!(
+                        "{OP}: fill_background requires the Background to be the bottom layer"
+                    ),
+                    next_action: next_action("invalid_input"),
+                });
+            }
             if background.locked {
                 return Err(OperationError {
                     code: "invalid_input",
