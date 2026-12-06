@@ -186,6 +186,14 @@ impl DocumentSession {
                 self.dirty_override = true;
                 return Err(ServiceError::Published(message));
             }
+            Err(ServiceError::PublishedUnconfirmed(message)) => {
+                // Published somewhere through the bound handle, but the
+                // old saved marker must not make this session read clean:
+                // stay dirty until a confirmed save lands, and keep the
+                // old source path (the destination was not adopted).
+                self.dirty_override = true;
+                return Err(ServiceError::PublishedUnconfirmed(message));
+            }
             Err(error) => return Err(error),
         }
         self.source_path = Some(path.to_path_buf());

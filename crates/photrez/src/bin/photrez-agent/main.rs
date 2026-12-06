@@ -2891,6 +2891,11 @@ fn request_live(handshake: &str, method: &str, params: &Value) -> Result<Value, 
         .get("error")
         .and_then(|value| value.get("code"))
         .and_then(Value::as_str);
+    if ok == Some(false) && refusal == Some("request_timeout") && is_live_write(method) {
+        return Err(LiveFailure::Unknown(
+            "the editor bridge did not answer the write in time".to_owned(),
+        ));
+    }
     if ok != Some(true) && !(ok == Some(false) && refusal.is_some()) {
         return Err(LiveFailure::Unknown(
             "the editor bridge reply was neither a success nor a refusal".to_owned(),
