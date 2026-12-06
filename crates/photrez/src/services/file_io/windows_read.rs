@@ -26,6 +26,8 @@ const FILE_TRAVERSE: u32 = 0x0000_0020;
 const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const FILE_SHARE_ALL: u32 = 0x0000_0007;
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const FILE_SHARE_WRITE: u32 = 0x0000_0002;
 const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
 const STATUS_REPARSE_POINT_ENCOUNTERED: i32 = 0xC000_050B_u32 as i32;
 const STATUS_STOPPED_ON_SYMLINK: i32 = 0x8000_002D_u32 as i32;
@@ -231,7 +233,16 @@ fn open_nt(
             status_block.as_mut_ptr(),
             ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_ALL,
+            // Directory handles must not share delete access: while held,
+            // no other process can rename or delete that directory, so an
+            // ancestor cannot move outside the root mid-walk. The leaf
+            // file keeps full sharing (renaming it does not change the
+            // opened file).
+            if directory {
+                FILE_SHARE_READ | FILE_SHARE_WRITE
+            } else {
+                FILE_SHARE_ALL
+            },
             FILE_OPEN,
             create_options,
             ptr::null(),
