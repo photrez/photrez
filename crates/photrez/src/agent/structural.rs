@@ -287,6 +287,7 @@ fn validate_text_render_budget(
     let line_height_px = (font_size * effective_line_height) as f32;
     if !font_px.is_finite()
         || font_px <= 0.0
+        || font_px > photrez_core::render::MAX_GLYPH_FONT_PX
         || !line_height_px.is_finite()
         || line_height_px <= 0.0
     {
@@ -922,7 +923,11 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
-        if font_family.is_empty() || !font_size.is_finite() || font_size <= 0.0 {
+        if font_family.is_empty()
+            || !font_size.is_finite()
+            || font_size <= 0.0
+            || (font_size as f32) > photrez_core::render::MAX_GLYPH_FONT_PX
+        {
             return Err(OperationError {
                 code: "invalid_input",
                 message: format!("{OP}: font_family is required and font_size must be positive"),

@@ -121,6 +121,7 @@ impl LoadedDocument {
             let line_height_px = (data.font_size * data.line_height) as f32;
             if !font_px.is_finite()
                 || font_px <= 0.0
+                || font_px > photrez_core::render::MAX_GLYPH_FONT_PX
                 || !line_height_px.is_finite()
                 || line_height_px <= 0.0
                 || !data.font_weight.is_finite()
