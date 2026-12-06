@@ -135,6 +135,39 @@ fn seeded_engine() -> DocumentCore {
     e
 }
 
+#[test]
+fn seeded_selection_inverts_instead_of_selecting_all() {
+    // RED before fix: seed_ptz loaded the selection into the replica
+    // only, so InvertSelection read the empty engine field and selected
+    // the whole canvas. GREEN: the engine selection seeds from the push.
+    let mut doc = doc_3();
+    doc.width = 64.0;
+    doc.height = 64.0;
+    doc.selection = Some(SelectionState {
+        x: 5.0,
+        y: 6.0,
+        width: 10.0,
+        height: 10.0,
+        angle: 0.0,
+        shape: None,
+        inverted: None,
+    });
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![render_layer(1), render_layer(2), render_layer(3)], 0);
+    e.seed_ptz(doc);
+    e.apply(env(Command::InvertSelection)).unwrap();
+    let selection = e
+        .ptz_content()
+        .and_then(|content| content.selection.clone())
+        .expect("selection present");
+    assert_eq!(selection.inverted, Some(true));
+    assert_eq!(
+        (selection.x, selection.y, selection.width, selection.height),
+        (5.0, 6.0, 10.0, 10.0),
+        "the saved rectangle inverts in place"
+    );
+}
+
 fn env(cmd: Command) -> CommandEnvelope {
     CommandEnvelope {
         contract_version: CONTRACT_VERSION,
