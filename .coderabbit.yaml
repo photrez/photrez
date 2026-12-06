@@ -1,0 +1,10 @@
+# CodeRabbit reviews at most 100 files per run. This pull request also
+# touches the generated lockfile, golden-image snapshots, locale catalogs,
+# and the release-reference i18n fixtures, whose contents are pinned by
+# tests; excluding them keeps the review focused on the implementation.
+reviews:
+  path_filters:
+    - "!Cargo.lock"
+    - "!crates/render/tests/goldens/**"
+    - "!crates/photrez/locales/**"
+    - "!crates/photrez/tests/fixtures/i18n/**"
