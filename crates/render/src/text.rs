@@ -23,6 +23,12 @@ const PADDING: f32 = 2.0;
 /// value would panic here instead of failing as an invalid layer.
 const MAX_TEXT_BITMAP_BYTES: usize = 1_073_741_824;
 
+/// Largest scaled font size whose glyph images stay bounded: swash
+/// allocates each glyph mask from the scaled outline before any bitmap
+/// clipping, at roughly font_px squared bytes, so the scratch budget
+/// alone does not bound that allocation.
+const MAX_GLYPH_FONT_PX: f32 = 4096.0;
+
 /// One side of a stroke larger than this cannot fit the bitmap budget even on a
 /// one-pixel other axis, and its doubled pad must stay inside `u32`.
 const MAX_STROKE_PAD: f32 = (MAX_TEXT_BITMAP_BYTES / 8) as f32;
@@ -139,6 +145,7 @@ pub(crate) fn rasterize_text(
     // check can refuse it.
     if !font_px.is_finite()
         || font_px <= 0.0
+        || font_px > MAX_GLYPH_FONT_PX
         || !line_height_px.is_finite()
         || line_height_px <= 0.0
     {
@@ -1203,6 +1210,22 @@ mod tests {
         let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
             .expect("wide loaded text still rasterizes for the composite");
         assert_eq!(result.width, 20_000);
+    }
+
+    #[test]
+    fn oversized_font_rasterization_is_refused_before_glyph_images() {
+        // RED before fix: a 50,000px font reached swash shaping, whose
+        // per-glyph image allocation grows with the square of the size
+        // and is not bounded by the scratch bitmap budget.
+        let mut data = params();
+        data.font_size = 50_000.0;
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), 1.0),
+                Err(TextError::InvalidSize)
+            ),
+            "a glyph image past the defined bound must be refused"
+        );
     }
 
     #[test]
