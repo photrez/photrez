@@ -117,6 +117,7 @@ fn catalog_matches_reference_plus_named_deltas() {
         "tools.options.fillGradient",
         "tools.options.fillNone",
         "tools.options.fillSolid",
+        "tools.options.none",
         // In the fixture `tools.text` is an object, so it has no leaf for the
         // tool's own name; the two action strings move to `tools.textActions`.
         "tools.text",

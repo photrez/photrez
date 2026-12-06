@@ -78,7 +78,7 @@
 "dialogs.agentConsent.renewAccess": "Renew access"
 "dialogs.agentConsent.request": "An agent requested live access."
 "dialogs.agentConsent.revoke": "Revoke"
-"dialogs.agentConsent.scope": "Read allows state inspection. Write allows broad edits to the active document, including changes that discard pixels. The grant applies to whichever document is active, not only the one open when you grant access. It stays in force until the grant expires or you revoke it. The bridge does not write files."
+"dialogs.agentConsent.scope": "Read allows state inspection. Write allows broad edits to the active document, including changes that discard pixels. Live edits do not directly save the source file, but they can dirty the document and the editor may write it to an autosave cache. The grant applies to whichever document is active, not only the one open when you grant access. It stays in force until the grant expires or you revoke it. The bridge does not write files."
 "dialogs.agentConsent.title": "Agent live access"
 "dialogs.export.exportBtn": "Export"
 "dialogs.export.exporting": "Exporting..."

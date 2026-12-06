@@ -78,7 +78,7 @@
 "dialogs.agentConsent.renewAccess": "Perbarui izin"
 "dialogs.agentConsent.request": "Sebuah agen meminta akses langsung."
 "dialogs.agentConsent.revoke": "Cabut"
-"dialogs.agentConsent.scope": "Baca mengizinkan pemeriksaan status. Tulis mengizinkan perubahan luas pada dokumen aktif, termasuk perubahan yang membuang piksel. Izin berlaku untuk dokumen mana pun yang aktif, bukan hanya dokumen yang dibuka saat izin diberikan. Izin berlaku sampai habis atau Anda mencabutnya. Jembatan tidak menulis berkas."
+"dialogs.agentConsent.scope": "Baca mengizinkan pemeriksaan status. Tulis mengizinkan perubahan luas pada dokumen aktif, termasuk perubahan yang membuang piksel. Perubahan langsung tidak menyimpan berkas sumber secara langsung, tetapi dapat membuat dokumen kotor dan editor dapat menuliskannya ke cache autosave. Izin berlaku untuk dokumen mana pun yang aktif, bukan hanya dokumen yang dibuka saat izin diberikan. Izin berlaku sampai habis atau Anda mencabutnya. Jembatan tidak menulis berkas."
 "dialogs.agentConsent.title": "Akses langsung agen"
 "dialogs.export.exportBtn": "Ekspor"
 "dialogs.export.exporting": "Mengekspor…"

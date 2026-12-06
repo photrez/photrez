@@ -10,9 +10,31 @@ use super::App;
 /// Solid fallback, so an unfilled shape stays unfilled.
 fn line_fill_fallback(fill: &mut ShapeFill) {
     if fill.kind == ShapeFillKind::Gradient {
+        // `fill.color` mirrors the first gradient stop. A reversed
+        // foreground-to-transparent gradient stores a zero-alpha first
+        // stop there, which would stroke invisibly; fall back to the
+        // opaque second stop. Reversed opaque gradients keep their
+        // first stop, as before.
+        if color_is_transparent(&fill.color)
+            && let Some(other) = fill
+                .gradient
+                .as_ref()
+                .and_then(|gradient| gradient.stops.get(1))
+                .filter(|stop| !color_is_transparent(&stop.color))
+        {
+            fill.color = other.color.clone();
+        }
         fill.kind = ShapeFillKind::Solid;
         fill.gradient = None;
     }
+}
+
+/// True for an `#RRGGBBAA` hex color whose alpha byte is zero.
+fn color_is_transparent(hex: &str) -> bool {
+    let digits = hex.strip_prefix('#').unwrap_or(hex);
+    digits.len() == 8
+        && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && digits[6..].eq_ignore_ascii_case("00")
 }
 
 impl App {
@@ -322,5 +344,49 @@ mod gradient_target_tests {
         super::line_fill_fallback(&mut gradient);
         assert_eq!(gradient.kind, ShapeFillKind::Solid);
         assert_eq!(gradient.gradient, None);
+    }
+
+    /// RED before fix: a reversed foreground-to-transparent gradient
+    /// stores its zero-alpha first stop in `fill.color`, so the Solid
+    /// fallback stroked invisibly. GREEN: the opaque second stop wins,
+    /// while a reversed opaque gradient keeps its first stop.
+    #[test]
+    fn line_fallback_skips_a_transparent_first_stop() {
+        use photrez_core::document::layer_params::{
+            ShapeFill, ShapeFillKind, ShapeGradient, ShapeGradientKind, ShapeGradientStop,
+        };
+
+        let stops = |first: &str, second: &str| ShapeGradient {
+            kind: ShapeGradientKind::Linear,
+            start: [0.0, 0.0],
+            end: [1.0, 0.0],
+            radius: 0.0,
+            stops: vec![
+                ShapeGradientStop {
+                    position: 0.0,
+                    color: first.to_owned(),
+                },
+                ShapeGradientStop {
+                    position: 1.0,
+                    color: second.to_owned(),
+                },
+            ],
+        };
+
+        let mut reversed_transparent = ShapeFill {
+            kind: ShapeFillKind::Gradient,
+            color: "#11223300".to_owned(),
+            gradient: Some(stops("#11223300", "#445566")),
+        };
+        super::line_fill_fallback(&mut reversed_transparent);
+        assert_eq!(reversed_transparent.color, "#445566");
+
+        let mut reversed_opaque = ShapeFill {
+            kind: ShapeFillKind::Gradient,
+            color: "#112233".to_owned(),
+            gradient: Some(stops("#112233", "#445566")),
+        };
+        super::line_fill_fallback(&mut reversed_opaque);
+        assert_eq!(reversed_opaque.color, "#112233");
     }
 }

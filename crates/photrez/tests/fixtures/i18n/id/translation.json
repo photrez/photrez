@@ -183,7 +183,6 @@
       "textColor": "Warna teks",
       "fillColor": "Warna isi",
       "fillMode": "Mode isian",
-      "none": "Tidak ada",
       "strokeOptions": "Opsi garis luar",
       "autoSelectTip": "Pilih lapisan otomatis saat hover",
       "snapTip": "Aktifkan perataan otomatis (Snap)",
