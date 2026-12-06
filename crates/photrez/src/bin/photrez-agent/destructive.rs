@@ -1732,6 +1732,15 @@ mod replacement_dacl {
         Ok((Descriptor(descriptor), label))
     }
 
+    /// Prove `file`'s DACL and label can be read through this handle
+    /// (READ_CONTROL only). Used before staging so a target whose policy
+    /// cannot be supplied never moves into quarantine.
+    pub(super) fn require_policy_readable(file: &std::fs::File) -> std::io::Result<()> {
+        let _ = read_handle_dacl(file)?;
+        let _ = read_handle_label(file)?;
+        Ok(())
+    }
+
     /// Copy the opened `source` file's DACL and mandatory label onto the
     /// file at `to`. The source side is bound to the handle the caller
     /// opened through the retained quarantine directory, so a swapped
@@ -3211,6 +3220,19 @@ pub fn execute(
                 };
                 return error("write_failed", message);
             }
+            // The owner check needs only READ_CONTROL; a target denying
+            // FILE_READ_DATA would pass it, move into quarantine, and then
+            // fail the staged policy read. Prove the policy is readable
+            // before staging so such a target never moves.
+            #[cfg(windows)]
+            if let Err(cause) = open_for_dacl(&target)
+                .and_then(|probe| replacement_dacl::require_policy_readable(&probe))
+            {
+                return error(
+                    "write_failed",
+                    format!("cannot read target permissions: {cause}"),
+                );
+            }
             // Fill an exclusive, owner-only temporary file before staging the
             // original. A failed copy removes only that file, so the target
             // stays in place. The temp lives in the verified quarantine handle,
@@ -3266,18 +3288,27 @@ pub fn execute(
                 // target is the exclusive temp this call created in that
                 // same owner-only directory.
                 let staged_name = PathBuf::from(format!("{entry_id}.bin"));
-                let applied = quarantine_dir.open(&staged_name).and_then(|staged_file| {
-                    let staged_std = staged_file.into_std();
-                    use std::os::windows::fs::MetadataExt as _;
-                    if staged_std.metadata()?.file_attributes() & 0x400 != 0 {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "staged original is a reparse point",
-                        ));
-                    }
-                    let temp_path = write_root.join(QUARANTINE_DIR).join(&temp);
-                    replacement_dacl::copy_dacl_from_handle(&staged_std, &temp_path)
-                });
+                // READ_CONTROL only: the policy read must not need
+                // FILE_READ_DATA on the staged original.
+                let mut staged_options = OpenOptions::new();
+                {
+                    use cap_std::fs::OpenOptionsExt as _;
+                    staged_options.access_mode(0x0002_0000);
+                }
+                let applied = quarantine_dir
+                    .open_with(&staged_name, &staged_options)
+                    .and_then(|staged_file| {
+                        let staged_std = staged_file.into_std();
+                        use std::os::windows::fs::MetadataExt as _;
+                        if staged_std.metadata()?.file_attributes() & 0x400 != 0 {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "staged original is a reparse point",
+                            ));
+                        }
+                        let temp_path = write_root.join(QUARANTINE_DIR).join(&temp);
+                        replacement_dacl::copy_dacl_from_handle(&staged_std, &temp_path)
+                    });
                 if let Err(cause) = applied {
                     drop(temp_file);
                     let _ = quarantine_dir.remove_file(&temp);

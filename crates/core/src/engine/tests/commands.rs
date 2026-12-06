@@ -732,6 +732,36 @@ fn set_layer_params_both_none_rejects_with_e_invalid() {
 }
 
 #[test]
+fn set_layer_params_refuses_oversized_nonempty_text() {
+    // RED before fix: an oversized empty text layer loads (the compositor
+    // skips glyph rasterization), but editing it to nonempty content at
+    // the same size saved a layer that then failed the seed check on
+    // reopen. GREEN: the transition is refused before mutation, while
+    // oversized EMPTY text stays editable.
+    let mut e = engine();
+    let before = e.snapshot();
+    let mut oversized = text_data();
+    oversized.font_size = 8192.0;
+    let res = e.apply(env(Command::SetLayerParams {
+        id: "L1".into(),
+        shape_params: None,
+        text_data: Some(oversized),
+    }));
+    assert_eq!(res.unwrap_err().code, "E_INVALID");
+    assert_eq!(e.snapshot(), before, "the refusal mutates nothing");
+
+    let mut empty = text_data();
+    empty.font_size = 8192.0;
+    empty.content = String::new();
+    e.apply(env(Command::SetLayerParams {
+        id: "L1".into(),
+        shape_params: None,
+        text_data: Some(empty),
+    }))
+    .expect("oversized empty text stays editable");
+}
+
+#[test]
 fn set_layer_params_unknown_id_is_noop() {
     let mut e = engine();
     let before = e.snapshot().layers.clone();
