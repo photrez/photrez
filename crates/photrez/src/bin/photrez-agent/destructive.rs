@@ -2975,6 +2975,16 @@ fn consume(
         ));
     }
     let _ = dir.remove_file(&claim);
+    // Persist the consumption before authorizing staging: without the
+    // flush a crash could lose both removals and revive a spent token
+    // whose record was already durable.
+    #[cfg(unix)]
+    if let Err(cause) = sync_directory(&root.join(TOKEN_DIR)) {
+        return Err(error(
+            "internal",
+            format!("cannot persist confirmation consumption: {cause}"),
+        ));
+    }
     if expired {
         return Err(error(
             "confirmation_expired",

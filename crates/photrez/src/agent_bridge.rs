@@ -2465,6 +2465,21 @@ impl PhotrezApp {
                                 || transform.flip_v)
                                 && self.transform_drag_targets(&background.id)
                         });
+                // A fill replaces the Background buffer at the final
+                // canvas size even when its placement was already
+                // identity; an active stroke captured the old stride.
+                let fill_changes_stroke_buffer = crop.fill_background.is_some()
+                    && content
+                        .layers
+                        .iter()
+                        .find(|layer| layer.is_background == Some(true))
+                        .is_some_and(|background| {
+                            self.active_brush_buffer_changed(
+                                &background.id,
+                                crop.target_width.unwrap_or(width),
+                                crop.target_height.unwrap_or(height),
+                            )
+                        });
                 // A full-frame destructive crop can still discard pixels
                 // outside the canvas. Let core decide whether it changes data.
                 let result = self.apply_layer_command(
@@ -2493,8 +2508,12 @@ impl PhotrezApp {
                     || y != 0.0
                     || crop.rotation.unwrap_or(0.0) != 0.0
                     || crop.target_width.unwrap_or(width) != width
-                    || crop.target_height.unwrap_or(height) != height;
-                if result["ok"] == json!(true) && (coordinates_changed || fill_resets_dragged) {
+                    || crop.target_height.unwrap_or(height) != height
+                    || crop.target_width.unwrap_or(width) != doc_w
+                    || crop.target_height.unwrap_or(height) != doc_h;
+                if result["ok"] == json!(true)
+                    && (coordinates_changed || fill_resets_dragged || fill_changes_stroke_buffer)
+                {
                     self.invalidate_crop_frame(cx);
                 }
                 result

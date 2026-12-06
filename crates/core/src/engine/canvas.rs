@@ -188,10 +188,21 @@ impl DocumentCore {
         }
         let crop_center_x = x + width / 2.0;
         let crop_center_y = y + height / 2.0;
-        // Divide before multiplying so |rot| up to f64::MAX stays finite.
-        let rad = (-rot / 180.0) * std::f64::consts::PI;
-        let cos = rad.cos();
-        let sin = rad.sin();
+        // Exact quarter-turn coefficients, matching the agent preflight:
+        // sin(-pi) is not exactly zero, and at huge coordinates that
+        // residue moves saved bounds by whole pixels while the guard
+        // (exact zero) accepts them as inside. Divide before multiplying
+        // so |rot| up to f64::MAX stays finite on the general path.
+        let (cos, sin) = match (-rot).rem_euclid(360.0) {
+            0.0 => (1.0, 0.0),
+            90.0 => (0.0, 1.0),
+            180.0 => (-1.0, 0.0),
+            270.0 => (0.0, -1.0),
+            _ => {
+                let rad = (-rot / 180.0) * std::f64::consts::PI;
+                (rad.cos(), rad.sin())
+            }
+        };
         let export_scale_x = final_w / width;
         let export_scale_y = final_h / height;
         // Existing Background content is sampled after the crop transform. If
