@@ -484,12 +484,24 @@ fn require_same_root_identity(
     opened: Option<(u64, u64)>,
     _root: &Path,
 ) -> Result<(), ServiceError> {
-    if let (Some(expected), Some(opened)) = (expected, opened)
-        && expected != opened
-    {
-        return Err(ServiceError::Validation(
-            "Root directory changed during validation".to_owned(),
-        ));
+    match (expected, opened) {
+        (Some(expected), Some(opened)) if expected != opened => {
+            return Err(ServiceError::Validation(
+                "Root directory changed during validation".to_owned(),
+            ));
+        }
+        (Some(_), Some(_)) => {}
+        // On Unix both lookups are supported; a failed lookup means the
+        // binding cannot be verified, so refuse rather than trusting a
+        // successfully opened handle. Other platforms keep the fallback.
+        #[cfg(unix)]
+        _ => {
+            return Err(ServiceError::Validation(
+                "Root directory identity could not be verified".to_owned(),
+            ));
+        }
+        #[cfg(not(unix))]
+        _ => {}
     }
     Ok(())
 }

@@ -585,8 +585,18 @@ fn finalize_to_disk(
     drop(file);
     // Capture this save's file identity before publication, so the receipt
     // check compares the reported path against the temp file this save
-    // wrote, not whatever later occupies the destination name.
-    let published_identity = temp_file_identity(dir, temp_name);
+    // wrote, not whatever later occupies the destination name. The opened
+    // file's identity is authoritative; rereading the temp pathname could
+    // briefly miss (or name a replacement) and misreport a good publish.
+    let published_identity = match opened_identity {
+        Some(identity) => Some(identity),
+        None if cfg!(unix) => {
+            return Err(ServiceError::Io(std::io::Error::other(
+                "could not verify temporary file identity",
+            )));
+        }
+        None => temp_file_identity(dir, temp_name),
+    };
     // Derive the durability target from the bound directory handle.
     let parent_dir = durability_handle(dir);
     match mode {
@@ -750,13 +760,11 @@ pub(crate) fn publish_no_replace(
             _ => ServiceError::Io(error),
         })?;
     if !temp_still_names(dir, final_name, expected_identity) {
-        // The linked name does not carry this save's file; withdraw the
-        // link just made (it names whatever the temp pathname pointed at
-        // during the link) rather than report it as the saved document.
-        let linked_identity = temp_file_identity(dir, final_name);
-        if linked_identity.is_some() && linked_identity == temp_file_identity(dir, temp_name) {
-            let _ = dir.remove_file(final_name);
-        }
+        // The linked name does not carry this save's file. Do not unlink
+        // it by pathname: another writer may have replaced the entry
+        // since the link, and a pathname removal could delete their file.
+        // Report the publication as unconfirmed instead; the pre-link
+        // identity check above is what prevents publishing a wrong source.
         return Err(ServiceError::Conflict(
             "Published save file identity changed".to_owned(),
         ));
@@ -810,7 +818,15 @@ fn write_file_atomic_inner(
     // A directory that grants write and search but not read cannot be reopened;
     // publication still proceeds, and the flush failure is then reported as
     // post-publication instead of skipped silently.
-    let published_identity = temp_file_identity(&dir, &temp_name);
+    let published_identity = match opened_identity {
+        Some(identity) => Some(identity),
+        None if cfg!(unix) => {
+            return Err(ServiceError::Io(std::io::Error::other(
+                "could not verify temporary file identity",
+            )));
+        }
+        None => temp_file_identity(&dir, &temp_name),
+    };
     let parent_dir = durability_handle(&dir);
     let publish = if no_replace {
         publish_no_replace(&dir, &temp_name, &final_name, opened_identity)

@@ -474,6 +474,7 @@ fn opened_read_handle_survives_final_component_replacement() {
     )
 ))]
 #[test]
+#[allow(unreachable_code)] // the Windows branch returns early by design
 fn opened_parent_handle_survives_ancestor_replacement() {
     let temp = TestDir::new("read-handle-ancestor-replacement");
     let cache = temp.path().join("cache");
@@ -492,6 +493,26 @@ fn opened_parent_handle_survives_ancestor_replacement() {
     // Replacement after this handle opens verifies child resolution is relative
     // to the original directory, not the new pathname target. It does not inject
     // a concurrent swap during the earlier root-to-parent walk.
+    #[cfg(windows)]
+    {
+        // Windows directory handles no longer share delete access, so the
+        // rename itself is refused while the handle is held; once dropped
+        // it proceeds and the replacement is what the pathname now names.
+        assert!(
+            fs::rename(&parent, &displaced).is_err(),
+            "held directory handle blocks ancestor rename on Windows"
+        );
+        drop(parent_handle);
+        fs::rename(&parent, &displaced).expect("rename succeeds once the handle drops");
+        fs::create_dir_all(&parent).expect("replacement ancestor is installed");
+        fs::write(parent.join("selected.bin"), b"replacement ancestor bytes")
+            .expect("replacement file exists");
+        assert_eq!(
+            fs::read(parent.join("selected.bin")).expect("replacement readable"),
+            b"replacement ancestor bytes"
+        );
+        return;
+    }
     fs::rename(&parent, &displaced).expect("open directory handle permits ancestor replacement");
     fs::create_dir_all(&parent).expect("replacement ancestor is installed");
     fs::write(parent.join("selected.bin"), b"replacement ancestor bytes")
@@ -514,6 +535,7 @@ fn opened_parent_handle_survives_ancestor_replacement() {
     )
 ))]
 #[test]
+#[allow(unreachable_code)] // the Windows branch returns early by design
 fn root_file_io_reads_beneath_the_retained_read_root() {
     let temp = TestDir::new("root-read-handle");
     let read_root = temp.path().join("read");
@@ -527,6 +549,25 @@ fn root_file_io_reads_beneath_the_retained_read_root() {
     // A root swapped after startup must not redirect an approved read. The
     // retained handle resolves the file that was under the authorized root.
     let displaced = temp.path().join("displaced");
+    #[cfg(windows)]
+    {
+        // No delete sharing on directory handles: the root cannot be
+        // renamed out from under the retained handle at all.
+        assert!(
+            fs::rename(&read_root, &displaced).is_err(),
+            "held root handle blocks root rename on Windows"
+        );
+        drop(io);
+        fs::rename(&read_root, &displaced).expect("rename succeeds once handles drop");
+        fs::create_dir_all(&read_root).expect("replacement root exists");
+        fs::write(read_root.join("source.bin"), b"replacement bytes")
+            .expect("replacement file exists");
+        assert_eq!(
+            fs::read(read_root.join("source.bin")).expect("replacement readable"),
+            b"replacement bytes"
+        );
+        return;
+    }
     fs::rename(&read_root, &displaced).expect("retained handle permits root replacement");
     fs::create_dir_all(&read_root).expect("replacement root exists");
     fs::write(read_root.join("source.bin"), b"replacement bytes").expect("replacement file exists");
