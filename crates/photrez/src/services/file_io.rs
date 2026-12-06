@@ -307,6 +307,10 @@ impl RootFileIo {
                 let dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())
                     .map_err(ServiceError::Io)?;
                 require_same_root_identity(expected, dir_identity(&dir), root)?;
+                // A swap between the pre-open stat and the open is caught
+                // above; a swap during the open itself must also settle:
+                // the pathname stat taken now must name the same directory.
+                require_same_root_identity(dir_identity(&dir), root_identity(root), root)?;
                 Ok(dir)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -322,6 +326,15 @@ impl RootFileIo {
                     require_same_root_identity(
                         expected,
                         platform_read::directory_identity(&dir),
+                        root,
+                    )?;
+                    // The traversal itself is the acquisition; a pathname
+                    // stat taken after it must still name the acquired
+                    // directory, so a swap landing mid-traversal cannot
+                    // settle into a handle nobody observed.
+                    require_same_root_identity(
+                        platform_read::directory_identity(&dir),
+                        root_identity(root),
                         root,
                     )?;
                     Ok(dir)

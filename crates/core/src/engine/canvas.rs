@@ -227,6 +227,22 @@ impl DocumentCore {
             None
         };
         let background_id = existing_background_id.or_else(|| new_background_id.clone());
+        // The fill bakes an opaque bitmap into the existing Background's
+        // own layer. Anywhere but the bottom of the stack that bitmap
+        // would hide every layer beneath it in the result, so refuse
+        // before anything mutates. A newly created Background is exempt:
+        // its bitmap already composites what was below.
+        if fill_background.is_some()
+            && let Some(position) = background_id
+                .as_ref()
+                .and_then(|id| self.layers.0.iter().position(|layer| &layer.id == id))
+            && new_background_id.is_none()
+            && position != 0
+        {
+            return Err(e_invalid(
+                "applyCrop cannot fill a Background that is not the bottom layer without hiding the layers beneath it; move it to the bottom or omit fill_background",
+            ));
+        }
         // The fill replaces the existing Background's pixels and resets
         // its placement, which the locked-layer skip above must not let
         // through silently: a base-locked Background is untouched by a
