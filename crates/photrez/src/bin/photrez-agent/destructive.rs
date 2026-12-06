@@ -3146,7 +3146,8 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // occupied by another writer. Any other occupant stays refused.
     let mut already_linked = false;
     if dir.symlink_metadata(relative).is_ok() {
-        if destination_names_staged(original, &entry.staged) {
+        let staged_path = entry.root.join(QUARANTINE_DIR).join(&entry.staged);
+        if destination_names_staged(original, &staged_path) {
             match sync_parent_entry(dir, relative) {
                 Ok(()) => already_linked = true,
                 Err(cause) => return Err(restored_not_durable(&cause, entry_id, original)),
