@@ -26,6 +26,10 @@ mod platform_read {
         Ok(DirectoryHandle)
     }
 
+    pub(super) fn directory_identity(_handle: &DirectoryHandle) -> Option<(u64, u64)> {
+        None
+    }
+
     pub(super) fn open_beneath(
         _root: &DirectoryHandle,
         _relative: &Path,
@@ -292,11 +296,18 @@ impl RootFileIo {
             .collect::<Result<Vec<_>, _>>()?;
         // Hold a handle per authorized root from construction time. A writer
         // resolves the remaining components beneath this handle, so replacing
-        // an ancestor pathname later cannot redirect the write.
+        // an ancestor pathname later cannot redirect the write. The handle
+        // is identity-checked against the canonical root stat taken just
+        // before the open, so an ancestor swapped between canonicalization
+        // and the open cannot silently substitute a different directory.
         let write_dirs = write_roots
             .iter()
-            .map(|root| {
-                Dir::open_ambient_dir(root, cap_std::ambient_authority()).map_err(ServiceError::Io)
+            .map(|root| -> Result<Dir, ServiceError> {
+                let expected = root_identity(root);
+                let dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())
+                    .map_err(ServiceError::Io)?;
+                require_same_root_identity(expected, dir_identity(&dir), root)?;
+                Ok(dir)
             })
             .collect::<Result<Vec<_>, _>>()?;
         // A reader resolves the path beneath the same kind of retained handle.
@@ -304,7 +315,18 @@ impl RootFileIo {
         // swapped into the root after startup.
         let read_dirs = read_roots
             .iter()
-            .map(|root| platform_read::open_directory_path(root))
+            .map(
+                |root| -> Result<platform_read::DirectoryHandle, ServiceError> {
+                    let expected = root_identity(root);
+                    let dir = platform_read::open_directory_path(root)?;
+                    require_same_root_identity(
+                        expected,
+                        platform_read::directory_identity(&dir),
+                        root,
+                    )?;
+                    Ok(dir)
+                },
+            )
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             read_roots,
@@ -435,6 +457,41 @@ impl FileIo for RootFileIo {
             relative,
         })
     }
+}
+
+/// Identity of the directory `root` names at this instant (Unix only:
+/// device + inode). Taken immediately before opening the retained handle
+/// so the handle can be checked against the directory validation saw.
+fn root_identity(root: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        fs::metadata(root)
+            .ok()
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        None
+    }
+}
+
+/// Refuse when both identities are known and differ: the opened handle is
+/// not the directory that canonicalization validated.
+fn require_same_root_identity(
+    expected: Option<(u64, u64)>,
+    opened: Option<(u64, u64)>,
+    _root: &Path,
+) -> Result<(), ServiceError> {
+    if let (Some(expected), Some(opened)) = (expected, opened)
+        && expected != opened
+    {
+        return Err(ServiceError::Validation(
+            "Root directory changed during validation".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Identity of an open directory, stable across a rename or move.

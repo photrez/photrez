@@ -574,6 +574,7 @@ fn finalize_to_disk(
     mode: PublishMode,
 ) -> Result<(), ServiceError> {
     let file = writer.finish().map_err(map_zip_error)?;
+    let opened_identity = opened_file_identity(&file);
     if fail_sync {
         drop(file);
         return Err(ServiceError::Io(std::io::Error::other(
@@ -591,10 +592,15 @@ fn finalize_to_disk(
     match mode {
         PublishMode::Replace => {
             ensure_bound_target_replaceable(dir, final_name)?;
+            if !temp_still_names(dir, temp_name, opened_identity) {
+                return Err(ServiceError::Conflict(
+                    "Temporary save file changed before publication".to_owned(),
+                ));
+            }
             dir.rename(temp_name, dir, final_name)
                 .map_err(ServiceError::Io)?;
         }
-        PublishMode::NoReplace => publish_no_replace(dir, temp_name, final_name)?,
+        PublishMode::NoReplace => publish_no_replace(dir, temp_name, final_name, opened_identity)?,
     }
     // The published name is live; flush it after the link or rename so a crash
     // keeps the directory entry. A failure here is post-publication, not a
@@ -658,6 +664,34 @@ fn temp_file_identity(dir: &Dir, temp_name: &Path) -> Option<(u64, u64)> {
     }
 }
 
+/// Identity captured from the still-open temp file handle itself, before
+/// the handle is dropped. The pathname identity above can be repointed by
+/// another writer between close and publication; this one cannot.
+fn opened_file_identity(file: &File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        file.metadata()
+            .ok()
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// True when `temp_name` under `dir` still names the file with `identity`.
+/// A missing identity (platforms without reporting) keeps the pathname
+/// behavior; a present identity that no longer matches refuses.
+fn temp_still_names(dir: &Dir, temp_name: &Path, identity: Option<(u64, u64)>) -> bool {
+    match identity {
+        Some(identity) => temp_file_identity(dir, temp_name) == Some(identity),
+        None => true,
+    }
+}
+
 /// True when `reported` still names the file with `identity`. A directory
 /// moved during the save keeps its identity but not its pathname, so the
 /// reported path can come to name a different directory's file (or
@@ -690,6 +724,7 @@ pub(crate) fn publish_no_replace(
     dir: &Dir,
     temp_name: &Path,
     final_name: &Path,
+    expected_identity: Option<(u64, u64)>,
 ) -> Result<(), ServiceError> {
     match dir.symlink_metadata(final_name) {
         Ok(_) => {
@@ -700,6 +735,13 @@ pub(crate) fn publish_no_replace(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(ServiceError::Io(error)),
     }
+    // Bind the link source to the file this save opened: the temp pathname
+    // alone could have been repointed by another writer after close.
+    if !temp_still_names(dir, temp_name, expected_identity) {
+        return Err(ServiceError::Conflict(
+            "Temporary save file changed before publication".to_owned(),
+        ));
+    }
     dir.hard_link(temp_name, dir, final_name)
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::AlreadyExists => {
@@ -707,6 +749,18 @@ pub(crate) fn publish_no_replace(
             }
             _ => ServiceError::Io(error),
         })?;
+    if !temp_still_names(dir, final_name, expected_identity) {
+        // The linked name does not carry this save's file; withdraw the
+        // link just made (it names whatever the temp pathname pointed at
+        // during the link) rather than report it as the saved document.
+        let linked_identity = temp_file_identity(dir, final_name);
+        if linked_identity.is_some() && linked_identity == temp_file_identity(dir, temp_name) {
+            let _ = dir.remove_file(final_name);
+        }
+        return Err(ServiceError::Conflict(
+            "Published save file identity changed".to_owned(),
+        ));
+    }
     // The destination is live once the link exists. A failed temp cleanup must
     // not turn a successful publication into a reported write failure.
     let _ = dir.remove_file(temp_name);
@@ -746,6 +800,7 @@ fn write_file_atomic_inner(
     let (dir, final_name) = open_authorized_dir(path, capability)?;
     let (temp_name, mut file) = create_temp_file(&dir, &final_name)?;
     let write_result = file.write_all(bytes).and_then(|()| file.sync_all());
+    let opened_identity = opened_file_identity(&file);
     drop(file);
     if let Err(error) = write_result {
         let _ = dir.remove_file(&temp_name);
@@ -758,7 +813,11 @@ fn write_file_atomic_inner(
     let published_identity = temp_file_identity(&dir, &temp_name);
     let parent_dir = durability_handle(&dir);
     let publish = if no_replace {
-        publish_no_replace(&dir, &temp_name, &final_name)
+        publish_no_replace(&dir, &temp_name, &final_name, opened_identity)
+    } else if !temp_still_names(&dir, &temp_name, opened_identity) {
+        Err(ServiceError::Conflict(
+            "Temporary save file changed before publication".to_owned(),
+        ))
     } else {
         dir.rename(&temp_name, &dir, &final_name)
             .map_err(ServiceError::Io)
