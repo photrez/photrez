@@ -413,9 +413,11 @@ fn validate_shape_rasterizable(layer: &PtzLayer) -> Result<(), ServiceError> {
         let gradient_ok = gradient.stops.len() >= 2
             && gradient.start.iter().all(|value| value.is_finite())
             && gradient.end.iter().all(|value| value.is_finite())
+            && gradient_endpoints_renderable(gradient)
             && gradient.radius.is_finite()
             && (gradient.kind != ShapeGradientKind::Radial
-                || valid_renderer_f32_size(gradient.radius))
+                || (gradient.radius as f32).is_finite()
+                    && (gradient.radius as f32) > (1.0 / 4096.0))
             && gradient.stops.iter().all(|stop| {
                 stop.position.is_finite()
                     && (0.0..=1.0).contains(&stop.position)
@@ -426,6 +428,28 @@ fn validate_shape_rasterizable(layer: &PtzLayer) -> Result<(), ServiceError> {
         }
     }
     Ok(())
+}
+
+/// The renderer converts gradient endpoints to f32 and its shader
+/// constructor rejects non-finite coordinates and a zero-length axis
+/// (including lengths that underflow to zero as f32).
+fn gradient_endpoints_renderable(
+    gradient: &photrez_core::document::layer_params::ShapeGradient,
+) -> bool {
+    let (sx, sy) = (gradient.start[0] as f32, gradient.start[1] as f32);
+    let (ex, ey) = (gradient.end[0] as f32, gradient.end[1] as f32);
+    if !(sx.is_finite() && sy.is_finite() && ex.is_finite() && ey.is_finite()) {
+        return false;
+    }
+    // A radial gradient's start==end is its center, not a degenerate
+    // axis; only a linear axis must keep nonzero length after conversion.
+    if gradient.kind == photrez_core::document::layer_params::ShapeGradientKind::Radial {
+        return true;
+    }
+    let dx = ex - sx;
+    let dy = ey - sy;
+    let distance_squared = dx * dx + dy * dy;
+    distance_squared.is_finite() && distance_squared > 0.0
 }
 
 /// The renderer's f32 size rule: the cast must stay finite and positive.

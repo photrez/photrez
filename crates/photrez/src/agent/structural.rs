@@ -35,8 +35,29 @@ fn valid_renderer_color(value: &str) -> bool {
 /// positive f64 such as 1e-50 casts to f32 zero and must be refused here,
 /// before a shape that cannot reopen is saved.
 fn radial_radius_renderable(radius: f64) -> bool {
+    // tiny-skia's radial shader constructor also rejects radii within
+    // 1/4096 of zero (after the same f32 cast), not just exact zero.
     let converted = radius as f32;
-    converted.is_finite() && converted > 0.0
+    converted.is_finite() && converted > (1.0 / 4096.0)
+}
+
+/// Mirror the renderer's gradient endpoint rule: coordinates converted
+/// to f32 must be finite and the axis must not collapse to zero length.
+fn gradient_endpoints_renderable(gradient: &ShapeGradient) -> bool {
+    let (sx, sy) = (gradient.start[0] as f32, gradient.start[1] as f32);
+    let (ex, ey) = (gradient.end[0] as f32, gradient.end[1] as f32);
+    if !(sx.is_finite() && sy.is_finite() && ex.is_finite() && ey.is_finite()) {
+        return false;
+    }
+    // A radial gradient's start==end is its center, not a degenerate
+    // axis; only a linear axis must keep nonzero length after conversion.
+    if gradient.kind == ShapeGradientKind::Radial {
+        return true;
+    }
+    let dx = ex - sx;
+    let dy = ey - sy;
+    let distance_squared = dx * dx + dy * dy;
+    distance_squared.is_finite() && distance_squared > 0.0
 }
 
 /// The text rasterizer paints no glyph for whitespace-only content.
@@ -668,6 +689,7 @@ impl Agent {
             })?;
         if !gradient.start.iter().all(|value| value.is_finite())
             || !gradient.end.iter().all(|value| value.is_finite())
+            || !gradient_endpoints_renderable(&gradient)
             || !gradient.radius.is_finite()
             || (gradient.kind == ShapeGradientKind::Radial
                 && !radial_radius_renderable(gradient.radius))
@@ -1231,6 +1253,7 @@ impl Agent {
                         }
                     })?;
                 if parsed.stops.len() < 2
+                    || !gradient_endpoints_renderable(&parsed)
                     || (parsed.kind == ShapeGradientKind::Radial
                         && !radial_radius_renderable(parsed.radius))
                     || !parsed.start.iter().all(|value| value.is_finite())
