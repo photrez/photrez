@@ -449,6 +449,7 @@ fn consent_button(id: &'static str, label: &str, primary: bool) -> Button {
 pub fn bridge_granted_bar(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
     div()
         .id("bridge-granted-bar")
+        .occlude()
         .test_support()
         .absolute()
         .bottom(px(16.0))

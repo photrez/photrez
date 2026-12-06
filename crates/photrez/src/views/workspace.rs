@@ -53,6 +53,7 @@ const RING: f32 = 3.0;
 fn bridge_expired_bar(cx: &mut Context<crate::app::App>) -> impl IntoElement {
     div()
         .id("bridge-expired-bar")
+        .occlude()
         .test_support()
         .absolute()
         .bottom(px(16.0))

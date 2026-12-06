@@ -17,6 +17,7 @@ pub(crate) mod text;
 mod test_input;
 
 pub use input::{RenderInput, RenderLayerPixels};
+pub use text::MAX_GLYPH_FONT_PX;
 
 /// Rasterize one text layer for the editor's live typing preview.
 ///

@@ -27,7 +27,7 @@ const MAX_TEXT_BITMAP_BYTES: usize = 1_073_741_824;
 /// allocates each glyph mask from the scaled outline before any bitmap
 /// clipping, at roughly font_px squared bytes, so the scratch budget
 /// alone does not bound that allocation.
-const MAX_GLYPH_FONT_PX: f32 = 4096.0;
+pub const MAX_GLYPH_FONT_PX: f32 = 4096.0;
 
 /// One side of a stroke larger than this cannot fit the bitmap budget even on a
 /// one-pixel other axis, and its doubled pad must stay inside `u32`.
