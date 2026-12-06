@@ -2050,12 +2050,25 @@ fn path_names_identity(path: &Path, identity: Option<(u64, u64)>) -> bool {
     {
         use std::os::unix::fs::MetadataExt as _;
         match identity {
-            Some(identity) => std::fs::metadata(path)
-                .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == identity),
+            // symlink_metadata never follows the final component: a link
+            // to the staged file reports the link's own identity and is
+            // not a regular file, so it cannot pass as the published name.
+            Some(identity) => std::fs::symlink_metadata(path).is_ok_and(|metadata| {
+                metadata.file_type().is_file() && (metadata.dev(), metadata.ino()) == identity
+            }),
             None => false,
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let _ = identity;
+        // No stable identity is exposed here, but a symlink occupant must
+        // still never confirm: refuse reparse-point final components and
+        // require a regular file entry to exist.
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, identity);
         true
