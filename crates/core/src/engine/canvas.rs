@@ -285,12 +285,17 @@ impl DocumentCore {
                 // footprint still paints inside the output, as when equal
                 // layer and crop rotations cancel but the mapped center
                 // lands on a half-pixel. A flip mirrors centers onto the
-                // same grid, so an aligned flipped placement is safe. The
-                // Background a fill resets to identity is exempt: the
-                // fill samples it through its placement and the bake then
-                // runs at the reset placement, clearing nothing. Locked
-                // layers never reach here (skipped above) and preserve
-                // their pixels.
+                // same grid, so an aligned flipped placement is safe.
+                // Grid alignment alone is not enough: the compositor
+                // bilinearly samples neighbouring texels, so a cleared
+                // texel just outside the output can still contribute to
+                // a retained edge pixel (a 3px raster at scale 2 cropped
+                // to 4px loses its third column's 25% weight in the last
+                // pixel). The Background a fill resets to identity is
+                // exempt: the fill samples it through its placement and
+                // the bake then runs at the reset placement, clearing
+                // nothing. Locked layers never reach here (skipped
+                // above) and preserve their pixels.
                 let fill_resets_background = fill_background.is_some()
                     && background_id.as_deref() == Some(layer.id.as_str())
                     && layer.width.is_some()
@@ -304,9 +309,35 @@ impl DocumentCore {
                             || (offset % final_scale).abs() < 1e-9
                             || (final_scale - (offset % final_scale)).abs() < 1e-9
                     };
+                    // True when a texel the bake would clear sits within
+                    // one texel spacing of a retained edge sample, so the
+                    // compositor blends it into a retained pixel.
+                    let loses_samples = |offset: f64, spacing: f64, count: f64, final_size: f64| {
+                        if spacing <= 0.0 || count <= 0.0 {
+                            return false;
+                        }
+                        let first = offset + spacing / 2.0;
+                        if first < 0.0 {
+                            let cleared = (-first / spacing).ceil();
+                            let nearest = first + (cleared - 1.0) * spacing;
+                            if nearest > 0.5 - spacing {
+                                return true;
+                            }
+                        }
+                        let first_cleared = ((final_size - first) / spacing).ceil().max(0.0);
+                        if first_cleared < count {
+                            let nearest = first + first_cleared * spacing;
+                            if nearest < final_size - 0.5 + spacing {
+                                return true;
+                            }
+                        }
+                        false
+                    };
                     if final_rotation != 0.0
                         || !grid_aligned(new_x, final_scale_x.abs())
                         || !grid_aligned(new_y, final_scale_y.abs())
+                        || loses_samples(new_x, final_scale_x.abs(), lw, final_w)
+                        || loses_samples(new_y, final_scale_y.abs(), lh, final_h)
                     {
                         return Err(e_invalid(
                             "applyCrop cannot destructively crop a raster layer whose final placement is not grid-aligned without losing visible pixels; use delete_cropped_pixels=false",

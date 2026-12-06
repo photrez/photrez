@@ -1827,31 +1827,41 @@ fn finish_publication(
     Ok(())
 }
 
-/// True when `path` names the same file as `staged_path`. Used to tell a
-/// restore retry's own earlier link apart from another writer's occupant:
-/// only the former may skip relinking and retry just the directory sync.
+/// True when `relative` under `dest_dir` names the same file as `staged`
+/// under `staged_dir`. Both sides resolve through their retained directory
+/// handles, never the process working directory. Used to tell a restore
+/// retry's own earlier link apart from another writer's occupant: only the
+/// former may skip relinking and retry just the directory sync.
 #[allow(unsafe_code)]
-fn destination_names_staged(path: &Path, staged_path: &Path) -> bool {
+fn destination_names_staged(
+    dest_dir: &Dir,
+    relative: &Path,
+    staged_dir: &Dir,
+    staged: &Path,
+) -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-        let identity = |candidate: &Path| {
-            std::fs::symlink_metadata(candidate)
+        use cap_std::fs::MetadataExt as _;
+        let identity = |dir: &Dir, name: &Path| {
+            dir.symlink_metadata(name)
                 .ok()
                 .map(|metadata| (metadata.dev(), metadata.ino()))
         };
-        identity(path).is_some() && identity(path) == identity(staged_path)
+        identity(dest_dir, relative).is_some()
+            && identity(dest_dir, relative) == identity(staged_dir, staged)
     }
     #[cfg(windows)]
     {
         // `MetadataExt::file_index` is unstable, so read the volume serial
-        // and 64-bit file index through a handle instead.
+        // and 64-bit file index through a handle instead. FILETIME is two
+        // DWORDs in the SDK layout; u64 fields would shift every later
+        // field and compare the wrong words.
         #[repr(C)]
         struct ByHandleFileInformation {
             file_attributes: u32,
-            creation_time: u64,
-            last_access_time: u64,
-            last_write_time: u64,
+            creation_time: [u32; 2],
+            last_access_time: [u32; 2],
+            last_write_time: [u32; 2],
             volume_serial_number: u32,
             file_size_high: u32,
             file_size_low: u32,
@@ -1865,14 +1875,14 @@ fn destination_names_staged(path: &Path, staged_path: &Path) -> bool {
                 information: *mut ByHandleFileInformation,
             ) -> i32;
         }
-        fn identity(path: &Path) -> Option<(u32, u32, u32)> {
+        fn identity(dir: &Dir, name: &Path) -> Option<(u32, u32, u32)> {
             use std::os::windows::io::AsRawHandle as _;
-            let file = std::fs::File::open(path).ok()?;
+            let file = dir.open(name).ok()?.into_std();
             let mut info = ByHandleFileInformation {
                 file_attributes: 0,
-                creation_time: 0,
-                last_access_time: 0,
-                last_write_time: 0,
+                creation_time: [0; 2],
+                last_access_time: [0; 2],
+                last_write_time: [0; 2],
                 volume_serial_number: 0,
                 file_size_high: 0,
                 file_size_low: 0,
@@ -1890,11 +1900,12 @@ fn destination_names_staged(path: &Path, staged_path: &Path) -> bool {
                 info.file_index_low,
             ))
         }
-        identity(path).is_some() && identity(path) == identity(staged_path)
+        identity(dest_dir, relative).is_some()
+            && identity(dest_dir, relative) == identity(staged_dir, staged)
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (path, staged_path);
+        let _ = (dest_dir, relative, staged_dir, staged);
         false
     }
 }
@@ -3146,8 +3157,7 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // occupied by another writer. Any other occupant stays refused.
     let mut already_linked = false;
     if dir.symlink_metadata(relative).is_ok() {
-        let staged_path = entry.root.join(QUARANTINE_DIR).join(&entry.staged);
-        if destination_names_staged(original, &staged_path) {
+        if destination_names_staged(dir, relative, &entry.quarantine, &entry.staged) {
             match sync_parent_entry(dir, relative) {
                 Ok(()) => already_linked = true,
                 Err(cause) => return Err(restored_not_durable(&cause, entry_id, original)),
@@ -4493,6 +4503,30 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    /// The restore-retry identity check must treat two hard links to one
+    /// file as the same file and a different occupant as a different file,
+    /// on every platform (dev+inode on Unix, volume serial + file index on
+    /// Windows through the SDK FILETIME layout).
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn destination_names_staged_matches_hard_links_only() {
+        let (_workspace, base, dir) = test_dir();
+        fs::write(base.join("a.ptz"), b"bytes").expect("original");
+        dir.hard_link(Path::new("a.ptz"), &dir, Path::new("link.ptz"))
+            .expect("hard link");
+        fs::write(base.join("other.ptz"), b"other bytes").expect("occupant");
+
+        assert!(
+            destination_names_staged(&dir, Path::new("link.ptz"), &dir, Path::new("a.ptz")),
+            "two names for one file compare equal"
+        );
+        assert!(
+            !destination_names_staged(&dir, Path::new("other.ptz"), &dir, Path::new("a.ptz")),
+            "a different file is not the staged file"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
     /// RED proof: `dir.rename(&relative, &dir, &staged)` moved a whole
     /// directory, including its children, into quarantine. A directory
     /// substituted after the regular-file check was swept away. Green: the
@@ -4781,7 +4815,8 @@ mod tests {
     /// RED proof: publish_no_replace succeeded although staged-name cleanup
     /// failed; recover dropped the metadata and index, leaving an unrecorded
     /// extra hard link. GREEN: the record stays until the staged name is gone,
-    /// and a retry refuses to republish over the restored original.
+    /// and a retry finishes the linked restore (sync + cleanup) instead of
+    /// republishing or refusing its own link as an occupant.
     #[test]
     fn restore_keeps_the_record_when_staged_cleanup_fails() {
         let _guard = STAGE_LOCK.lock().expect("stage lock");
@@ -4806,9 +4841,14 @@ mod tests {
             "entry stays indexed"
         );
 
-        let retry = recover(&id, roots).expect_err("retry refuses to republish");
-        assert_eq!(retry["error"]["code"], "output_exists");
-        entries().lock().expect("index").remove(&id);
+        let retry = recover(&id, roots).expect("retry finishes the linked restore");
+        assert_eq!(retry, target);
+        assert!(!staged.exists(), "staged link cleaned by the retry");
+        assert!(!metadata.exists(), "record cleaned by the retry");
+        assert!(
+            !entries().lock().expect("index").contains_key(&id),
+            "entry dropped by the retry"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

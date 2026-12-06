@@ -946,6 +946,12 @@ impl App {
 
     /// Show a deferred bridge consent prompt once no dialog covers the shell.
     pub(crate) fn maybe_show_pending_bridge_consent(&mut self, cx: &mut Context<Self>) {
+        if self.bridge_consent() != crate::agent_bridge::BridgeConsent::None {
+            // A granted bridge must never reopen as a modal prompt; the
+            // non-modal Revoke bar already covers the granted state.
+            self.pending_bridge_consent = false;
+            return;
+        }
         if !self.pending_bridge_consent || self.state.read(cx).active_dialog.is_some() {
             return;
         }
