@@ -85,6 +85,12 @@ static FAIL_SOURCE_COPY: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static FAIL_STAGE_BEFORE_MOVE: AtomicBool = AtomicBool::new(false);
 
+/// Test-only injection that substitutes a directory for the source file after
+/// `stage_original`'s regular-file check, before the move. The move-time
+/// re-check must refuse it and leave the directory in place.
+#[cfg(test)]
+static SUBSTITUTE_SOURCE_WITH_DIRECTORY: AtomicBool = AtomicBool::new(false);
+
 /// Test-only injection for a directory sync failure after the original has
 /// moved into quarantine. The response must still name the recovery id.
 #[cfg(test)]
@@ -1821,6 +1827,78 @@ fn finish_publication(
     Ok(())
 }
 
+/// True when `path` names the same file as `staged_path`. Used to tell a
+/// restore retry's own earlier link apart from another writer's occupant:
+/// only the former may skip relinking and retry just the directory sync.
+#[allow(unsafe_code)]
+fn destination_names_staged(path: &Path, staged_path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let identity = |candidate: &Path| {
+            std::fs::symlink_metadata(candidate)
+                .ok()
+                .map(|metadata| (metadata.dev(), metadata.ino()))
+        };
+        identity(path).is_some() && identity(path) == identity(staged_path)
+    }
+    #[cfg(windows)]
+    {
+        // `MetadataExt::file_index` is unstable, so read the volume serial
+        // and 64-bit file index through a handle instead.
+        #[repr(C)]
+        struct ByHandleFileInformation {
+            file_attributes: u32,
+            creation_time: u64,
+            last_access_time: u64,
+            last_write_time: u64,
+            volume_serial_number: u32,
+            file_size_high: u32,
+            file_size_low: u32,
+            number_of_links: u32,
+            file_index_high: u32,
+            file_index_low: u32,
+        }
+        unsafe extern "system" {
+            fn GetFileInformationByHandle(
+                handle: *mut std::ffi::c_void,
+                information: *mut ByHandleFileInformation,
+            ) -> i32;
+        }
+        fn identity(path: &Path) -> Option<(u32, u32, u32)> {
+            use std::os::windows::io::AsRawHandle as _;
+            let file = std::fs::File::open(path).ok()?;
+            let mut info = ByHandleFileInformation {
+                file_attributes: 0,
+                creation_time: 0,
+                last_access_time: 0,
+                last_write_time: 0,
+                volume_serial_number: 0,
+                file_size_high: 0,
+                file_size_low: 0,
+                number_of_links: 0,
+                file_index_high: 0,
+                file_index_low: 0,
+            };
+            // SAFETY: the handle is live for the call and `info` outlives it.
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+                return None;
+            }
+            Some((
+                info.volume_serial_number,
+                info.file_index_high,
+                info.file_index_low,
+            ))
+        }
+        identity(path).is_some() && identity(path) == identity(staged_path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, staged_path);
+        false
+    }
+}
+
 /// True when `path` still names the file with `identity`. A parent moved
 /// during publication keeps the file's identity but not its pathname.
 fn path_names_identity(path: &Path, identity: Option<(u64, u64)>) -> bool {
@@ -2021,9 +2099,29 @@ fn stage_original(from_dir: &Dir, from: &Path, to_dir: &Dir, to: &Path) -> std::
         ));
     }
     #[cfg(test)]
+    if SUBSTITUTE_SOURCE_WITH_DIRECTORY.swap(false, Ordering::SeqCst) {
+        let _ = from_dir.remove_file(from);
+        from_dir
+            .create_dir(from)
+            .expect("test hook creates the substitute directory");
+        from_dir
+            .open_dir(from)
+            .expect("test hook opens the substitute directory")
+            .write(Path::new("child.ptz"), b"child bytes")
+            .expect("test hook writes the child");
+    }
+    #[cfg(test)]
     if FAIL_STAGE_BEFORE_MOVE.swap(false, Ordering::SeqCst) {
         return Err(std::io::Error::other(
             "injected stage interruption before move",
+        ));
+    }
+    // Re-check at move time: a directory substituted after the first check
+    // must not be swept into quarantine by the rename.
+    if !from_dir.symlink_metadata(from)?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "destructive operations require a regular file",
         ));
     }
     from_dir.rename(from, to_dir, to)
@@ -3041,14 +3139,27 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
             "staged recovery entry is not a regular file".to_owned(),
         ));
     }
+    // A previous attempt may have linked the original and then lost the
+    // directory sync, reporting restored_not_durable with this record kept.
+    // When the name still refers to the staged file, a retry must finish
+    // that restore (sync, then cleanup) instead of refusing the name as
+    // occupied by another writer. Any other occupant stays refused.
+    let mut already_linked = false;
     if dir.symlink_metadata(relative).is_ok() {
-        return Err(with_recovery_id(
-            error(
-                "output_exists",
-                "the original path is occupied; refusing to overwrite it".to_owned(),
-            ),
-            entry_id,
-        ));
+        if destination_names_staged(original, &entry.staged) {
+            match sync_parent_entry(dir, relative) {
+                Ok(()) => already_linked = true,
+                Err(cause) => return Err(restored_not_durable(&cause, entry_id, original)),
+            }
+        } else {
+            return Err(with_recovery_id(
+                error(
+                    "output_exists",
+                    "the original path is occupied; refusing to overwrite it".to_owned(),
+                ),
+                entry_id,
+            ));
+        }
     }
     create_durable_parents(dir, &entry.root, relative).map_err(|cause| {
         error(
@@ -3072,7 +3183,12 @@ fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // Publication, path confirmation, and recovery cleanup stay separate:
     // the staged name is kept until the original path is confirmed to
     // name the published file, and only then is recovery state dropped.
-    match publish_no_replace(&entry.quarantine, &entry.staged, dir, relative, true) {
+    let publication = if already_linked {
+        Ok(Publish::Durable)
+    } else {
+        publish_no_replace(&entry.quarantine, &entry.staged, dir, relative, true)
+    };
+    match publication {
         Ok(Publish::Durable) => {
             if !path_names_identity(original, staged_identity) {
                 return Err(published_unconfirmed(entry_id, original));
@@ -3135,6 +3251,7 @@ mod tests {
             FAIL_SOURCE_COPY.store(false, Ordering::SeqCst);
             FAIL_RESTORE_PUBLISH.store(false, Ordering::SeqCst);
             FAIL_STAGE_BEFORE_MOVE.store(false, Ordering::SeqCst);
+            SUBSTITUTE_SOURCE_WITH_DIRECTORY.store(false, Ordering::SeqCst);
             FAIL_STAGE_SYNC.store(false, Ordering::SeqCst);
             FAIL_PUBLISH_SYNC.store(false, Ordering::SeqCst);
             FAIL_RESTORE_SYNC.store(false, Ordering::SeqCst);
@@ -4377,21 +4494,23 @@ mod tests {
 
     /// RED proof: `dir.rename(&relative, &dir, &staged)` moved a whole
     /// directory, including its children, into quarantine. A directory
-    /// substituted after the pre-check was swept away. Green: the regular-file
-    /// check and the move itself refuse a directory.
+    /// substituted after the regular-file check was swept away. Green: the
+    /// move-time re-check refuses it, and the directory stays at the source.
     #[test]
     fn stage_original_refuses_a_substituted_directory() {
+        let _guard = STAGE_LOCK.lock().expect("stage lock");
+        let _faults = Faults;
         let (_workspace, base, dir) = test_dir();
         let quarantine = Path::new(QUARANTINE_DIR);
-        let source = Path::new("source");
+        let source = Path::new("source.ptz");
         let staged = quarantine.join("staged.bin");
         dir.create_dir_all(quarantine).expect("quarantine dir");
-        fs::create_dir_all(base.join(source)).expect("source directory");
-        fs::write(base.join(source).join("child.ptz"), b"child bytes").expect("child");
+        fs::write(base.join(source), b"original bytes").expect("source file");
+        SUBSTITUTE_SOURCE_WITH_DIRECTORY.store(true, Ordering::SeqCst);
 
         assert!(
             stage_original(&dir, source, &dir, &staged).is_err(),
-            "a directory is refused at move time"
+            "a directory substituted after the check is refused at move time"
         );
         assert!(base.join(source).is_dir(), "source directory is untouched");
         assert_eq!(
@@ -5138,25 +5257,21 @@ mod tests {
         let retained = staged.is_file() && metadata.is_file();
         let published_bytes = fs::read(&target).expect("the restored name exists");
 
-        // The retry cannot republish the occupied name, but it must keep the
-        // record and the staged bytes for a later attempt.
-        let occupied = recover(&id, roots).expect_err("the restored name is occupied");
-        let still_retained = staged.is_file() && metadata.is_file();
-
-        // Once the caller removes the published name, the same entry restores.
-        fs::remove_file(&target).expect("remove the published name");
+        // The retry completes the restore without relinking: the name still
+        // refers to the staged file, so only the sync is retried, then the
+        // staged link and record are cleaned up.
         let retried = recover(&id, roots);
         let restored_bytes = fs::read(&target).expect("restored bytes");
+        let consumed = !staged.exists() && !metadata.exists();
         let _ = fs::remove_dir_all(&base);
 
         assert_eq!(failed["error"]["code"], "restored_not_durable");
         assert_eq!(failed["error"]["entry_id"], id.as_str());
         assert!(retained, "a failed sync keeps the staged link and record");
         assert_eq!(published_bytes, b"original bytes");
-        assert_eq!(occupied["error"]["code"], "output_exists");
-        assert!(still_retained, "the retry keeps the entry discoverable");
-        assert_eq!(retried.expect("the entry restores"), target);
+        assert_eq!(retried.expect("the retry finishes the restore"), target);
         assert_eq!(restored_bytes, b"original bytes");
+        assert!(consumed, "the retry consumes the staged link and record");
     }
 
     /// RED proof: the old cleanup deleted the colliding sidecar on any error,

@@ -34,9 +34,10 @@ pub(super) fn effective_uid() -> u32 {
     unsafe { geteuid() }
 }
 
-/// Create a working directory with owner-only access from its first instant.
-/// `Dir::create_dir` uses the process umask, so another account could write a
-/// record during the interval before the mode is corrected.
+/// Create a directory with mode `0700`, which prevents umask-based access at
+/// creation. On macOS, inherited ACL entries from the parent are not suppressed
+/// by the mode, so callers must remove them with `clear_access_acl` before any
+/// record is written.
 ///
 /// Returns whether this call created the directory (`true`) or the name was
 /// already taken (`false`). mkdirat reports an occupied name as EEXIST on
