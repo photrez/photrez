@@ -225,6 +225,7 @@ mod imp {
         95
     };
     const ACL_NAME: &[u8] = b"system.posix_acl_access\0";
+    const NFS4_ACL_NAME: &[u8] = b"system.nfs4_acl\0";
 
     unsafe extern "C" {
         fn fgetxattr(fd: i32, name: *const u8, value: *mut u8, size: usize) -> isize;
@@ -280,9 +281,39 @@ mod imp {
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
-            // No ACL, or a filesystem that cannot store one, means there is no
-            // wider access policy to lose.
-            Some(ENODATA) | Some(EOPNOTSUPP) => Ok(0),
+            // No ACL means there is no wider access policy to lose.
+            Some(ENODATA) => Ok(0),
+            // A filesystem that cannot store POSIX ACLs may still carry the
+            // real policy as an NFSv4 ACL (Linux NFSv4 mounts answer
+            // EOPNOTSUPP for system.posix_acl_access). Treating that as "no
+            // ACL" would publish the replacement without the target's
+            // named grants, so refuse when an NFSv4 ACL is present.
+            Some(EOPNOTSUPP) => {
+                if has_nfs4_acl(fd)? {
+                    Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "target carries an NFSv4 ACL that overwrite cannot reproduce",
+                    ))
+                } else {
+                    Ok(0)
+                }
+            }
+            _ => Err(error),
+        }
+    }
+
+    fn has_nfs4_acl(fd: RawFd) -> io::Result<bool> {
+        // SAFETY: a null value with size 0 asks for the length only.
+        let size = unsafe { fgetxattr(fd, NFS4_ACL_NAME.as_ptr(), ptr::null_mut(), 0) };
+        if size > 0 {
+            return Ok(true);
+        }
+        if size == 0 {
+            return Ok(false);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(ENODATA) | Some(EOPNOTSUPP) => Ok(false),
             _ => Err(error),
         }
     }

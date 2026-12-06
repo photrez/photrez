@@ -1249,14 +1249,14 @@ fn cli() -> Command {
                     .long("angle")
                     .value_name("N")
                     .num_args(1)
-                    .help("Selection angle in radians"),
+                    .help("Selection angle in degrees"),
             )
             .arg(
                 Arg::new("rotation")
                     .long("rotation")
                     .value_name("N")
                     .num_args(1)
-                    .help("Layer rotation in radians for transform-layer"),
+                    .help("Layer rotation in degrees for transform-layer"),
             )
             .arg(
                 Arg::new("scale-x")
