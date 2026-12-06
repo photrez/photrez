@@ -29,12 +29,18 @@ fn line_fill_fallback(fill: &mut ShapeFill) {
     }
 }
 
-/// True for an `#RRGGBBAA` hex color whose alpha byte is zero.
+/// True for an `#RRGGBBAA` or `#RGBA` hex color whose alpha is zero.
 fn color_is_transparent(hex: &str) -> bool {
     let digits = hex.strip_prefix('#').unwrap_or(hex);
-    digits.len() == 8
-        && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && digits[6..].eq_ignore_ascii_case("00")
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return false;
+    }
+    let alpha = match digits.len() {
+        4 => &digits[3..],
+        8 => &digits[6..],
+        _ => return false,
+    };
+    alpha.bytes().all(|byte| byte == b'0')
 }
 
 impl App {

@@ -319,6 +319,15 @@ impl SaveStream {
                 .get_mut(&handle)
                 .ok_or_else(|| ServiceError::Conflict("Save session is not active".into()))?;
             let dir = session.dir.try_clone().map_err(ServiceError::Io)?;
+            // Clone the root handle before taking the writer: a clone
+            // failure must leave the session in Writing so the caller can
+            // still cancel, not stranded in Finalizing.
+            let root_dir = session
+                .root_dir
+                .as_ref()
+                .map(|root| root.try_clone())
+                .transpose()
+                .map_err(ServiceError::Io)?;
             let writer = match std::mem::replace(&mut session.state, SessionState::Finalizing) {
                 SessionState::Writing(writer) => writer,
                 state @ (SessionState::Finalizing | SessionState::CleanupOnly) => {
@@ -335,12 +344,7 @@ impl SaveStream {
             (
                 writer,
                 dir,
-                session
-                    .root_dir
-                    .as_ref()
-                    .map(|root| root.try_clone())
-                    .transpose()
-                    .map_err(ServiceError::Io)?,
+                root_dir,
                 session.root_relative.clone(),
                 session.temp_name.clone(),
                 session.final_name.clone(),

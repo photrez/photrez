@@ -251,6 +251,13 @@ impl Agent {
         output: &Path,
     ) -> Result<Value, OperationError> {
         const OP: &str = "rename_layer";
+        if name.is_empty() {
+            return Err(OperationError {
+                code: "invalid_input",
+                message: format!("{OP}: name must not be empty"),
+                next_action: next_action("invalid_input"),
+            });
+        }
         let (_, document) = load(&self.files, path, OP)?;
         let current = layer_by_id(&document, layer_id).cloned();
         let Some(current) = current else {

@@ -1058,6 +1058,69 @@ mod tests {
         );
     }
 
+    /// RED: DirtyClose replaced AgentConsent without the mounted flow
+    /// proving Cancel restores it (the source-string test above cannot
+    /// detect a removed displacement recording). GREEN: closing a dirty
+    /// document records the displacement, and Cancel brings the consent
+    /// prompt back with the document still open and dirty.
+    #[gpui_kit::test]
+    fn dirty_close_cancel_restores_a_displaced_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.install_shot_document(cx);
+                let doc_id = app
+                    .active_document
+                    .as_ref()
+                    .expect("the test document is installed")
+                    .doc_id
+                    .clone();
+                app.sessions
+                    .mark_dirty(&doc_id)
+                    .expect("mark the test document dirty");
+                assert!(
+                    app.sessions
+                        .get(&doc_id)
+                        .expect("the test session is registered")
+                        .is_dirty(),
+                    "the test document must take the dirty-close branch"
+                );
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+
+                app.close_document_action(&CloseDocument, cx);
+
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::DirtyClose));
+                assert!(
+                    app.pending_bridge_consent,
+                    "the dirty branch must record the displaced consent prompt"
+                );
+
+                app.dirty_close_cancel(cx);
+
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "Cancel must restore the displaced consent prompt"
+                );
+                assert!(
+                    app.active_document.is_some(),
+                    "Cancel keeps the document open"
+                );
+                assert!(
+                    app.sessions
+                        .get(&doc_id)
+                        .expect("the test session is registered")
+                        .is_dirty(),
+                    "Cancel leaves the document dirty"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
     /// RED: Save As cancel or failure cleared `pending_close` but left consent
     /// pending with no open dialog. GREEN: every failed close releases consent,
     /// document-only close restores it, and confirmed window quit retires it.

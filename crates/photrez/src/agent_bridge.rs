@@ -1401,7 +1401,7 @@ impl PhotrezApp {
                 "The accessibility tree contains no controls",
             ));
         }
-        let (doc_id, active_layer_id) = {
+        let (doc_id, active_layer_id, selection_key) = {
             let state = self.state.read(cx);
             let doc_id = self
                 .active_document
@@ -1430,15 +1430,20 @@ impl PhotrezApp {
                         .and_then(|row| row.core_id.clone())
                 })
                 .filter(|id| layer_ids.contains(id));
-            (doc_id, active_layer_id)
+            let selection_key = (state.selected_layer, state.paint_target_core_id.clone());
+            (doc_id, active_layer_id, selection_key)
         };
-        // The snapshot must match both the active id and its loaded-instance
-        // generation. A same-id replacement is not the same document instance.
+        // The snapshot must match the active id, its loaded-instance
+        // generation, and the selection it was painted with. A same-id
+        // replacement is not the same document instance, and a tree
+        // painted for another layer must not be served beside this id.
         let instance_generation = self
             .bridge
             .as_ref()
             .map_or(0, |bridge| bridge.document_instance_generation);
-        let current_instance = doc_id.as_ref().map(|id| (id.clone(), instance_generation));
+        let current_instance = doc_id
+            .as_ref()
+            .map(|id| (id.clone(), instance_generation, selection_key.clone()));
         if captured_doc.as_ref() != current_instance.as_ref() {
             return Err(error(
                 "ui_unavailable",
@@ -2431,7 +2436,7 @@ impl PhotrezApp {
                         .iter()
                         .find(|layer| layer.is_background == Some(true))
                 {
-                    if !background.visible || background.opacity == 0.0 {
+                    if !background.visible || (background.opacity * 255.0).round() == 0.0 {
                         return error(
                             "invalid_input",
                             "fill_background cannot be displayed by the hidden or transparent Background; unhide it or omit fill_background",

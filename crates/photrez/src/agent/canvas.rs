@@ -193,6 +193,10 @@ pub(crate) fn reject_destructive_parametric_crossings(
             return false;
         }
         let (bitmap_width, bitmap_height) = rendered_layer_size(layer);
+        // An empty raster has no pixels, so nothing can survive the crop.
+        if bitmap_width == 0.0 || bitmap_height == 0.0 {
+            return false;
+        }
         let transform = &layer.transform;
         let signed_scale_x = transform.scale_x * if transform.flip_h { -1.0 } else { 1.0 };
         let signed_scale_y = transform.scale_y * if transform.flip_v { -1.0 } else { 1.0 };
@@ -626,7 +630,7 @@ impl Agent {
                     next_action: next_action("invalid_input"),
                 });
             }
-            if !background.visible || background.opacity == 0.0 {
+            if !background.visible || (background.opacity * 255.0).round() == 0.0 {
                 return Err(OperationError {
                     code: "invalid_input",
                     message: format!(

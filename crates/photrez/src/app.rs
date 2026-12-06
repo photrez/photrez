@@ -357,11 +357,14 @@ pub struct App {
     /// The open document lives here, not in the view state: the session owns
     /// the loaded core registry and its save/dirty lifecycle.
     pub(crate) sessions: SessionRegistry,
-    /// Last accessibility snapshot: (document id and instance generation at capture, tree JSON).
-    pub(crate) a11y_snapshot: Option<(Option<(String, u64)>, String)>,
+    /// Last accessibility snapshot: ((document id, instance generation,
+    /// selection key) at capture, tree JSON). The selection key changes
+    /// with the active layer, so a tree painted for one layer is never
+    /// served beside another layer's id.
+    pub(crate) a11y_snapshot: Option<(Option<A11yOwner>, String)>,
     /// The document identity of the previous render. GPUI reports the last
     /// completed frame's tree, so that identity produced the tree read now.
-    a11y_tree_owner: Option<Option<(String, u64)>>,
+    a11y_tree_owner: Option<Option<A11yOwner>>,
     /// Whether assistive technology was active when the snapshot was captured.
     pub(crate) a11y_active: bool,
     /// Opt-in live bridge. `None` means no listener exists at all.
@@ -705,11 +708,14 @@ fn ensure_ptz_path(path: &Path) -> Result<PathBuf, String> {
 /// replacement leaves the old tree in the buffer. An unknown or mismatched
 /// owner publishes no tree; the bridge stays unavailable until a frame for the
 /// current instance lands.
+/// (document id, instance generation, selection key) that painted a tree.
+type A11yOwner = (String, u64, (u64, Option<String>));
+
 fn a11y_frame_snapshot(
-    current_doc: Option<(String, u64)>,
-    tree_owner: Option<Option<(String, u64)>>,
+    current_doc: Option<A11yOwner>,
+    tree_owner: Option<Option<A11yOwner>>,
     tree: Option<String>,
-) -> Option<(Option<(String, u64)>, String)> {
+) -> Option<(Option<A11yOwner>, String)> {
     if tree_owner != Some(current_doc.clone()) {
         return Some((current_doc, String::new()));
     }
@@ -749,10 +755,17 @@ impl Render for App {
                 .bridge
                 .as_ref()
                 .map_or(0, |bridge| bridge.document_instance_generation);
-            let current_doc = self
-                .active_document
-                .as_ref()
-                .map(|doc| (doc.doc_id.clone(), instance_generation));
+            let selection_key = {
+                let state = self.state.read(cx);
+                (state.selected_layer, state.paint_target_core_id.clone())
+            };
+            let current_doc = self.active_document.as_ref().map(|doc| {
+                (
+                    doc.doc_id.clone(),
+                    instance_generation,
+                    selection_key.clone(),
+                )
+            });
             let tree_owner = self.a11y_tree_owner.clone();
             let tree = window.debug_a11y_tree_json();
             // An inactive frame captures no tree. Do not record it as owned by
@@ -878,6 +891,12 @@ impl Render for App {
         // the last tab closes the workspace is empty, so no canvas may leak
         // into the navigator, status bar or canvas slot.
         let has_document = self.state.read(cx).has_document;
+        // One consent observation feeds both bars: sampling granted and
+        // expired separately could mount Revoke and Renew together if the
+        // deadline passes between the two calls.
+        let consent = self.bridge_consent();
+        let consent_granted = consent != crate::agent_bridge::BridgeConsent::None;
+        let consent_expired = !consent_granted && self.bridge_consent_expired();
         let canvas = self
             .active_document
             .as_ref()
@@ -917,8 +936,8 @@ impl Render for App {
             transform_readout,
             frame,
             self.status_tip(cx),
-            self.bridge_consent() != crate::agent_bridge::BridgeConsent::None,
-            self.bridge_consent_expired(),
+            consent_granted,
+            consent_expired,
             cx,
         )
     }
@@ -937,8 +956,8 @@ mod a11y_capture_tests {
     /// with the new document.
     #[test]
     fn a11y_tree_is_labeled_with_the_frame_that_built_it() {
-        let old = Some(("doc-a".to_owned(), 0));
-        let current = Some(("doc-b".to_owned(), 0));
+        let old = Some(("doc-a".to_owned(), 0, (1, None)));
+        let current = Some(("doc-b".to_owned(), 0, (1, None)));
         assert_eq!(
             a11y_frame_snapshot(current.clone(), Some(old), Some("tree-a".to_owned())),
             Some((current.clone(), String::new()))
@@ -949,7 +968,16 @@ mod a11y_capture_tests {
                 Some(current.clone()),
                 Some("tree-b".to_owned())
             ),
-            Some((current, "tree-b".to_owned()))
+            Some((current.clone(), "tree-b".to_owned()))
+        );
+        // RED before the selection key joined the owner: selecting another
+        // layer changed no document identity, so the previous layer's tree
+        // was served beside the new active_layer_id. GREEN: a selection
+        // change publishes no tree until a frame painted with it lands.
+        let reselected = Some(("doc-b".to_owned(), 0, (2, None)));
+        assert_eq!(
+            a11y_frame_snapshot(reselected.clone(), Some(current), Some("tree-b".to_owned())),
+            Some((reselected, String::new()))
         );
     }
 
@@ -962,11 +990,11 @@ mod a11y_capture_tests {
     fn a11y_tree_is_dropped_when_the_document_instance_is_replaced() {
         assert_eq!(
             a11y_frame_snapshot(
-                Some(("doc-a".to_owned(), 2)),
-                Some(Some(("doc-a".to_owned(), 1))),
+                Some(("doc-a".to_owned(), 2, (1, None))),
+                Some(Some(("doc-a".to_owned(), 1, (1, None)))),
                 Some("stale-tree".to_owned())
             ),
-            Some((Some(("doc-a".to_owned(), 2)), String::new())),
+            Some((Some(("doc-a".to_owned(), 2, (1, None))), String::new())),
             "a replacement instance publishes no controls until a fresh tree lands"
         );
         let install = include_str!("app.rs")
@@ -992,7 +1020,7 @@ mod a11y_capture_tests {
     /// the next empty-workspace tree.
     #[test]
     fn a11y_tree_is_cleared_when_the_last_document_closes() {
-        let previous_doc = Some(("doc-a".to_owned(), 0));
+        let previous_doc = Some(("doc-a".to_owned(), 0, (1, None)));
         assert_eq!(
             a11y_frame_snapshot(
                 None,
@@ -1013,8 +1041,8 @@ mod a11y_capture_tests {
     /// frame rendered for the active instance is published.
     #[test]
     fn a11y_tree_waits_for_a_tree_from_the_active_instance() {
-        let current = Some(("doc-a".to_owned(), 3));
-        let stale = Some(("doc-a".to_owned(), 2));
+        let current = Some(("doc-a".to_owned(), 3, (1, None)));
+        let stale = Some(("doc-a".to_owned(), 2, (1, None)));
         for owner in [None, Some(stale)] {
             assert_eq!(
                 a11y_frame_snapshot(current.clone(), owner, Some("old-tree".to_owned())),

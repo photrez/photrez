@@ -154,7 +154,18 @@ impl AutosaveStore {
                 unix_ms: Some(unix_ms),
             },
         );
-        self.write_manifest(&manifest)?;
+        if let Err(manifest_error) = self.write_manifest(&manifest) {
+            // The archive is already published: losing that fact would
+            // strand the only copy with no manifest entry to recover it.
+            // Report both outcomes; the manifest is not claimed written.
+            if let Some(message) = &published_warning {
+                return Err(ServiceError::Published(format!(
+                    "{message}; archive published at {} but the autosave manifest could not be written: {manifest_error}",
+                    path.display()
+                )));
+            }
+            return Err(manifest_error);
+        }
         match published_warning {
             Some(message) => Err(ServiceError::Published(message)),
             None => Ok(true),
