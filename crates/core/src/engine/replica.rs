@@ -103,6 +103,12 @@ fn typed_layer(render: &LayerMeta) -> Option<PtzLayer> {
         LayerType::Raster if render.shape_params.is_none() && render.text_data.is_none() => {
             (None, None)
         }
+        // A loaded raster can carry an unused shapeParams field the loader
+        // accepted; persisting it keeps the copy faithful instead of
+        // omitting a minted duplicate from the save entirely.
+        LayerType::Raster if render.shape_params.is_some() && render.text_data.is_none() => {
+            (render.shape_params.clone(), None)
+        }
         LayerType::Shape if render.shape_params.is_some() && render.text_data.is_none() => {
             (render.shape_params.clone(), None)
         }

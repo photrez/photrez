@@ -195,7 +195,13 @@ impl App {
 
     pub(crate) fn select_canvas_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         if tool != ToolId::Text && self.state.read(cx).text_edit.is_some() {
-            let _ = self.commit_text_edit(cx);
+            // A refused commit keeps the draft and the Text tool: switching
+            // anyway would leave keyboard/canvas input routed to the text
+            // session under a Brush (or other) active tool.
+            if let Err(error) = self.commit_text_edit(cx) {
+                self.set_status_error(Some(error), cx);
+                return;
+            }
         }
         self.cancel_canvas_gesture(cx);
         self.crop_straighten_document_id = None;

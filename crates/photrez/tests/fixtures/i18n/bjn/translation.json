@@ -182,6 +182,7 @@
       "boxModeDesc": "Mode kotak teks (Lebar otomatis lawan kotak tatap)",
       "textColor": "Warna teks",
       "fillColor": "Warna isi",
+      "fillMode": "Mode isian",
       "strokeOptions": "Pilihan garis tepi",
       "autoSelectTip": "Pilih Lapisan Otomatis wayah di atasnya",
       "snapTip": "Aktifakan Nempel",

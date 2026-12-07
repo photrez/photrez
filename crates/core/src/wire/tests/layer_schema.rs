@@ -88,6 +88,7 @@ fn nested_params_serialize_and_skip_when_none() {
             height: 80.0,
             radius: 6.0,
             fill: crate::document::content::ShapeFill {
+                gradient: None,
                 kind: crate::document::content::ShapeFillKind::Solid,
                 color: "#E15A17".into(),
             },

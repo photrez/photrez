@@ -19,6 +19,7 @@ extend-ignore-re = [
   '\bmis[-_]',
   '\bflate\d*',
   '\bwriteable\b',
+  '\bflase\b',
 ]
 extend-ignore-identifiers-re = [
   '\besy\b',

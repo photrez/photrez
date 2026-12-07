@@ -71,6 +71,7 @@ fn shape_layer() -> PtzLayer {
             height: 200.0,
             radius: 12.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#E15A17".to_string(),
             },
@@ -122,6 +123,7 @@ fn fully_populated_layer() -> PtzLayer {
             height: 80.0,
             radius: 5.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#ABCDEF".to_string(),
             },
@@ -215,6 +217,7 @@ fn render_layer_mapping_uses_distinct_overlap_values() {
             height: 60.0,
             radius: 7.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#FFFFFF".to_string(),
             },
@@ -314,6 +317,7 @@ fn merge_takes_render_layer_nested_params_when_present() {
         height: 80.0,
         radius: 5.0,
         fill: ShapeFill {
+            gradient: None,
             kind: ShapeFillKind::Solid,
             color: "#ABCDEF".to_string(),
         },

@@ -91,6 +91,16 @@ jobs:
       - name: Format check
         run: cargo fmt --check
 
+      # Declared but unused dependencies are not a compiler error. The same
+      # pinned tool is used by gpui-kit CI, so a stale manifest fails here.
+      - name: Install cargo-machete
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-machete@0.9.1
+
+      - name: Unused dependencies
+        run: cargo machete
+
       - name: Install cargo-nextest
         run: cargo install cargo-nextest --locked --version 0.9.152
 

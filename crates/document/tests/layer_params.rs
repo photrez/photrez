@@ -60,7 +60,7 @@ fn a_present_but_invalid_enum_is_still_rejected() {
         "an unknown stroke.align must not silently default to outside"
     );
 
-    let bad_fill_kind = r##"{"kind":"rect","fill":{"kind":"gradient"}}"##;
+    let bad_fill_kind = r##"{"kind":"rect","fill":{"kind":"bogus"}}"##;
     assert!(
         serde_json::from_str::<ShapeParams>(bad_fill_kind).is_err(),
         "an unknown fill.kind must not silently default to none"

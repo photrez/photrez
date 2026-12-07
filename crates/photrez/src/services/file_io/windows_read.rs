@@ -26,6 +26,8 @@ const FILE_TRAVERSE: u32 = 0x0000_0020;
 const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const FILE_SHARE_ALL: u32 = 0x0000_0007;
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const FILE_SHARE_WRITE: u32 = 0x0000_0002;
 const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
 const STATUS_REPARSE_POINT_ENCOUNTERED: i32 = 0xC000_050B_u32 as i32;
 const STATUS_STOPPED_ON_SYMLINK: i32 = 0x8000_002D_u32 as i32;
@@ -99,11 +101,18 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[derive(Debug)]
 pub(super) struct DirectoryHandle(OwnedHandle);
 
 // The drive/UNC root is opened once with OBJ_DONT_REPARSE; descendants are
 // always opened relative to that handle. DOS-device and UNC-provider root
 // resolution itself is performed by the Windows I/O manager.
+pub(super) fn directory_identity(_handle: &DirectoryHandle) -> Option<(u64, u64)> {
+    // The component-wise OBJ_DONT_REPARSE traversal from the canonical root
+    // is the binding on Windows; no stable handle identity is exposed here.
+    None
+}
+
 pub(super) fn open_directory_path(path: &Path) -> Result<DirectoryHandle, ServiceError> {
     let (root_path, names) = root_and_components(path)?;
     let mut current = open_nt(None, &root_path, true)?;
@@ -113,9 +122,43 @@ pub(super) fn open_directory_path(path: &Path) -> Result<DirectoryHandle, Servic
     Ok(DirectoryHandle(current))
 }
 
+pub(super) fn open_beneath(root: &DirectoryHandle, relative: &Path) -> Result<File, ServiceError> {
+    let components: Vec<Component<'_>> = relative.components().collect();
+    let Some((leaf, ancestors)) = components.split_last() else {
+        return Err(ServiceError::Validation(
+            "Read path has no file name".to_owned(),
+        ));
+    };
+    let mut opened: Vec<OwnedHandle> = Vec::with_capacity(ancestors.len());
+    for (index, component) in ancestors.iter().enumerate() {
+        let Component::Normal(name) = component else {
+            return Err(ServiceError::Validation(
+                "Read path is not a normalized relative path".to_owned(),
+            ));
+        };
+        let parent = if index == 0 {
+            &root.0
+        } else {
+            &opened[index - 1]
+        };
+        opened.push(open_directory_at(parent, name)?);
+    }
+    let Component::Normal(name) = leaf else {
+        return Err(ServiceError::Validation(
+            "Read path has no file name".to_owned(),
+        ));
+    };
+    let parent = opened.last().unwrap_or(&root.0);
+    open_file_under(parent, name)
+}
+
 pub(super) fn open_file_at(parent: &DirectoryHandle, name: &OsStr) -> Result<File, ServiceError> {
+    open_file_under(&parent.0, name)
+}
+
+fn open_file_under(parent: &OwnedHandle, name: &OsStr) -> Result<File, ServiceError> {
     validate_leaf(name)?;
-    let handle = open_nt(Some(parent.0.as_raw_handle()), name, false)?;
+    let handle = open_nt(Some(parent.as_raw_handle()), name, false)?;
     Ok(File::from(handle))
 }
 
@@ -190,7 +233,16 @@ fn open_nt(
             status_block.as_mut_ptr(),
             ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_ALL,
+            // Directory handles must not share delete access: while held,
+            // no other process can rename or delete that directory, so an
+            // ancestor cannot move outside the root mid-walk. The leaf
+            // file keeps full sharing (renaming it does not change the
+            // opened file).
+            if directory {
+                FILE_SHARE_READ | FILE_SHARE_WRITE
+            } else {
+                FILE_SHARE_ALL
+            },
             FILE_OPEN,
             create_options,
             ptr::null(),

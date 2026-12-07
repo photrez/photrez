@@ -5,7 +5,7 @@
 // checked against the clean-room recomputation below, so a regression does not
 // depend on the arm's own math.
 use super::commands::{env, layer};
-use crate::document::content::{PtzDocumentContent, SelectionShape, SelectionState};
+use crate::document::content::{LayerType, PtzDocumentContent, SelectionShape, SelectionState};
 use crate::document::layer::LayerMeta;
 use crate::engine::DocumentCore;
 use crate::wire::command::*;
@@ -67,7 +67,7 @@ fn ref_apply_crop(
 ) -> (f64, f64, f64, f64, f64) {
     let crop_center_x = x + width / 2.0;
     let crop_center_y = y + height / 2.0;
-    let rad = (-rotation * std::f64::consts::PI) / 180.0;
+    let rad = (-rotation / 180.0) * std::f64::consts::PI;
     let cos = rad.cos();
     let sin = rad.sin();
     let export_scale_x = target_w / width;
@@ -240,6 +240,261 @@ fn crop_canvas_non_finite_rejects_before_mutation() {
 }
 
 #[test]
+fn crop_canvas_overflowed_position_rejects_before_mutation() {
+    // RED before fix: the first crop moved the layer to a finite 1e308 and
+    // the second identical crop overflowed it to infinity and committed.
+    // GREEN: the overflow rejects with E_INVALID and nothing mutates.
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    let crop = || {
+        env(Command::CropCanvas {
+            x: -1e308,
+            y: 0.0,
+            width: 2.0,
+            height: 2.0,
+        })
+    };
+    e.apply(crop()).expect("the first crop lands finite");
+    let snap_before = e.snapshot();
+    let res = e.apply(crop());
+    assert!(res.is_err(), "the overflowing crop must be refused");
+    assert_eq!(res.unwrap_err().code, "E_INVALID");
+    assert_eq!(e.snapshot().layers, snap_before.layers);
+}
+
+#[test]
+fn apply_crop_reduces_a_huge_finite_rotation_before_placing_layers() {
+    let apply = |rotation: f64| {
+        let mut e = DocumentCore::new();
+        e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
+        e.apply(env(Command::ApplyCrop {
+            x: 10.0,
+            y: 10.0,
+            width: 50.0,
+            height: 50.0,
+            rotation: Some(rotation),
+            target_width: Some(100.0),
+            target_height: Some(200.0),
+            delete_cropped_pixels: false,
+            fill_background: None,
+        }))
+        .unwrap();
+        let a = layer_by(&e, "A");
+        (a.x, a.y, a.scale_x, a.scale_y, a.rotation)
+    };
+    // Red: `f64::MAX` reached the radian conversion unreduced, so its placement
+    // differed from the equivalent reduced angle.
+    let huge = apply(f64::MAX);
+    let reduced = apply(f64::MAX % 360.0);
+    assert_eq!(huge, reduced);
+
+    // RED before fix: subtracting the reduced crop rotation from a huge
+    // layer rotation rounded in binary64 (2^60 - 136 -> 2^60 - 128), so
+    // equal rotations left a residue of 8 instead of cancelling to 0.
+    let mut e = DocumentCore::new();
+    let mut huge_layer = mk("A", 100.0, 100.0, 200.0, 100.0);
+    huge_layer.rotation = (1u64 << 60) as f64;
+    e.seed_layers(vec![huge_layer], 0);
+    e.apply(env(Command::ApplyCrop {
+        x: 10.0,
+        y: 10.0,
+        width: 50.0,
+        height: 50.0,
+        rotation: Some((1u64 << 60) as f64),
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }))
+    .unwrap();
+    assert_eq!(
+        layer_by(&e, "A").rotation,
+        0.0,
+        "equal huge rotations must cancel exactly"
+    );
+}
+
+#[test]
+fn destructive_crop_refuses_a_transformed_raster() {
+    // RED before fix: the bake kept or cleared source pixels by center
+    // position, so a 4x-scaled raster pixel painting inside the crop was
+    // cleared. GREEN: refused before mutation; aligned rasters proceed.
+    let mut e = DocumentCore::new();
+    let mut raster = mk("A", -0.25, 0.0, 1.0, 1.0);
+    raster.layer_type = Some(LayerType::Raster);
+    raster.scale_x = 4.0;
+    e.seed_layers(vec![raster], 0);
+    let crop = |delete: bool| {
+        env(Command::ApplyCrop {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            rotation: None,
+            target_width: None,
+            target_height: None,
+            delete_cropped_pixels: delete,
+            fill_background: None,
+        })
+    };
+    let rejected = e.apply(crop(true));
+    assert_eq!(rejected.unwrap_err().code, "E_INVALID");
+    e.apply(crop(false))
+        .expect("the non-destructive crop keeps working");
+
+    // Cancelling rotations: layer and crop both at 90 degrees leave a
+    // net-zero rotation but a half-pixel final placement (x = 0.5),
+    // whose only pixel center maps outside the 1px-tall output.
+    let mut e = DocumentCore::new();
+    let mut rotated = mk("A", 0.0, 0.0, 1.0, 1.0);
+    rotated.layer_type = Some(LayerType::Raster);
+    rotated.rotation = 90.0;
+    e.seed_layers(vec![rotated], 0);
+    let rejected = e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 2.0,
+        height: 1.0,
+        rotation: Some(90.0),
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }));
+    assert_eq!(
+        rejected.unwrap_err().code,
+        "E_INVALID",
+        "cancelling rotations still land off-grid"
+    );
+
+    // Sampling footprint: a 3x1 raster at scale 2 cropped to 4x1 is
+    // grid-aligned, but the compositor blends the third column (center
+    // x=5, cleared by the bake) into the last retained pixel at 25%.
+    let mut e = DocumentCore::new();
+    let mut scaled = mk("A", 0.0, 0.0, 3.0, 1.0);
+    scaled.layer_type = Some(LayerType::Raster);
+    scaled.scale_x = 2.0;
+    e.seed_layers(vec![scaled], 0);
+    let crop = |delete: bool| {
+        env(Command::ApplyCrop {
+            x: 0.0,
+            y: 0.0,
+            width: 4.0,
+            height: 1.0,
+            rotation: None,
+            target_width: None,
+            target_height: None,
+            delete_cropped_pixels: delete,
+            fill_background: None,
+        })
+    };
+    let rejected = e.apply(crop(true));
+    assert_eq!(
+        rejected.unwrap_err().code,
+        "E_INVALID",
+        "a cleared texel still sampled by the edge pixel must refuse"
+    );
+    e.apply(crop(false))
+        .expect("the non-destructive crop keeps working");
+}
+
+#[test]
+fn destructive_crop_allows_a_grid_aligned_flipped_raster() {
+    // RED before fix: every flip was refused, even an integer-aligned one
+    // whose pixels all stay inside the crop. GREEN: a flip mirrors pixel
+    // centers onto the same grid, so alignment is the only test.
+    let mut e = DocumentCore::new();
+    let mut flipped = mk("A", 10.0, 10.0, 50.0, 50.0);
+    flipped.layer_type = Some(LayerType::Raster);
+    flipped.flip_h = Some(true);
+    e.seed_layers(vec![flipped], 0);
+    e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }))
+    .expect("an aligned flipped raster keeps every pixel");
+
+    // The same flip half a pixel off-grid is still refused when the crop
+    // actually clears its edge texels (centers reach x=60 in a 60px crop).
+    let mut e = DocumentCore::new();
+    let mut flipped = mk("A", 10.5, 10.0, 50.0, 50.0);
+    flipped.layer_type = Some(LayerType::Raster);
+    flipped.flip_h = Some(true);
+    e.seed_layers(vec![flipped], 0);
+    let rejected = e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 60.0,
+        height: 100.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }));
+    assert_eq!(rejected.unwrap_err().code, "E_INVALID");
+}
+
+#[test]
+fn destructive_crop_exempts_the_fill_reset_background() {
+    // RED before fix: an off-grid flipped Background refused the crop
+    // even though the fill samples it through its placement and resets
+    // it to identity, so the deletion bake clears nothing from it.
+    let background = |locked: bool| {
+        let mut layer = mk("BG", 0.5, 0.5, 3.0, 1.0);
+        layer.layer_type = Some(LayerType::Raster);
+        layer.is_background = Some(true);
+        layer.flip_h = Some(true);
+        layer.locked = Some(locked);
+        layer
+    };
+    let crop = |fill: Option<[u8; 4]>| {
+        env(Command::ApplyCrop {
+            x: 0.0,
+            y: 0.0,
+            width: 2.0,
+            height: 2.0,
+            rotation: None,
+            target_width: None,
+            target_height: None,
+            delete_cropped_pixels: true,
+            fill_background: fill,
+        })
+    };
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![background(false)], 0);
+    assert_eq!(
+        e.apply(crop(None)).unwrap_err().code,
+        "E_INVALID",
+        "without the fill reset the off-grid flip is refused"
+    );
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![background(false)], 0);
+    e.apply(crop(Some([0, 0, 255, 255])))
+        .expect("the fill reset exempts the Background");
+
+    // A base-locked Background is not exempt: the fill would replace its
+    // pixels, so the crop is refused before mutation.
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![background(true)], 0);
+    let version = e.version();
+    assert_eq!(
+        e.apply(crop(Some([0, 0, 255, 255]))).unwrap_err().code,
+        "E_INVALID",
+        "fill cannot replace a locked Background"
+    );
+    assert_eq!(e.version(), version, "the refusal mutates nothing");
+    assert_eq!(layer_by(&e, "BG").x, 0.5);
+}
+
+#[test]
 fn apply_crop_plain_rect_recenters_layer() {
     let mut e = DocumentCore::new();
     e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
@@ -332,6 +587,38 @@ fn apply_crop_rotation_turns_the_layer_the_other_way() {
 }
 
 #[test]
+fn huge_finite_crop_rotation_keeps_layer_transforms_finite() {
+    // RED before fix: (-rot * PI) overflowed to infinity near f64::MAX, so
+    // cos/sin produced NaN and every layer transform became NaN. Green: divide
+    // before multiplying, so a finite degree input stays finite.
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![mk("A", 10.0, 20.0, 40.0, 30.0)], 0);
+
+    e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        rotation: Some(f64::MAX),
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }))
+    .unwrap();
+
+    let a = layer_by(&e, "A");
+    assert!(
+        a.x.is_finite()
+            && a.y.is_finite()
+            && a.scale_x.is_finite()
+            && a.scale_y.is_finite()
+            && a.rotation.is_finite(),
+        "layer transform must stay finite: {a:?}"
+    );
+}
+
+#[test]
 fn apply_crop_half_target_pair_rejects() {
     let mut e = DocumentCore::new();
     e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
@@ -412,6 +699,32 @@ fn apply_crop_non_finite_target_rejects_before_mutation() {
         assert_eq!(e.doc_size(), None);
         assert_eq!(e.snapshot().layers, snap_before.layers);
     }
+}
+
+#[test]
+fn apply_crop_non_finite_placement_rejects_before_mutation() {
+    // RED before fix: the crop scaled a finite but extreme layer position into
+    // infinity, saved it as `null`, and the file could not be reopened.
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![mk("A", 1.0e307, 0.0, 50.0, 50.0)], 0);
+    let snap_before = e.snapshot();
+    let res = e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        rotation: None,
+        target_width: Some(16_384.0),
+        target_height: Some(16_384.0),
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }));
+    assert!(res.is_err(), "a non-finite placement must be refused");
+    assert_eq!(res.unwrap_err().code, "E_INVALID");
+    assert!(e.entries.is_empty());
+    assert_eq!(e.version(), 0);
+    assert_eq!(e.doc_size(), None);
+    assert_eq!(e.snapshot().layers, snap_before.layers);
 }
 
 #[test]

@@ -199,13 +199,16 @@ impl App {
             return self.cancel_text_edit(cx);
         }
         let doc_id = self.active_doc_id()?;
-        self.discard_text_preview();
-        self.state.update(cx, |state, _| state.text_edit = None);
         let mut data = session.data.clone();
         data.content = session.content.clone();
         if data == session.data {
+            self.discard_text_preview();
+            self.state.update(cx, |state, _| state.text_edit = None);
             return Ok(());
         }
+        // Keep the draft (and its preview) until core accepts the commit:
+        // a refused SetLayerParams must leave the typed text available
+        // instead of discarding it with the editor already closed.
         self.apply_core_command(
             &doc_id,
             Command::SetLayerParams {
@@ -216,6 +219,8 @@ impl App {
             true,
             cx,
         )?;
+        self.discard_text_preview();
+        self.state.update(cx, |state, _| state.text_edit = None);
         let name: String = session
             .content
             .trim()

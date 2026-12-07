@@ -192,6 +192,19 @@ impl DocumentCore {
                             .to_string(),
                     });
                 }
+                // Nonempty text above the renderer's glyph bound loads
+                // only while empty; making it nonempty here would save a
+                // layer the compositor cannot rasterize and the seed
+                // check would then refuse the whole document on reopen.
+                if let Some(data) = &text_data
+                    && !data.content.is_empty()
+                    && (data.font_size as f32) > crate::render::MAX_GLYPH_FONT_PX
+                {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "text font_size exceeds the renderer glyph limit".to_string(),
+                    });
+                }
                 if let Some(pos) = self.layers.position_by_id(&id) {
                     let _e = self.begin_forward("Set Layer Params", std::slice::from_ref(&id));
                     let mut layer = self.layers.get(pos).expect("layer present").clone();

@@ -137,6 +137,7 @@ fn shape_layer() -> PtzLayer {
             height: 200.0,
             radius: 12.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#E15A17".to_string(),
             },
@@ -268,6 +269,7 @@ fn canonical_layer_carries_every_persisted_field() {
             height: 1.0,
             radius: 0.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::None,
                 color: "#000000".to_string(),
             },

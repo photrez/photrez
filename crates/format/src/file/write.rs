@@ -2,6 +2,7 @@
 // the per-layer bitmap keys that must stay null.
 
 use super::PtzDocument;
+use photrez_document::layer_params::ShapeFillKind;
 
 /// The `.ptz` container format marker. `format: "photrez-ptz"` in `document.json`.
 const PTZ_FORMAT: &str = "photrez-ptz";
@@ -32,7 +33,20 @@ impl PtzDocument {
     /// serialization, which would emit it as `{}` and make the loader treat
     /// it as a usable base image.
     pub fn to_json(&self) -> Result<String, String> {
-        let mut value = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        // `gradient` is an additive field that a version-3 reader ignores, but
+        // the `kind` union is not additive: an older reader rejects the
+        // `gradient` variant outright. Write a gradient fill as `solid` and
+        // let the carried `gradient` definition apply it; `from_json` restores
+        // the in-memory `gradient` kind on load.
+        let mut document = self.clone();
+        for layer in &mut document.layers {
+            if let Some(params) = layer.shape_params.as_mut()
+                && params.fill.kind == ShapeFillKind::Gradient
+            {
+                params.fill.kind = ShapeFillKind::Solid;
+            }
+        }
+        let mut value = serde_json::to_value(&document).map_err(|e| e.to_string())?;
         if let serde_json::Value::Object(ref mut map) = value {
             map.insert(
                 "format".to_string(),
