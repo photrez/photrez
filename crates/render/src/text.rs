@@ -369,6 +369,16 @@ pub(crate) fn rasterize_text(
     if color[3] > 0 && ink_top >= height as f32 {
         return Err(TextError::InvalidSize);
     }
+    // Horizontal twin of the vertical guard: the area cap can shrink the
+    // bitmap below the stroke-shifted draw origin (a wide inside stroke
+    // in a narrow box), clipping every glyph out of the bitmap. Refuse
+    // instead of returning a blank raster; partially visible ink and
+    // intentionally transparent text keep their bitmaps.
+    let ink_left = draw_x - left_extent as f32;
+    let ink_right = draw_x + (max_x as f32 - PADDING);
+    if color[3] > 0 && (ink_left >= width as f32 || ink_right < 0.0) {
+        return Err(TextError::InvalidSize);
+    }
     // Outside alignment strokes before filling, so the fill covers the inner
     // half of the doubled line; center and inside alignments fill first.
     if let Some(stroke) = stroke
@@ -1210,6 +1220,39 @@ mod tests {
         let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
             .expect("wide loaded text still rasterizes for the composite");
         assert_eq!(result.width, 20_000);
+    }
+
+    #[test]
+    fn area_cap_clipping_all_horizontal_ink_is_refused() {
+        // RED before fix: a 40px-wide area box with a 100px inside stroke
+        // capped the bitmap to 40px while the draw origin stayed at
+        // x>=102, so every glyph was clipped and rasterization returned
+        // a blank bitmap that materialization would have baked over the
+        // editable text. GREEN: InvalidSize before materialization.
+        let mut data = params();
+        data.content = "Ag".to_owned();
+        data.font_size = 16.0;
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 40.0;
+        data.box_height = 400.0;
+        data.stroke.width = 100.0;
+        data.stroke.color = "#000000".to_owned();
+        data.stroke.align = Some(TextStrokeAlign::Inside);
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), 1.0),
+                Err(TextError::InvalidSize)
+            ),
+            "fully clipped horizontal ink must be refused"
+        );
+
+        // Partially visible ink still rasterizes.
+        let mut visible = data.clone();
+        visible.box_width = 400.0;
+        assert!(
+            rasterize_text(&visible, Some(TEST_FONT), 1.0).is_ok(),
+            "ink inside the bitmap still rasterizes"
+        );
     }
 
     #[test]
