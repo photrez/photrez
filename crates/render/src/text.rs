@@ -374,8 +374,20 @@ pub(crate) fn rasterize_text(
     // in a narrow box), clipping every glyph out of the bitmap. Refuse
     // instead of returning a blank raster; partially visible ink and
     // intentionally transparent text keep their bitmaps.
-    let ink_left = draw_x - left_extent as f32;
-    let ink_right = draw_x + (max_x as f32 - PADDING);
+    // Signed left edge: min_x is still in scratch coordinates, so the
+    // offset from the scratch origin keeps a positive left bearing that
+    // the saturating left_extent would clamp away. An outside stroke
+    // extends the ink by one pad on each side.
+    let stroke_side_extent = if stroke
+        .as_ref()
+        .is_some_and(|stroke| stroke.align == TextStrokeAlign::Outside)
+    {
+        stroke_pad.ceil()
+    } else {
+        0.0
+    };
+    let ink_left = draw_x + (min_x as i64 - scratch_x0 as i64) as f32 - stroke_side_extent;
+    let ink_right = draw_x + (max_x as f32 - PADDING) + stroke_side_extent;
     if color[3] > 0 && (ink_left >= width as f32 || ink_right < 0.0) {
         return Err(TextError::InvalidSize);
     }

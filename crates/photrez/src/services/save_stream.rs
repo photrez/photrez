@@ -684,7 +684,9 @@ fn finalize_to_disk(
             dir.rename(temp_name, dir, final_name)
                 .map_err(ServiceError::Io)?;
         }
-        PublishMode::NoReplace => publish_no_replace(dir, temp_name, final_name, opened_identity)?,
+        PublishMode::NoReplace => {
+            publish_no_replace(dir, temp_name, final_name, opened_identity)?;
+        }
     }
     // The published name is live; flush it after the link or rename so a crash
     // keeps the directory entry. A failure here is post-publication, not a
@@ -809,7 +811,7 @@ pub(crate) fn publish_no_replace(
     temp_name: &Path,
     final_name: &Path,
     expected_identity: Option<(u64, u64)>,
-) -> Result<(), ServiceError> {
+) -> Result<bool, ServiceError> {
     match dir.symlink_metadata(final_name) {
         Ok(_) => {
             return Err(ServiceError::Conflict(
@@ -833,20 +835,15 @@ pub(crate) fn publish_no_replace(
             }
             _ => ServiceError::Io(error),
         })?;
-    if !temp_still_names(dir, final_name, expected_identity) {
-        // The linked name does not carry this save's file. Do not unlink
-        // it by pathname: another writer may have replaced the entry
-        // since the link, and a pathname removal could delete their file.
-        // Report the publication as unconfirmed instead; the pre-link
-        // identity check above is what prevents publishing a wrong source.
-        return Err(ServiceError::Conflict(
-            "Published save file identity changed".to_owned(),
-        ));
-    }
     // The destination is live once the link exists. A failed temp cleanup must
     // not turn a successful publication into a reported write failure.
     let _ = dir.remove_file(temp_name);
-    Ok(())
+    // False means the linked name no longer carries this save's file; the
+    // caller still runs finish_publication so the directory flush is
+    // attempted and the outcome reported unconfirmed, instead of
+    // returning here before finalization. The pre-link identity check
+    // above is what prevents publishing a wrong source.
+    Ok(temp_still_names(dir, final_name, expected_identity))
 }
 
 /// Write one authorized file through a directory-handle-scoped temp file.
@@ -912,7 +909,7 @@ fn write_file_atomic_inner(
     }
     let parent_dir = durability_handle(&dir);
     let publish = if no_replace {
-        publish_no_replace(&dir, &temp_name, &final_name, opened_identity)
+        publish_no_replace(&dir, &temp_name, &final_name, opened_identity).map(|_| ())
     } else if !temp_still_names(&dir, &temp_name, opened_identity) {
         Err(ServiceError::Conflict(
             "Temporary save file changed before publication".to_owned(),
