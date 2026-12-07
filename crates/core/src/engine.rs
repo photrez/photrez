@@ -25,6 +25,7 @@ use std::sync::Arc;
 use self::history::*;
 use self::layer_set::*;
 
+pub use canvas::crop_cos_sin;
 pub use snapshot::{DocumentSnapshot, LayerSnapshot};
 pub use state::DocumentCore;
 

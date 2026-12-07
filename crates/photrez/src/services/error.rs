@@ -8,6 +8,12 @@ pub enum ServiceError {
     ResourceLimit(String),
     Conflict(String),
     Io(std::io::Error),
+    /// The destination is already visible; only the durability step failed.
+    Published(String),
+    /// Bytes were published through a bound handle, but the reported
+    /// pathname can no longer be confirmed to name them (for example the
+    /// destination directory moved during the save).
+    PublishedUnconfirmed(String),
     Internal(String),
 }
 
@@ -19,6 +25,8 @@ impl ServiceError {
             Self::ResourceLimit(_) => "E_RESOURCE_LIMIT",
             Self::Conflict(_) => "E_CONFLICT",
             Self::Io(_) => "E_IO",
+            Self::Published(_) => "E_PUBLISHED",
+            Self::PublishedUnconfirmed(_) => "E_PUBLISHED_UNCONFIRMED",
             Self::Internal(_) => "E_INTERNAL",
         }
     }
@@ -31,6 +39,13 @@ impl fmt::Display for ServiceError {
             Self::ResourceLimit(message) => write!(formatter, "Resource limit exceeded: {message}"),
             Self::Conflict(message) => write!(formatter, "Conflict: {message}"),
             Self::Io(error) => write!(formatter, "I/O failed: {error}"),
+            Self::Published(message) => write!(formatter, "Published file: {message}"),
+            Self::PublishedUnconfirmed(message) => {
+                write!(
+                    formatter,
+                    "Published file (location unconfirmed): {message}"
+                )
+            }
             Self::Internal(message) => write!(formatter, "Internal service error: {message}"),
         }
     }
@@ -72,6 +87,14 @@ mod tests {
         assert_eq!(
             ServiceError::Io(std::io::Error::other("disk failure")).code(),
             "E_IO"
+        );
+        assert_eq!(
+            ServiceError::Published("directory sync failed".into()).code(),
+            "E_PUBLISHED"
+        );
+        assert_eq!(
+            ServiceError::PublishedUnconfirmed("directory moved".into()).code(),
+            "E_PUBLISHED_UNCONFIRMED"
         );
         assert_eq!(
             ServiceError::Internal("invariant".into()).code(),

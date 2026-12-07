@@ -6554,3 +6554,42 @@ fn apply_crop_clears_layer_selection(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// RED before fix: a Move drag previewing an absolute transform survived a
+/// successful crop, and releasing the pointer committed the pre-crop
+/// transform over the crop offset. GREEN: the crop cancels the pending
+/// drag, so pointer-up changes nothing.
+#[gpui_kit::test]
+fn crop_cancels_a_pending_move_drag(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            assert!(
+                app.begin_transform_drag((0.5, 0.5), 1.0, cx),
+                "the Move drag starts on the fixture layer"
+            );
+            app.update_transform_drag((1.5, 0.5), (0.0, 0.0), false, false, true, cx);
+            app.state
+                .update(cx, |state, _| state.active_tool = ToolId::Crop);
+            app.state
+                .update(cx, |state, _| state.crop_rect = Some([1.0, 0.0, 1.0, 1.0]));
+            app.apply_crop(cx).expect("crop applies");
+            assert!(
+                app.transform_drag_for_test().is_none(),
+                "the crop must cancel the pending Move drag"
+            );
+        });
+        let after_crop = pixels(&content, cx).2;
+        content.update(cx, |app, cx| {
+            app.finish_transform_drag(cx);
+        });
+        assert_eq!(
+            pixels(&content, cx).2,
+            after_crop,
+            "pointer release after the crop must not move the layer back"
+        );
+    })
+    .expect("test window remains open");
+}

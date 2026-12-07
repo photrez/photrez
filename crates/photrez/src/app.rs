@@ -33,7 +33,7 @@ use crate::services::print::{PrintDispatch, PrintService};
 use crate::services::session::SessionRegistry;
 use crate::services::settings::{FileSettings, SettingsStore};
 use crate::services::window_state::{self, WindowGeometry};
-use crate::state::{AppState, ToolId};
+use crate::state::{AppState, DialogId, ToolId};
 use crate::views::workspace;
 
 mod apply_adjustment;
@@ -152,8 +152,8 @@ pub(crate) struct ToggleSidePanelsAction;
 /// points (focus loss, quit) always write, so the final position is never lost.
 const WRITE_INTERVAL: Duration = Duration::from_millis(500);
 
-struct ActiveDocument {
-    doc_id: String,
+pub(crate) struct ActiveDocument {
+    pub(crate) doc_id: String,
     canvas: CanvasImage,
     /// The full-resolution tile cache lags the core after a large edit. The
     /// viewport projection paints the current pixels until a reader needs the
@@ -239,7 +239,7 @@ pub fn load_fonts(cx: &mut gpui_kit::App) {
 /// from the empty state. `probe_document_size()` is kept as an
 /// in-process wiring proof that `photrez-core`'s JSON reader works.
 pub struct App {
-    state: Entity<AppState>,
+    pub(crate) state: Entity<AppState>,
     canvas_focus_handle: gpui_kit::FocusHandle,
     /// Focus target for the layer-rename prompt.
     rename_focus: gpui_kit::FocusHandle,
@@ -254,7 +254,9 @@ pub struct App {
     /// `active_dialog` to none and none is a choke point, so the transition is
     /// watched in render rather than in each of them.
     shell_focus_before_dialog: Option<gpui_kit::FocusHandle>,
-    dialog_was_open: bool,
+    /// The active dialog on the previous frame. The identity is tracked, not
+    /// only presence, because one dialog can replace another without closing.
+    dialog_was: Option<DialogId>,
     /// Focus targets for the Layers and History tabs. Both are
     /// tab stops with the `LayersPanel` key context, so Arrow keys cycle
     /// between them from either strip.
@@ -270,7 +272,7 @@ pub struct App {
     /// and paints it; document truth stays in core. `None` is defined
     /// behaviour: the canvas area falls back to its flat colour.
     demo_canvas: Option<CanvasImage>,
-    active_document: Option<ActiveDocument>,
+    pub(crate) active_document: Option<ActiveDocument>,
     /// Open-document tab order and per-document camera (the viewport is
     /// session state, restored when the tab becomes active again).
     document_tabs: Vec<String>,
@@ -354,7 +356,24 @@ pub struct App {
     settings: Option<FileSettings>,
     /// The open document lives here, not in the view state: the session owns
     /// the loaded core registry and its save/dirty lifecycle.
-    sessions: SessionRegistry,
+    pub(crate) sessions: SessionRegistry,
+    /// Last accessibility snapshot: ((document id, instance generation,
+    /// selection key) at capture, tree JSON). The selection key changes
+    /// with the active layer, so a tree painted for one layer is never
+    /// served beside another layer's id.
+    pub(crate) a11y_snapshot: Option<(Option<A11yOwner>, String)>,
+    /// The document identity of the previous render. GPUI reports the last
+    /// completed frame's tree, so that identity produced the tree read now.
+    a11y_tree_owner: Option<Option<A11yOwner>>,
+    /// Whether assistive technology was active when the snapshot was captured.
+    pub(crate) a11y_active: bool,
+    /// Opt-in live bridge. `None` means no listener exists at all.
+    pub(crate) bridge: Option<crate::agent_bridge::Bridge>,
+    /// UI task that drains bridge requests on the app thread.
+    pub(crate) bridge_task: Option<gpui_kit::Task<()>>,
+    /// A consent prompt the startup bridge installed while Recovery was open.
+    /// It is shown once that dialog closes, never over the recovery choice.
+    pending_bridge_consent: bool,
     /// The file boundary that opened the active document. Save writes through
     /// the same boundary, so an unapproved path cannot become a save target.
     file_io: Option<Arc<dyn FileIo>>,
@@ -423,6 +442,9 @@ pub struct App {
     pan: Option<viewport::PanDrag>,
     /// An option-bar slider drag is in flight.
     slider_dragging: bool,
+    /// The drag targets layer opacity. A live write only supersedes this
+    /// property; a pending brightness drag must still commit on release.
+    slider_drag_opacity: bool,
     crop_straighten_document_id: Option<String>,
     #[cfg(feature = "input-measurement")]
     measurement: measurement::InputMeasurement,
@@ -602,6 +624,20 @@ impl App {
             state.has_document = true;
         });
         self.reset_transient_for_active_document(cx);
+        // A write prepared from the previous document's state must not be
+        // applied after a replacement, even if its serialized id is reused.
+        if let Some(bridge) = self.bridge.as_mut() {
+            bridge.state_doc_id = None;
+            bridge.state_generation = bridge.state_generation.wrapping_add(1);
+            bridge.document_instance_generation =
+                bridge.document_instance_generation.wrapping_add(1);
+        }
+        // The captured accessibility tree belongs to the previous document
+        // instance. A replacement can keep the same serialized id while showing
+        // different controls, so drop the tree until a frame for this instance
+        // lands; until then the bridge reports ui_unavailable.
+        self.a11y_snapshot = None;
+        self.a11y_tree_owner = None;
         if let Some(path) = recent_path.as_deref() {
             self.record_recent_file(path, cx);
         }
@@ -667,6 +703,29 @@ fn ensure_ptz_path(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Pair a captured accessibility tree with the document instance that rendered it.
+/// GPUI returns the last completed frame's tree, so a document switch or
+/// replacement leaves the old tree in the buffer. An unknown or mismatched
+/// owner publishes no tree; the bridge stays unavailable until a frame for the
+/// current instance lands.
+/// (document id, instance generation, selection key) that painted a tree.
+type A11yOwner = (String, u64, (u64, Option<String>));
+
+fn a11y_frame_snapshot(
+    current_doc: Option<A11yOwner>,
+    tree_owner: Option<Option<A11yOwner>>,
+    tree: Option<String>,
+) -> Option<(Option<A11yOwner>, String)> {
+    if tree_owner != Some(current_doc.clone()) {
+        return Some((current_doc, String::new()));
+    }
+    tree.map(|tree| (current_doc, tree))
+}
+
+fn a11y_snapshot_needs_frame(tree: Option<&str>) -> bool {
+    tree.is_none_or(str::is_empty)
+}
+
 /// The window's restorable geometry: a normal window's bounds, or a maximized
 /// window's restore bounds plus its state. `WindowBounds::Maximized` carries
 /// the restore rect by contract, so a maximized window is never remembered as
@@ -688,8 +747,46 @@ impl Render for App {
             window.remove_window();
         }
         self.window_scale = window.scale_factor();
+        self.a11y_active = window.is_a11y_active();
+        // Only the live bridge reads the captured tree. Drop the cached tree
+        // when no bridge exists so a stale one is never served after revoke.
+        if self.bridge.is_some() {
+            let instance_generation = self
+                .bridge
+                .as_ref()
+                .map_or(0, |bridge| bridge.document_instance_generation);
+            let selection_key = {
+                let state = self.state.read(cx);
+                (state.selected_layer, state.paint_target_core_id.clone())
+            };
+            let current_doc = self.active_document.as_ref().map(|doc| {
+                (
+                    doc.doc_id.clone(),
+                    instance_generation,
+                    selection_key.clone(),
+                )
+            });
+            let tree_owner = self.a11y_tree_owner.clone();
+            let tree = window.debug_a11y_tree_json();
+            // An inactive frame captures no tree. Do not record it as owned by
+            // the current document, or a later frame would serve it as that
+            // document's tree.
+            self.a11y_tree_owner = self.a11y_active.then(|| current_doc.clone());
+            self.a11y_snapshot = a11y_frame_snapshot(current_doc, tree_owner, tree);
+            if self.a11y_active
+                && a11y_snapshot_needs_frame(
+                    self.a11y_snapshot.as_ref().map(|(_, tree)| tree.as_str()),
+                )
+            {
+                window.request_animation_frame();
+            }
+        } else {
+            self.a11y_snapshot = None;
+            self.a11y_tree_owner = None;
+        }
         self.maybe_schedule_viewport_projection(cx);
         self.maybe_schedule_crop_preview(cx);
+        self.maybe_schedule_consent_redraw(cx);
         if self.state.read(cx).overlay_owns_canvas() {
             crate::app::cursor::set_rotate(false, 0);
             crate::app::cursor::set_brush_hidden(false);
@@ -700,20 +797,30 @@ impl Render for App {
         // A dialog that has just closed gives focus back to whatever held it
         // before. The saved handle is refreshed only while no dialog is up, so
         // on the frame a dialog disappears it still names the pre-dialog element.
-        let dialog_open = self.state.read(cx).active_dialog.is_some();
+        let dialog_id = self.state.read(cx).active_dialog;
+        let dialog_open = dialog_id.is_some();
         if dialog_open
             || self.state.read(cx).loading.is_some()
             || self.state.read(cx).color_picker.is_none()
         {
             self.release_color_picker_pointer(window);
         }
-        if self.dialog_was_open
+        if self.dialog_was.is_some()
             && !dialog_open
             && let Some(handle) = self.shell_focus_before_dialog.take()
         {
             handle.focus(window, cx);
         }
-        self.dialog_was_open = dialog_open;
+        // An open-to-open replacement also needs another frame: the tree from
+        // this frame still shows the previous dialog.
+        let dialog_changed = dialog_id != self.dialog_was;
+        self.dialog_was = dialog_id;
+        // The tree captured at the top of this frame still shows the dialog
+        // that is closing, or predates one that is opening. Request one more
+        // frame so the cache reflects what this frame paints.
+        if dialog_changed {
+            window.request_animation_frame();
+        }
         if !dialog_open {
             self.shell_focus_before_dialog = window.focused(cx);
         }
@@ -784,6 +891,12 @@ impl Render for App {
         // the last tab closes the workspace is empty, so no canvas may leak
         // into the navigator, status bar or canvas slot.
         let has_document = self.state.read(cx).has_document;
+        // One consent observation feeds both bars: sampling granted and
+        // expired separately could mount Revoke and Renew together if the
+        // deadline passes between the two calls.
+        let consent = self.bridge_consent();
+        let consent_granted = consent != crate::agent_bridge::BridgeConsent::None;
+        let consent_expired = !consent_granted && self.bridge_consent_expired();
         let canvas = self
             .active_document
             .as_ref()
@@ -823,6 +936,8 @@ impl Render for App {
             transform_readout,
             frame,
             self.status_tip(cx),
+            consent_granted,
+            consent_expired,
             cx,
         )
     }
@@ -830,3 +945,179 @@ impl Render for App {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod a11y_capture_tests {
+    use super::{a11y_frame_snapshot, a11y_snapshot_needs_frame};
+
+    /// RED: the tree from the old frame was labeled with the document opening
+    /// now, so its controls were served under the new document id. GREEN: the
+    /// switch frame publishes no tree and the next frame pairs the new tree
+    /// with the new document.
+    #[test]
+    fn a11y_tree_is_labeled_with_the_frame_that_built_it() {
+        let old = Some(("doc-a".to_owned(), 0, (1, None)));
+        let current = Some(("doc-b".to_owned(), 0, (1, None)));
+        assert_eq!(
+            a11y_frame_snapshot(current.clone(), Some(old), Some("tree-a".to_owned())),
+            Some((current.clone(), String::new()))
+        );
+        assert_eq!(
+            a11y_frame_snapshot(
+                current.clone(),
+                Some(current.clone()),
+                Some("tree-b".to_owned())
+            ),
+            Some((current.clone(), "tree-b".to_owned()))
+        );
+        // RED before the selection key joined the owner: selecting another
+        // layer changed no document identity, so the previous layer's tree
+        // was served beside the new active_layer_id. GREEN: a selection
+        // change publishes no tree until a frame painted with it lands.
+        let reselected = Some(("doc-b".to_owned(), 0, (2, None)));
+        assert_eq!(
+            a11y_frame_snapshot(reselected.clone(), Some(current), Some("tree-b".to_owned())),
+            Some((reselected, String::new()))
+        );
+    }
+
+    /// RED: a clean project replaced by a different `.ptz` with the same
+    /// document id kept the previous instance's tree, so the bridge served old
+    /// controls with the new active layer. GREEN: the generation distinguishes
+    /// same-id instances and the switch frame publishes no controls until a
+    /// tree for the new instance lands.
+    #[test]
+    fn a11y_tree_is_dropped_when_the_document_instance_is_replaced() {
+        assert_eq!(
+            a11y_frame_snapshot(
+                Some(("doc-a".to_owned(), 2, (1, None))),
+                Some(Some(("doc-a".to_owned(), 1, (1, None)))),
+                Some("stale-tree".to_owned())
+            ),
+            Some((Some(("doc-a".to_owned(), 2, (1, None))), String::new())),
+            "a replacement instance publishes no controls until a fresh tree lands"
+        );
+        let install = include_str!("app.rs")
+            .split("fn install_document(")
+            .nth(1)
+            .expect("install_document body")
+            .split("\n    fn ")
+            .next()
+            .expect("install_document only");
+        assert!(
+            install.contains("self.a11y_snapshot = None"),
+            "install_document must drop the tree on same-id replacement"
+        );
+        assert!(
+            install.contains("bridge.document_instance_generation"),
+            "install_document must advance the document instance generation"
+        );
+    }
+
+    /// RED: a cached empty-workspace frame looked like a missing cache, so the
+    /// prior document tree could be accepted as a no-document snapshot. GREEN:
+    /// the identity change publishes an empty transition frame, then captures
+    /// the next empty-workspace tree.
+    #[test]
+    fn a11y_tree_is_cleared_when_the_last_document_closes() {
+        let previous_doc = Some(("doc-a".to_owned(), 0, (1, None)));
+        assert_eq!(
+            a11y_frame_snapshot(
+                None,
+                Some(previous_doc),
+                Some("old-document-tree".to_owned())
+            ),
+            Some((None, String::new()))
+        );
+        assert_eq!(
+            a11y_frame_snapshot(None, Some(None), Some("empty-workspace-tree".to_owned())),
+            Some((None, "empty-workspace-tree".to_owned()))
+        );
+    }
+
+    /// RED: an unknown tree owner was treated as a match, so a tree captured
+    /// before the bridge was enabled was served as the active instance's tree.
+    /// GREEN: unknown and stale owners publish no controls; only a tree from a
+    /// frame rendered for the active instance is published.
+    #[test]
+    fn a11y_tree_waits_for_a_tree_from_the_active_instance() {
+        let current = Some(("doc-a".to_owned(), 3, (1, None)));
+        let stale = Some(("doc-a".to_owned(), 2, (1, None)));
+        for owner in [None, Some(stale)] {
+            assert_eq!(
+                a11y_frame_snapshot(current.clone(), owner, Some("old-tree".to_owned())),
+                Some((current.clone(), String::new())),
+                "a tree from an unknown or previous instance must not be published"
+            );
+        }
+        assert_eq!(
+            a11y_frame_snapshot(current.clone(), Some(current.clone()), None),
+            None,
+            "no tree yet means ui_unavailable, not an empty published tree"
+        );
+        assert_eq!(
+            a11y_frame_snapshot(
+                current.clone(),
+                Some(current.clone()),
+                Some("fresh-tree".to_owned())
+            ),
+            Some((current, "fresh-tree".to_owned()))
+        );
+    }
+
+    /// RED: a missing capture and a transition marker did not request another
+    /// draw, leaving the bridge unavailable while the window idled. GREEN:
+    /// both states request the next frame; a captured tree stops the requests.
+    #[test]
+    fn a11y_capture_requests_frames_until_a_tree_is_cached() {
+        assert!(a11y_snapshot_needs_frame(None));
+        assert!(a11y_snapshot_needs_frame(Some("")));
+        assert!(!a11y_snapshot_needs_frame(Some("{\"nodes\":{}}")));
+        let render = include_str!("app.rs")
+            .split("fn render(")
+            .nth(1)
+            .expect("render body")
+            .split("self.maybe_schedule_viewport_projection")
+            .next()
+            .expect("render head");
+        assert!(render.contains("window.request_animation_frame()"));
+        // An open or close repaints after this frame's capture, so the cached
+        // tree must be refreshed once more. The identity is compared, not just
+        // presence, because Print can replace Export while a dialog is open.
+        let dialog = include_str!("app.rs")
+            .split("let dialog_id = self.state.read(cx).active_dialog;")
+            .nth(1)
+            .expect("dialog block")
+            .split("if !dialog_open")
+            .next()
+            .expect("dialog state update");
+        assert!(dialog.contains("let dialog_changed = dialog_id != self.dialog_was;"));
+        assert!(dialog.contains("if dialog_changed {"));
+        assert!(dialog.contains("window.request_animation_frame();"));
+    }
+
+    /// RED: render captured the accessibility tree on every frame, even with
+    /// no bridge to read it. GREEN: capture is gated on a live bridge and the
+    /// cached tree is cleared when the bridge stops.
+    #[test]
+    fn a11y_snapshot_is_captured_only_for_a_live_bridge() {
+        let source = include_str!("app.rs");
+        let render = source.split("fn render(").nth(1).expect("render body");
+        let head = render
+            .split("self.maybe_schedule_viewport_projection")
+            .next()
+            .expect("render head");
+        assert!(head.contains("self.a11y_active = window.is_a11y_active()"));
+        assert!(head.contains("if self.bridge.is_some()"));
+        assert!(head.contains(".debug_a11y_tree_json()"));
+        assert!(head.contains("a11y_frame_snapshot("));
+        assert!(
+            head.contains("self.a11y_tree_owner = self.a11y_active.then(|| current_doc.clone())")
+        );
+        assert!(
+            !head.contains("self.a11y_snapshot.as_ref().map(|(doc, _)| doc.clone())"),
+            "the producing identity must not be inferred from the published snapshot"
+        );
+        assert!(head.contains("self.a11y_snapshot = None"));
+    }
+}

@@ -80,6 +80,15 @@ pub enum TextAlignTool {
     Right,
 }
 
+/// Shape fill mode shown by the Shape option bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ShapeFillMode {
+    #[default]
+    Solid,
+    Gradient,
+    None,
+}
+
 /// The ten shape variants the Shape option bar exposes
 /// The shape the Move-tool transform HUD takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -122,6 +131,7 @@ pub enum DialogId {
     Print,
     Rename,
     ResizeCanvas,
+    AgentConsent,
 }
 
 /// Export formats the dialog offers (`ImageFormat::from_export_path`).
@@ -435,6 +445,7 @@ pub struct AppState {
     pub text_align: TextAlignTool,
     /// Shape tool options.
     pub shape_kind: ShapeTool,
+    pub shape_fill_mode: ShapeFillMode,
     pub shape_fill: bool,
     pub shape_stroke: bool,
     pub shape_stroke_width: f64,

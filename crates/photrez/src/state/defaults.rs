@@ -109,6 +109,7 @@ impl Default for AppState {
             gradient_reverse: false,
             gradient_fg_transparent: false,
             shape_kind: ShapeTool::Rect,
+            shape_fill_mode: ShapeFillMode::Solid,
             shape_fill: true,
             shape_stroke: false,
             text_font_size: 48.0,

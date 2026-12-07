@@ -231,6 +231,70 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime design. The arc
 <p>Photrez asks for a decision: Save, Discard or Cancel. Cancel keeps the document open and dirty. With no unsaved change, the tab closes immediately and the nearest tab becomes active.</p>
 </details>
 
+## Automating Photrez from an AI agent
+
+`photrez-agent` exposes a supported set of document operations through MCP over stdio. An agent can build a document, edit layers and render a PNG without starting GPUI. Merge this example at the top level of an OpenCode configuration. If an `mcp.servers` block already exists, add only the `photrez` entry under it:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "photrez": {
+        "type": "local",
+        "command": [
+          "D:/path/to/photrez-agent.exe",
+          "mcp",
+          "--read-root",
+          "D:/photrez/work",
+          "--write-root",
+          "D:/photrez/work"
+        ]
+      }
+    }
+  }
+}
+```
+
+Replace the binary path and the two directories. The read root is where input documents must live. The write root is where new documents and rendered images go. A path outside either root is refused. Change both roots to a directory your agent may write to. OpenCode reads `mcp.servers` and a `command` array; other clients use their own shape. Claude Desktop, for example, expects `mcpServers` and puts the arguments in a separate `args` array.
+
+A typical thumbnail job uses these tools in order:
+
+1. `create_document` with `document_id`, `name`, `width: 1280`, `height: 720`, and `output_path: "D:/photrez/work/thumbnail-1.ptz"`.
+2. `add_text_layer` with `path: "D:/photrez/work/thumbnail-1.ptz"` and a fresh `output_path: "D:/photrez/work/thumbnail-2.ptz"`.
+3. `add_shape_layer` with `path: "D:/photrez/work/thumbnail-2.ptz"` and a fresh `output_path: "D:/photrez/work/thumbnail-3.ptz"`.
+4. `resize_canvas` or `crop_canvas` if the composition needs a different frame.
+5. `render_document` with the final `.ptz` under `D:/photrez/work` and an `output_path` ending in `.png` under the same write root.
+
+Ordinary writes refuse an existing destination, so give each step a new filename.
+`inspect_document` reports the dimensions, layer list and selection so an agent
+can verify a result before rendering it. A dispatched MCP operation returns its
+operation JSON in the tool response content, not as standalone stdout. A request
+that fails validation before dispatch, such as `inspect_document` without
+`path`, returns a JSON-RPC `invalid_params` error with no tool response content,
+so read `error` for that case.
+
+For CLI operations, `--json` writes the result as JSON to stdout;
+`photrez-agent inspect` and `photrez-agent live` emit JSON by default. Malformed
+arguments on a non-MCP CLI invocation that fail parsing before dispatch go
+through `fail` and print an `invalid_input` JSON object to stdout even without
+`--json`. This pre-dispatch path is separate from a dispatched operation
+failure, which writes diagnostics to stderr in plain mode. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the full operation list, resource URIs
+and refusal codes.
+
+For control of the document currently open in the editor, launch Photrez with
+`PHOTREZ_AGENT_BRIDGE_FILE` set to a handshake path. The path must be inside a
+configured read root, for example `D:/photrez/work/handshake.json` under the
+`D:/photrez/work` read root, and the MCP server must be started with that root
+in `--read-root`. Use a fresh path no editor is using: the editor refuses to
+replace an existing handshake file, so remove a stale one only after the
+previous editor has exited. The editor writes a session id, token and loopback port there.
+Pass that path to the `live_call` MCP tool with a `method` and `params`; it uses
+the same consent rules as `photrez-agent live` and adds no listener or file
+write. Allow Read and Allow Write close the consent dialog. To revoke a live
+grant, use Revoke in the canvas workspace. See [CONTRIBUTING.md](CONTRIBUTING.md)
+for the live method list.
+
 ## Documentation
 
 - [Documentation index](docs/README.md)

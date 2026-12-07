@@ -150,6 +150,16 @@ impl DocumentCore {
         if changed.is_empty() {
             return Ok(Vec::new());
         }
+        for entry in &changed {
+            let pos = self.layers.position_by_id(&entry.id).expect("validated");
+            let layer = self.layers.get(pos).expect("validated");
+            if let Some(reason) = transform_lock_violation(layer, &entry.transform) {
+                return Err(e_invalid(&format!(
+                    "groupTransformLayers on {}: {reason}",
+                    entry.id
+                )));
+            }
+        }
         let affected: Vec<String> = changed.iter().map(|entry| entry.id.clone()).collect();
         let begin = self.begin_forward("Transform Layers", &affected);
         let mut changes = Vec::with_capacity(changed.len());
@@ -317,6 +327,37 @@ impl DocumentCore {
             })
             .collect())
     }
+}
+
+/// Why a patch may not move `layer`, mirroring the editor's lock rules:
+/// the base lock blocks every field, the position lock blocks x/y, and
+/// the rotation lock blocks rotation. Scale and flips stay available to
+/// a position-locked layer, as in the editor's transform fields.
+pub(super) fn transform_lock_violation(
+    layer: &LayerMeta,
+    patch: &TransformPatch,
+) -> Option<&'static str> {
+    let position_differs = layer.x != patch.x || layer.y != patch.y;
+    let rotation_differs = layer.rotation != patch.rotation;
+    let scale_differs = layer.scale_x != patch.scale_x || layer.scale_y != patch.scale_y;
+    let flip_differs = patch
+        .flip_h
+        .is_some_and(|flip| layer.flip_h.unwrap_or(false) != flip)
+        || patch
+            .flip_v
+            .is_some_and(|flip| layer.flip_v.unwrap_or(false) != flip);
+    if layer.locked == Some(true)
+        && (position_differs || rotation_differs || scale_differs || flip_differs)
+    {
+        return Some("layer is locked");
+    }
+    if layer.lock_position == Some(true) && position_differs {
+        return Some("layer position is locked");
+    }
+    if layer.lock_rotation == Some(true) && rotation_differs {
+        return Some("layer rotation is locked");
+    }
+    None
 }
 
 fn transform_differs(layer: &LayerMeta, entry: &TransformLayerEntry) -> bool {

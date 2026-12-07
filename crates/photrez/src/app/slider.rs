@@ -84,6 +84,7 @@ impl App {
             self.crop_straighten_document_id = Some(doc_id);
         }
         self.slider_dragging = true;
+        self.slider_drag_opacity = target == SliderTarget::LayerOpacity;
         self.set_slider_from_x(target, x, window, cx);
     }
 
@@ -125,12 +126,15 @@ impl App {
 
     pub(crate) fn slider_pointer_up(&mut self, cx: &mut Context<Self>) {
         self.slider_dragging = false;
+        self.slider_drag_opacity = false;
         self.crop_straighten_document_id = None;
         let pending = self.pending_slider_update.take();
         let last = self.last_slider_preview_update.take();
         self.slider_preview_next = None;
-        self.slider_preview_job_active = false;
-        self.slider_preview_job_generation = self.slider_preview_job_generation.wrapping_add(1);
+        invalidate_slider_preview_job(
+            &mut self.slider_preview_job_active,
+            &mut self.slider_preview_job_generation,
+        );
         if self.slider_preview.take().is_some() {
             // Commit the previewed value to core exactly once, then drop
             // the overlay so the exact composite replaces it.
@@ -185,6 +189,50 @@ impl App {
         self.pending_slider_update = None;
         self.slider_frame_pending = false;
         self.slider_frame_generation = self.slider_frame_generation.wrapping_add(1);
+    }
+
+    /// A live write to a layer the open opacity drag covers supersedes the
+    /// drag. Drop its queued value and preview so releasing the slider cannot
+    /// put back the value it held before the write.
+    pub(crate) fn cancel_opacity_drag_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
+        // The drag commits to the primary selected layer, so a write to any
+        // other layer in a multi-selection must leave the drag alone. A
+        // brightness drag is unrelated even on the same layer.
+        let same_layer = self
+            .selected_layer(cx)
+            .is_ok_and(|(_, layer)| layer.id == layer_id);
+        if !opacity_drag_covers(self.slider_drag_opacity, same_layer) {
+            return;
+        }
+        self.discard_slider_drag(cx);
+    }
+
+    /// A live adjustment write supersedes an open adjustment drag on the
+    /// same layer: the write sets every channel, so releasing the slider
+    /// afterwards would restore the drag's retained values over it.
+    pub(crate) fn cancel_adjustment_drag_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
+        let same_layer = self
+            .selected_layer(cx)
+            .is_ok_and(|(_, layer)| layer.id == layer_id);
+        if !self.slider_dragging || self.slider_drag_opacity || !same_layer {
+            return;
+        }
+        self.discard_slider_drag(cx);
+    }
+
+    fn discard_slider_drag(&mut self, cx: &mut Context<Self>) {
+        self.last_slider_preview_update = None;
+        self.slider_preview_next = None;
+        if self.slider_preview.take().is_some() {
+            self.discard_slider_preview_patches(cx);
+        }
+        self.clear_queued_slider_update();
+        // The running job still holds the pre-write value. Invalidate it so
+        // a failed composite cannot apply that value to core.
+        invalidate_slider_preview_job(
+            &mut self.slider_preview_job_active,
+            &mut self.slider_preview_job_generation,
+        );
     }
 
     fn apply_slider_update(&mut self, update: PendingSliderUpdate, cx: &mut Context<Self>) {
@@ -880,6 +928,19 @@ impl App {
     }
 }
 
+/// A live write supersedes the drag only when both the property and the
+/// primary layer match. A brightness drag on the same layer keeps its value.
+fn opacity_drag_covers(drag_opacity: bool, same_layer: bool) -> bool {
+    drag_opacity && same_layer
+}
+
+/// Drop the current preview job. The generation bump makes any in-flight
+/// completion stale, and clearing the flag lets the next update start a job.
+fn invalidate_slider_preview_job(job_active: &mut bool, generation: &mut u64) {
+    *job_active = false;
+    *generation = generation.wrapping_add(1);
+}
+
 fn finish_slider_preview_job_state(
     job_active: &mut bool,
     completion_generation: u64,
@@ -895,7 +956,9 @@ fn finish_slider_preview_job_state(
 
 #[cfg(test)]
 mod tests {
-    use super::finish_slider_preview_job_state;
+    use super::{
+        finish_slider_preview_job_state, invalidate_slider_preview_job, opacity_drag_covers,
+    };
 
     #[test]
     fn stale_slider_preview_completion_keeps_current_job_active() {
@@ -919,5 +982,37 @@ mod tests {
             false,
         ));
         assert!(!job_active);
+    }
+
+    #[test]
+    fn live_write_only_cancels_an_opacity_drag_on_its_layer() {
+        assert!(opacity_drag_covers(true, true));
+        assert!(
+            !opacity_drag_covers(false, true),
+            "a brightness drag on the same layer keeps its value"
+        );
+        assert!(
+            !opacity_drag_covers(true, false),
+            "an opacity drag on another layer is untouched"
+        );
+    }
+
+    #[test]
+    fn cancelling_a_drag_invalidates_the_inflight_job() {
+        let mut active = true;
+        let mut generation = 7;
+        invalidate_slider_preview_job(&mut active, &mut generation);
+        assert!(!active);
+        assert_eq!(generation, 8);
+
+        // A newer job can own the flag; the old completion must not clear it.
+        active = true;
+        assert!(!finish_slider_preview_job_state(
+            &mut active,
+            7,
+            generation,
+            true
+        ));
+        assert!(active);
     }
 }

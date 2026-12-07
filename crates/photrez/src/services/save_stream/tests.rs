@@ -35,6 +35,20 @@ impl Drop for TestDir {
     }
 }
 
+/// Windows keeps a directory alive while the retained capability handle is
+/// open, so removal fails with a sharing violation or an access denial. Any
+/// other error means the fixture is broken and must fail the test.
+fn retained_handle_keeps_dir(error: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5) | Some(32))
+}
+
+/// Windows needs a privilege for directory symlinks; without it the redirect
+/// cannot be staged. `ERROR_PRIVILEGE_NOT_HELD` (1314) is the only skip. Any
+/// other creation error is a fixture failure.
+fn host_lacks_dir_symlink(error: &std::io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(1314)
+}
+
 fn target(directory: &Path, name: &str) -> SaveTarget {
     LocalFileIo::new(directory, directory.join("approvals.json"))
         .expect("save target authorizer opens")
@@ -74,14 +88,6 @@ fn fail_next_finalize_sync(handle: SaveHandle) {
         .get_mut(&handle)
         .expect("save session exists")
         .fail_finalize_sync = true;
-}
-
-fn fail_next_temp_removal(handle: SaveHandle) {
-    registry()
-        .sessions
-        .get_mut(&handle)
-        .expect("save session exists")
-        .fail_remove_attempts = 1;
 }
 
 #[test]
@@ -310,6 +316,198 @@ fn end_atomically_commits_only_after_archive_is_finished() {
     assert_eq!(archive.len(), 1);
 }
 
+/// RED: the durability step reopened the parent by pathname after publication,
+/// so it failed once the bound directory moved. GREEN: the flush uses the
+/// retained handle, so the save still publishes inside the moved directory.
+#[cfg(unix)]
+#[test]
+fn durability_flush_follows_the_bound_directory_not_the_pathname() {
+    struct MoveBack {
+        from: PathBuf,
+        to: PathBuf,
+    }
+
+    impl Drop for MoveBack {
+        fn drop(&mut self) {
+            let _ = fs::rename(&self.from, &self.to);
+        }
+    }
+
+    let directory = TestDir::new("bound-durability");
+    let moved = directory.path().with_file_name(format!(
+        "{}-moved",
+        directory
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("bound")
+    ));
+    let stream = SaveStream;
+    let handle = stream
+        .begin(target(directory.path(), "bound.ptz"), b"{}")
+        .expect("save starts");
+
+    fs::rename(directory.path(), &moved).expect("bound directory moves");
+    let renamed = MoveBack {
+        from: moved.clone(),
+        to: directory.path().to_path_buf(),
+    };
+
+    // RED before fix: the reservation held only the old pathname, so this
+    // second save would start and both sessions could commit to one file.
+    // GREEN: the reservation keys on the bound directory identity, so the
+    // second pathname cannot start a competing session.
+    let conflict = stream
+        .begin(target(&moved, "bound.ptz"), b"{}")
+        .expect_err("the moved directory is still reserved");
+    assert!(matches!(conflict, ServiceError::Conflict(_)), "{conflict}");
+
+    // The retained handle still publishes into the moved directory and the
+    // flush follows it, but the reported pathname no longer names the file,
+    // so the outcome is the distinct Published error, never a clean receipt
+    // for the old path.
+    let error = stream
+        .end(handle)
+        .expect_err("a moved destination cannot be reported at the old path");
+    assert!(
+        matches!(error, ServiceError::PublishedUnconfirmed(_)),
+        "{error}"
+    );
+    assert!(
+        !error.to_string().contains("durability also failed"),
+        "the retained handle must flush cleanly: {error}"
+    );
+    assert_eq!(error.code(), "E_PUBLISHED_UNCONFIRMED");
+    assert!(
+        moved.join("bound.ptz").is_file(),
+        "the archive lands in the directory the handle owns"
+    );
+    let _ = stream.cancel(handle);
+    drop(renamed);
+}
+
+/// RED: release matched only the pathname, so ending a session bound to a moved
+/// directory also dropped the newer session's reservation for that pathname.
+/// GREEN: release matches the bound directory identity.
+#[cfg(unix)]
+#[test]
+fn ending_a_moved_session_keeps_the_new_pathname_reserved() {
+    let base = TestDir::new("reservation-identity");
+    let bound = base.path().join("bound");
+    fs::create_dir(&bound).expect("bound directory");
+    let stream = SaveStream;
+    let stale = stream
+        .begin(target(&bound, "doc.ptz"), b"{}")
+        .expect("save starts");
+    fs::rename(&bound, base.path().join("moved")).expect("bound moves");
+    fs::create_dir(&bound).expect("old pathname is re-created");
+    let fresh = stream
+        .begin(target(&bound, "doc.ptz"), b"{}")
+        .expect("a new directory identity is free");
+
+    stream.cancel(stale).expect("the moved session cancels");
+    let conflict = stream
+        .begin(target(&bound, "doc.ptz"), b"{}")
+        .expect_err("the newer session still holds the pathname");
+    assert!(matches!(conflict, ServiceError::Conflict(_)), "{conflict}");
+    stream.cancel(fresh).expect("cleanup");
+}
+
+#[test]
+fn failed_directory_sync_reports_post_publication_failure() {
+    // RED before fix: the no-replace path returned after the hard link without
+    // flushing the directory, so a crash could drop the published entry.
+    // GREEN: the sync runs after publication, and its failure names a
+    // published file instead of a write that never happened.
+    let directory = TestDir::new("parent-sync");
+    let final_path = directory.path().join("synced.ptz");
+    FAIL_PARENT_SYNC.with(|flag| flag.set(true));
+
+    let error = write_file_atomic_path(&final_path, b"published bytes", true)
+        .expect_err("injected directory sync fails");
+
+    assert!(matches!(error, ServiceError::Published(_)), "{error}");
+    assert_eq!(error.code(), "E_PUBLISHED");
+    assert_eq!(
+        fs::read(&final_path).expect("published bytes remain"),
+        b"published bytes"
+    );
+}
+
+/// A directory that grants write and search but not read cannot be reopened
+/// for a directory flush. The export must still publish, but the skipped
+/// flush is reported as `Published`, never as a completed save. RED before
+/// fix: the export returned an error and discarded the completed temp, so a
+/// save that worked before the durability change failed; then the opposite
+/// fix discarded the reopen error and reported silent success.
+#[cfg(unix)]
+#[test]
+fn export_publishes_when_the_durability_handle_is_unavailable() {
+    let directory = TestDir::new("export-durability");
+    let final_path = directory.path().join("export.png");
+    FAIL_DURABILITY_HANDLE.with(|flag| flag.set(true));
+
+    let error = write_file_atomic_path(&final_path, b"image bytes", true)
+        .expect_err("a skipped flush is reported, not hidden");
+    assert!(matches!(error, ServiceError::Published(_)), "{error}");
+    assert_eq!(error.code(), "E_PUBLISHED");
+
+    assert_eq!(
+        fs::read(&final_path).expect("published bytes remain"),
+        b"image bytes"
+    );
+    assert_eq!(
+        fs::read_dir(directory.path())
+            .expect("directory reads")
+            .count(),
+        1,
+        "only the published file remains"
+    );
+}
+
+/// RED before fix: the retained handle published into the moved directory
+/// while the caller was told the file landed at the old pathname, which no
+/// longer named it. GREEN: publication stays bound to the directory handle
+/// and the outcome is a distinct post-publication error naming the stale
+/// report path; the bytes remain at the moved location.
+#[cfg(unix)]
+#[test]
+fn save_reports_published_when_the_destination_directory_moves() {
+    let directory = TestDir::new("moved-report");
+    let holder = TestDir::new("moved-holder");
+    let reported = directory.path().join("doc.ptz");
+    let stream = SaveStream;
+    let handle = stream
+        .begin(target(directory.path(), "doc.ptz"), br#"{"moved":true}"#)
+        .expect("session begins");
+    stream
+        .write_layer(handle, "paint", &png())
+        .expect("layer writes");
+
+    let moved = holder.path().join("moved-in");
+    fs::rename(directory.path(), &moved).expect("destination directory moves");
+
+    let error = stream
+        .end(handle)
+        .expect_err("a moved destination cannot be reported at the old path");
+    assert!(
+        matches!(error, ServiceError::PublishedUnconfirmed(_)),
+        "{error}"
+    );
+    assert!(
+        !error.to_string().contains("durability also failed"),
+        "the retained handle must flush cleanly: {error}"
+    );
+    assert_eq!(error.code(), "E_PUBLISHED_UNCONFIRMED");
+    assert!(
+        moved.join("doc.ptz").exists(),
+        "the file lands in the moved directory through the retained handle"
+    );
+    assert!(!reported.exists(), "nothing lands at the stale pathname");
+    let _ = stream.cancel(handle);
+    let _ = fs::remove_dir_all(&moved);
+}
+
 #[test]
 fn existing_target_is_replaced_only_at_successful_finalize() {
     let directory = TestDir::new("replace-existing");
@@ -392,8 +590,11 @@ fn finalize_failure_retains_handle_for_cancel() {
     stream.cancel(next).expect("new session cancels");
 }
 
+/// The lock exists to serialize one save per destination, not to keep a
+/// canceled session alive after cleanup fails. A failed cleanup is reported,
+/// but the reservation is released so the next save can proceed.
 #[test]
-fn cancel_retries_temp_cleanup_using_the_same_handle() {
+fn cancel_releases_the_path_lock_when_temp_cleanup_fails() {
     let directory = TestDir::new("cleanup-retry");
     let final_path = directory.path().join("retry.ptz");
     let stream = SaveStream;
@@ -407,20 +608,10 @@ fn cancel_retries_temp_cleanup_using_the_same_handle() {
             .expect_err("injected temp removal error is returned"),
         "E_IO",
     );
-    assert_code(
-        stream
-            .begin(target(directory.path(), "retry.ptz"), b"{}")
-            .expect_err("path stays locked while temp cleanup is uncertain"),
-        "E_CONFLICT",
-    );
-    assert!(!final_path.exists());
-    stream
-        .cancel(handle)
-        .expect("same handle retries and completes temp cleanup");
     assert!(!final_path.exists());
     let next = stream
         .begin(target(directory.path(), "retry.ptz"), b"{}")
-        .expect("successful retry releases path lock");
+        .expect("failed cleanup does not keep the path locked");
     stream.cancel(next).expect("new session cancels");
 }
 
@@ -471,4 +662,242 @@ fn symlink_substitution_is_rejected_without_touching_its_target() {
     stream
         .cancel(handle)
         .expect("failed finalize session remains cancellable");
+}
+
+#[test]
+fn dir_scoped_publish_commits_both_modes_without_leaving_a_temp_file() {
+    let directory = TestDir::new("dir-scoped");
+    let document = br#"{"format":1}"#;
+    let layer = png();
+    let stream = SaveStream;
+
+    let replace_path = directory.path().join("replace.ptz");
+    let handle = stream
+        .begin(target(directory.path(), "replace.ptz"), document)
+        .expect("replace save starts");
+    stream
+        .write_layer(handle, "paint", &layer)
+        .expect("layer writes");
+    stream.end(handle).expect("replace commits");
+    let mut archive = zip::ZipArchive::new(File::open(&replace_path).expect("replace exists"))
+        .expect("replace is a ZIP archive");
+    assert_eq!(read_entry(&mut archive, "document.json"), document);
+    assert_eq!(read_entry(&mut archive, "layers/paint.png"), layer);
+    drop(archive);
+
+    let new_path = directory.path().join("new.ptz");
+    let handle = stream
+        .begin_no_replace(target(directory.path(), "new.ptz"), document)
+        .expect("no-replace save starts");
+    stream
+        .write_layer(handle, "paint", &layer)
+        .expect("layer writes");
+    stream.end(handle).expect("no-replace commits");
+    let mut archive = zip::ZipArchive::new(File::open(&new_path).expect("new target exists"))
+        .expect("new target is a ZIP archive");
+    assert_eq!(read_entry(&mut archive, "document.json"), document);
+    drop(archive);
+
+    let entries: Vec<_> = fs::read_dir(directory.path())
+        .expect("directory reads")
+        .map(|entry| entry.expect("entry reads").path())
+        .collect();
+    assert_eq!(entries.len(), 2, "no temporary file remains");
+    assert!(entries.contains(&replace_path));
+    assert!(entries.contains(&new_path));
+}
+
+/// RED proof: with the old temp creation, a parent replaced by a symlink after
+/// authorization redirected the temp file and the publish outside the write
+/// root. cap-std's `open_dir` refuses to resolve that link beneath the anchor.
+#[test]
+fn a_parent_swapped_for_a_symlink_cannot_redirect_the_write() {
+    let root = TestDir::new("parent-swap-root");
+    let outside = TestDir::new("parent-swap-outside");
+    let sub = root.path().join("sub");
+    fs::create_dir(&sub).expect("subdirectory is created");
+    let authorized = LocalFileIo::new(root.path(), root.path().join("approvals.json"))
+        .expect("authorizer opens")
+        .authorize_save_target(&sub.join("out.ptz"))
+        .expect("target is authorized before the swap");
+
+    if let Err(error) = fs::remove_dir(&sub) {
+        if retained_handle_keeps_dir(&error) {
+            eprintln!("SKIP parent removal: the retained handle keeps it alive");
+            return;
+        }
+        panic!("parent removal failed unexpectedly: {error}");
+    }
+    let linked = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &sub)
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(outside.path(), &sub)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(())
+        }
+    };
+    if let Err(error) = linked {
+        if host_lacks_dir_symlink(&error) {
+            eprintln!("SKIP parent symlink: host cannot create a directory symlink");
+            return;
+        }
+        panic!("parent symlink failed unexpectedly: {error}");
+    }
+
+    let result = SaveStream.begin(authorized, br#"{"format":1}"#);
+    assert!(result.is_err(), "the swapped parent must refuse the write");
+    assert!(
+        !outside.path().join("out.ptz").exists(),
+        "nothing lands in the linked directory"
+    );
+    let entries: Vec<_> = fs::read_dir(outside.path())
+        .expect("outside directory reads")
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "no temporary file lands outside the root"
+    );
+}
+
+/// RED proof: with an ambient open of the whole parent path, replacing an
+/// ANCESTOR after authorization redirected the write outside the root. The
+/// capability stored on the SaveTarget resolves every component beneath the
+/// authorized root handle and refuses the swapped link.
+#[test]
+fn an_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
+    use crate::services::file_io::RootFileIo;
+
+    let root = TestDir::new("ancestor-swap-root");
+    let outside = TestDir::new("ancestor-swap-outside");
+    // Mirror the missing subtree so an ambient open of the swapped ancestor
+    // would find a writable destination instead of failing on a missing "b".
+    fs::create_dir(outside.path().join("b")).expect("mirror directory is created");
+    let ancestor = root.path().join("a");
+    fs::create_dir_all(ancestor.join("b")).expect("nested directory is created");
+    let authorized = RootFileIo::new(&[], std::slice::from_ref(&root.path().to_path_buf()))
+        .expect("root authorizer opens")
+        .authorize_save_target(&ancestor.join("b/out.ptz"))
+        .expect("target is authorized before the swap");
+
+    if let Err(error) = fs::remove_dir_all(&ancestor) {
+        if retained_handle_keeps_dir(&error) {
+            eprintln!("SKIP ancestor removal: the retained handle keeps it alive");
+            return;
+        }
+        panic!("ancestor removal failed unexpectedly: {error}");
+    }
+    let linked = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &ancestor)
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(outside.path(), &ancestor)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(())
+        }
+    };
+    if let Err(error) = linked {
+        if host_lacks_dir_symlink(&error) {
+            eprintln!("SKIP ancestor symlink: host cannot create a directory symlink");
+            return;
+        }
+        panic!("ancestor symlink failed unexpectedly: {error}");
+    }
+
+    let result = SaveStream.begin(authorized, br#"{"format":1}"#);
+    assert!(
+        result.is_err(),
+        "the swapped ancestor must refuse the write"
+    );
+    let entries: Vec<_> = fs::read_dir(outside.path().join("b"))
+        .expect("mirrored directory reads")
+        .collect();
+    assert!(entries.is_empty(), "no file lands outside the root");
+}
+
+/// RED proof: an approved save resolved its parent through an ambient ancestor
+/// open, so replacing an ancestor after authorization redirected the write
+/// outside the approved directory. Green: the parent handle is retained at
+/// authorization, so the swap cannot redirect the write.
+#[test]
+fn an_approved_ancestor_swapped_for_a_symlink_cannot_redirect_the_write() {
+    let root = TestDir::new("approved-ancestor-root");
+    let outside = TestDir::new("approved-ancestor-outside");
+    fs::create_dir(outside.path().join("b")).expect("mirror directory is created");
+    let ancestor = root.path().join("a");
+    fs::create_dir_all(ancestor.join("b")).expect("nested directory is created");
+    let authorized = LocalFileIo::new(root.path(), root.path().join("approvals.json"))
+        .expect("authorizer opens")
+        .authorize_save_target(&ancestor.join("b/out.ptz"))
+        .expect("target is authorized before the swap");
+
+    if let Err(error) = fs::remove_dir_all(&ancestor) {
+        if retained_handle_keeps_dir(&error) {
+            eprintln!("SKIP ancestor removal: the retained handle keeps it alive");
+            return;
+        }
+        panic!("ancestor removal failed unexpectedly: {error}");
+    }
+    let linked = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), &ancestor)
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(outside.path(), &ancestor)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Ok(())
+        }
+    };
+    if let Err(error) = linked {
+        if host_lacks_dir_symlink(&error) {
+            eprintln!("SKIP ancestor symlink: host cannot create a directory symlink");
+            return;
+        }
+        panic!("ancestor symlink failed unexpectedly: {error}");
+    }
+
+    let result = SaveStream.begin(authorized, br#"{"format":1}"#);
+    assert!(
+        result.is_err(),
+        "the swapped ancestor must refuse the write"
+    );
+    let entries: Vec<_> = fs::read_dir(outside.path().join("b"))
+        .expect("mirrored directory reads")
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "no file lands outside the approved path"
+    );
+}
+
+/// RED proof: the old cancel path returned on the cleanup error before
+/// removing the session and releasing the path lock, so the next save to the
+/// same path failed with E_CONFLICT. The error is still reported.
+#[test]
+fn failed_temp_cleanup_does_not_keep_the_path_reservation() {
+    let directory = TestDir::new("cleanup-lock");
+    let stream = SaveStream;
+    let first = stream
+        .begin(target(directory.path(), "cleanup-lock.ptz"), b"{}")
+        .expect("first save starts");
+    fail_next_temp_removal(first);
+    assert!(stream.cancel(first).is_err(), "cleanup failure is reported");
+    let second = stream
+        .begin(target(directory.path(), "cleanup-lock.ptz"), b"{}")
+        .expect("failed cleanup still releases the reservation");
+    stream.end(second).expect("second save commits");
 }

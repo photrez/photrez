@@ -189,6 +189,7 @@ fn shape_layers_save_in_document_json_without_a_png_entry() {
             height: 4.0,
             radius: 0.0,
             fill: photrez_core::document::content::ShapeFill {
+                gradient: None,
                 kind: photrez_core::document::content::ShapeFillKind::Solid,
                 color: "#ff0000".to_owned(),
             },
@@ -293,6 +294,7 @@ fn multi_layer_shape_text_save_reload_preserves_composite_and_params() {
             height: 4.0,
             radius: 0.0,
             fill: ShapeFill {
+                gradient: None,
                 kind: ShapeFillKind::Solid,
                 color: "#ff0000".to_owned(),
             },
@@ -369,4 +371,110 @@ fn multi_layer_shape_text_save_reload_preserves_composite_and_params() {
             .map(|data| data.content.as_str()),
         Some("Ag")
     );
+}
+
+/// RED: the save path replaced a post-publication failure with the temp-removal
+/// error, so a caller was told nothing had landed after the file was live.
+/// GREEN: the real save path keeps `E_PUBLISHED` and the archive stays at the
+/// destination even when the cleanup attempt also fails.
+#[test]
+fn a_published_save_keeps_its_result_when_cleanup_fails() {
+    use crate::services::save_stream::{
+        fail_next_parent_sync, fail_next_temp_removal_on_any_session,
+    };
+
+    let loaded = load(single_raster_archive("layer-1", 1, 1, &PNG_1X1)).expect("fixture loads");
+    let directory = TestDir::new();
+    let destination = save_path(directory.path());
+    let files = file_io(directory.path());
+    let stream = SaveStream;
+
+    fail_next_parent_sync();
+    fail_next_temp_removal_on_any_session();
+    let error = loaded
+        .save_to_no_replace(&files, &destination, &stream)
+        .expect_err("the injected directory sync fails after publication");
+
+    assert_eq!(error.code(), "E_PUBLISHED");
+    let mut archive =
+        zip::ZipArchive::new(File::open(&destination).expect("the published archive opens"))
+            .expect("the published archive parses");
+    assert!(
+        archive.by_name("document.json").is_ok(),
+        "the published bytes stay at the destination"
+    );
+    drop(archive);
+
+    // A cleanup failure must still cancel the session. If the reservation
+    // survived, this second save would be refused even though the first file is
+    // gone.
+    fs::remove_file(&destination).expect("remove the published file");
+    loaded
+        .save_to_no_replace(&files, &destination, &stream)
+        .expect("cancellation released the destination for a later save");
+}
+
+/// RED: a validated 0x0 raster hit the decoder limit before the zero check, so
+/// a document the loader accepted failed to save. GREEN: the empty raster has
+/// no pixels and no archive entry.
+#[test]
+fn a_zero_by_zero_empty_raster_saves_without_a_png_entry() {
+    // The document keeps a nonzero size; only the raster layer is 0x0, which is
+    // the shape the loader accepts without a PNG entry.
+    let metadata = document_json(vec![raster_layer("empty", 0, 0)], 4, 4);
+    let loaded = load(archive(&[("document.json", &metadata)]))
+        .expect("core accepts a zero-sized empty raster");
+
+    let directory = TestDir::new();
+    let path = save_path(directory.path());
+    let files = file_io(directory.path());
+    loaded
+        .save_to(&files, &path, &SaveStream)
+        .expect("an empty raster saves");
+
+    let file = File::open(&path).expect("saved archive opens");
+    let mut archive = zip::ZipArchive::new(file).expect("saved archive parses");
+    assert!(archive.by_name("document.json").is_ok());
+    assert!(
+        archive.by_name("layers/empty.png").is_err(),
+        "an empty raster contributes no PNG entry"
+    );
+}
+
+/// RED: a non-finite layer coordinate serialized as `null`, so the save
+/// published a document the loader could not reopen. GREEN: the save path
+/// detects it before any write.
+#[test]
+fn a_non_finite_layer_placement_is_detected_before_publication() {
+    let mut layer: photrez_core::document::content::PtzLayer =
+        serde_json::from_value(raster_layer("layer-1", 1, 1)).expect("layer json parses");
+    assert!(super::super::layer_placement_is_finite(&layer));
+    layer.transform.x = f64::INFINITY;
+    assert!(
+        !super::super::layer_placement_is_finite(&layer),
+        "a non-finite coordinate must be refused"
+    );
+}
+
+/// RED: a non-Unicode output name was published and then reported lossily, so
+/// the reply named a different file. GREEN: refuse before publication.
+#[cfg(unix)]
+#[test]
+fn a_non_unicode_output_name_is_refused_before_publication() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let loaded = load(single_raster_archive("layer-1", 1, 1, &PNG_1X1)).expect("fixture loads");
+    let directory = TestDir::new();
+    let destination = directory
+        .path()
+        .join(OsString::from_vec(b"saved-\xFF.ptz".to_vec()));
+    let files = file_io(directory.path());
+
+    let error = loaded
+        .save_to_no_replace(&files, &destination, &SaveStream)
+        .expect_err("a name the reply cannot represent is refused");
+
+    assert_eq!(error.code(), "E_VALIDATION");
+    assert!(!destination.exists(), "a refused name publishes nothing");
 }

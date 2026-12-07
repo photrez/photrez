@@ -173,7 +173,29 @@ impl DocumentSession {
     ) -> Result<SaveReceipt, ServiceError> {
         self.ensure_open()?;
         let revision = self.revision;
-        self.loaded.save_to(files, path, save_stream)?;
+        // A confirmed publication whose flush failed still adopts the new
+        // source path, but the revision stays unsaved: the next save must
+        // target the new path without claiming confirmed durability.
+        match self.loaded.save_to(files, path, save_stream) {
+            Ok(_) => {}
+            Err(ServiceError::Published(message)) => {
+                self.source_path = Some(path.to_path_buf());
+                // The saved marker still belongs to the old path's
+                // history; an undo back to it must not read as clean
+                // while this destination's durability is unconfirmed.
+                self.dirty_override = true;
+                return Err(ServiceError::Published(message));
+            }
+            Err(ServiceError::PublishedUnconfirmed(message)) => {
+                // Published somewhere through the bound handle, but the
+                // old saved marker must not make this session read clean:
+                // stay dirty until a confirmed save lands, and keep the
+                // old source path (the destination was not adopted).
+                self.dirty_override = true;
+                return Err(ServiceError::PublishedUnconfirmed(message));
+            }
+            Err(error) => return Err(error),
+        }
         self.source_path = Some(path.to_path_buf());
         self.saved_revision = revision;
         let marker = self.current_marker();
@@ -192,6 +214,7 @@ impl DocumentSession {
             || receipt.doc_id != self.doc_id
             || receipt.revision != self.revision
             || receipt.revision != self.saved_revision
+            || self.is_dirty()
         {
             return Err(ServiceError::Conflict(
                 "Save receipt does not match the current document revision".into(),
@@ -473,6 +496,62 @@ mod tests {
         assert_eq!(session.saved_revision(), 0);
         assert!(session.is_dirty());
         assert!(!session.is_closed());
+    }
+
+    #[test]
+    fn published_save_as_adopts_the_path_but_stays_dirty_until_confirmed() {
+        // RED before fix: a confirmed publication with a failed flush
+        // returned Published and the session kept the old source path, so
+        // the next save targeted the wrong file. GREEN: the new path is
+        // adopted, the session stays dirty even if history returns to the
+        // old saved marker, and only a confirmed save clears it.
+        let (directory, files, mut registry, _source) = session_fixture();
+        let earlier_receipt = registry
+            .save(
+                "bounded-raster-doc",
+                &files,
+                &directory.path().join("first.ptz"),
+                &SaveStream,
+            )
+            .expect("the first save confirms");
+        crate::services::save_stream::fail_next_parent_sync();
+        let target = directory.path().join("saveas.ptz");
+        let error = registry
+            .save("bounded-raster-doc", &files, &target, &SaveStream)
+            .expect_err("the injected flush failure is reported");
+        assert!(matches!(error, ServiceError::Published(_)), "{error}");
+
+        let session = registry.get("bounded-raster-doc").unwrap();
+        assert_eq!(session.source_path(), Some(target.as_path()));
+        assert!(session.is_dirty(), "unconfirmed durability stays dirty");
+
+        // RED before fix: the earlier receipt still matched identity and
+        // revision, so it closed the dirty session without a confirmed
+        // save of the new destination.
+        assert!(
+            registry
+                .close_after_save("bounded-raster-doc", &earlier_receipt)
+                .is_err(),
+            "an earlier receipt cannot close a session with a pending warning"
+        );
+        assert!(
+            registry.get("bounded-raster-doc").is_some(),
+            "the refused close keeps the session open"
+        );
+
+        registry.sync_dirty_to_marker("bounded-raster-doc").unwrap();
+        assert!(
+            registry.get("bounded-raster-doc").unwrap().is_dirty(),
+            "returning to the old marker cannot clear the pending save"
+        );
+
+        registry
+            .save("bounded-raster-doc", &files, &target, &SaveStream)
+            .expect("the retry confirms the save");
+        assert!(
+            !registry.get("bounded-raster-doc").unwrap().is_dirty(),
+            "a confirmed save clears the pending state"
+        );
     }
 
     #[test]

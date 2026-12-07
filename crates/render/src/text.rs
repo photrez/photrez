@@ -1,16 +1,15 @@
 //! Text rasterizer: `TextData` -> RGBA bitmap.
 //!
-//! This path covers point mode with every alignment, letter spacing, and
-//! fill/stroke text; the committed PNGs under `tests/goldens/text/` pin
-//! the measured cases. Area wrapping, underline/strikethrough, and
-//! non-normal weights stay explicit gaps until their golden cases land.
+//! This path covers point and area mode with every alignment, letter spacing,
+//! fill/stroke text, weight, style and decoration; the committed PNGs under
+//! `tests/goldens/text/` pin the measured cases.
 
 #![cfg_attr(not(test), allow(dead_code))] // the production document render caller lands with the open workflow.
 
 use super::shape::parse_hex_color;
 use cosmic_text::{
     Align, Attrs, Buffer, Color, Command as OutlineCommand, Family, FontSystem, Metrics, Shaping,
-    SwashCache,
+    Style, SwashCache, UnderlineStyle, Weight,
 };
 use photrez_document::layer_params::{
     TextAlign, TextBoxMode, TextData, TextFontStyle, TextStrokeAlign,
@@ -18,6 +17,28 @@ use photrez_document::layer_params::{
 use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke as SkiaStroke};
 
 const PADDING: f32 = 2.0;
+
+/// One text bitmap may not exceed the per-document RGBA budget the save path
+/// already enforces. Past it the pixel count can overflow, so a saved extreme
+/// value would panic here instead of failing as an invalid layer.
+const MAX_TEXT_BITMAP_BYTES: usize = 1_073_741_824;
+
+/// Largest scaled font size whose glyph images stay bounded: swash
+/// allocates each glyph mask from the scaled outline before any bitmap
+/// clipping, at roughly font_px squared bytes, so the scratch budget
+/// alone does not bound that allocation.
+pub const MAX_GLYPH_FONT_PX: f32 = 4096.0;
+
+/// One side of a stroke larger than this cannot fit the bitmap budget even on a
+/// one-pixel other axis, and its doubled pad must stay inside `u32`.
+const MAX_STROKE_PAD: f32 = (MAX_TEXT_BITMAP_BYTES / 8) as f32;
+
+fn text_bitmap_bytes(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|bytes| *bytes <= MAX_TEXT_BITMAP_BYTES)
+}
 
 /// The font the text tests rasterize with. The golden fixtures are snapshots
 /// of this face through this rasterizer, not of a system font: resolving
@@ -45,7 +66,6 @@ pub(crate) struct RasterizedText {
 pub(crate) enum TextError {
     InvalidSize,
     InvalidColor,
-    UnsupportedFeature,
     EmptyInk,
 }
 
@@ -94,22 +114,43 @@ pub(crate) fn rasterize_text(
         || data.font_size <= 0.0
         || !data.line_height.is_finite()
         || data.line_height <= 0.0
+        || !data.font_weight.is_finite()
     {
         return Err(TextError::InvalidSize);
     }
-    if data.box_mode != TextBoxMode::Point
-        || data.underline == Some(true)
-        || data.strikethrough == Some(true)
-        || data.font_weight != 400.0
-        || data.font_style != TextFontStyle::Normal
+    let area = data.box_mode == TextBoxMode::Area;
+    let box_width_px = (data.box_width * scale) as f32;
+    let box_height_px = (data.box_height * scale) as f32;
+    if area
+        && (!box_width_px.is_finite()
+            || box_width_px <= 0.0
+            || !box_height_px.is_finite()
+            || box_height_px <= 0.0)
     {
-        return Err(TextError::UnsupportedFeature);
+        return Err(TextError::InvalidSize);
     }
     let color = parse_hex_color(&data.color).ok_or(TextError::InvalidColor)?;
     let stroke = StrokeSpec::from_data(data, scale)?;
+    let stroke_pad = stroke.as_ref().map_or(0.0, |stroke| stroke.pad);
+    let draw_pad = PADDING + stroke_pad;
+    // Padded drawing shifts every glyph right by `draw_pad`. An area box must
+    // give alignment the remaining width, or the right edge is clipped by the
+    // outer box when the final bitmap is bounded by it.
+    let box_inner_width = box_width_px - 2.0 * draw_pad;
 
     let font_px = (data.font_size * scale) as f32;
     let line_height_px = (data.line_height * data.font_size * scale) as f32;
+    // A tiny positive metric can still become zero after the f32 conversion,
+    // and `Buffer::new` panics on a zero line height before the bitmap size
+    // check can refuse it.
+    if !font_px.is_finite()
+        || font_px <= 0.0
+        || font_px > MAX_GLYPH_FONT_PX
+        || !line_height_px.is_finite()
+        || line_height_px <= 0.0
+    {
+        return Err(TextError::InvalidSize);
+    }
     let mut font_system_guard = cached_font_system(font_data);
     let font_system = &mut font_system_guard.0;
     let align = match data.align {
@@ -117,7 +158,20 @@ pub(crate) fn rasterize_text(
         TextAlign::Center => Align::Center,
         TextAlign::Right => Align::Right,
     };
-    let mut attrs = Attrs::new().family(Family::Name(&data.font_family));
+    let mut attrs = Attrs::new()
+        .family(Family::Name(&data.font_family))
+        .weight(Weight((data.font_weight.round() as u16).clamp(100, 900)))
+        .style(if data.font_style == TextFontStyle::Italic {
+            Style::Italic
+        } else {
+            Style::Normal
+        });
+    if data.underline == Some(true) {
+        attrs = attrs.underline(UnderlineStyle::Single);
+    }
+    if data.strikethrough == Some(true) {
+        attrs = attrs.strikethrough();
+    }
     if data.letter_spacing != 0.0 {
         attrs = attrs.letter_spacing((data.letter_spacing / data.font_size) as f32);
     }
@@ -127,18 +181,28 @@ pub(crate) fn rasterize_text(
         data.content.clone()
     };
     let mut buffer = Buffer::new(&mut *font_system, Metrics::new(font_px, line_height_px));
-    // Point mode does not wrap. Measure the widest explicit line first, then
-    // set that width so cosmic-text can honour centre/right alignment.
-    buffer.set_size(None, None);
-    buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
-    buffer.shape_until_scroll(&mut *font_system, false);
-    let max_line_width = buffer
-        .layout_runs()
-        .map(|run| run.line_w)
-        .fold(0.0f32, f32::max);
-    buffer.set_size(Some(max_line_width.max(1.0)), None);
-    buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
-    buffer.shape_until_scroll(&mut *font_system, false);
+    if area {
+        // Area mode wraps to the request box; cosmic-text owns the line breaks.
+        // Padded drawing shifts every glyph right, so wrap every alignment
+        // inside the padded width to keep ink off the right bitmap edge.
+        let layout_box_width = box_inner_width.max(1.0);
+        buffer.set_size(Some(layout_box_width), Some(box_height_px));
+        buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
+        buffer.shape_until_scroll(&mut *font_system, false);
+    } else {
+        // Point mode does not wrap. Measure the widest explicit line first, then
+        // set that width so cosmic-text can honour centre/right alignment.
+        buffer.set_size(None, None);
+        buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
+        buffer.shape_until_scroll(&mut *font_system, false);
+        let max_line_width = buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0f32, f32::max);
+        buffer.set_size(Some(max_line_width.max(1.0)), None);
+        buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
+        buffer.shape_until_scroll(&mut *font_system, false);
+    }
     let (line_widths, baselines) = {
         let mut widths = Vec::new();
         let mut baselines = Vec::new();
@@ -153,31 +217,55 @@ pub(crate) fn rasterize_text(
     }
     let line_count = baselines.len();
     let line_width = line_widths.iter().copied().fold(0.0f32, f32::max);
+    // Center/right area lines sit near the box edge while `line_w` reports
+    // only the text advance, so both bitmaps need the layout box width.
+    // Left-aligned area keeps the measured advance: its output is already
+    // bounded by the ink and the pinned wrapping golden depends on it.
+    let layout_width = if area && data.align != TextAlign::Left {
+        box_inner_width.max(1.0)
+    } else {
+        line_width
+    };
 
     // First pass: measure the ink bounds on a generous scratch bitmap. Ink
     // bounds come from the drawn ink's ascent and descent, which is ink rather
     // than line-box height; the scratch bounds give the same input.
-    let temp_width = (line_width + PADDING * 2.0 + 8.0).ceil().max(1.0) as u32;
+    // The extra room on the right also holds italic skew, which can push ink
+    // past the last advance. A font-size-wide margin covers that overhang.
+    // The left reserve does the same on the left: italic ink can extend
+    // left of the origin, where a scratch drawn at PADDING would clip it
+    // before measurement.
+    let scratch_x0 = PADDING + font_px.ceil();
+    let temp_width = (layout_width + PADDING * 2.0 + font_px.max(8.0) + font_px.ceil())
+        .ceil()
+        .max(1.0) as u32;
     let temp_height = (line_count as f32 * line_height_px + PADDING * 2.0 + 8.0)
         .ceil()
         .max(1.0) as u32;
-    let mut temp = vec![0u8; temp_width as usize * temp_height as usize * 4];
+    let temp_bytes = text_bitmap_bytes(temp_width, temp_height).ok_or(TextError::InvalidSize)?;
+    let mut temp = vec![0u8; temp_bytes];
     let mut cache = SwashCache::new();
+    // Measure ink from glyph geometry, not from the requested fill alpha. A
+    // fully transparent fill is a valid transparent layer and still needs a
+    // sized bitmap; whitespace-only text still paints no glyph and is refused.
+    let mask_color = [color[0], color[1], color[2], 255];
     draw_buffer(
         &mut buffer,
         &mut *font_system,
         &mut cache,
-        PADDING,
+        scratch_x0,
         PADDING,
         temp_width,
         temp_height,
         &mut temp,
-        color,
+        mask_color,
     );
 
     let mut any_ink = false;
     let mut min_y = u32::MAX;
+    let mut min_x = u32::MAX;
     let mut max_y = 0u32;
+    let mut max_x = 0u32;
     for y in 0..temp_height {
         for x in 0..temp_width {
             if temp[((y * temp_width + x) * 4 + 3) as usize] == 0 {
@@ -185,9 +273,16 @@ pub(crate) fn rasterize_text(
             }
             any_ink = true;
             min_y = min_y.min(y);
+            min_x = min_x.min(x);
             max_y = max_y.max(y);
+            max_x = max_x.max(x);
         }
     }
+    // Rebase the right edge to the old scratch-at-PADDING coordinates so
+    // the extent math below is unchanged, and measure how far the ink
+    // reaches left of the nominal origin.
+    let left_extent = (scratch_x0 as u32).saturating_sub(min_x);
+    let max_x = (i64::from(max_x) - scratch_x0 as i64 + PADDING as i64).max(0) as u32;
     if !any_ink {
         return Err(TextError::EmptyInk);
     }
@@ -202,29 +297,112 @@ pub(crate) fn rasterize_text(
         descent *= ratio;
     }
     let ink_per_line = line_height_px.max(ascent + descent);
-    let stroke_pad = stroke.as_ref().map_or(0.0, |stroke| stroke.pad);
-    let width = (line_width + PADDING * 2.0 + stroke_pad * 2.0)
+    let mut width = (layout_width + PADDING * 2.0 + stroke_pad * 2.0)
         .ceil()
         .max(1.0) as u32;
-    let height = ((line_count as f32 - 1.0) * line_height_px
+    width = width.saturating_add(left_extent);
+    // Scratch ink is drawn at `PADDING`, final ink at `PADDING + stroke_pad`.
+    // The advance-only width already reserves one pad on the right; grow it by
+    // any measured overhang beyond that reserve. Upright ink stays inside the
+    // reserve, so its dimensions are unchanged.
+    let allowed_right = width as i64 - stroke_pad as i64 - PADDING as i64;
+    let overhang = (i64::from(max_x) + i64::from(left_extent) + 1 - allowed_right).max(0) as u32;
+    width = width.saturating_add(overhang);
+    // The final fill is drawn one pad in, and an outside stroke adds another
+    // pad beyond it. The bitmap must hold that full extent, else the outline
+    // clips at the right edge.
+    if stroke
+        .as_ref()
+        .is_some_and(|stroke| stroke.align == TextStrokeAlign::Outside)
+    {
+        let doubled_pad = (stroke_pad.ceil() as u32)
+            .checked_mul(2)
+            .ok_or(TextError::InvalidSize)?;
+        let needed = (max_x + 1)
+            .checked_add(left_extent)
+            .and_then(|extent| extent.checked_add(doubled_pad))
+            .and_then(|extent| extent.checked_add(2 * PADDING as u32))
+            .ok_or(TextError::InvalidSize)?;
+        width = width.max(needed);
+    }
+    let mut height = ((line_count as f32 - 1.0) * line_height_px
         + ink_per_line
         + PADDING * 2.0
         + stroke_pad * 2.0)
         .ceil()
         .max(1.0) as u32;
-    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    if area {
+        width = width.min(box_width_px.ceil().max(1.0) as u32);
+        height = height.min(box_height_px.ceil().max(1.0) as u32);
+    }
+    let pixel_bytes = text_bitmap_bytes(width, height).ok_or(TextError::InvalidSize)?;
+    let mut pixels = vec![0u8; pixel_bytes];
     // Top-baseline mode places the ink top at the padding. cosmic-text's line
     // box has a different top offset, so the measured ink top shifts back to
     // the same padding and the bitmap origin lands there.
-    let draw_x = PADDING + stroke_pad;
+    // The area cap can drop the extra stroke room added above. Derive the
+    // shift from the full stroke-inclusive right extent against the capped
+    // bitmap, so an outside outline and the right padding stay inside it.
+    let stroke_right = i64::from(max_x)
+        + 1
+        + if stroke
+            .as_ref()
+            .is_some_and(|stroke| stroke.align == TextStrokeAlign::Outside)
+        {
+            2 * stroke_pad.ceil() as i64
+        } else {
+            0
+        }
+        + PADDING as i64;
+    let area_shift = if area && data.align != TextAlign::Left {
+        (stroke_right - i64::from(width)).max(0) as f32
+    } else {
+        0.0
+    };
+    let draw_x = (PADDING + stroke_pad + left_extent as f32 - area_shift).max(0.0);
     let draw_y = PADDING + stroke_pad - (font_px / 8.0 + 1.0);
+    // The area cap can shrink the bitmap below the stroke-shifted draw
+    // origin. When every opaque glyph would land outside it, refuse
+    // instead of returning a blank raster. Intentionally transparent
+    // text keeps its empty bitmap.
+    let ink_top = min_y as f32 + (draw_y - PADDING);
+    if color[3] > 0 && ink_top >= height as f32 {
+        return Err(TextError::InvalidSize);
+    }
+    // Horizontal twin of the vertical guard: the area cap can shrink the
+    // bitmap below the stroke-shifted draw origin (a wide inside stroke
+    // in a narrow box), clipping every glyph out of the bitmap. Refuse
+    // instead of returning a blank raster; partially visible ink and
+    // intentionally transparent text keep their bitmaps.
+    // Signed left edge: min_x is still in scratch coordinates, so the
+    // offset from the scratch origin keeps a positive left bearing that
+    // the saturating left_extent would clamp away. An outside stroke
+    // extends the ink by one pad on each side.
+    let stroke_side_extent = if stroke
+        .as_ref()
+        .is_some_and(|stroke| stroke.align == TextStrokeAlign::Outside)
+    {
+        stroke_pad.ceil()
+    } else {
+        0.0
+    };
+    let ink_left = draw_x + (min_x as i64 - scratch_x0 as i64) as f32 - stroke_side_extent;
+    let ink_right = draw_x + (max_x as f32 - PADDING) + stroke_side_extent;
+    if color[3] > 0 && (ink_left >= width as f32 || ink_right < 0.0) {
+        return Err(TextError::InvalidSize);
+    }
     // Outside alignment strokes before filling, so the fill covers the inner
     // half of the doubled line; center and inside alignments fill first.
     if let Some(stroke) = stroke
         .as_ref()
         .filter(|s| s.align == TextStrokeAlign::Outside)
     {
-        stroke_buffer(
+        // Inverse glyph coverage keeps the doubled outside stroke off the
+        // glyph interior for every fill opacity. Using the same geometry for
+        // alpha 255 and 254 avoids a one-step fill change shifting an
+        // antialiased edge by a large amount.
+        let mut coverage = vec![0u8; pixels.len()];
+        draw_buffer(
             &mut buffer,
             &mut *font_system,
             &mut cache,
@@ -232,11 +410,18 @@ pub(crate) fn rasterize_text(
             draw_y,
             width,
             height,
-            stroke.line_width(),
-            stroke.color,
-            None,
-            &mut pixels,
+            &mut coverage,
+            [color[0], color[1], color[2], 255],
         );
+        let outside_mask: Vec<u8> = coverage
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| 255 - pixel[3])
+            .collect();
+        // The two layers cover complementary areas, so a source-over composite
+        // would multiply the second layer's alpha by the first layer's
+        // transparency. Draw each layer alone and add their coverage instead.
         draw_buffer(
             &mut buffer,
             &mut *font_system,
@@ -248,6 +433,21 @@ pub(crate) fn rasterize_text(
             &mut pixels,
             color,
         );
+        let mut stroke_pixels = vec![0u8; pixels.len()];
+        stroke_buffer(
+            &mut buffer,
+            &mut *font_system,
+            &mut cache,
+            draw_x,
+            draw_y,
+            width,
+            height,
+            stroke.line_width(),
+            stroke.color,
+            Some(outside_mask.as_slice()),
+            &mut stroke_pixels,
+        );
+        add_disjoint_coverage(&mut pixels, &stroke_pixels);
     } else {
         draw_buffer(
             &mut buffer,
@@ -263,8 +463,22 @@ pub(crate) fn rasterize_text(
         if let Some(stroke) = stroke.as_ref() {
             // Only the inside alignment clips the stroke to the fill; a center
             // stroke keeps the half of the line that falls outside the glyph.
+            // Derive the mask from glyph coverage, not from the painted fill:
+            // a transparent fill must still let an opaque inside stroke show.
             let fill_mask = (stroke.align == TextStrokeAlign::Inside).then(|| {
-                pixels
+                let mut coverage = vec![0u8; pixels.len()];
+                draw_buffer(
+                    &mut buffer,
+                    &mut *font_system,
+                    &mut cache,
+                    draw_x,
+                    draw_y,
+                    width,
+                    height,
+                    &mut coverage,
+                    [color[0], color[1], color[2], 255],
+                );
+                coverage
                     .as_chunks::<4>()
                     .0
                     .iter()
@@ -358,6 +572,9 @@ impl StrokeSpec {
         if !pad.is_finite() || pad <= 0.0 {
             return Ok(None);
         }
+        if pad > MAX_STROKE_PAD {
+            return Err(TextError::InvalidSize);
+        }
         let color = parse_hex_color(&data.stroke.color).ok_or(TextError::InvalidColor)?;
         Ok(Some(Self {
             pad,
@@ -443,7 +660,10 @@ fn stroke_buffer(
         return;
     };
     let mut paint = Paint::default();
-    paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
+    // Rasterize the mask opaque and apply the requested opacity once in
+    // `source_over`. Painting the mask with `color[3]` and multiplying again
+    // there squares a translucent stroke's alpha.
+    paint.set_color_rgba8(color[0], color[1], color[2], 255);
     paint.anti_alias = true;
     let stroke = SkiaStroke {
         width: line_width,
@@ -470,6 +690,31 @@ fn stroke_buffer(
             None => alpha,
         } as u8;
         source_over(pixel, color[0], color[1], color[2], alpha, color[3]);
+    }
+}
+
+/// Combine two layers whose coverage is complementary. Adding the premultiplied
+/// contributions keeps edge alpha continuous: `fill + stroke` at a boundary,
+/// with no `1 - alpha` attenuation from a source-over composite.
+fn add_disjoint_coverage(dst: &mut [u8], stroke: &[u8]) {
+    for (dst, stroke) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(stroke.as_chunks::<4>().0)
+    {
+        let dst_alpha = u32::from(dst[3]);
+        let stroke_alpha = u32::from(stroke[3]);
+        if stroke_alpha == 0 {
+            continue;
+        }
+        let out_alpha = (dst_alpha + stroke_alpha).min(255);
+        for channel in 0..3 {
+            let sum =
+                u32::from(dst[channel]) * dst_alpha + u32::from(stroke[channel]) * stroke_alpha;
+            dst[channel] = ((sum + out_alpha / 2) / out_alpha).min(255) as u8;
+        }
+        dst[3] = out_alpha as u8;
     }
 }
 
@@ -519,6 +764,23 @@ mod tests {
             "letter_spacing",
             include_bytes!("../tests/goldens/text/letter_spacing.png"),
         ),
+        (
+            "bold700",
+            include_bytes!("../tests/goldens/text/bold700.png"),
+        ),
+        ("italic", include_bytes!("../tests/goldens/text/italic.png")),
+        (
+            "underline",
+            include_bytes!("../tests/goldens/text/underline.png"),
+        ),
+        (
+            "strikethrough",
+            include_bytes!("../tests/goldens/text/strikethrough.png"),
+        ),
+        (
+            "area_wrap",
+            include_bytes!("../tests/goldens/text/area_wrap.png"),
+        ),
     ];
 
     fn base_text() -> TextData {
@@ -559,6 +821,33 @@ mod tests {
                 data.content = "Ag".to_owned();
                 data.align = TextAlign::Left;
                 data.letter_spacing = 2.0;
+                (data, 1.0)
+            }
+            "bold700" => {
+                data.content = "Ag".to_owned();
+                data.font_weight = 700.0;
+                (data, 1.0)
+            }
+            "italic" => {
+                data.content = "Ag".to_owned();
+                data.font_style = TextFontStyle::Italic;
+                (data, 1.0)
+            }
+            "underline" => {
+                data.content = "Ag".to_owned();
+                data.underline = Some(true);
+                (data, 1.0)
+            }
+            "strikethrough" => {
+                data.content = "Ag".to_owned();
+                data.strikethrough = Some(true);
+                (data, 1.0)
+            }
+            "area_wrap" => {
+                data.content = "Alpha Beta Gamma".to_owned();
+                data.box_mode = TextBoxMode::Area;
+                data.box_width = 60.0;
+                data.box_height = 40.0;
                 (data, 1.0)
             }
             _ => unreachable!("unknown text golden {name}"),
@@ -712,10 +1001,25 @@ mod tests {
             ("inside", &inside),
             ("default", &default),
         ] {
+            // An outside stroke also needs room for its outer pad and the right
+            // padding, so it may exceed the plain-plus-one-pad width when the
+            // fill ink already reaches the reserve edge.
+            if name == "outside" || name == "default" {
+                assert!(
+                    stroked.width >= plain.width + 8,
+                    "{name} pads the bitmap by at least one stroke pad per side"
+                );
+            } else {
+                assert_eq!(
+                    (stroked.width, stroked.height),
+                    (plain.width + 8, plain.height + 8),
+                    "{name} pads the bitmap by one stroke pad per side"
+                );
+            }
             assert_eq!(
-                (stroked.width, stroked.height),
-                (plain.width + 8, plain.height + 8),
-                "{name} pads the bitmap by one stroke pad per side"
+                stroked.height,
+                plain.height + 8,
+                "{name} pads the bitmap vertically by one stroke pad per side"
             );
             assert_eq!(
                 (stroked.document_width, stroked.document_height),
@@ -747,6 +1051,522 @@ mod tests {
                 && inside_ink.2 <= plain_ink.2 + 4
                 && inside_ink.3 <= plain_ink.3 + 4,
             "inside stroke stays within the fill: {inside_ink:?} vs {plain_ink:?}"
+        );
+    }
+
+    /// Each supported style must change the raster, not merely be accepted.
+    #[test]
+    fn styled_text_changes_the_raster() {
+        let plain = rasterize_text(&params(), Some(TEST_FONT), 1.0).expect("plain text rasterizes");
+        for name in ["bold700", "italic", "underline", "strikethrough"] {
+            let (data, scale) = advanced_params(name);
+            let styled = rasterize_text(&data, Some(TEST_FONT), scale)
+                .unwrap_or_else(|error| panic!("{name} rasterizes: {error:?}"));
+            assert!(alpha_sum(&styled) > 0, "{name} paints no ink");
+            assert_ne!(
+                styled.pixels, plain.pixels,
+                "{name} did not change the raster"
+            );
+        }
+    }
+
+    /// Area mode wraps to the box instead of growing one unbounded line.
+    #[test]
+    fn area_text_wraps_inside_the_box() {
+        let (data, scale) = advanced_params("area_wrap");
+        let area = rasterize_text(&data, Some(TEST_FONT), scale).expect("area text rasterizes");
+        let mut point_data = data.clone();
+        point_data.box_mode = TextBoxMode::Point;
+        let point =
+            rasterize_text(&point_data, Some(TEST_FONT), scale).expect("point text rasterizes");
+        let box_width = (data.box_width * scale) as u32;
+        let box_height = (data.box_height * scale) as u32;
+        assert!(
+            area.width <= box_width,
+            "area width {} exceeds box width {box_width}",
+            area.width
+        );
+        assert!(
+            area.height <= box_height,
+            "area height {} exceeds box height {box_height}",
+            area.height
+        );
+        assert!(
+            area.height > point.height && point.width > box_width,
+            "area must wrap several lines: area {:?}, point {:?}",
+            (area.width, area.height),
+            (point.width, point.height)
+        );
+    }
+
+    /// A short area line is placed against the padded inner width by alignment.
+    #[test]
+    fn area_short_text_is_not_clipped_by_alignment() {
+        for (align, label) in [(TextAlign::Center, "center"), (TextAlign::Right, "right")] {
+            let mut data = params();
+            data.box_mode = TextBoxMode::Area;
+            data.box_width = 400.0;
+            data.box_height = 40.0;
+            data.align = align;
+            data.underline = Some(true);
+            // Red/green proof: on the old code this panicked with EmptyInk.
+            // cosmic-text put the glyphs near x=400 while `line_w` reported only
+            // the "Ag" advance, so the line_w + 12 scratch bitmap clipped all of
+            // them; sizing both bitmaps from the inner layout width turns it green.
+            // The underline proves more than a midpoint hit: it must run from
+            // the first to the last ink column without being cut by the box.
+            let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+                .unwrap_or_else(|error| panic!("{label} area text rasterizes: {error:?}"));
+            assert!(alpha_sum(&result) > 0, "{label} area text paints no ink");
+            let pixel = |x: u32, y: u32| result.pixels[((y * result.width + x) * 4 + 3) as usize];
+            let mut min_x = u32::MAX;
+            let mut max_x = 0u32;
+            for y in 0..result.height {
+                for x in 0..result.width {
+                    if pixel(x, y) != 0 {
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                    }
+                }
+            }
+            assert!(
+                max_x > result.width / 2,
+                "{label} glyphs clipped: ink ends at {max_x} of {}",
+                result.width
+            );
+            assert!(
+                max_x + PADDING as u32 <= result.width,
+                "{label} drawing ate the right padding: ink at {max_x} of {}",
+                result.width
+            );
+            // Font shaping differs by platform, so require near-complete
+            // coverage rather than an unbroken row of ink.
+            let run = (max_x - min_x + 1) as usize;
+            let best_row = (0..result.height)
+                .map(|y| (min_x..=max_x).filter(|x| pixel(*x, y) != 0).count())
+                .max()
+                .unwrap_or(0);
+            assert!(
+                best_row * 10 >= run * 9,
+                "{label} underline covers only {best_row}/{run} of the run"
+            );
+        }
+    }
+
+    /// A box without a positive size has no finite layout target.
+    #[test]
+    fn area_text_rejects_non_positive_box_dimensions() {
+        let (base, scale) = advanced_params("area_wrap");
+        for (field, width, height) in [("width", 0.0, 40.0), ("height", 60.0, -1.0)] {
+            let mut data = base.clone();
+            data.box_width = width;
+            data.box_height = height;
+            assert!(
+                matches!(
+                    rasterize_text(&data, Some(TEST_FONT), scale),
+                    Err(TextError::InvalidSize)
+                ),
+                "{field}: a non-positive box must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn extreme_font_size_fails_as_invalid_size_instead_of_overflowing() {
+        // RED before fix: the pixel dimensions saturated and the allocation
+        // expression overflowed, panicking instead of returning an error.
+        let (mut data, scale) = advanced_params("area_wrap");
+        data.font_size = 1.0e6;
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), scale),
+                Err(TextError::InvalidSize)
+            ),
+            "an unrenderable text size must be refused, not panic"
+        );
+    }
+
+    #[test]
+    fn a_line_height_that_rounds_to_zero_is_refused() {
+        // RED before fix: a tiny positive line height passed the f64 check,
+        // became 0.0 as f32, and `Buffer::new` panicked.
+        let (mut data, scale) = advanced_params("area_wrap");
+        data.line_height = 1.0e-50;
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), scale),
+                Err(TextError::InvalidSize)
+            ),
+            "a line height that rounds to zero must be refused, not panic"
+        );
+    }
+
+    #[test]
+    fn an_oversized_stroke_is_refused_before_doubling() {
+        // RED before fix: the scaled pad was cast to u32 and doubled, which
+        // panicked in an overflow-checked build instead of returning InvalidSize.
+        let (mut data, scale) = advanced_params("area_wrap");
+        data.content = "Ag".to_owned();
+        data.box_height = 100.0;
+        data.stroke.width = 3.0e9;
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), scale),
+                Err(TextError::InvalidSize)
+            ),
+            "an oversized stroke must be refused, not overflow"
+        );
+    }
+
+    #[test]
+    fn wide_area_text_still_rasterizes_for_the_composite() {
+        // The per-side layer limit is enforced where a bitmap becomes a
+        // saved raster layer (core RasterizeLayer), not here: loaded
+        // documents with wide text must still composite.
+        let mut data = params();
+        data.content = "A".to_owned();
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 20_000.0;
+        data.box_height = 100.0;
+        data.align = TextAlign::Center;
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("wide loaded text still rasterizes for the composite");
+        assert_eq!(result.width, 20_000);
+    }
+
+    #[test]
+    fn area_cap_clipping_all_horizontal_ink_is_refused() {
+        // RED before fix: a 40px-wide area box with a 100px inside stroke
+        // capped the bitmap to 40px while the draw origin stayed at
+        // x>=102, so every glyph was clipped and rasterization returned
+        // a blank bitmap that materialization would have baked over the
+        // editable text. GREEN: InvalidSize before materialization.
+        let mut data = params();
+        data.content = "Ag".to_owned();
+        data.font_size = 16.0;
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 40.0;
+        data.box_height = 400.0;
+        data.stroke.width = 100.0;
+        data.stroke.color = "#000000".to_owned();
+        data.stroke.align = Some(TextStrokeAlign::Inside);
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), 1.0),
+                Err(TextError::InvalidSize)
+            ),
+            "fully clipped horizontal ink must be refused"
+        );
+
+        // Partially visible ink still rasterizes.
+        let mut visible = data.clone();
+        visible.box_width = 400.0;
+        assert!(
+            rasterize_text(&visible, Some(TEST_FONT), 1.0).is_ok(),
+            "ink inside the bitmap still rasterizes"
+        );
+    }
+
+    #[test]
+    fn oversized_font_rasterization_is_refused_before_glyph_images() {
+        // RED before fix: a 50,000px font reached swash shaping, whose
+        // per-glyph image allocation grows with the square of the size
+        // and is not bounded by the scratch bitmap budget.
+        let mut data = params();
+        data.font_size = 50_000.0;
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), 1.0),
+                Err(TextError::InvalidSize)
+            ),
+            "a glyph image past the defined bound must be refused"
+        );
+    }
+
+    #[test]
+    fn italic_point_text_keeps_its_left_overhang() {
+        // RED before fix: the scratch pass drew at the 2px origin, so
+        // synthesized italic ink left of it was clipped before measuring.
+        // GREEN: the left reserve measures it, and the final bitmap widens
+        // and shifts to keep it.
+        let mut data = params();
+        data.content = "f".to_owned();
+        data.font_size = 96.0;
+        data.font_style = TextFontStyle::Italic;
+        let italic =
+            rasterize_text(&data, Some(TEST_FONT), 1.0).expect("italic point text rasterizes");
+        let mut upright_data = data.clone();
+        upright_data.font_style = TextFontStyle::Normal;
+        let upright = rasterize_text(&upright_data, Some(TEST_FONT), 1.0)
+            .expect("upright point text rasterizes");
+        let leftmost = |bitmap: &RasterizedText| {
+            (0..bitmap.width)
+                .find(|&x| {
+                    (0..bitmap.height)
+                        .any(|y| bitmap.pixels[((y * bitmap.width + x) * 4 + 3) as usize] > 0)
+                })
+                .expect("ink present")
+        };
+        assert!(
+            leftmost(&italic) >= PADDING as u32,
+            "italic ink must not be clipped at the left edge: leftmost {}",
+            leftmost(&italic)
+        );
+        assert!(
+            italic.width > upright.width,
+            "the italic bitmap widens by the left overhang ({} vs {})",
+            italic.width,
+            upright.width
+        );
+    }
+
+    #[test]
+    fn stroke_pushing_ink_outside_the_area_box_is_refused() {
+        // RED before fix: a 100px inside stroke moved the draw origin past
+        // the 40px-tall capped bitmap, so opaque text rasterized blank and
+        // could replace the editable layer. GREEN: refused; transparent
+        // text keeps its intentionally empty bitmap.
+        let mut data = params();
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 400.0;
+        data.box_height = 40.0;
+        data.stroke.width = 100.0;
+        data.stroke.align = Some(TextStrokeAlign::Inside);
+        assert!(
+            matches!(
+                rasterize_text(&data, Some(TEST_FONT), 1.0),
+                Err(TextError::InvalidSize)
+            ),
+            "opaque ink pushed outside the capped bitmap must be refused"
+        );
+        data.color = "#00000000".to_owned();
+        data.stroke.color = "#00000000".to_owned();
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("intentionally transparent text still rasterizes");
+        assert!(
+            result.pixels.iter().all(|byte| *byte == 0),
+            "transparent text stays an empty bitmap"
+        );
+    }
+
+    #[test]
+    fn fully_transparent_text_rasterizes_as_a_transparent_layer() {
+        // RED before fix: the scratch pass drew with alpha zero, found no ink
+        // and returned EmptyInk, so a saved transparent text layer could not be
+        // rendered at all.
+        // GREEN: glyph geometry supplies the ink bounds and the final fill is
+        // transparent; ordinary translucent text keeps its alpha.
+        let mut data = params();
+        data.color = "#00000000".to_owned();
+        let transparent =
+            rasterize_text(&data, Some(TEST_FONT), 1.0).expect("fully transparent text rasterizes");
+        assert!(transparent.width > 0 && transparent.height > 0);
+        assert_eq!(
+            alpha_sum(&transparent),
+            0,
+            "a transparent layer paints no ink"
+        );
+
+        data.color = "#00000080".to_owned();
+        let translucent =
+            rasterize_text(&data, Some(TEST_FONT), 1.0).expect("translucent text rasterizes");
+        assert!(
+            alpha_sum(&translucent) > 0,
+            "translucent text must keep its alpha"
+        );
+    }
+
+    /// RED before fix: the inside-stroke mask came from the painted fill, so a
+    /// transparent fill gave an all-zero mask and the opaque inside stroke
+    /// painted nothing. GREEN: the mask comes from glyph coverage, so the
+    /// stroke shows while the fill stays transparent.
+    #[test]
+    fn transparent_fill_keeps_an_opaque_inside_stroke() {
+        let mut data = params();
+        data.color = "#00000000".to_owned();
+        data.stroke.width = 4.0;
+        data.stroke.color = "#ff0000".to_owned();
+        data.stroke.align = Some(TextStrokeAlign::Inside);
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("transparent fill with an inside stroke rasterizes");
+        let red_pixels = result
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[3] > 0 && pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60)
+            .count();
+        assert!(
+            red_pixels > 0,
+            "an opaque inside stroke must paint over a transparent fill"
+        );
+    }
+
+    /// RED before fix: the outside stroke was composited with no mask, so its
+    /// inner half coloured the glyph interior of a transparent fill. GREEN:
+    /// inverse glyph coverage removes that half while the outer half stays.
+    #[test]
+    fn transparent_fill_keeps_an_outside_stroke_outside_the_glyph() {
+        let mut data = params();
+        data.color = "#000000".to_owned();
+        let solid = rasterize_text(&data, Some(TEST_FONT), 1.0).expect("solid text rasterizes");
+
+        data.color = "#00000000".to_owned();
+        data.stroke.width = 4.0;
+        data.stroke.color = "#ff0000".to_owned();
+        data.stroke.align = Some(TextStrokeAlign::Outside);
+        let stroked = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("transparent fill with an outside stroke rasterizes");
+
+        // The stroke pad grows each side by 4 px and shifts the glyphs by the
+        // same amount, so a solid interior pixel (x, y) lands at (x + 4, y + 4).
+        let pad = 4u32;
+        let mut solid_interior = 0;
+        let mut lit_interior = 0;
+        for y in pad..stroked.height {
+            for x in pad..stroked.width {
+                let fx = x - pad;
+                let fy = y - pad;
+                if fx >= solid.width || fy >= solid.height {
+                    continue;
+                }
+                if solid.pixels[((fy * solid.width + fx) * 4 + 3) as usize] != 255 {
+                    continue;
+                }
+                solid_interior += 1;
+                if stroked.pixels[((y * stroked.width + x) * 4 + 3) as usize] != 0 {
+                    lit_interior += 1;
+                }
+            }
+        }
+        assert!(solid_interior > 0, "test must find a solid glyph interior");
+        assert_eq!(
+            lit_interior, 0,
+            "a transparent fill with an outside stroke must leave the glyph interior clear"
+        );
+        assert!(alpha_sum(&stroked) > 0, "the outer stroke must still paint");
+    }
+
+    /// RED before fix: source-over compositing of the outside stroke multiplied
+    /// its alpha by the fill's transparency, so two complementary half-coverage
+    /// layers produced three-quarter alpha at the glyph edge. GREEN: the
+    /// contributions add, so the edge reaches full coverage.
+    #[test]
+    fn disjoint_fill_and_stroke_coverage_adds_to_full_alpha() {
+        let mut fill = vec![0u8, 0, 0, 128];
+        let stroke = vec![255u8, 0, 255, 127];
+        add_disjoint_coverage(&mut fill, &stroke);
+        assert_eq!(fill[3], 255, "complementary halves cover the pixel");
+        assert_eq!(fill[0], 127, "colours are weighted by their coverage");
+        assert_eq!(fill[2], 127);
+
+        let mut opaque = vec![10u8, 20, 30, 200];
+        add_disjoint_coverage(&mut opaque, &[0, 0, 0, 0]);
+        assert_eq!(
+            opaque,
+            vec![10, 20, 30, 200],
+            "an empty stroke changes nothing"
+        );
+    }
+
+    /// RED before fix: the outside mask existed only below fill alpha 255, so
+    /// one step from opaque changed an antialiased stroke edge from 255 to 191.
+    /// GREEN: the inverse glyph mask applies to every fill, so edge alpha tracks
+    /// the fill opacity by at most one step.
+    #[test]
+    fn outside_stroke_edge_coverage_is_continuous_at_full_opacity() {
+        let stroked = |color: &str| {
+            let mut data = params();
+            data.color = color.to_owned();
+            data.stroke.width = 4.0;
+            data.stroke.color = "#ff0000".to_owned();
+            data.stroke.align = Some(TextStrokeAlign::Outside);
+            rasterize_text(&data, Some(TEST_FONT), 1.0)
+                .unwrap_or_else(|error| panic!("{color} rasterizes: {error:?}"))
+        };
+        let opaque = stroked("#000000ff");
+        let almost = stroked("#000000fe");
+        assert_eq!(
+            (opaque.width, opaque.height),
+            (almost.width, almost.height),
+            "fill alpha must not resize the bitmap"
+        );
+        let mut max_delta = 0u8;
+        let mut partial_edges = 0usize;
+        for (full, near) in opaque
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(almost.pixels.as_chunks::<4>().0.iter())
+        {
+            max_delta = max_delta.max(full[3].abs_diff(near[3]));
+            if full[3] > 0 && full[3] < 255 {
+                partial_edges += 1;
+            }
+        }
+        assert!(partial_edges > 0, "test must find antialiased stroke edges");
+        assert!(
+            max_delta <= 4,
+            "fill alpha 255 -> 254 changed edge alpha by {max_delta}"
+        );
+    }
+
+    /// RED before fix: the measured italic overhang grew the width, but area
+    /// mode capped it back to the box and clipped right-aligned ink. GREEN:
+    /// right/centre lines shift left by the measured overhang while the bitmap
+    /// stays exactly the area box size.
+    #[test]
+    fn right_aligned_area_italic_keeps_overhang_inside_the_box() {
+        let mut data = base_text();
+        data.content = "f".to_owned();
+        data.font_style = TextFontStyle::Italic;
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 60.0;
+        data.box_height = 40.0;
+        data.align = TextAlign::Right;
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("right-aligned area italic rasterizes");
+        assert_eq!(result.width, 60, "area bitmap must stay at the box width");
+        assert!(result.height <= 40, "area bitmap must fit the box height");
+        assert!(
+            right_slack(&result) >= PADDING as i64,
+            "right-aligned italic overhang was clipped: slack {}",
+            right_slack(&result)
+        );
+    }
+
+    /// RED before fix: a translucent stroke was rasterized with its alpha and
+    /// `source_over` multiplied by the same alpha, squaring its opacity. GREEN:
+    /// the mask stays opaque and the opacity is applied once.
+    #[test]
+    fn translucent_stroke_applies_opacity_once() {
+        let peak_alpha = |hex: &str| -> u8 {
+            let mut data = params();
+            data.color = "#00000000".to_owned();
+            data.stroke.width = 4.0;
+            data.stroke.color = hex.to_owned();
+            data.stroke.align = Some(TextStrokeAlign::Center);
+            let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+                .unwrap_or_else(|error| panic!("translucent stroke rasterizes: {error:?}"));
+            result
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[3])
+                .max()
+                .expect("a stroke paints pixels")
+        };
+        let opaque = peak_alpha("#ff0000ff");
+        let half = peak_alpha("#ff000080");
+        // Opaque strokes are unchanged; half opacity must land near half of the
+        // opaque peak, not near the squared quarter.
+        assert!(opaque >= 250, "opaque stroke alpha {opaque} must stay full");
+        assert!(
+            u32::from(half) * 100 >= u32::from(opaque) * 35
+                && u32::from(half) * 100 <= u32::from(opaque) * 65,
+            "translucent stroke alpha {half} must be about half of {opaque}"
         );
     }
 
@@ -870,6 +1690,119 @@ mod tests {
         }
     }
 
+    /// RED before fix: left alignment wrapped to the full box width, so a line
+    /// ending near the box had ink on the last bitmap column (zero padding).
+    /// GREEN: wrapping uses the padded inner width and keeps the right pad.
+    #[test]
+    fn left_area_text_keeps_right_padding_when_a_line_fills_the_box() {
+        let mut data = base_text();
+        data.content = "Alpha Beta Gamma Delta".to_owned();
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 50.0;
+        data.box_height = 80.0;
+        data.align = TextAlign::Left;
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0).expect("left area rasterizes");
+        let slack = right_slack(&result);
+        assert!(
+            slack >= PADDING as i64,
+            "left area text ate the right padding: ink ends with slack {slack}"
+        );
+    }
+
+    /// RED before fix: italic skew put ink on the last column of a width built
+    /// from advances alone (slack 0, narrower than upright). GREEN: the scratch
+    /// pass measures the horizontal overhang, so italic ink keeps its padding
+    /// while upright dimensions stay unchanged.
+    #[test]
+    fn italic_ink_overhang_keeps_the_right_padding() {
+        let mut data = base_text();
+        data.content = "f".to_owned();
+        data.font_style = TextFontStyle::Italic;
+        let italic = rasterize_text(&data, Some(TEST_FONT), 1.0).expect("italic rasterizes");
+        data.font_style = TextFontStyle::Normal;
+        let upright = rasterize_text(&data, Some(TEST_FONT), 1.0).expect("upright rasterizes");
+        assert!(
+            right_slack(&italic) >= PADDING as i64,
+            "italic ink ate the right padding: slack {}",
+            right_slack(&italic)
+        );
+        assert!(
+            italic.width >= upright.width,
+            "italic overhang must not shrink the bitmap: {} vs {}",
+            italic.width,
+            upright.width
+        );
+        assert!(
+            right_slack(&upright) >= PADDING as i64,
+            "upright ink keeps its right padding"
+        );
+    }
+
+    /// RED before fix: the overhang reserve ignored the second `stroke_pad` of
+    /// an outside stroke, so italic ink and its outline ran into the right edge.
+    /// GREEN: the outside stroke reserves the full extent plus padding, and
+    /// upright outside-stroke dimensions stay unchanged.
+    #[test]
+    fn italic_outside_stroke_keeps_its_right_extent_inside_the_bitmap() {
+        let mut data = base_text();
+        data.content = "f".to_owned();
+        data.font_style = TextFontStyle::Italic;
+        data.stroke.width = 4.0;
+        data.stroke.color = "#ff0000".to_owned();
+        data.stroke.align = Some(TextStrokeAlign::Outside);
+        let stroked =
+            rasterize_text(&data, Some(TEST_FONT), 1.0).expect("italic outside stroke rasterizes");
+        assert!(
+            right_slack(&stroked) >= PADDING as i64,
+            "outside stroke ate the right padding: slack {}",
+            right_slack(&stroked)
+        );
+
+        data.font_style = TextFontStyle::Normal;
+        let upright = rasterize_text(&data, Some(TEST_FONT), 1.0).expect("upright rasterizes");
+        assert!(
+            right_slack(&upright) >= PADDING as i64,
+            "upright outside stroke keeps its right padding"
+        );
+    }
+
+    /// RED before fix: the area cap dropped the extra outside-stroke room, and
+    /// the shift used only the fill overhang, so the outline reached the right
+    /// edge. GREEN: the shift uses the stroke-inclusive extent after the cap.
+    #[test]
+    fn right_aligned_area_italic_outside_stroke_keeps_its_right_extent() {
+        let mut data = base_text();
+        data.content = "f".to_owned();
+        data.font_style = TextFontStyle::Italic;
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 40.0;
+        data.box_height = 40.0;
+        data.align = TextAlign::Right;
+        data.stroke.width = 4.0;
+        data.stroke.color = "#ff0000".to_owned();
+        data.stroke.align = Some(TextStrokeAlign::Outside);
+        let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
+            .expect("right-aligned area outside stroke rasterizes");
+        assert_eq!(result.width, 40, "area bitmap must stay at the box width");
+        assert!(
+            right_slack(&result) >= PADDING as i64,
+            "area outside stroke was clipped: slack {}",
+            right_slack(&result)
+        );
+    }
+
+    fn right_slack(result: &RasterizedText) -> i64 {
+        let mut max_x = 0u32;
+        for y in 0..result.height {
+            for x in 0..result.width {
+                if result.pixels[((y * result.width + x) * 4 + 3) as usize] != 0 {
+                    max_x = max_x.max(x);
+                }
+            }
+        }
+        result.width as i64 - max_x as i64 - 1
+    }
+
     fn alpha_sum(result: &RasterizedText) -> u64 {
         result
             .pixels
@@ -891,6 +1824,11 @@ mod tests {
             "multiline_right",
             "letter_spacing",
             "scale2",
+            "bold700",
+            "italic",
+            "underline",
+            "strikethrough",
+            "area_wrap",
         ] {
             let (data, scale) = advanced_params(name);
             let first = rasterize_text(&data, Some(TEST_FONT), scale).expect("text rasterizes");
