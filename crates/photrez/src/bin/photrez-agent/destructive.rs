@@ -2480,13 +2480,58 @@ fn create_recovery_record(
 /// recovery indexes do not reject each other's ids.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
+/// OS randomness for id/token entropy. Confirmation tokens are minted
+/// from new_id, so pid+clock+sequence alone would be guessable by a
+/// caller who knows the process and approximate time; mix in 64 bits
+/// from the system RNG instead. Zero when the OS source is unavailable
+/// (the remaining components still keep ids distinct).
+#[cfg(unix)]
+fn os_random_u64() -> u64 {
+    use std::io::Read as _;
+    let mut buf = [0u8; 8];
+    match std::fs::File::open("/dev/urandom") {
+        Ok(mut file) => {
+            if file.read_exact(&mut buf).is_ok() {
+                return u64::from_le_bytes(buf);
+            }
+        }
+        Err(_) => {}
+    }
+    0
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn os_random_u64() -> u64 {
+    unsafe extern "system" {
+        fn SystemFunction036(buffer: *mut u8, length: u32) -> i32;
+    }
+    let mut buf = [0u8; 8];
+    // SAFETY: SystemFunction036 fills exactly `length` bytes at `buffer`.
+    if unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) } != 0 {
+        return u64::from_le_bytes(buf);
+    }
+    0
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_random_u64() -> u64 {
+    0
+}
+
 fn new_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    format!("{:x}-{:x}-{:x}", std::process::id(), nanos, sequence)
+    format!(
+        "{:x}-{:x}-{:x}-{:x}",
+        std::process::id(),
+        nanos,
+        sequence,
+        os_random_u64()
+    )
 }
 
 fn now_ms() -> u128 {
@@ -4536,8 +4581,8 @@ mod tests {
         let id = new_id();
         assert_eq!(
             id.split('-').count(),
-            3,
-            "the id must carry a process sequence: {id}"
+            4,
+            "the id must carry a process sequence and OS randomness: {id}"
         );
         assert_ne!(new_id(), new_id(), "two generated ids must differ");
     }
