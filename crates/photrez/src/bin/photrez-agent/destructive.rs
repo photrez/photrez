@@ -2489,13 +2489,10 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 fn os_random_u64() -> u64 {
     use std::io::Read as _;
     let mut buf = [0u8; 8];
-    match std::fs::File::open("/dev/urandom") {
-        Ok(mut file) => {
-            if file.read_exact(&mut buf).is_ok() {
-                return u64::from_le_bytes(buf);
-            }
-        }
-        Err(_) => {}
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom")
+        && file.read_exact(&mut buf).is_ok()
+    {
+        return u64::from_le_bytes(buf);
     }
     0
 }
