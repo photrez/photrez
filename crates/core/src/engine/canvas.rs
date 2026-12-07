@@ -16,6 +16,26 @@ use crate::document::content::{BlendMode, LayerType};
 
 const MAX_CROP_OUTPUT: f64 = 16_384.0;
 
+/// Sine/cosine of the negated crop rotation, shared by the crop placement
+/// here and the agent preflight so both compute identical coefficients.
+/// Exact quarter turns use exact coefficients: sin(-pi) is not exactly
+/// zero, and at huge coordinates that residue moves saved bounds by
+/// whole pixels while an exact-zero guard accepts them as inside.
+/// Divide before multiplying so |rot| up to f64::MAX stays finite on the
+/// general path.
+pub fn crop_cos_sin(rot_degrees: f64) -> (f64, f64) {
+    match (-rot_degrees).rem_euclid(360.0) {
+        0.0 => (1.0, 0.0),
+        90.0 => (0.0, 1.0),
+        180.0 => (-1.0, 0.0),
+        270.0 => (0.0, -1.0),
+        _ => {
+            let rad = (-rot_degrees / 180.0) * std::f64::consts::PI;
+            (rad.cos(), rad.sin())
+        }
+    }
+}
+
 /// Build an E_INVALID-style ProtocolError (mirrors the other arms' reject shape).
 fn e_invalid(msg: &str) -> ProtocolError {
     ProtocolError {
@@ -188,21 +208,7 @@ impl DocumentCore {
         }
         let crop_center_x = x + width / 2.0;
         let crop_center_y = y + height / 2.0;
-        // Exact quarter-turn coefficients, matching the agent preflight:
-        // sin(-pi) is not exactly zero, and at huge coordinates that
-        // residue moves saved bounds by whole pixels while the guard
-        // (exact zero) accepts them as inside. Divide before multiplying
-        // so |rot| up to f64::MAX stays finite on the general path.
-        let (cos, sin) = match (-rot).rem_euclid(360.0) {
-            0.0 => (1.0, 0.0),
-            90.0 => (0.0, 1.0),
-            180.0 => (-1.0, 0.0),
-            270.0 => (0.0, -1.0),
-            _ => {
-                let rad = (-rot / 180.0) * std::f64::consts::PI;
-                (rad.cos(), rad.sin())
-            }
-        };
+        let (cos, sin) = crop_cos_sin(rot);
         let export_scale_x = final_w / width;
         let export_scale_y = final_h / height;
         // Existing Background content is sampled after the crop transform. If
@@ -233,11 +239,25 @@ impl DocumentCore {
         // before anything mutates. A newly created Background is exempt:
         // its bitmap already composites what was below.
         if fill_background.is_some()
+            && let Some(background) = background_id
+                .as_ref()
+                .and_then(|id| self.layers.0.iter().find(|layer| &layer.id == id))
+            && new_background_id.is_none()
+            && background.layer_type != Some(LayerType::Raster)
+        {
+            return Err(e_invalid(
+                "applyCrop cannot fill a non-raster Background layer; use a raster Background or omit fill_background",
+            ));
+        }
+        // The stack is top-first (index 0 paints last, on top); the bottom
+        // of the stack is the last index, where Reorder re-seats the
+        // Background. A fill is only safe there.
+        if fill_background.is_some()
             && let Some(position) = background_id
                 .as_ref()
                 .and_then(|id| self.layers.0.iter().position(|layer| &layer.id == id))
             && new_background_id.is_none()
-            && position != 0
+            && position + 1 != self.layers.0.len()
         {
             return Err(e_invalid(
                 "applyCrop cannot fill a Background that is not the bottom layer without hiding the layers beneath it; move it to the bottom or omit fill_background",

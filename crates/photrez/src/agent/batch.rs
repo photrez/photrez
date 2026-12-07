@@ -327,17 +327,21 @@ impl Agent {
         }
         let (_, mut document) = load(&self.files, path, OP)?;
         for id in layer_ids {
-            // A raster carrying text data cannot be represented by core's
-            // replica (typed_layer skips it), so the copy would silently
-            // vanish from the save while the reply reports it added.
+            // Payload combinations core's replica cannot reconstruct
+            // (typed_layer skips them) would silently vanish from the
+            // save while the reply reports the copy added: a raster or
+            // shape carrying textData, or text carrying shapeParams.
+            // A raster's unused shapeParams DO persist (typed_layer keeps
+            // them), so they stay allowed, as do ordinary shape/text copies.
             if let Some(source) = layer_by_id(&document, id)
-                && source.layer_type == LayerType::Raster
-                && source.text_data.is_some()
+                && ((matches!(source.layer_type, LayerType::Raster | LayerType::Shape)
+                    && source.text_data.is_some())
+                    || (source.layer_type == LayerType::Text && source.shape_params.is_some()))
             {
                 return Err(OperationError {
                     code: "invalid_input",
                     message: format!(
-                        "{OP}: source layer {id} is a raster carrying text data, which a duplicate cannot persist"
+                        "{OP}: source layer {id} carries a payload combination a duplicate cannot persist"
                     ),
                     next_action: next_action("invalid_input"),
                 });

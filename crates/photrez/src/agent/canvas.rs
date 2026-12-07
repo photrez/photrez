@@ -184,7 +184,10 @@ pub(crate) fn reject_destructive_parametric_crossings(
     // from a layer angle. Use the same reduced value here, or a whole-turn crop
     // rounds a real layer rotation away in the subtraction below.
     let reduced_rotation = rotation % 360.0;
-    let (crop_cos, crop_sin) = cos_sin_degrees(-reduced_rotation);
+    // Share core's crop coefficients exactly (including quarter turns):
+    // a locally recomputed variant drifts at huge coordinates and lets
+    // the guard accept bounds core then saves elsewhere.
+    let (crop_cos, crop_sin) = photrez_core::engine::crop_cos_sin(reduced_rotation);
     // A locked raster keeps its placement and pixels under a destructive
     // crop (the bake skips it), so pixels outside the output would
     // survive a crop that asked to discard them. Refuse those here.
@@ -606,17 +609,27 @@ impl Agent {
         {
             // The fill bakes an opaque bitmap into the Background's own
             // layer; anywhere but the bottom of the stack that would hide
-            // every layer beneath it in the exported result.
+            // every layer beneath it in the exported result. The stack is
+            // top-first, so the bottom is the last index.
             if content
                 .layers
                 .iter()
                 .position(|layer| layer.is_background == Some(true))
-                != Some(0)
+                .is_some_and(|position| position + 1 != content.layers.len())
             {
                 return Err(OperationError {
                     code: "invalid_input",
                     message: format!(
                         "{OP}: fill_background requires the Background to be the bottom layer"
+                    ),
+                    next_action: next_action("invalid_input"),
+                });
+            }
+            if background.layer_type != LayerType::Raster {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!(
+                        "{OP}: fill_background requires a raster Background; this Background has no raster buffer to fill"
                     ),
                     next_action: next_action("invalid_input"),
                 });
