@@ -955,11 +955,24 @@ impl App {
 
     /// Drop the preview without committing.
     pub(crate) fn cancel_transform_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        self.cancel_transform_drag_inner(cx, true)
+    }
+
+    /// Cancel without scheduling a refresh: the live-crop acceptance path
+    /// already scheduled one through apply_layer_command, and a second
+    /// full refresh would only invalidate the first composite.
+    pub(crate) fn cancel_transform_drag_without_refresh(&mut self, cx: &mut Context<Self>) -> bool {
+        self.cancel_transform_drag_inner(cx, false)
+    }
+
+    fn cancel_transform_drag_inner(&mut self, cx: &mut Context<Self>, refresh: bool) -> bool {
         self.clear_queued_transform_drag_update();
         self.invalidate_transform_preview();
         self.state.update(cx, |state, _| state.hud = None);
         if self.group_transform_drag.take().is_some() {
-            let _ = self.refresh_after_edit(cx);
+            if refresh {
+                let _ = self.refresh_after_edit(cx);
+            }
             cx.notify();
             return true;
         }
@@ -967,7 +980,9 @@ impl App {
             return false;
         }
         self.snap_guides.clear();
-        let _ = self.refresh_after_edit(cx);
+        if refresh {
+            let _ = self.refresh_after_edit(cx);
+        }
         cx.notify();
         true
     }

@@ -979,6 +979,8 @@ impl App {
         match self.state.read(cx).active_dialog {
             Some(DialogId::Settings) => self.close_settings(cx),
             Some(DialogId::About) => self.close_active_dialog(cx),
+            // Escape on the consent prompt is a denial, like its Deny button.
+            Some(DialogId::AgentConsent) => self.deny_bridge(cx),
             _ => {}
         }
     }

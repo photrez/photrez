@@ -634,6 +634,15 @@ impl Agent {
                     next_action: next_action("invalid_input"),
                 });
             }
+            if background.opacity != 1.0 || background.has_adjustments == Some(true) {
+                return Err(OperationError {
+                    code: "invalid_input",
+                    message: format!(
+                        "{OP}: fill_background cannot be baked into a Background with opacity or adjustments; reset them to identity or omit fill_background"
+                    ),
+                    next_action: next_action("invalid_input"),
+                });
+            }
             if background.locked {
                 return Err(OperationError {
                     code: "invalid_input",

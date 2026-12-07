@@ -643,7 +643,7 @@ impl App {
     /// drawing gestures holding pre-crop coordinates; a refused crop, or
     /// one that leaves coordinates unchanged, keeps all of them.
     pub(crate) fn invalidate_crop_frame(&mut self, cx: &mut Context<Self>) {
-        self.cancel_transform_drag(cx);
+        self.cancel_transform_drag_without_refresh(cx);
         // An active brush stroke captured the pre-crop canvas dimensions;
         // committing it against the resized buffer would index out of
         // bounds. Discard the stroke and its axis-lock preview with it.
@@ -672,6 +672,35 @@ impl App {
             self.pending_gesture = None;
         }
         self.crop_straighten_document_id = None;
+        // A retained text draft keeps its pre-crop origin; core moved the
+        // layer, so rebase the draft onto the post-crop geometry (and let
+        // the preview redraw there) instead of leaving doc_x/doc_y stale.
+        if let Some(session) = self.state.read(cx).text_edit.clone()
+            && let Some(doc_id) = self
+                .active_document
+                .as_ref()
+                .map(|document| document.doc_id.clone())
+            && let Some((doc_x, doc_y)) = self
+                .sessions
+                .get(&doc_id)
+                .and_then(|session| session.loaded_document().content_snapshot())
+                .and_then(|content| {
+                    content
+                        .layers
+                        .iter()
+                        .find(|layer| layer.id == session.layer_id)
+                        .map(|layer| (layer.transform.x, layer.transform.y))
+                })
+            && (doc_x != session.doc_x || doc_y != session.doc_y)
+        {
+            self.state.update(cx, |state, _| {
+                if let Some(draft) = state.text_edit.as_mut() {
+                    draft.doc_x = doc_x;
+                    draft.doc_y = doc_y;
+                }
+            });
+            self.refresh_text_preview(cx);
+        }
         self.state.update(cx, |state, _| {
             state.crop_rect = None;
             state.crop_hidden_preview = None;

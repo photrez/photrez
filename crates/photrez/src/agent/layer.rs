@@ -367,13 +367,13 @@ impl Agent {
             message: format!("{OP}: no layer with id {layer_id}"),
             next_action: next_action("unknown_layer"),
         })?;
-        let current = match kind {
+        let prior = match kind {
             LockKind::Base => Some(layer.locked),
             LockKind::Transparency => layer.lock_transparency,
             LockKind::Position => layer.lock_position,
             LockKind::Rotation => layer.lock_rotation,
-        }
-        .unwrap_or(false);
+        };
+        let current = prior.unwrap_or(false);
         if current == locked {
             return self.unchanged_loaded(OP, document, output, json!([]));
         }
@@ -392,7 +392,7 @@ impl Agent {
                 kind,
                 locked,
             },
-            json!([change(field, layer_id, json!(current), json!(locked))]),
+            json!([change(field, layer_id, json!(prior), json!(locked))]),
         )
     }
 

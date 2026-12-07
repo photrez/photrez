@@ -421,7 +421,8 @@ fn destructive_crop_allows_a_grid_aligned_flipped_raster() {
     }))
     .expect("an aligned flipped raster keeps every pixel");
 
-    // The same flip half a pixel off-grid is still refused.
+    // The same flip half a pixel off-grid is still refused when the crop
+    // actually clears its edge texels (centers reach x=60 in a 60px crop).
     let mut e = DocumentCore::new();
     let mut flipped = mk("A", 10.5, 10.0, 50.0, 50.0);
     flipped.layer_type = Some(LayerType::Raster);
@@ -430,7 +431,7 @@ fn destructive_crop_allows_a_grid_aligned_flipped_raster() {
     let rejected = e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
-        width: 100.0,
+        width: 60.0,
         height: 100.0,
         rotation: None,
         target_width: None,
@@ -447,7 +448,7 @@ fn destructive_crop_exempts_the_fill_reset_background() {
     // even though the fill samples it through its placement and resets
     // it to identity, so the deletion bake clears nothing from it.
     let background = |locked: bool| {
-        let mut layer = mk("BG", 0.5, 0.5, 1.0, 1.0);
+        let mut layer = mk("BG", 0.5, 0.5, 3.0, 1.0);
         layer.layer_type = Some(LayerType::Raster);
         layer.is_background = Some(true);
         layer.flip_h = Some(true);

@@ -263,6 +263,22 @@ impl DocumentCore {
                 "applyCrop cannot fill a Background that is not the bottom layer without hiding the layers beneath it; move it to the bottom or omit fill_background",
             ));
         }
+        // The fill is baked into the Background bitmap, so the layer's own
+        // opacity and adjustments would restyle the requested colour
+        // (50% opacity renders it translucent; brightness shifts it).
+        // Refuse fills on a Background whose settings would change the
+        // requested colour; the artwork keeps its settings untouched.
+        if fill_background.is_some()
+            && let Some(background) = background_id
+                .as_ref()
+                .and_then(|id| self.layers.0.iter().find(|layer| &layer.id == id))
+            && new_background_id.is_none()
+            && (background.opacity != 1.0 || background.has_adjustments == Some(true))
+        {
+            return Err(e_invalid(
+                "applyCrop cannot fill a Background with opacity or adjustments; reset them to identity or omit fill_background",
+            ));
+        }
         // The fill replaces the existing Background's pixels and resets
         // its placement, which the locked-layer skip above must not let
         // through silently: a base-locked Background is untouched by a
@@ -380,11 +396,25 @@ impl DocumentCore {
                         }
                         false
                     };
+                    // A raster whose every texel center remains inside the
+                    // output loses no sampled pixels whatever its offset:
+                    // the bake clears nothing, so alignment cannot matter.
+                    let fully_retained = final_rotation == 0.0 && {
+                        let axis_inside =
+                            |offset: f64, spacing: f64, count: f64, final_size: f64| {
+                                spacing <= 0.0
+                                    || (offset + spacing / 2.0 >= 0.0
+                                        && offset + (count - 0.5) * spacing < final_size)
+                            };
+                        axis_inside(new_x, final_scale_x.abs(), lw, final_w)
+                            && axis_inside(new_y, final_scale_y.abs(), lh, final_h)
+                    };
                     if final_rotation != 0.0
-                        || !grid_aligned(new_x, final_scale_x.abs())
-                        || !grid_aligned(new_y, final_scale_y.abs())
-                        || loses_samples(new_x, final_scale_x.abs(), lw, final_w)
-                        || loses_samples(new_y, final_scale_y.abs(), lh, final_h)
+                        || (!fully_retained
+                            && (!grid_aligned(new_x, final_scale_x.abs())
+                                || !grid_aligned(new_y, final_scale_y.abs())
+                                || loses_samples(new_x, final_scale_x.abs(), lw, final_w)
+                                || loses_samples(new_y, final_scale_y.abs(), lh, final_h)))
                     {
                         return Err(e_invalid(
                             "applyCrop cannot destructively crop a raster layer whose final placement is not grid-aligned without losing visible pixels; use delete_cropped_pixels=false",

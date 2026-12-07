@@ -71,6 +71,11 @@ pub(super) fn map_error(
         // Both cases arrive as Conflict; only the active-save message asks
         // the caller to wait instead of choosing another output path.
         ServiceError::Conflict(message) if message.contains("save session") => "save_in_progress",
+        ServiceError::Conflict(message)
+            if message.contains("no longer beneath the approved root") =>
+        {
+            "path_outside_root"
+        }
         ServiceError::Conflict(_) => "output_exists",
         ServiceError::Validation(message) if message.contains("outside the configured") => {
             "path_outside_root"
