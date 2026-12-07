@@ -13,6 +13,14 @@ reviews:
     - "!crates/photrez/tests/fixtures/**"
     - "!crates/format/tests/fixtures/**"
     - "!media/**"
+    # Temporary for the oversized agent-automation PR only: the generated
+    # lockfile, the test-pinned locale catalogs, and the typo dictionary
+    # push the reviewed-file count past CodeRabbit's 100-file limit.
+    # Remove these three exclusions once this PR's review completes so
+    # future lockfile/catalog changes are reviewed again.
+    - "!Cargo.lock"
+    - "!crates/photrez/locales/**"
+    - "!typos.toml"
   path_instructions:
     - path: "crates/core/**/*.rs"
       instructions: |
