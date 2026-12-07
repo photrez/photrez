@@ -1058,6 +1058,10 @@ impl Agent {
         }
         let (_, mut document) = load(&self.files, path, OP)?;
         require_valid_new_id(&document, layer_id, OP)?;
+        // Capacity before the preview rasterization below: a document
+        // already at the layer limit must refuse without allocating a
+        // potentially huge text bitmap first.
+        require_new_layer_capacity(&document, OP)?;
         let text_data = TextData {
             content: content.to_owned(),
             font_family: font_family.to_owned(),
@@ -1411,15 +1415,18 @@ impl Agent {
             (current, added)
         };
         require_duplicate_decoded_bytes(current_bytes, added_bytes, OP)?;
-        // Mirror the batch guard: a raster carrying text data cannot be
-        // reconstructed by core's replica, so the copy would vanish from
-        // the save while the reply reports it added. Rasters carrying
-        // only unused shapeParams persist fine (typed_layer keeps them).
-        if source.layer_type == LayerType::Raster && source.text_data.is_some() {
+        // Mirror the batch guard: payload combinations core's replica
+        // cannot reconstruct (typed_layer skips them) would vanish from
+        // the save while the reply reports the copy added. A raster's
+        // unused shapeParams DO persist (typed_layer keeps them).
+        if (matches!(source.layer_type, LayerType::Raster | LayerType::Shape)
+            && source.text_data.is_some())
+            || (source.layer_type == LayerType::Text && source.shape_params.is_some())
+        {
             return Err(OperationError {
                 code: "invalid_input",
                 message: format!(
-                    "{OP}: source layer is a raster carrying text data, which a duplicate cannot persist"
+                    "{OP}: source layer carries a payload combination a duplicate cannot persist"
                 ),
                 next_action: next_action("invalid_input"),
             });
