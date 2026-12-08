@@ -4,13 +4,16 @@
 # own build directory (`~/.cargo/targets/<project>-<hash>/`) and mirrors the
 # binaries into `./target` anyway.
 #
-# The default linker for x86_64-pc-windows-gnu is the gcc driver, which pulls
-# the MinGW runtime DLLs in at link time. The bundled rust-lld avoids that;
-# `-Clinker-features=+lld` is still unstable, so name the linker directly.
+# No linker is set here on purpose. The Windows GNU default is the gcc
+# driver, and each maintainer tunes it in their own machine config, for
+# example:
+#   [target.x86_64-pc-windows-gnu]
+#   linker = "C:\\msys64\\mingw64\\bin\\gcc.exe"
+#   rustflags = ["-Clink-arg=-fuse-ld=lld"]
+# A machine without MinGW can set `linker = "rust-lld"` instead, which rustup
+# ships. Cargo joins rustflags from every config source, so a linker named
+# here would break a machine that sets `-fuse-ld=lld` locally.
 # gpui-pre's windres still needs the MinGW directory.
-# revert: delete this table.
-[target.x86_64-pc-windows-gnu]
-linker = "rust-lld"
 
 # Workspace-wide entry points. `dev` relies on `default-run` in the photrez
 # manifest to pick the app binary (the measurement binaries are not the dev
