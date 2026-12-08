@@ -47,7 +47,7 @@ impl DocumentSession {
         source_path: Option<PathBuf>,
     ) -> Result<Self, ServiceError> {
         let instance_id = NEXT_SESSION_INSTANCE_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ServiceError::Internal("Document session ID overflow".into()))?;
         let has_file_baseline = source_path.is_some();
         let mut session = Self {
