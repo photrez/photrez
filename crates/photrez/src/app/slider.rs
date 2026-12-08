@@ -220,6 +220,33 @@ impl App {
         self.discard_slider_drag(cx);
     }
 
+    /// A live write to a layer the preview stack captured makes an in-flight
+    /// preview composite stale: it holds pixels from before the write. Drop
+    /// only the preview. The drag stays, and its newest value moves into the
+    /// pending slot so the release still commits it.
+    pub(crate) fn invalidate_slider_preview_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
+        let captured = self.slider_preview.as_ref().is_some_and(|preview| {
+            preview.layer_id == layer_id || preview.layers.iter().any(|(id, ..)| id == layer_id)
+        });
+        if !captured {
+            return;
+        }
+        self.discard_slider_preview_patches(cx);
+        self.slider_preview = None;
+        let newest = self
+            .pending_slider_update
+            .take()
+            .or_else(|| self.slider_preview_next.take())
+            .or_else(|| self.last_slider_preview_update.take());
+        self.pending_slider_update = newest;
+        self.slider_preview_next = None;
+        self.last_slider_preview_update = None;
+        invalidate_slider_preview_job(
+            &mut self.slider_preview_job_active,
+            &mut self.slider_preview_job_generation,
+        );
+    }
+
     fn discard_slider_drag(&mut self, cx: &mut Context<Self>) {
         self.last_slider_preview_update = None;
         self.slider_preview_next = None;
