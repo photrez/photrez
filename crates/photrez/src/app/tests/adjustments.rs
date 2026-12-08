@@ -763,7 +763,8 @@ fn expanded_adjustment_sections_scroll_under_the_wheel(cx: &mut gpui_kit::TestAp
 ///
 /// RED proof: make `invalidate_slider_preview_for` a no-op and the first
 /// preview assert fails; drop the pending hand-off and the history assert
-/// fails.
+/// fails. A move after the invalidation must supersede the retained value:
+/// without that, the release commits the pre-invalidation value.
 #[gpui_kit::test]
 fn live_write_drops_a_stale_brightness_preview_and_keeps_the_drag(
     cx: &mut gpui_kit::TestAppContext,
@@ -811,6 +812,9 @@ fn live_write_drops_a_stale_brightness_preview_and_keeps_the_drag(
             content.read(cx).slider_preview.is_some(),
             "the drag started a preview"
         );
+        // The frame callback has already run when the live write arrives.
+        // The harness does not drive on_next_frame, so mark it finished.
+        content.update(cx, |app, _| app.slider_frame_pending = false);
         content.update(cx, |app, cx| {
             app.invalidate_slider_preview_for(&layer_id, cx);
         });
@@ -826,10 +830,32 @@ fn live_write_drops_a_stale_brightness_preview_and_keeps_the_drag(
             content.read(cx).pending_slider_update.is_some(),
             "the newest brightness value survives for the release"
         );
+        assert!(
+            !content.read(cx).slider_frame_pending,
+            "no frame callback is pending when the retained value waits"
+        );
+        // A newer move applies immediately and must supersede the retained
+        // value, or the release would commit the older one.
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: at(0.80),
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_ne!(
+            content.read(cx).pending_slider_update,
+            Some(crate::app::slider::PendingSliderUpdate::Adjustment {
+                channel: 0,
+                value: 40.0,
+            }),
+            "the newer move supersedes the retained value"
+        );
+        window.render_frame(cx);
         let _ = window.dispatch_event(
             gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
                 button: gpui_kit::MouseButton::Left,
-                position: at(0.70),
+                position: at(0.80),
                 click_count: 1,
                 ..Default::default()
             }),
@@ -856,7 +882,7 @@ fn live_write_drops_a_stale_brightness_preview_and_keeps_the_drag(
                     .basic_adjustment
                     .as_ref()
                     .map(|adjustment| adjustment.brightness),
-                Some(40.0),
+                Some(60.0),
                 "the committed value is the drag's newest value"
             );
         });

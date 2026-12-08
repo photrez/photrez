@@ -1288,10 +1288,11 @@ mod tests {
         // RED before fix: the scratch pass drew at the 2px origin, so
         // synthesized italic ink left of it was clipped before measuring.
         // GREEN: the left reserve measures it, and the final bitmap widens
-        // and shifts to keep it. The descender of "j" leans left, so it is
-        // the ink that a clipping scratch origin loses first.
+        // and shifts to keep it. U+0135 (j with circumflex) is mapped by the
+        // test font, and its descender has a negative left bearing, so it is
+        // the ink a clipping scratch origin loses first.
         let mut data = params();
-        data.content = "j".to_owned();
+        data.content = "\u{135}".to_owned();
         data.font_size = 96.0;
         data.font_style = TextFontStyle::Italic;
         let italic =

@@ -13,6 +13,7 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 const TEMP_FILE_ATTEMPTS: usize = 16;
 
 static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_RESERVATION_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
 // In-process path exclusion only; cross-process locking is intentionally out of scope.
 static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
@@ -42,6 +43,10 @@ struct Registry {
 /// The pathname stays as a fallback for a platform that cannot.
 #[derive(Clone, Debug)]
 struct Reservation {
+    /// Names one session's reservation. Releasing by target would also drop
+    /// another session that admitted the same target under a different case
+    /// probe result.
+    id: u64,
     dir: Option<(u64, u64)>,
     name: PathBuf,
     path: PathBuf,
@@ -51,6 +56,7 @@ struct Reservation {
 impl Reservation {
     fn new(dir: &Dir, name: &Path, path: &Path) -> Self {
         Self {
+            id: NEXT_RESERVATION_ID.fetch_add(1, Ordering::Relaxed),
             dir: dir_identity(dir),
             name: name.to_path_buf(),
             path: path.to_path_buf(),
@@ -74,11 +80,17 @@ impl Reservation {
 /// case-sensitive one.
 fn same_name(left: &Path, right: &Path, case_insensitive: bool) -> bool {
     if case_insensitive {
-        left.to_string_lossy()
-            .eq_ignore_ascii_case(&right.to_string_lossy())
+        // Lowercase folding is Unicode-aware, so É.ptz and é.ptz are one
+        // entry. It does not normalize Unicode; canonically equivalent
+        // spellings remain a limit.
+        folded_for_case(left) == folded_for_case(right)
     } else {
         left == right
     }
+}
+
+fn folded_for_case(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
 }
 
 /// Probe the directory: write a mixed-case name and ask whether the other
@@ -94,12 +106,22 @@ fn dir_ignores_case(dir: &Dir) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let id = NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
-        let written = format!(".photrez-case-probe-{id}");
-        let flipped = format!(".PHOTREZ-CASE-PROBE-{id}");
-        if dir.write(&written, b"").is_err() {
-            return true;
-        }
+        // Exclusive creation: a file that already has a probe name is never
+        // truncated or deleted by this probe.
+        let (written, probe) = loop {
+            let id = NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
+            let written = format!(".photrez-case-probe-{id}");
+            match dir.open_with(&written, OpenOptions::new().write(true).create_new(true)) {
+                Ok(probe) => break (written, probe),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                // A directory that cannot hold the probe cannot hold the
+                // save either; report case-insensitive so two variants
+                // conflict instead of overwriting each other.
+                Err(_) => return true,
+            }
+        };
+        drop(probe);
+        let flipped = written.to_uppercase();
         let ignores_case = dir.metadata(&flipped).is_ok();
         let _ = dir.remove_file(&written);
         ignores_case
@@ -995,19 +1017,18 @@ fn release_reservation(reservation: &Reservation) {
     release_reservation_from_registry(&mut registry(), reservation);
 }
 
-/// Release only the matching reservation. A directory that was moved away and
-/// re-created at the same pathname binds a different identity, so a pathname
-/// comparison would also drop the newer session's reservation.
+/// Release only this session's reservation. Comparing targets would also drop
+/// another session that reserved the same entry under a different case probe
+/// result, while it is still writing.
 fn release_reservation_from_registry(registry: &mut Registry, reservation: &Reservation) {
     registry
         .active_targets
-        .retain(|active| !active.conflicts_with(reservation));
+        .retain(|active| active.id != reservation.id);
 }
 
 fn same_path(left: &Path, right: &Path, case_insensitive: bool) -> bool {
     if case_insensitive {
-        left.to_string_lossy()
-            .eq_ignore_ascii_case(&right.to_string_lossy())
+        folded_for_case(left) == folded_for_case(right)
     } else {
         left == right
     }
