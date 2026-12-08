@@ -231,6 +231,15 @@ fn same_name_follows_the_volume_case_rule() {
         "two entries on a case-sensitive volume"
     );
     assert!(!same_name(draft, Path::new("Other.ptz"), true));
+    // Case folding is not ASCII-only: É and é are one entry too.
+    assert!(same_name(Path::new("É.ptz"), Path::new("é.ptz"), true));
+    assert!(!same_name(Path::new("É.ptz"), Path::new("é.ptz"), false));
+    assert!(same_path(Path::new("a/É.ptz"), Path::new("A/é.ptz"), true));
+    assert!(!same_path(
+        Path::new("a/É.ptz"),
+        Path::new("A/é.ptz"),
+        false
+    ));
 }
 
 #[test]
@@ -256,6 +265,27 @@ fn case_variant_reservations_conflict_only_on_case_insensitive_volumes() {
         upper.conflicts_with(&lower),
         volume_ignores_case,
         "two spellings of one entry conflict exactly when the volume ignores case"
+    );
+}
+
+#[test]
+fn releasing_one_reservation_keeps_a_second_session_on_the_same_target() {
+    let directory = TestDir::new("release-identity");
+    let dir = Dir::open_ambient_dir(directory.path(), cap_std::ambient_authority())
+        .expect("test directory opens");
+    let path = directory.path().join("Draft.ptz");
+    let first = Reservation::new(&dir, Path::new("Draft.ptz"), &path);
+    let mut second = Reservation::new(&dir, Path::new("Draft.ptz"), &path);
+    // Inconsistent probe answers are what make target matching ambiguous.
+    second.case_insensitive = !first.case_insensitive;
+    let mut registry = Registry::default();
+    registry.active_targets.push(first.clone());
+    registry.active_targets.push(second.clone());
+    release_reservation_from_registry(&mut registry, &second);
+    assert_eq!(registry.active_targets.len(), 1);
+    assert_eq!(
+        registry.active_targets[0].id, first.id,
+        "the other session keeps its reservation"
     );
 }
 

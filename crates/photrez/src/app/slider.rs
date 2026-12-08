@@ -165,7 +165,10 @@ impl App {
         }
         // The first move of a frame applies now so the preview appears on
         // the very next render; later moves that arrive before that render
-        // coalesce into one apply through the frame callback.
+        // coalesce into one apply through the frame callback. A value an
+        // invalidated preview retained is older than this move, so the
+        // immediate apply supersedes it instead of committing it on release.
+        self.pending_slider_update = None;
         self.slider_frame_pending = true;
         let generation = self.slider_frame_generation;
         cx.on_next_frame(window, move |app, _, cx| {
