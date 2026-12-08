@@ -763,8 +763,7 @@ fn expanded_adjustment_sections_scroll_under_the_wheel(cx: &mut gpui_kit::TestAp
 ///
 /// RED proof: make `invalidate_slider_preview_for` a no-op and the first
 /// preview assert fails; drop the pending hand-off and the history assert
-/// fails. A move after the invalidation must supersede the retained value:
-/// without that, the release commits the pre-invalidation value.
+/// fails.
 #[gpui_kit::test]
 fn live_write_drops_a_stale_brightness_preview_and_keeps_the_drag(
     cx: &mut gpui_kit::TestAppContext,
@@ -826,16 +825,109 @@ fn live_write_drops_a_stale_brightness_preview_and_keeps_the_drag(
             content.read(cx).slider_dragging,
             "the drag survives the live write"
         );
-        assert!(
-            content.read(cx).pending_slider_update.is_some(),
+        assert_eq!(
+            content.read(cx).pending_slider_update,
+            Some(crate::app::slider::PendingSliderUpdate::Adjustment {
+                channel: 0,
+                value: 40.0,
+            }),
             "the newest brightness value survives for the release"
         );
-        assert!(
-            !content.read(cx).slider_frame_pending,
-            "no frame callback is pending when the retained value waits"
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: at(0.70),
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
         );
-        // A newer move applies immediately and must supersede the retained
-        // value, or the release would commit the older one.
+        window.render_frame(cx);
+        assert!(!content.read(cx).slider_dragging);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            assert_eq!(
+                app.active_core_history_cursor_for_test(),
+                Some(1),
+                "the release commits the pending brightness once"
+            );
+            let (_, layer) = app
+                .selected_layer_for_cursor(cx)
+                .expect("layer stays selected");
+            assert_eq!(
+                layer
+                    .basic_adjustment
+                    .as_ref()
+                    .map(|adjustment| adjustment.brightness),
+                Some(40.0),
+                "the release commits the value the live write superseded"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
+/// After a live write invalidates the preview, a newer slider move applies
+/// immediately and must supersede the retained value. Otherwise the release
+/// commits the pre-invalidation value.
+///
+/// RED proof: remove the pending clear in `queue_slider_update`'s
+/// immediate-apply path and the retained-value assert fails.
+#[gpui_kit::test]
+fn a_move_after_a_live_write_supersedes_the_retained_value(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Adjustments;
+            });
+        });
+        window.render_frame(cx);
+        let bounds = slider_bounds(&content, cx, 0);
+        let y = bounds.origin.y + bounds.size.height / 2.0;
+        let at = |fraction: f32| {
+            gpui_kit::point(
+                bounds.origin.x + gpui_kit::px(f32::from(bounds.size.width) * fraction),
+                y,
+            )
+        };
+        let layer_id = content.update(cx, |app, cx| {
+            app.selected_layer(cx)
+                .expect("the fixture has a selected layer")
+                .1
+                .id
+        });
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: at(0.60),
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: at(0.70),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content.read(cx).slider_preview.is_some(),
+            "the drag started a preview"
+        );
+        // The frame callback has already run when the live write arrives.
+        // The harness does not drive on_next_frame, so mark it finished.
+        content.update(cx, |app, _| app.slider_frame_pending = false);
+        content.update(cx, |app, cx| {
+            app.invalidate_slider_preview_for(&layer_id, cx);
+        });
         let _ = window.dispatch_event(
             gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
                 position: at(0.80),
@@ -872,7 +964,7 @@ fn live_write_drops_a_stale_brightness_preview_and_keeps_the_drag(
             assert_eq!(
                 app.active_core_history_cursor_for_test(),
                 Some(1),
-                "the release commits the pending brightness once"
+                "the release commits the newest brightness once"
             );
             let (_, layer) = app
                 .selected_layer_for_cursor(cx)
