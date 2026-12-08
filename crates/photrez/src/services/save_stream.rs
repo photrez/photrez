@@ -45,6 +45,7 @@ struct Reservation {
     dir: Option<(u64, u64)>,
     name: PathBuf,
     path: PathBuf,
+    case_insensitive: bool,
 }
 
 impl Reservation {
@@ -53,23 +54,55 @@ impl Reservation {
             dir: dir_identity(dir),
             name: name.to_path_buf(),
             path: path.to_path_buf(),
+            case_insensitive: dir_ignores_case(dir),
         }
     }
 
     fn conflicts_with(&self, other: &Self) -> bool {
         match (self.dir, other.dir) {
-            (Some(left), Some(right)) => left == right && same_name(&self.name, &other.name),
-            _ => same_path(&self.path, &other.path),
+            (Some(left), Some(right)) => {
+                left == right && same_name(&self.name, &other.name, self.case_insensitive)
+            }
+            _ => same_path(&self.path, &other.path, self.case_insensitive),
         }
     }
 }
 
-fn same_name(left: &Path, right: &Path) -> bool {
-    if cfg!(windows) {
+/// True when two entries with these names would resolve to one entry. The
+/// volume decides: `Draft.ptz` and `draft.ptz` are one file on a
+/// case-insensitive volume, the macOS default, and two files on a
+/// case-sensitive one.
+fn same_name(left: &Path, right: &Path, case_insensitive: bool) -> bool {
+    if case_insensitive {
         left.to_string_lossy()
             .eq_ignore_ascii_case(&right.to_string_lossy())
     } else {
         left == right
+    }
+}
+
+/// Probe the directory: write a mixed-case name and ask whether the other
+/// spelling resolves. A directory that cannot hold the probe cannot hold the
+/// save either, so it reports case-insensitive and two case variants conflict
+/// instead of overwriting each other.
+fn dir_ignores_case(dir: &Dir) -> bool {
+    #[cfg(windows)]
+    {
+        // Windows resolves paths without case even when the volume keeps it.
+        let _ = dir;
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let id = NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
+        let written = format!(".photrez-case-probe-{id}");
+        let flipped = format!(".PHOTREZ-CASE-PROBE-{id}");
+        if dir.write(&written, b"").is_err() {
+            return true;
+        }
+        let ignores_case = dir.metadata(&flipped).is_ok();
+        let _ = dir.remove_file(&written);
+        ignores_case
     }
 }
 
@@ -971,14 +1004,11 @@ fn release_reservation_from_registry(registry: &mut Registry, reservation: &Rese
         .retain(|active| !active.conflicts_with(reservation));
 }
 
-fn same_path(left: &Path, right: &Path) -> bool {
-    #[cfg(windows)]
-    {
+fn same_path(left: &Path, right: &Path, case_insensitive: bool) -> bool {
+    if case_insensitive {
         left.to_string_lossy()
             .eq_ignore_ascii_case(&right.to_string_lossy())
-    }
-    #[cfg(not(windows))]
-    {
+    } else {
         left == right
     }
 }
