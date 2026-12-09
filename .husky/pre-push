@@ -20,29 +20,30 @@ echo "   Running Pre-Push Verification Pipeline   "
 echo "============================================="
 
 echo ""
-echo "[1/7] Running cargo fmt --check..."
+echo "[1/6] Running cargo fmt --check..."
 cargo fmt --check
 
 echo ""
-echo "[2/7] Running workspace Clippy..."
+echo "[2/6] Running workspace Clippy..."
 cargo clippy --workspace --all-targets -- -D warnings
 
 echo ""
-echo "[3/7] Checking the package graph..."
+echo "[3/6] Checking the package graph..."
 cargo deny check bans
 
 echo ""
-echo "[4/7] Checking the public surfaces..."
+echo "[4/6] Checking the public surfaces..."
 echo ""
-echo "[5/7] Building the documentation..."
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
+# The documentation build is a CI gate (ci.yml), not a pre-push one: it is the
+# slowest step here, and an inline RUSTDOCFLAGS gives it a different cache
+# fingerprint from a plain `cargo doc`, so every push paid a full re-doc.
 
 echo ""
-echo "[6/7] Running workspace tests..."
+echo "[5/6] Running workspace tests..."
 cargo test --workspace
 
 echo ""
-echo "[7/7] Building the app..."
+echo "[6/6] Building the app..."
 cargo build -p photrez
 
 echo ""
