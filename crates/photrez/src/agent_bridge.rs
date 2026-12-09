@@ -208,6 +208,24 @@ fn preview_within_budget(width: f64, height: f64) -> bool {
     width > 0.0 && height > 0.0 && width * height <= MAX_PREVIEW_PIXELS
 }
 
+/// Decoded bytes after rasterizing a layer onto the current document, or the
+/// reason the result cannot be committed. The per-document limit is inclusive:
+/// a total exactly at it is valid, the same rule the loader applies on open.
+fn rasterize_decoded_total(current_bytes: u64, width: u32, height: u32) -> Result<u64, String> {
+    let added =
+        crate::services::ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))
+            .map_err(|error| format!("{error}"))?;
+    let total = current_bytes.saturating_add(added);
+    if total <= crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES {
+        Ok(total)
+    } else {
+        Err(format!(
+            "rasterizing decodes to {total} bytes; the per-document limit is {}",
+            crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES
+        ))
+    }
+}
+
 fn render_bytes(loaded: &crate::services::document::LoadedDocument) -> Vec<Value> {
     let Some(content) = loaded.content_snapshot() else {
         return Vec::new();
@@ -1880,6 +1898,9 @@ impl PhotrezApp {
                     // An open opacity drag still holds the pre-write value;
                     // cancelling it keeps the live edit on release.
                     self.cancel_opacity_drag_for(layer_id, cx);
+                    // A brightness preview captured the pre-write stack, so
+                    // its composite is stale even though that drag stays.
+                    self.invalidate_slider_preview_for(layer_id, cx);
                 }
                 self.apply_layer_command(
                     &doc_id,
@@ -2196,27 +2217,8 @@ impl PhotrezApp {
                 };
                 // Same decoded-budget preflight as the headless path: the
                 // new bitmap must fit the loader's per-document limit.
-                let added = crate::services::ptz_limits::decoded_rgba_bytes(
-                    u64::from(width),
-                    u64::from(height),
-                );
-                let total = added.map(|added| current_bytes.saturating_add(added));
-                match total {
-                    Ok(total)
-                        if total
-                            <= crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES => {}
-                    Ok(total) => {
-                        return error(
-                            "resource_limit",
-                            &format!(
-                                "rasterizing decodes to {total} bytes; the per-document limit is {}",
-                                crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES
-                            ),
-                        );
-                    }
-                    Err(service_error) => {
-                        return error("resource_limit", &format!("{service_error}"));
-                    }
+                if let Err(message) = rasterize_decoded_total(current_bytes, width, height) {
+                    return error("resource_limit", &message);
                 }
                 self.apply_layer_command(
                     &doc_id,
@@ -2793,9 +2795,10 @@ mod tests {
         crop_canvas_is_unchanged, crop_size_within_limit, delete_cropped_pixels_param,
         document_binding_mismatch, error, integral_pixel_dimensions, is_selection_only_command,
         live_angle_degrees, live_crop_options, normalized_adjustment, ordered_state_binding,
-        preview_within_budget, projected_reorder_order, read_request_line, rename_is_unchanged,
-        rename_metadata_fits, state_layers_in_radians, state_selection_in_radians,
-        visibility_is_unchanged, wants_render_bytes, write_binding_error, write_handshake,
+        preview_within_budget, projected_reorder_order, rasterize_decoded_total, read_request_line,
+        rename_is_unchanged, rename_metadata_fits, state_layers_in_radians,
+        state_selection_in_radians, visibility_is_unchanged, wants_render_bytes,
+        write_binding_error, write_handshake,
     };
     use photrez_core::document::content::SelectionState;
     use photrez_core::protocol::Command;
@@ -3244,10 +3247,17 @@ mod tests {
         let cancel = branch
             .find("self.cancel_opacity_drag_for(layer_id, cx)")
             .expect("drag cancellation");
+        let preview = branch
+            .find("self.invalidate_slider_preview_for(layer_id, cx)")
+            .expect("stale preview invalidation");
         let apply = branch
             .find("self.apply_layer_command(")
             .expect("layer command");
         assert!(guard < cancel && cancel < apply);
+        assert!(
+            guard < preview && preview < apply,
+            "the stale preview is invalidated before the command applies"
+        );
     }
 
     #[test]
@@ -3325,6 +3335,27 @@ mod tests {
         assert!(wants_render_bytes("state"));
         assert!(!wants_render_bytes("rename_layer"));
         assert!(!wants_render_bytes("set_zoom"));
+    }
+
+    #[test]
+    fn live_rasterize_budget_is_inclusive_at_the_limit() {
+        // Red: the live rasterize arm dispatched a new bitmap without the
+        // decoded-budget preflight the headless path runs.
+        const LIMIT: u64 = crate::services::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
+        // 16384 x 16384 RGBA is exactly the per-document limit.
+        assert_eq!(rasterize_decoded_total(0, 16_384, 16_384), Ok(LIMIT));
+        assert_eq!(
+            rasterize_decoded_total(LIMIT - 4, 1, 1),
+            Ok(LIMIT),
+            "a total exactly on the limit stays valid"
+        );
+        let over = rasterize_decoded_total(LIMIT, 1, 1).expect_err("one byte over is refused");
+        assert!(over.contains("per-document limit"), "{over}");
+        let overflow = rasterize_decoded_total(0, u32::MAX, u32::MAX)
+            .expect_err("an overflowing bitmap is refused");
+        assert!(overflow.contains("overflow"), "{overflow}");
+        let zero = rasterize_decoded_total(0, 0, 1).expect_err("zero width is refused");
+        assert!(zero.contains("dimensions"), "{zero}");
     }
 
     #[test]

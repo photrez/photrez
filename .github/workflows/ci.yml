@@ -46,6 +46,30 @@ jobs:
             libwayland-dev libx11-dev libfontconfig1-dev libfreetype6-dev \
             libvulkan-dev
 
+      # Faster links: LLD on Windows and mold on Linux. macOS keeps the
+      # system linker, where ld-prime is already fast and the Mach-O
+      # alternatives are not mature.
+      # Set before rust-cache so its key matches the flags the build uses.
+      - name: Use LLD (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          # lld-link ships with the runner's LLVM; rust-lld is the
+          # toolchain-bundled fallback and needs no external install.
+          if command -v lld-link >/dev/null 2>&1; then
+            echo "RUSTFLAGS=-C linker=lld-link" >> "$GITHUB_ENV"
+            echo "Windows linker: lld-link"
+          else
+            echo "RUSTFLAGS=-C linker=rust-lld" >> "$GITHUB_ENV"
+            echo "Windows linker: rust-lld"
+          fi
+
+      - name: Install mold (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y mold
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+
       # Saved only on main: a pull request restores the closest main cache but
       # saves none, so it cannot push the main cache out of the limit. The input
       # name is `save-if`; `cache-save-if` belongs to the other rust-cache action.
