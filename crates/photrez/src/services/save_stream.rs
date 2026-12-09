@@ -93,39 +93,47 @@ fn folded_for_case(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
-/// Probe the directory: write a mixed-case name and ask whether the other
-/// spelling resolves. A directory that cannot hold the probe cannot hold the
-/// save either, so it reports case-insensitive and two case variants conflict
-/// instead of overwriting each other.
+/// Probe the directory with a mixed-case file and ask whether the other
+/// spelling reads back the same token. The directory decides, so the
+/// per-directory case-sensitive setting Windows supports is honored too.
+/// A directory that cannot hold the probe cannot hold the save either, so it
+/// reports case-insensitive and two case variants conflict instead of
+/// overwriting each other.
 fn dir_ignores_case(dir: &Dir) -> bool {
-    #[cfg(windows)]
-    {
-        // Windows resolves paths without case even when the volume keeps it.
-        let _ = dir;
-        true
-    }
-    #[cfg(not(windows))]
-    {
-        // Exclusive creation: a file that already has a probe name is never
-        // truncated or deleted by this probe.
-        let (written, probe) = loop {
-            let id = NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
-            let written = format!(".photrez-case-probe-{id}");
-            match dir.open_with(&written, OpenOptions::new().write(true).create_new(true)) {
-                Ok(probe) => break (written, probe),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                // A directory that cannot hold the probe cannot hold the
-                // save either; report case-insensitive so two variants
-                // conflict instead of overwriting each other.
-                Err(_) => return true,
+    // Exclusive creation: a file that already has a probe name is never
+    // truncated or deleted by this probe.
+    let (written, flipped, token, mut probe) = loop {
+        let id = NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
+        let written = format!(".photrez-case-probe-{id}");
+        match dir.open_with(&written, OpenOptions::new().write(true).create_new(true)) {
+            Ok(probe) => {
+                break (
+                    written,
+                    format!(".PHOTREZ-CASE-PROBE-{id}"),
+                    format!("probe-{}-{id}", std::process::id()),
+                    probe,
+                );
             }
-        };
-        drop(probe);
-        let flipped = written.to_uppercase();
-        let ignores_case = dir.metadata(&flipped).is_ok();
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // A directory that cannot hold the probe cannot hold the save
+            // either; report case-insensitive so two variants conflict
+            // instead of overwriting each other.
+            Err(_) => return true,
+        }
+    };
+    if probe.write_all(token.as_bytes()).is_err() {
         let _ = dir.remove_file(&written);
-        ignores_case
+        return true;
     }
+    drop(probe);
+    // The flipped spelling must resolve to this probe. A case-sensitive
+    // directory can already hold a file with that name, and its content
+    // differs from the token.
+    let ignores_case = dir
+        .read(&flipped)
+        .is_ok_and(|contents| contents == token.as_bytes());
+    let _ = dir.remove_file(&written);
+    ignores_case
 }
 
 enum SessionState {

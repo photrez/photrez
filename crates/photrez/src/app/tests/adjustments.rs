@@ -814,9 +814,15 @@ fn live_write_drops_a_stale_brightness_preview_and_keeps_the_drag(
         // The frame callback has already run when the live write arrives.
         // The harness does not drive on_next_frame, so mark it finished.
         content.update(cx, |app, _| app.slider_frame_pending = false);
+        let generation = content.read(cx).slider_preview_job_generation;
         content.update(cx, |app, cx| {
             app.invalidate_slider_preview_for(&layer_id, cx);
         });
+        assert_ne!(
+            content.read(cx).slider_preview_job_generation,
+            generation,
+            "the in-flight preview job is invalidated"
+        );
         assert!(
             content.read(cx).slider_preview.is_none(),
             "the stale preview is dropped"
@@ -925,9 +931,15 @@ fn a_move_after_a_live_write_supersedes_the_retained_value(cx: &mut gpui_kit::Te
         // The frame callback has already run when the live write arrives.
         // The harness does not drive on_next_frame, so mark it finished.
         content.update(cx, |app, _| app.slider_frame_pending = false);
+        let generation = content.read(cx).slider_preview_job_generation;
         content.update(cx, |app, cx| {
             app.invalidate_slider_preview_for(&layer_id, cx);
         });
+        assert_ne!(
+            content.read(cx).slider_preview_job_generation,
+            generation,
+            "the in-flight preview job is invalidated"
+        );
         let _ = window.dispatch_event(
             gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
                 position: at(0.80),
