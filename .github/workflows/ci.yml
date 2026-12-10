@@ -61,10 +61,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Pin Ubuntu 24.04 LTS so Linux apt-get stays stable across runner
+        # image rollouts.
+        os: [windows-latest, ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
-    # The first cold run builds the ~850-crate gpui tree (Windows) and compiles
-    # `cargo-deny` from source (Ubuntu).
+    # The first cold run builds the ~850-crate gpui tree.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -132,12 +133,12 @@ jobs:
       - name: Doc tests
         run: cargo test --doc --workspace
 
-      # The shipped executables. The workspace tests build test harnesses, so
-      # a link failure in either binary would only appear in the release
-      # workflow, after the tag. The release build also compiles the HLSL
-      # shaders, which the debug profile skips. All crates are `publish =
-      # false`, so rustdoc is not a shipped artifact.
+      # The shipped executables. Building without dev-dependencies disables
+      # gpui-kit's `test-support` feature and recompiles the GPUI tree, so run
+      # this link check on `main` pushes only; PRs still compile all targets
+      # through clippy and nextest.
       - name: Build shipped binaries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: cargo build -p photrez -p photrez-agent
 
   # ─── TYPOS: the English prose spells its words ───
