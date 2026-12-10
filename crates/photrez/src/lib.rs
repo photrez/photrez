@@ -29,7 +29,6 @@ pub mod icons;
 pub mod input_policy;
 pub mod palette;
 pub mod services;
-pub mod shot;
 pub mod state;
 pub mod tokens;
 pub mod units;
@@ -51,55 +50,14 @@ const CLIENT_W: f32 = 1366.;
 const CLIENT_H: f32 = 820.;
 
 struct StartupArgs {
-    shot: Option<String>,
     open_path: Option<PathBuf>,
-    zoom: Option<f32>,
-    pan: Option<(f32, f32)>,
-}
-
-/// A page origin written as `x,y` in element-local screen pixels (`41,73`).
-///
-/// Refused unless both halves parse to finite numbers. Negative offsets are
-/// legal, because a page can legitimately sit partly outside the view.
-fn parse_pan(value: &str) -> Option<(f32, f32)> {
-    let (x, y) = value.trim().split_once(',')?;
-    let x: f32 = x.trim().parse().ok()?;
-    let y: f32 = y.trim().parse().ok()?;
-    if x.is_finite() && y.is_finite() {
-        Some((x, y))
-    } else {
-        None
-    }
-}
-
-/// A `--zoom` scale written as a percent (`88`, `97.5`).
-///
-/// Rejected unless it parses to a finite positive number, because a zoom of
-/// `0` or `NaN` would leave the page unscaled rather than telling the operator
-/// the flag was wrong.
-fn parse_zoom(value: &str) -> Option<f32> {
-    let percent: f32 = value.trim().parse().ok()?;
-    if !percent.is_finite() || percent <= 0. {
-        return None;
-    }
-    Some(percent / 100.)
 }
 
 fn parse_startup_args(args: impl IntoIterator<Item = OsString>) -> StartupArgs {
     let mut args = args.into_iter().peekable();
-    let mut shot = None;
     let mut open_path = None;
-    let mut zoom = None;
-    let mut pan = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--shot")
-                if args
-                    .peek()
-                    .is_some_and(|value| !value.to_string_lossy().starts_with("--")) =>
-            {
-                shot = args.next().and_then(|value| value.into_string().ok())
-            }
             Some("--open")
                 if args
                     .peek()
@@ -107,38 +65,10 @@ fn parse_startup_args(args: impl IntoIterator<Item = OsString>) -> StartupArgs {
             {
                 open_path = args.next().map(PathBuf::from)
             }
-            Some("--zoom")
-                if args
-                    .peek()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|value| parse_zoom(value).is_some()) =>
-            {
-                zoom = args
-                    .next()
-                    .and_then(|value| value.into_string().ok())
-                    .and_then(|value| parse_zoom(&value));
-            }
-            Some("--pan")
-                if args
-                    .peek()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|value| parse_pan(value).is_some()) =>
-            {
-                pan = args
-                    .next()
-                    .and_then(|value| value.into_string().ok())
-                    .and_then(|value| parse_pan(&value));
-            }
             _ => {}
         }
     }
-    let has_shot = shot.is_some();
-    StartupArgs {
-        shot,
-        open_path: if has_shot { None } else { open_path },
-        zoom,
-        pan,
-    }
+    StartupArgs { open_path }
 }
 
 /// Whether the OS is currently allowing interface animation. On Windows this is
@@ -214,15 +144,6 @@ pub(crate) fn start_bridge_after_recovery(
 /// binaries link the same library so they exercise production composition.
 pub fn run() {
     let startup_args = parse_startup_args(std::env::args_os().skip(1));
-    if let Some(id) = startup_args.shot {
-        shot::set_active(id);
-    }
-    if let Some(zoom) = startup_args.zoom {
-        shot::set_zoom(zoom);
-    }
-    if let Some((x, y)) = startup_args.pan {
-        shot::set_pan(x, y);
-    }
     let open_path = startup_args.open_path;
     let settings = services::settings::FileSettings::user_default();
     gpui_kit::application().run(move |cx: &mut App| {
@@ -236,11 +157,10 @@ pub fn run() {
                 .map(|store| store as &dyn services::settings::SettingsStore),
         );
 
-        // A `--shot` launch must never catch a dialog half-faded, and a user
-        // who told the OS they do not want animation gets a static interface.
-        // With the flag set the runtime paints each animation's settled state
-        // and schedules no animation frames at all.
-        cx.set_reduce_motion(shot::active().is_some() || !system_animations_enabled());
+        // A user who told the OS they do not want animation gets a static
+        // interface: the runtime paints each animation's settled state and
+        // schedules no animation frames at all.
+        cx.set_reduce_motion(!system_animations_enabled());
 
         // Rasterise the logo once, before any window opens. `title_bar::init`
         // fills the `LOGO_IMAGE` cache that `title_bar::logo` reads per frame;
@@ -340,63 +260,8 @@ mod startup_args_tests {
         assert_eq!(parse(&["--open"]).open_path, None);
     }
 
-    /// A launch that names its scale must survive to the camera, or the
-    /// display live-fits and the page grows whenever chrome is hidden.
-    #[test]
-    fn zoom_percent_is_parsed_as_a_scale() {
-        assert_eq!(parse(&["--zoom", "88"]).zoom, Some(0.88));
-        assert_eq!(parse(&["--zoom", "97.5"]).zoom, Some(0.975));
-        assert_eq!(parse(&["--zoom", "abc"]).zoom, None);
-        assert_eq!(parse(&["--zoom", "0"]).zoom, None);
-        assert_eq!(parse(&["--zoom"]).zoom, None);
-    }
-
-    #[test]
-    fn pan_origin_is_parsed_as_two_numbers() {
-        assert_eq!(parse(&["--pan", "41,73"]).pan, Some((41.0, 73.0)));
-        assert_eq!(parse(&["--pan", "-12.5, 0"]).pan, Some((-12.5, 0.0)));
-        assert_eq!(parse(&["--pan", "41"]).pan, None);
-        assert_eq!(parse(&["--pan", "a,b"]).pan, None);
-        assert_eq!(parse(&["--pan"]).pan, None);
-    }
-
-    #[test]
-    fn parse_zoom_refuses_non_positive_input() {
-        assert_eq!(parse_zoom("88"), Some(0.88));
-        assert_eq!(parse_zoom("-12"), None);
-        assert_eq!(parse_zoom(""), None);
-    }
-
-    #[test]
-    fn open_without_value_does_not_consume_a_following_shot() {
-        let args = parse(&["--open", "--shot", "dock-closed"]);
-        assert_eq!(args.shot.as_deref(), Some("dock-closed"));
-        assert_eq!(args.open_path, None);
-    }
-
-    #[test]
-    fn shot_without_value_does_not_consume_a_following_open() {
-        let args = parse(&["--shot", "--open", "image.ptz"]);
-        assert_eq!(args.shot, None);
-        assert_eq!(args.open_path, Some("image.ptz".into()));
-    }
-
     #[test]
     fn unknown_positional_arguments_are_ignored() {
         assert_eq!(parse(&["image.ptz", "--unknown"]).open_path, None);
-    }
-
-    #[test]
-    fn shot_takes_precedence_when_open_comes_first() {
-        let args = parse(&["--open", "image.ptz", "--shot", "dock-closed"]);
-        assert_eq!(args.shot.as_deref(), Some("dock-closed"));
-        assert_eq!(args.open_path, None);
-    }
-
-    #[test]
-    fn shot_takes_precedence_when_open_comes_last() {
-        let args = parse(&["--shot", "dock-closed", "--open", "image.ptz"]);
-        assert_eq!(args.shot.as_deref(), Some("dock-closed"));
-        assert_eq!(args.open_path, None);
     }
 }

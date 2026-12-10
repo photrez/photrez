@@ -326,15 +326,16 @@ impl App {
         }
     }
 
-    /// A `--shot` launch renders the seeded shell without a session. Install
-    /// the same one-layer Background document a New Document creates, so the
-    /// Layers row, its eye/lock controls and the Properties banner read core
-    /// state exactly as the mounted panels read it. The document starts clean.
-    pub(crate) fn install_shot_document(&mut self, cx: &mut Context<Self>) {
+    /// Install a one-layer Background document for a mounted test. The
+    /// Layers row, its eye/lock controls and the Properties banner then read
+    /// core state exactly as the mounted panels read it. The document starts
+    /// clean.
+    #[cfg(test)]
+    pub(crate) fn install_test_document(&mut self, cx: &mut Context<Self>) {
         let (width, height, rgba) = crate::services::document::blank_white_document();
         let name = self.state.read(cx).document_name.clone();
         let Ok(loaded) = LoadedDocument::seeded_background(
-            "shot-document".to_owned(),
+            "test-document".to_owned(),
             name,
             width,
             height,
@@ -350,7 +351,7 @@ impl App {
             return;
         };
         if let Err(error) = self.install_document(loaded, canvas, None, cx) {
-            eprintln!("photrez: the shot document was not installed: {error}");
+            eprintln!("photrez: the test document was not installed: {error}");
         }
     }
 

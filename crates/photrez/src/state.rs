@@ -1,7 +1,4 @@
 //! Typed application state for the native shell.
-//!
-//! Seeded from `--shot <id>` via [`AppState::seeded`] so one named UI state
-//! can render without a real document.
 
 use crate::units::DimensionUnit;
 
@@ -14,8 +11,7 @@ pub use sessions::*;
 
 // ── enums ─────────────────────────────────────────────────────────────────────
 
-/// The ten tools the tool rail exposes. Each one has an `option-*` seed id in
-/// `AppState::seeded`.
+/// The ten tools the tool rail exposes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolId {
     Move,
@@ -747,42 +743,10 @@ impl AppState {
             .cloned()
     }
 
-    /// A `--shot` launch seeds the demo document without a session, so the tab
-    /// strip's projection from real sessions would be empty while the document
-    /// is on screen. Seed the display-only tab row that the captured shell
-    /// shows (one open, active document).
-    pub(crate) fn seed_shot_tab(&mut self) {
-        if !self.has_document {
-            return;
-        }
-        let id = "shot-document".to_string();
-        self.tabs = vec![TabRow {
-            doc_id: id.clone(),
-            name: self.document_name.clone(),
-            dirty: false,
-        }];
-        self.active_tab = Some(id);
-    }
-
-    /// The product dialog a capture asks to open itself, or `None`.
-    ///
-    /// Ids beginning `dialog-` belong to the capture fixture in
-    /// `views/dialogs.rs`, whose bodies are stubbed on purpose. `real-dialog-*`
-    /// names the live view instead, so the body gets pixel evidence of its own.
-    pub fn real_dialog_shot(id: Option<&str>) -> Option<DialogId> {
-        match id? {
-            "real-dialog-new-document" => Some(DialogId::NewDocument),
-            "real-dialog-export" => Some(DialogId::Export),
-            "real-dialog-print" => Some(DialogId::Print),
-            "real-dialog-resize-canvas" => Some(DialogId::ResizeCanvas),
-            "real-dialog-rename" => Some(DialogId::Rename),
-            _ => None,
-        }
-    }
-
-    /// Build the state that matches a manifest shot id.
+    /// A named fixture state for tests.
     ///
     /// `None` and every id that is not recognised returns the default state.
+    #[cfg(test)]
     pub fn seeded(id: Option<&str>) -> Self {
         let mut state = Self::default();
 
@@ -847,7 +811,7 @@ impl AppState {
     }
 
     /// The fresh-launch state: no document, and none of the demo layer
-    /// projection that [`Default::default`] carries for the capture fixtures.
+    /// projection that [`Default::default`] carries for tests.
     pub(crate) fn empty() -> Self {
         Self {
             has_document: false,

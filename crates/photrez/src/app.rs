@@ -234,8 +234,7 @@ pub fn load_fonts(cx: &mut gpui_kit::App) {
 
 /// Root entity — the window's single GPUI root.
 ///
-/// Holds the `AppState` that drives every region of the shell. A `--shot`
-/// launch seeds `AppState` from `shot::active()`; every other launch starts
+/// Holds the `AppState` that drives every region of the shell. A launch starts
 /// from the empty state. `probe_document_size()` is kept as an
 /// in-process wiring proof that `photrez-core`'s JSON reader works.
 pub struct App {
@@ -267,11 +266,6 @@ pub struct App {
     pending_new_document_focus: bool,
     /// Focus target for the colour picker's hex field and keys.
     pub(crate) picker_focus: gpui_kit::FocusHandle,
-    /// The display snapshot of the demo document, built once at startup
-    /// through `photrez-core` (`services::document`). The seam only converts
-    /// and paints it; document truth stays in core. `None` is defined
-    /// behaviour: the canvas area falls back to its flat colour.
-    demo_canvas: Option<CanvasImage>,
     pub(crate) active_document: Option<ActiveDocument>,
     /// Open-document tab order and per-document camera (the viewport is
     /// session state, restored when the tab becomes active again).
@@ -887,10 +881,6 @@ impl Render for App {
         let can_redo = self.can_redo_document(cx);
         let committed_selection = self.committed_selection();
         let transform_readout = self.transform_readout(cx);
-        // The demo canvas paints only while a document is on screen; after
-        // the last tab closes the workspace is empty, so no canvas may leak
-        // into the navigator, status bar or canvas slot.
-        let has_document = self.state.read(cx).has_document;
         // One consent observation feeds both bars: sampling granted and
         // expired separately could mount Revoke and Renew together if the
         // deadline passes between the two calls.
@@ -900,12 +890,7 @@ impl Render for App {
         let canvas = self
             .active_document
             .as_ref()
-            .map(|document| &document.canvas)
-            .or(if has_document {
-                self.demo_canvas.as_ref()
-            } else {
-                None
-            });
+            .map(|document| &document.canvas);
         workspace::render(
             &self.state,
             window,

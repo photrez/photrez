@@ -1,102 +1,43 @@
-//! The resting tooltip overlay, as captured on the tool rail.
+//! The rail tooltip overlay.
 //!
-//! # One component, three labels — proven by the crops
+//! One component, several labels: the box is the same for every rail button;
+//! only the label and the optional shortcut chip differ. Width is never set,
+//! it is whatever the label measures plus the chrome around it.
 //!
-//! The three baselines are the *same* component with different strings; the
-//! width is never set anywhere, it is whatever the label measures plus the
-//! chrome around it. The three manifest boxes share a height to the pixel and
-//! differ only in width, which is what a label-driven box looks like from the
-//! outside:
+//! # Geometry
 //!
-//! ```text
-//! tooltip-rail-tool          94x26 @  50,59   "Move Tool"                 + V
-//! tooltip-rail-variant-tool 243x26 @  50,97   "Rectangle Select (Right-  + M
-//!                                                 click for options)"
-//! tooltip-rail-swatch       104x26 @  42,743  "Foreground Color"          (none)
-//! ```
+//! The 26px height is pinned rather than content-driven: 8px x / 4px y padding
+//! plus a border and the 11px label's line box give 26.5 in the recorded
+//! design, while GPUI computes its own Inter line box. [`TOOLTIP_H`] keeps the
+//! height stable and the content vertically centred. The kbd chip is 15px
+//! tall: 9px text on a zero-leading line, 2+2 vertical padding and 1+1 border.
 //!
-//! So there is one `tooltip` function and three `(label, shortcut)` pairs,
-//! and every number below was read out of the recorded `tooltip-*` captures with
-//! throwaway scan passes (crops —
-//! crop 0,0 is the tooltip's own top-left corner, offset by the recorded
-//! `box`, which is fractional: `y=58.75` etc.; this view renders the rounded
-//! origins from the table above and GPUI cannot place a border on a half
-//! pixel anyway).
+//! # Colours
 //!
-//! # The 26px height is *not* content-driven here
+//! * border, authored as white at 10% -> probes read #333333, the universal
+//!   border colour every bordered element resolves to ([`color::BORDER`]).
+//! * panel fill -> #1e1e1e interior, [`color::PANEL`].
+//! * label, in the plain text colour -> peak ink #cacaca, [`color::TEXT`].
+//! * kbd fill, white at 10% -> [`color::WHITE_10`]; kbd text, white at 50% ->
+//!   the local `WHITE_50` (no token exists for it); kbd border resolves to
+//!   [`color::BORDER`] too.
+//! * shadow `0 4px 12px rgba(0,0,0,0.5)` -> one [`BoxShadow`].
 //!
-//! No height was recorded: 8px x / 4px y padding + a border + the 11px label's line
-//! box give the recorded 26.5. GPUI computes its
-//! own line box for Inter 11px, so leaving the height to the text would put
-//! the border row wherever DirectWrite's metrics say — one engine-derivation
-//! away from the baseline. The height is therefore pinned at 26 ([`TOOLTIP_H`])
-//! with the content vertically centred, which lands the ink where the probe
-//! found it: cap-height rows 10..17 of a box whose top border sits at crop
-//! row ~1. The one thing that *was* measured rather than assumed inside that
-//! box is the kbd chip: the probe reads it 15px tall (crop rows 7..21,
-//! border to border) — `9px text on a zero-leading line + 2+2 vertical padding
-//! + 1+1 border` — so `KBD_H` is pinned to that and centred like everything else.
+//! # No arrow
 //!
-//! # Colours, all measured
+//! The tooltip is a bare box: four symmetric 4px corners, no notch on any side.
 //!
-//! * border, authored as white at 10% → probes read **#333333** on all four
-//!   sides, the universal border colour every bordered
-//!   element loses to ([`color::BORDER`]; `tokens.rs` documents it at length).
-//! * panel fill → #1e1e1e interior, [`color::PANEL`].
-//! * label, in the plain text colour → peak ink #cacaca, [`color::TEXT`].
-//! * kbd fill, white at 10% → #353535 flat fill, which is [`color::WHITE_10`]
-//!   composited over the panel; kbd text, white at 50% → glyph plateaus at
-//!   #9a9a9a = white at 50% over that fill (local `WHITE_50`, no token
-//!   exists); kbd border, white at 5% → #333333 again, same override.
-//! * shadow `0 4px 12px rgba(0,0,0,0.5)` → one [`BoxShadow`], transcribed
-//!   stop for stop, the same way `tool_rail.rs` spells its medium shadow out.
+//! # Positioning
 //!
-//! # No arrow — checked, not assumed
-//!
-//! Tooltip components often carry a notch pointing at the
-//! trigger; the project-wide gap list calls that out as inexpressible in
-//! GPUI. This one does not need it: the probe's corner ramp is a plain 4px
-//! circular arc on all four corners of all three crops, with no
-//! protrusion on the placement side (or any side). The tooltip is a bare box;
-//! the gap does not apply here.
-//!
-//! # Positioning: `fixed` + portal has no GPUI mapping
-//!
-//! The recorded behaviour computed viewport coordinates on hover and moved the node to
-//! `document.body` with `position: fixed`. Neither concept exists in a GPUI
-//! child element, so — following the convention `context_menus.rs` set for
-//! the same problem — [`render`] returns a transparent full-client-area
-//! absolute frame with the tooltip pinned at its manifest origin inside.
-//! Consequences, stated rather than worked around:
-//!
-//! * the caller must mount this **late** in the element tree: GPUI has no
-//!   `z_index`, and late-in-tree is the only ordering that paints on top;
-//! * the coordinates are the captured ones, not anchor arithmetic —
-//!   anchoring needs the trigger's rect at hover time, which is interaction;
-//! * the 100ms opacity transition and the fully transparent pre-measure state
-//!   are unrenderable and unneeded: the baseline settles at full opacity
-//!   (`settle: 700` outlasts the 100ms fade), so this paints fully opaque
-//!   unconditionally.
-//!
-//! # Not reused from `ui.rs`
-//!
-//! All four shared helpers were considered and none fits: [`ui::caption`] is
-//! 10px/500 in the caption grey, [`ui::value_sans`] is 11px but **600 white**,
-//! [`ui::value_mono`] adds a monospace face, [`ui::field_chrome`] is the 24px
-//! field box. The tooltip label is 11px Inter *regular* in the text colour —
-//! no existing run matches it, so `label_run` and `kbd` are local. If a
-//! second component turns up wanting an 11px regular `#cacaca` run, those two
-//! are the consolidation candidates (into `ui.rs` here, `tokens.rs` for
-//! `WHITE_50`).
+//! A GPUI child element has no `position: fixed` and no portal, so
+//! `render_live` returns the tooltip as an absolutely positioned element in
+//! window coordinates. The caller mounts it late in the tree: GPUI has no
+//! `z_index`, and late-in-tree is the only ordering that paints on top.
 //!
 //! # i18n
 //!
-//! Labels are the English fallbacks the capture ran with:
-//! `t("tools.move", "Move Tool")`, the selection variant resolved through
-//! `VARIANT_I18N_KEYS` → `t("tools.rectSelect", "Rectangle Select")` plus
-//! `t("tools.rightClickOptions", " (Right-click for options)")`, and
-//! `t("tools.foregroundColor", "Foreground Color")`. The kbd's letter-casing is
-//! a no-op on "V"/"M" and needs no GPUI equivalent.
+//! Labels resolve through `t("tools.move")`, `t("tools.rectSelect")` plus
+//! `t("tools.rightClickOptions")`, and `t("tools.foregroundColor")`.
 
 use gpui_kit::base::h_flex;
 use gpui_kit::prelude::*;
@@ -104,18 +45,11 @@ use gpui_kit::{BoxShadow, Context, Div, Entity, FontWeight, Hsla, div, hsla, px}
 
 use crate::components::ui;
 use crate::i18n::t;
-use crate::shot;
 use crate::state::{AppState, SelectionShape};
 use crate::tokens::color;
 use gpui_kit::TestSupportExt;
 
 // ── Geometry ─────────────────────────────────────────────────────────────────
-
-/// The client area, duplicated from `main.rs`'s private `CLIENT_W`/`CLIENT_H`
-/// for the overlay frame — same call `context_menus.rs` makes, for the same
-/// reason (the constants are private and this file needs them).
-const FRAME_W: f32 = 1366.0;
-const FRAME_H: f32 = 820.0;
 
 /// The rendered tooltip height, pinned. The recorded box measured 26.5 and
 /// GPUI computes its own Inter line box, so the height is stated here.
@@ -188,76 +122,7 @@ fn tooltip_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(4.), hsla(0., 0., 0., 0.5)).blur_radius(px(12.))]
 }
 
-// ── Captured state ───────────────────────────────────────────────────────────
-
-/// What one baseline tooltip is: where it was captured, and the two strings
-/// that make its width what it is. `shortcut: None` renders no kbd, which is
-/// the whole difference between the swatch tooltip and the two rail ones.
-#[derive(Debug, PartialEq)]
-struct Spec {
-    x: f32,
-    y: f32,
-    label: String,
-    shortcut: Option<&'static str>,
-}
-
-/// The requested shot's spec, read from [`shot::active`].
-fn spec() -> Spec {
-    spec_for(shot::active())
-}
-
-/// Maps a shot id to its tooltip spec. Extracted from [`spec`] so the
-/// anchor table is unit-testable.
-fn spec_for(id: Option<&str>) -> Spec {
-    match id {
-        // `t("tools.rectSelect", "Rectangle Select")` for the rect variant
-        // (`selectionShape` defaults to "rect"), plus the variants suffix.
-        Some("tooltip-rail-variant-tool") => Spec {
-            x: 50.0,
-            y: 97.0,
-            label: format!(
-                "{} ({})",
-                t("tools.rectSelect"),
-                t("tools.rightClickOptions")
-            ),
-            shortcut: Some("M"),
-        },
-        Some("tooltip-rail-swatch") => Spec {
-            x: 42.0,
-            y: 743.0,
-            label: t("tools.foregroundColor"),
-            shortcut: None,
-        },
-        // "tooltip-rail-tool" and unset/unknown: the default state.
-        _ => Spec {
-            x: 50.0,
-            y: 59.0,
-            label: t("tools.move"),
-            shortcut: Some("V"),
-        },
-    }
-}
-
 // ── Render ───────────────────────────────────────────────────────────────────
-
-/// A transparent client-area frame with the requested tooltip pinned inside
-/// it — the `context_menus.rs` convention for a viewport-pinned, portalled
-/// source. Mount late in the tree: that is this view's only stacking-order claim.
-pub fn render() -> impl IntoElement {
-    let spec = spec();
-    let tip: Div = tooltip(&spec.label, spec.shortcut)
-        .absolute()
-        .left(px(spec.x))
-        .top(px(spec.y));
-
-    div()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .w(px(FRAME_W))
-        .h(px(FRAME_H))
-        .child(tip)
-}
 
 /// The tooltip box: fixed height, label-driven width (no `w()` anywhere —
 /// GPUI hugs the content row, which is the recorded auto-width behaviour),
@@ -405,50 +270,6 @@ fn kbd(keys: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The anchor table maps each shot id to its manifest origin, label, and
-    /// shortcut. `None` / unknown fall through to the default (`tooltip-rail-tool`).
-    ///
-    /// RED proof: change any Spec field (e.g. swatch `y` to 744.0, or variant
-    /// `shortcut` to `Some("V")`) and the corresponding assertion fails.
-    /// GREEN: every shot maps to its captured values.
-    #[test]
-    fn spec_table_matches_manifest_origins() {
-        // tooltip-rail-tool: the default (no shortcut key in the swatch).
-        let tool = spec_for(Some("tooltip-rail-tool"));
-        assert_eq!(tool.x, 50.0, "rail-tool x");
-        assert_eq!(tool.y, 59.0, "rail-tool y (manifest 58.75 rounded)");
-        assert_eq!(tool.label, "Move Tool", "rail-tool label");
-        assert_eq!(tool.shortcut, Some("V"), "rail-tool shortcut");
-
-        // tooltip-rail-variant-tool: the selection variant with suffix.
-        let variant = spec_for(Some("tooltip-rail-variant-tool"));
-        assert_eq!(variant.x, 50.0, "variant x");
-        assert_eq!(variant.y, 97.0, "variant y (manifest 96.75 rounded)");
-        assert_eq!(
-            variant.label, "Rectangle Select (Right-click for options)",
-            "variant label with suffix"
-        );
-        assert_eq!(variant.shortcut, Some("M"), "variant shortcut");
-
-        // tooltip-rail-swatch: no shortcut (placement=right on the swatch).
-        let swatch = spec_for(Some("tooltip-rail-swatch"));
-        assert_eq!(swatch.x, 42.0, "swatch x (manifest 41.6875 rounded)");
-        assert_eq!(swatch.y, 743.0, "swatch y (manifest 742.75 rounded)");
-        assert_eq!(swatch.label, "Foreground Color", "swatch label");
-        assert_eq!(swatch.shortcut, None, "swatch has no shortcut kbd");
-
-        // Unset shot → default (tooltip-rail-tool).
-        let none = spec_for(None);
-        assert_eq!(none.x, 50.0);
-        assert_eq!(none.y, 59.0);
-        assert_eq!(none.label, "Move Tool");
-        assert_eq!(none.shortcut, Some("V"));
-
-        // Unknown shot → default as well.
-        let unknown = spec_for(Some("tooltip-bogus"));
-        assert_eq!(unknown, none, "unknown shots fall through to default");
-    }
 
     /// The tooltip's pinned height is 26px (the recorded 26.5, rounded for
     /// GPUI's line-box handling).

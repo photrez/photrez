@@ -44,13 +44,6 @@ fn bridge_returns_core_parsed_dimensions() {
     assert_eq!(probe_document_size(), (1748.0, 1240.0));
 }
 
-/// `App::new` seeds `AppState` from `shot::active()`.
-#[test]
-fn seeded_state_matches_shot() {
-    let state = AppState::seeded(Some("dock-closed"));
-    assert!(!state.dock_open);
-}
-
 #[test]
 fn startup_preparation_loads_bounded_fixture_into_canvas() {
     let directory = TestDirectory::new();

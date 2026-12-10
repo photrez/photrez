@@ -1,7 +1,6 @@
 //! The live brush/eraser right-click menu.
 //!
-//! The static shot of this panel (`ctx-brush`) lives in `context_menus.rs`;
-//! this module is the production overlay: a 200 px panel at the pointer,
+//! The production overlay: a 200 px panel at the pointer,
 //! clamped into the window, with three live 14 px slider tracks, the 2-column
 //! preset grid and Reset. The panel reads and writes `AppState`'s paint
 //! settings through the shared slider surface, so a drag keeps tracking

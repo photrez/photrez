@@ -1,11 +1,11 @@
 //! The loading overlay.
 //!
 //! The scrim is measured: black at 40% over the resting surfaces, covering
-//! everything below the 46px title bar. The owner redesigned the captured
-//! content as a compact progress bar: one caption above one track. The overlay
-//! renders during a live document open and for `--shot loading-*`. Project
-//! loads report per-layer progress; a raster decode stays indeterminate.
-//! `None` draws the indeterminate segment rather than a fabricated percentage.
+//! everything below the 46px title bar. The content is a compact progress bar:
+//! one caption above one track. The overlay renders during a live document
+//! open. Project loads report per-layer progress; a raster decode stays
+//! indeterminate. `None` draws the indeterminate segment rather than a
+//! fabricated percentage.
 
 use gpui_kit::base::v_flex;
 use gpui_kit::prelude::*;

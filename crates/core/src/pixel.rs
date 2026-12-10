@@ -12,9 +12,6 @@
 //! raster primitives in `crate::raster`.
 
 pub mod byte_accounting;
-#[cfg(feature = "legacy-host")]
-pub mod document_store;
-#[cfg(not(feature = "legacy-host"))]
 pub(crate) mod document_store;
 pub mod history;
 pub mod store;
@@ -24,16 +21,11 @@ pub mod store;
 pub use photrez_format::export;
 
 pub use byte_accounting::{PixelStoreBytes, TileByteReport};
-#[cfg(feature = "legacy-host")]
-pub use document_store::DocumentPixelStore;
-#[cfg(not(feature = "legacy-host"))]
 pub(crate) use document_store::DocumentPixelStore;
 pub use history::{HistoryDepth, HistoryTip, PayloadKind};
 pub use store::CommitPhases;
 pub use store::PixelStoreRegistry;
-#[cfg(feature = "legacy-host")]
-pub use store::registry;
-#[cfg(all(not(feature = "legacy-host"), test))]
+#[cfg(test)]
 pub(crate) use store::registry;
 
 #[cfg(test)]

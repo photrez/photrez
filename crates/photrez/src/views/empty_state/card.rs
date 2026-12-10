@@ -18,18 +18,8 @@ use super::{
     TAG_TEXT, TILE_GAP, TILE_H, TILE_ICON, TILE_ICON_BOX, TILE_LABEL_LINE_H, TILE_LABEL_TEXT,
     TILE_PAD, TILE_W, TITLE_LINE_H, TITLE_TEXT,
 };
-/// The `<section>` itself: 520x352, 6px corners, a 1px [`color::BORDER`] edge
-/// and a [`color::PANEL`] fill, over `0 12px 32px rgba(0,0,0,0.8)`.
-///
-/// `overflow_hidden` stands in for nothing in the recorded layout - the card's content
-/// is exactly 350 tall - but it keeps a stray flex rounding step from painting
-/// past the 6px corners.
-pub(super) fn card() -> Div {
-    card_shell(actions(), presets())
-}
-
 /// The production card: same shell, with each control wired to the action the
-/// the card attaches to it.
+/// card attaches to it.
 pub(super) fn card_live(cx: &gpui_kit::Context<crate::app::App>) -> Div {
     card_shell(actions_live(cx), presets_live(cx))
 }
@@ -129,38 +119,9 @@ fn header() -> Div {
         )
 }
 
-/// The two action buttons: a two-column grid, 10px gap, 20px horizontal and 14px vertical padding.
-///
-/// 64px = 14 + 36 + 14. Column widths are 234 each, from (478 - 10) / 2.
-fn actions() -> Div {
-    h_flex()
-        .w_full()
-        .h(px(ACTIONS_H))
-        .flex_shrink_0()
-        .items_stretch()
-        .px(px(PAD_X))
-        .py(px(ACTIONS_PAD_Y))
-        .gap(px(ACTIONS_GAP))
-        .child(action_button(
-            icons::FOLDER_PLUS,
-            &String::from(t!("welcome.openImage")),
-            color::ACCENT,
-            color::WHITE,
-            false,
-        ))
-        .child(action_button(
-            icons::PLUS,
-            &String::from(t!("welcome.newDocument")),
-            color::FIELD,
-            color::TEXT,
-            true,
-        ))
-}
-
 /// The two action buttons, wired: Open Image runs the production open action
 /// (the same one `Ctrl+O` and the File menu run) and New Document raises the
-/// dialog. The card binds them to opening an image and
-/// `handleNewCanvas`.
+/// dialog.
 fn actions_live(cx: &gpui_kit::Context<crate::app::App>) -> Div {
     h_flex()
         .w_full()
@@ -256,43 +217,6 @@ fn action_button(icon: &'static [u8], label: &str, fill: Hsla, ink: Hsla, border
         )
 }
 
-/// The Quick Presets block: a top border, 20px horizontal and 14px vertical
-/// padding.
-///
-/// 166px = 1 + 14 + 17 + 10 + 51 + 8 + 51 + 14. Two things are worth keeping
-/// in mind when this block is read again: the heading's line box is 17 rather
-/// than the 16.5 that `11 x 1.5` gives, and the tiles are 51 rather than the
-/// 49 that 8px padding plus two default line heights suggest. Both are what the
-/// capture measures, and both are load-bearing for the rows landing on crop
-/// 181 and 240.
-fn presets() -> Div {
-    v_flex()
-        .w_full()
-        .h(px(PRESETS_H))
-        .flex_shrink_0()
-        .px(px(PAD_X))
-        .py(px(PRESETS_PAD_Y))
-        .border_t(px(1.0))
-        .border_color(color::BORDER)
-        .child(
-            text_line(
-                &String::from(t!("welcome.quickPresets")),
-                HEADING_TEXT,
-                HEADING_LINE_H,
-                FontWeight(600.),
-                color::TEXT,
-            )
-            .mb(px(PRESETS_HEADING_MB)),
-        )
-        .child(
-            v_flex()
-                .w_full()
-                .gap(px(PRESET_ROW_GAP))
-                .child(preset_row(0, 1))
-                .child(preset_row(2, 3)),
-        )
-}
-
 /// The Quick Presets block, wired: each tile creates its blank white document
 /// the tile advertises.
 fn presets_live(cx: &gpui_kit::Context<crate::app::App>) -> Div {
@@ -323,18 +247,6 @@ fn presets_live(cx: &gpui_kit::Context<crate::app::App>) -> Div {
         )
 }
 
-/// One row of the two-column presets grid - two 235px tiles 8px apart.
-fn preset_row(first: usize, second: usize) -> Div {
-    h_flex()
-        .w_full()
-        .h(px(TILE_H))
-        .flex_shrink_0()
-        .items_stretch()
-        .gap(px(PRESET_ROW_GAP))
-        .child(preset_tile(first))
-        .child(preset_tile(second))
-}
-
 fn preset_row_live(first: usize, second: usize, cx: &gpui_kit::Context<crate::app::App>) -> Div {
     h_flex()
         .w_full()
@@ -344,17 +256,6 @@ fn preset_row_live(first: usize, second: usize, cx: &gpui_kit::Context<crate::ap
         .gap(px(PRESET_ROW_GAP))
         .child(preset_tile_live(first, cx))
         .child(preset_tile_live(second, cx))
-}
-
-/// One preset tile: a 10px-gap row, 4px corners, a border, 8px padding,
-/// border-editor-field-border bg-editor-field p-2`.
-///
-/// 51px = 2 borders + 16 padding + 33 of content, and the 33 is an 18px label
-/// line over a 15px tag line. The 28px icon box centres in that 33 at +2.5,
-/// which GPUI rounds the same way the capture does - so unlike the header's
-/// icon box, this one is left to `items_center`.
-fn preset_tile(index: usize) -> Div {
-    preset_tile_shell(index)
 }
 
 fn preset_tile_live(index: usize, cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {

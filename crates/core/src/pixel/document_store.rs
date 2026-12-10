@@ -32,16 +32,6 @@ pub struct DocumentPixelStore {
 }
 
 impl DocumentPixelStore {
-    #[cfg(any(feature = "legacy-host", test))]
-    #[cfg_attr(not(feature = "legacy-host"), allow(dead_code))]
-    pub fn new() -> Self {
-        Self {
-            layers: HashMap::new(),
-            history: DocumentCore::new(),
-            state_nodes: HashMap::new(),
-        }
-    }
-
     /// Seed (or replace) the canonical buffer for `layer_id`. Replacement is
     /// intentional: it is how a failed commit recovers (re-seed from the host). A
     /// wholesale re-seed invalidates the layer's StateNode canon AND drops its
@@ -70,22 +60,6 @@ impl DocumentPixelStore {
             .insert(layer_id.to_string(), PixelLayer::new(w, h, bytes));
         self.state_nodes.remove(layer_id);
         self.history.invalidate_layer(layer_id);
-    }
-
-    #[cfg(any(feature = "legacy-host", test))]
-    #[cfg_attr(not(feature = "legacy-host"), allow(dead_code))]
-    pub fn get_layer(&self, layer_id: &str) -> Option<&PixelLayer> {
-        self.layers.get(layer_id)
-    }
-
-    #[cfg(any(feature = "legacy-host", test))]
-    #[cfg_attr(not(feature = "legacy-host"), allow(dead_code))]
-    pub fn get_layer_mut(&mut self, layer_id: &str) -> Option<&mut PixelLayer> {
-        // Desync guard: any DIRECT write via a `&mut PixelLayer` is unknown
-        // to the per-layer StateNode canon, so force the canon to re-seed from
-        // the mutated bytes next time it is accessed (removes the stale state).
-        self.state_nodes.remove(layer_id);
-        self.layers.get_mut(layer_id)
     }
 
     /// Get-or-create the per-layer `LayerState` canon, seeded lazily from

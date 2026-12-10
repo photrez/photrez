@@ -1,31 +1,12 @@
 //! The dialogs, rendered through the shared dialog chrome.
 //!
-//! # The frame convention, and what it is replacing
+//! [`render_dialog`] is the production entry point. It builds the framed shell
+//! for each [`DialogId`] from live state, then centres it in the window and
+//! owns the modal curtain, focus trap, Escape routing, drag offset and fade-in.
+//! The backdrop is transparent: the shell behind a dialog stays at full
+//! brightness, so nothing is dimmed.
 //!
-//! `context_menus.rs`, `empty_state.rs`, `toasts.rs` and `tooltips.rs` all
-//! return a **transparent absolute 1366x820 frame** with the component pinned
-//! at its capture origin. This module does the same, and for the same reason:
-//! GPUI has no `z_index`, so paint order is tree order, and the only way to
-//! draw over the shell is to cover the viewport and be appended late.
-//! `workspace.rs` gates this on `shot::starts_with("dialog-")`.
-//!
-//! The design centres a dialog at the viewport midpoint. GPUI has no element
-//! offset, so the centring is not recomputed here: the manifest already
-//! records the *result* of that centring, and each dialog is pinned at its
-//! measured origin. That
-//! also sidesteps the whole class of error where this view re-derives a centre
-//! from a size and lands half a pixel off.
-//!
-//! # There is no scrim
-//!
-//! This is the most surprising measurement in the module, and it contradicts
-//! what a dialog is assumed to have: the backdrop is
-//! The design makes the backdrop a full-viewport transparent layer. The shell
-//! behind a dialog is drawn at full brightness. So this view does not dim
-//! anything, and `dialog-resize-full.png` \u{2014} the same dialog with the shell
-//! behind it \u{2014} is the baseline that proves it.
-//!
-//! # The chrome, measured in `dialog-about.png` (400x296)
+//! # The chrome
 //!
 //! ```text
 //!   shell     10px radius, 1px FIELD_BORDER edge, PANEL fill,
@@ -39,32 +20,13 @@
 //!             inset, 11px medium text
 //! ```
 //!
-//! Reading the colours down a column at x=200 gives 20 (TOPBAR) for the
-//! titlebar, 30 (PANEL) for the body, and 23 for the footer \u{2014} and 23 is
-//! TOPBAR at 65% composited over PANEL, not a token of its own. That
-//! is why the footer is a translucent TOPBAR rather than a constant someone
-//! picked to look right.
-//!
-//! # What is a placeholder here
-//!
-//! The *chrome* is real for all seven dialogs: frame, shell, titlebar, title,
-//! close button, footer and both button variants. What varies per dialog is
-//! the body: `dialog-settings` is transcribed in full, `dialog-about` is
-//! rebuilt for the native shell (see `about_body`), and the other five bodies
-//! are the correct size with their controls stubbed, so a diff reports "how
-//! much of this body is missing" rather than "nothing is here". Stubbing the
-//! chrome too would have made all seven score identically and told nobody
-//! anything.
+//! Reading the colours down a column gives 20 (TOPBAR) for the titlebar, 30
+//! (PANEL) for the body, and 23 for the footer - and 23 is TOPBAR at 65%
+//! composited over PANEL, not a token of its own. That is why the footer is a
+//! translucent TOPBAR rather than a constant someone picked to look right.
 //!
 //! # Gaps
 //!
-//! * `empty-new-document` is this module's job, not `empty_state.rs`'s. The two
-//!   are the *same* dialog with one difference measured: a 154x144 block at
-//!   crop x 190..343, y 102..244 is `#191919` in `dialog-new-document`
-//!   (`needsDoc: true`) and `#272727` in `empty-new-document`. 20 949 pixels,
-//!   and only 19 pixels in the whole image exceed delta 60 \u{2014} so it is one
-//!   swatch, not a second layout. `empty_state.rs` delegates this shot back
-//!   here for exactly that reason.
 //! * The dialog buttons' keyboard-focus outline, their 75 ms colour
 //!   transition and the dialog fade-in animation are still unwired. The
 //!   Rename, Resize Canvas and New Document text fields are tab stops with the
@@ -74,9 +36,8 @@
 //!   `chrome::dialog_close_button` runs each dialog's own dismissal, and
 //!   `dismiss_chrome_dialog` owns the managed-focus Escape. A click on the
 //!   backdrop does not dismiss the dialog.
-//! * A non-modal dialog (the colour picker) makes the backdrop click-through so
-//!   the canvas behind stays live. A static view cannot express "this overlay
-//!   does not block the thing under it", because it has no pointer routing.
+//! * The colour picker is non-modal, so its backdrop is click-through and the
+//!   canvas behind stays live.
 //! * Icon edges carry LCD subpixel colour GPUI cannot reproduce: it tints an
 //!   alpha mask, and the font-smoothing hint covers type only, not SVG.
 
@@ -93,14 +54,9 @@ use super::title_bar;
 use crate::components::ui;
 use crate::i18n::{t, t_args};
 use crate::icons;
-use crate::shot;
 use crate::state::{AppState, DialogId};
 use crate::tokens::color;
 use crate::units::DimensionUnit;
-
-/// The transparent frame every dialog lives in.
-const FRAME_W: f32 = 1366.0;
-const FRAME_H: f32 = 820.0;
 
 /// 36px \u{2014} the titlebar's height.
 const TITLEBAR_H: f32 = 36.0;
@@ -138,16 +94,9 @@ const CLOSE_ICON: f32 = 10.0;
 /// 18px \u{2014} the brand mark in the titlebar.
 const BRAND: f32 = 18.0;
 
-/// 12px title, 11px buttons, 12px text with an 18px line height for the
-/// body.
+/// 12px title, 11px buttons.
 const TITLE_TEXT: f32 = 12.0;
 const BTN_TEXT: f32 = 11.0;
-const BODY_TEXT: f32 = 12.0;
-#[expect(
-    dead_code,
-    reason = "body line-height pin from `leading-[18px]`; the reference's `resize_body` uses relative(1.35) instead of this constant"
-)]
-const BODY_LINE: f32 = 18.0;
 
 /// 8px between the brand mark and the title, and between footer buttons.
 const GAP_2: f32 = 8.0;
@@ -163,167 +112,6 @@ const FOOTER_FILL: Hsla = Hsla {
     l: 0.0784,
     a: 0.65,
 };
-
-/// The swatch: 154x144 at crop x 190..343, y 102..244 of
-/// `dialog-new-document.png`, i.e. offset (190,102) from that dialog's own
-/// (293,161). `TITLEBAR_H` is subtracted because the body starts below it.
-const SWATCH_X: f32 = 190.0;
-const SWATCH_Y: f32 = 102.0 - TITLEBAR_H;
-const SWATCH_W: f32 = 154.0;
-const SWATCH_H: f32 = 144.0;
-
-/// `#191919` - the canvas preview. `empty-new-document` shows `#272727`
-/// instead, and this view picks that up through `render()`, which already routes
-/// `empty-new-document` here.
-const SWATCH_CANVAS: Hsla = Hsla {
-    h: 0.0,
-    s: 0.0,
-    l: 0.0980,
-    a: 1.0,
-};
-
-/// `#272727` - the page preview. The other half of the only measured
-/// difference between the two states, and the reason `dialog_body` is handed
-/// the *un-normalised* shot id rather than the folded `lookup`.
-const SWATCH_PAGE: Hsla = Hsla {
-    h: 0.0,
-    s: 0.0,
-    l: 0.1529,
-    a: 1.0,
-};
-
-/// 52px - the label column in ResizeCanvasModal's dimension rows, and
-/// the 52px left indent of the lock row under them.
-const RESIZE_LABEL_W: f32 = 52.0;
-
-/// 60px, never squeezed - the unit picker beside each field.
-const RESIZE_UNIT_W: f32 = 60.0;
-
-/// 30px \u{2014} the shared dialog field height as recorded. Deliberately NOT
-/// [`ui::FIELD_H`] (24px): the panel's NumField and the dialogs' inputs are
-/// different chrome and measuring one and assuming the other is how the two
-/// got confused in the first place.
-const DIALOG_FIELD_H: f32 = 30.0;
-const DIALOG_FIELD_TEXT: f32 = 12.0;
-
-/// 10px between the description, the two dimension rows and the lock row;
-/// 8px inside a dimension row.
-const RESIZE_GAP: f32 = 10.0;
-const RESIZE_ROW_GAP: f32 = 8.0;
-
-/// 10px horizontal on a dialog input.
-const FIELD_PAD_DIALOG: f32 = 10.0;
-
-/// The seven dialogs, with their measured origins.
-///
-/// The second field is the dialog title: a catalog key, resolved with [`t`] at
-/// the render site, or the literal where the shipped catalogue has no match.
-///
-/// A capture is the authority for each of these: the origins are the manifest's
-/// boxes, not arithmetic on the recorded centring transform, because
-/// shifting a box back by half its own size has no GPUI equivalent and
-/// re-deriving it would introduce exactly the half-pixel error the
-/// measurement avoids.
-const DIALOGS: &[(&str, &str, f32, f32, f32, f32)] = &[
-    (
-        "dialog-resize",
-        "dialogs.resizeCanvas.title",
-        503.0,
-        278.0,
-        360.0,
-        265.0,
-    ),
-    (
-        "dialog-export",
-        "dialogs.export.title",
-        503.0,
-        267.0,
-        360.0,
-        287.0,
-    ),
-    (
-        "dialog-new-document",
-        "dialogs.newDocument.title",
-        293.0,
-        161.0,
-        780.0,
-        498.0,
-    ),
-    (
-        "dialog-settings",
-        "settings.title",
-        473.0,
-        324.0,
-        420.0,
-        171.0,
-    ),
-    (
-        "dialog-about",
-        "dialogs.about.title",
-        483.0,
-        262.0,
-        400.0,
-        295.0,
-    ),
-    (
-        "dialog-print",
-        "Photrez Print Settings", // i18n-exempt: not in catalog
-        163.0,
-        80.0,
-        1040.0,
-        660.0,
-    ),
-    (
-        "dialog-color-picker",
-        "Colour", // i18n-exempt: not in catalog
-        447.0,
-        261.0,
-        472.0,
-        298.0,
-    ),
-];
-
-pub fn render() -> impl IntoElement {
-    // `shot::active()` returns `Option<&'static str>`; `""` means "unset",
-    // which routes to the empty-frame fallthrough below.
-    let owned: &str = shot::active().unwrap_or("");
-
-    // `empty-new-document` is this module's second state, not a different
-    // dialog: same rect, one swatch different. See the module docs.
-    let lookup: &str = if owned == "empty-new-document" {
-        "dialog-new-document"
-    } else {
-        owned
-    };
-
-    let body = DIALOGS
-        .iter()
-        .find(|(key, ..)| *key == lookup)
-        .map(|(_, title, x, y, w, h)| {
-            // `owned`, not `lookup`: `lookup` has already folded
-            // `empty-new-document` onto `dialog-new-document` for the geometry
-            // table, and that fold is exactly what the swatch has to undo.
-            // Passing the folded id here made both states paint the same
-            // `#191919` - the one measurement that separates them.
-            positioned(
-                *x,
-                *y,
-                dialog_shell(&t(title), *w, *h, dialog_body(owned, *w, *h), None),
-            )
-        })
-        // Unlisted ids (including `dialog-resize-full`, the full-viewport
-        // no-scrim proof) paint a transparent empty frame: the shell behind
-        // it is what the baseline measures, not a second dialog.
-        .unwrap_or_else(|| positioned(0.0, 0.0, div()));
-
-    div()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .w(px(FRAME_W))
-        .h(px(FRAME_H))
-        .child(body)
-}
 
 /// The live Settings body: the Interface section with the
 /// language dropdown. The list expands inline because a popup deferred inside
@@ -674,12 +462,6 @@ pub fn render_dialog(
             }
         }
         DialogId::Settings => {
-            let Some((_, title, _, _, w, _h)) =
-                DIALOGS.iter().find(|(id, ..)| *id == "dialog-settings")
-            else {
-                return div().into_any_element();
-            };
-            let _ = w;
             let ok = dialog_action_button(
                 &t("common.ok"),
                 true,
@@ -700,7 +482,7 @@ pub fn render_dialog(
                 .id("dialog-settings")
                 .test_support()
                 .child(chrome::dialog_shell_auto_actions(
-                    &t(title),
+                    &t("settings.title"),
                     420.0,
                     settings_body_live(state, cx),
                     vec![ok],
@@ -733,7 +515,7 @@ pub fn render_dialog(
                 .child(chrome::dialog_shell_auto_actions(
                     &t("dialogs.about.title"),
                     400.0,
-                    dialog_body("dialog-about", 400.0, 0.0),
+                    about_body(),
                     vec![close],
                     dismiss,
                     Some((cx, dialog)),
@@ -741,9 +523,7 @@ pub fn render_dialog(
                 .into_any_element()
         }
     };
-    // The recorded centring rule: the live
-    // dialog is centred in the window, which is what the 1366x820 shot's
-    // measured origin (293,161) is the result of.
+    // The live dialog is centred in the window.
     let viewport = window.viewport_size();
     let (limit_x, limit_y) = drag::offset_limit(viewport);
     let (offset_x, offset_y) = drag::offset(dialog);
@@ -916,17 +696,6 @@ fn dirty_close_shell(
         ))
 }
 
-/// Pin a dialog at the origin the manifest recorded, rather than re-deriving
-/// the recorded centre-in-the-viewport placement.
-///
-/// Shifting a box back by half its own size has no GPUI equivalent, and the
-/// manifest box is already the *result* of that transform, so pinning the
-/// measured origin is both simpler and more accurate than recomputing a centre
-/// from a size.
-fn positioned(x: f32, y: f32, dialog: Div) -> Div {
-    dialog.absolute().left(px(x)).top(px(y))
-}
-
 #[cfg(test)]
 mod consent_tests {
     use super::*;
@@ -944,7 +713,6 @@ mod consent_tests {
 
 mod about;
 mod chrome;
-mod content;
 mod drag;
 #[cfg(test)]
 mod consent_button_tests {
@@ -1035,10 +803,8 @@ use about::{
     ABOUT_LINK_GITHUB, ABOUT_LINK_WEBSITE, ABOUT_SPEC_LABELS, ABOUT_SPEC_VALUES, about_version,
 };
 use chrome::{
-    dialog_action_button, dialog_close_button, dialog_shell, dialog_shell_live,
-    dialog_shell_with_actions_live,
+    dialog_action_button, dialog_close_button, dialog_shell_live, dialog_shell_with_actions_live,
 };
-use content::dialog_body;
 use export::export_body;
 use new_document::new_document_shell;
 use recovery::{recovery_actions, recovery_body};

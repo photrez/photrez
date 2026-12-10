@@ -1,42 +1,5 @@
 use super::*;
 
-// ── Variant table ───────────────────────────────────────────────────────
-
-#[test]
-fn card_x_formula_reproduces_the_1366_pin() {
-    // The live formula is centre-in-canvas-column. At the default 1366x820
-    // client area the canvas column is 1366 - 52 (rail) - 533 (dock) = 781, so the box
-    // sits at 52 + (781-520)/2 = 182.5 and the snapped painted edge is 183 -
-    // exactly the measured pin.
-    const CARD_X_AT_1366: f32 = 183.0;
-    let canvas_col_w = 1366.0 - 52.0 - 533.0;
-    assert_eq!((canvas_col_w - CARD_W) / 2.0, 130.5);
-    assert_eq!(52.0 + (canvas_col_w - CARD_W) / 2.0, 182.5);
-    assert_eq!(CARD_X_AT_1366, 183.0);
-    // At the wide viewport (1536 layout px, dock 598) the same formula
-    // gives the measured centred position: 52 + (886-520)/2 = 235.
-    let comparison_col = 1536.0 - 52.0 - 598.0;
-    assert_eq!(52.0 + (comparison_col - CARD_W) / 2.0, 235.0);
-}
-
-#[test]
-fn select_routes_empty_new_document_to_dialog() {
-    assert_eq!(
-        select(Some("empty-new-document")),
-        EmptyVariant::NewDocument
-    );
-}
-
-#[test]
-fn select_draws_card_for_every_other_shot() {
-    assert_eq!(select(Some("empty-card")), EmptyVariant::Card);
-    assert_eq!(select(Some("empty-full")), EmptyVariant::Card);
-    // An unset id (plain launch) still draws the card.
-    assert_eq!(select(None), EmptyVariant::Card);
-    // Shots that belong to other modules do not hijack the card arm.
-    assert_eq!(select(Some("loading-overlay")), EmptyVariant::Card);
-}
-
 // ── Empty-state card content table ──────────────────────────────────────
 
 #[test]

@@ -4,6 +4,19 @@ use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Platfo
 
 mod tab_reach;
 
+/// Seed one display-only tab row so the tab-strip tests address a known id.
+fn seed_tab_for_test(app: &mut App, cx: &mut gpui_kit::Context<App>) {
+    app.state_for_test().update(cx, |state, _| {
+        let id = "test-document".to_string();
+        state.tabs = vec![crate::state::TabRow {
+            doc_id: id.clone(),
+            name: state.document_name.clone(),
+            dirty: false,
+        }];
+        state.active_tab = Some(id);
+    });
+}
+
 pub(super) fn open_second_document(
     app: &mut App,
     cx: &mut gpui_kit::Context<App>,
@@ -904,7 +917,7 @@ fn resize_unit_switch_latency(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
-/// The shot shell shows its one document tab (37 px content height,
+/// The tab strip shows its one document tab (37 px content height,
 /// active underline), and a click on it stays on the same document. The
 /// timed path is the same dispatch protocol as the menu surfaces.
 #[gpui_kit::test]
@@ -913,20 +926,18 @@ fn document_tab_presentation_and_activation_latency(cx: &mut gpui_kit::TestAppCo
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
-            app.state_for_test()
-                .update(cx, |state, _| state.seed_shot_tab());
+            seed_tab_for_test(app, cx);
             app.create_document(200, 150, cx).expect("blank document");
         });
         // create_document projects real tabs over the seeded row; re-seed so
-        // the tab strip shows the display-only shot tab under test.
+        // the tab strip shows the display-only tab under test.
         content.update(cx, |app, cx| {
-            app.state_for_test()
-                .update(cx, |state, _| state.seed_shot_tab());
+            seed_tab_for_test(app, cx);
         });
         window.render_frame(cx);
         let tab = window
-            .try_find("document-tab-shot-document")
-            .expect("the shot tab mounts");
+            .try_find("document-tab-test-document")
+            .expect("the test tab mounts");
         let bounds = tab.bounds();
         assert!(
             (f32::from(bounds.size.height) - 37.0).abs() < 0.5,
@@ -956,7 +967,7 @@ fn document_tab_presentation_and_activation_latency(cx: &mut gpui_kit::TestAppCo
             window.render_frame(cx);
             samples.push(start.elapsed().as_secs_f64() * 1000.0);
             assert!(
-                window.try_find("document-tab-shot-document").is_some(),
+                window.try_find("document-tab-test-document").is_some(),
                 "the tab stays mounted after a click"
             );
         }
@@ -976,16 +987,14 @@ fn document_tab_drag_ghost_renders_during_active_drag(cx: &mut gpui_kit::TestApp
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
-            app.state_for_test()
-                .update(cx, |state, _| state.seed_shot_tab());
+            seed_tab_for_test(app, cx);
             app.create_document(200, 150, cx).expect("blank document");
         });
         content.update(cx, |app, cx| {
-            app.state_for_test()
-                .update(cx, |state, _| state.seed_shot_tab());
+            seed_tab_for_test(app, cx);
         });
         window.render_frame(cx);
-        let start = window.find("document-tab-shot-document").bounds().center();
+        let start = window.find("document-tab-test-document").bounds().center();
         let moved = gpui_kit::point(start.x + gpui_kit::px(20.0), start.y);
         let _ = window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent {

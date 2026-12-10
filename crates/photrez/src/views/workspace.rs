@@ -5,12 +5,11 @@
 //! each can be `cargo check`ed in isolation.
 
 use crate::display::canvas_bridge::{self, Camera, CanvasImage, CheckerCache};
-use crate::shot;
 use crate::state::AppState;
 use crate::tokens::color;
 use crate::views::{
-    brush_menu, color_picker, context_menus, dialogs, document_tabs, empty_state, loading, menus,
-    option_bar, right_dock, status_bar, title_bar, toasts, tool_rail, tooltips,
+    brush_menu, color_picker, dialogs, document_tabs, empty_state, loading, menus, option_bar,
+    right_dock, status_bar, title_bar, toasts, tool_rail, tooltips,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -432,9 +431,8 @@ pub(crate) fn render(
                 cx,
             )))
         })
-        // Overlays last on the root — GPUI has no z_index, paint order is tree
-        // order. Each is gated on the shot id so a plain launch still renders
-        // the default shell unchanged.
+        // Overlays last on the root: GPUI has no z_index, paint order is tree
+        // order.
         .when(selection_flyout_open, |el| {
             el.child(tool_rail::render_flyout(state, selection_shape, cx))
         })
@@ -458,7 +456,7 @@ pub(crate) fn render(
             let (x, y) = menus::clamp_popup(
                 position.0,
                 position.1,
-                context_menus::CTX_W,
+                menus::CTX_W,
                 menus::CANVAS_MENU_H,
                 vw,
                 vh,
@@ -483,7 +481,7 @@ pub(crate) fn render(
             } else {
                 menus::LAYER_MENU_SINGLE_H
             };
-            let (x, y) = menus::clamp_popup(x, y, context_menus::CTX_W, h, vw, vh);
+            let (x, y) = menus::clamp_popup(x, y, menus::CTX_W, h, vw, vh);
             el.child(menus::render_layer_context(state, (x, y), core_id, cx))
         })
         .when_some(brush_menu, |el, _| {
@@ -520,28 +518,7 @@ pub(crate) fn render(
                 ))
             },
         )
-        .when(shot::starts_with("ctx-"), |el| {
-            el.child(context_menus::render())
-        })
-        .when(shot::starts_with("empty-"), |el| {
-            // The empty card is centred in the canvas column, which
-            // moves with the viewport (and with the wide dock widths). The
-            // card is positioned in window coordinates, so the column's left
-            // edge (the rail width) is part of the answer.
-            let col_left = RAIL_W;
-            let col_w = f32::from(window.viewport_size().width) - RAIL_W - dock_w;
-            el.child(empty_state::render(col_left, col_w))
-        })
-        .when(shot::starts_with("tooltip-"), |el| {
-            el.child(tooltips::render())
-        })
-        .when(shot::starts_with("menu-"), |el| {
-            el.child(menus::render(state, cx))
-        })
-        .when(shot::starts_with("dialog-"), |el| {
-            el.child(dialogs::render())
-        })
-        .when(loading.is_some() || shot::starts_with("loading-"), |el| {
+        .when(loading.is_some(), |el| {
             let progress = match loading {
                 Some(crate::state::LoadingState::Progress(fraction)) => Some(fraction),
                 _ => None,
@@ -549,17 +526,12 @@ pub(crate) fn render(
             el.child(loading::render(progress))
         })
         // A hovered rail button's own tooltip, painted here because the panel
-        // overlaps the canvas and GPUI paints in tree order. The `tooltip-*` fixture
-        // above is the captured equivalent.
+        // overlaps the canvas and GPUI paints in tree order.
         .child(tooltips::render_live(state, cx))
         // Last child in the window-sized root: the host stacks at level 50
         // there, and GPUI paints in tree order, so anything appended earlier
         // sits under the dock (`views::toasts` module docs).
-        .child(if shot::starts_with("toast-") {
-            toasts::render().into_any_element()
-        } else {
-            toasts::render_live(state, cx).into_any_element()
-        })
+        .child(toasts::render_live(state, cx))
 }
 
 /// Transparent pointer surface over the canvas slot.

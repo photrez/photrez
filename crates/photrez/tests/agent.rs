@@ -3395,8 +3395,8 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     assert!(available.iter().any(|name| name == "set_layer_visibility"));
     assert!(!available.iter().any(|name| name == "undo"));
     assert!(!available.iter().any(|name| name == "redo"));
-    // The shot document's active layer is the seeded background raster, so
-    // rasterize is unavailable as well as undo and redo.
+    // The fixture document's active layer is a raster, so rasterize is
+    // unavailable as well as undo and redo.
     let unavailable_names: Vec<_> = unavailable
         .iter()
         .filter_map(|entry| entry["name"].as_str())
@@ -3426,6 +3426,9 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     let document_id = result["result"]["active_document_id"]
         .as_str()
         .ok_or("active document id missing")?;
+    let layer_id = result["result"]["active_layer_id"]
+        .as_str()
+        .ok_or("active layer id missing")?;
     let state = live_request(
         &app.handshake,
         raw_body(&app.handshake, "state", json!({})),
@@ -3440,7 +3443,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
             "--method",
             "set-layer-visibility",
             "--layer",
-            "background",
+            layer_id,
             "--visible",
             "false",
             "--expected-version",
@@ -3505,7 +3508,7 @@ fn live_ui_snapshot_reports_real_controls() -> Result<(), Box<dyn Error>> {
     );
     drop(app);
 
-    let no_document = launch_live_with_shot("no-document", Some("write"), false, true, None, None)?;
+    let no_document = launch_live_with_open("no-document", Some("write"), false, true, None)?;
     // Red: this instance's first snapshot was read before its tree was ready,
     // so command availability could be empty for the wrong reason. Green: wait
     // on this instance with the bounded helper and assert it is ready first.
@@ -3891,22 +3894,49 @@ fn launch_live_inner(
     expired: bool,
     a11y: bool,
 ) -> Result<LiveApp, Box<dyn Error>> {
-    launch_live_with_shot(name, consent, expired, a11y, Some("shell-doc-tab"), None)
+    launch_live_seeded(name, consent, expired, a11y)
 }
 
-fn launch_live_with_shot(
+fn launch_live_with_open(
     name: &str,
     consent: Option<&str>,
     expired: bool,
     a11y: bool,
-    shot: Option<&str>,
     open: Option<&Path>,
+) -> Result<LiveApp, Box<dyn Error>> {
+    launch_live_app(name, consent, expired, a11y, open, false)
+}
+
+/// Launch with a fixture document, for the bridge tests that need one open.
+fn launch_live_seeded(
+    name: &str,
+    consent: Option<&str>,
+    expired: bool,
+    a11y: bool,
+) -> Result<LiveApp, Box<dyn Error>> {
+    launch_live_app(name, consent, expired, a11y, None, true)
+}
+
+fn launch_live_app(
+    name: &str,
+    consent: Option<&str>,
+    expired: bool,
+    a11y: bool,
+    open: Option<&Path>,
+    seed_document: bool,
 ) -> Result<LiveApp, Box<dyn Error>> {
     // Red: the launcher removed and recreated a PID-named directory it did not
     // own, so a parallel run could delete another run's handshake. Green: the
     // workspace claims a private directory and LiveApp keeps it until the
     // child has stopped.
     let workspace = Workspace::new()?;
+    let seeded;
+    let open = if open.is_none() && seed_document {
+        seeded = workspace.fixture("startup.ptz")?;
+        Some(seeded.as_path())
+    } else {
+        open
+    };
     let handshake_path = workspace.path("handshake.json");
     let cache = workspace.path("cache");
     let config = workspace.path("config");
@@ -3922,9 +3952,6 @@ fn launch_live_with_shot(
         .env("XDG_CONFIG_HOME", &config)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(shot) = shot {
-        command.args(["--shot", shot]);
-    }
     if let Some(path) = open {
         command.arg("--open").arg(path);
     }
@@ -4120,7 +4147,7 @@ fn live_viewport_operations() -> Result<(), Box<dyn Error>> {
     // demo document's oversized preview frame on macOS.
     let workspace = Workspace::new()?;
     let doc = workspace.fixture("input.ptz")?;
-    let app = launch_live_with_shot("viewport", Some("write"), false, true, None, Some(&doc))?;
+    let app = launch_live_with_open("viewport", Some("write"), false, true, Some(&doc))?;
     // Snapshot assertions need an accessibility tree. Bridge checks run on
     // every platform, including the headless Linux and macOS runners.
     let a11y = live_a11y_ready(&app.handshake)?;
@@ -4226,7 +4253,7 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
         height: 1.0,
         output: multi.clone(),
     })?;
-    let app = launch_live_with_shot("metadata", Some("write"), false, true, None, Some(&multi))?;
+    let app = launch_live_with_open("metadata", Some("write"), false, true, Some(&multi))?;
     // Snapshot assertions need an accessibility tree. Bridge checks run on
     // every platform, including the headless Linux and macOS runners.
     let a11y = live_a11y_ready(&app.handshake)?;
@@ -4347,14 +4374,8 @@ fn live_layer_metadata_operations() -> Result<(), Box<dyn Error>> {
     assert_eq!(result["error"]["code"], "token_rejected");
     drop(app);
 
-    let read_only = launch_live_with_shot(
-        "metadata-read",
-        Some("read"),
-        false,
-        true,
-        None,
-        Some(&multi),
-    )?;
+    let read_only =
+        launch_live_with_open("metadata-read", Some("read"), false, true, Some(&multi))?;
     let denied = live_request(
         &read_only.handshake,
         raw_body(
@@ -4396,7 +4417,7 @@ fn live_selection_operations() -> Result<(), Box<dyn Error>> {
     // the bridge checks running there without depending on that frame.
     let workspace = Workspace::new()?;
     let doc = workspace.fixture("input.ptz")?;
-    let app = launch_live_with_shot("selection", Some("write"), false, true, None, Some(&doc))?;
+    let app = launch_live_with_open("selection", Some("write"), false, true, Some(&doc))?;
     // Snapshot assertions need an accessibility tree. Bridge checks run on
     // every platform, including the headless Linux and macOS runners.
     let a11y = live_a11y_ready(&app.handshake)?;
@@ -4543,7 +4564,7 @@ fn live_selection_operations() -> Result<(), Box<dyn Error>> {
 fn live_transform_layer_operation() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let doc = workspace.fixture("input.ptz")?;
-    let app = launch_live_with_shot("transform", Some("write"), false, true, None, Some(&doc))?;
+    let app = launch_live_with_open("transform", Some("write"), false, true, Some(&doc))?;
     // Snapshot assertions need an accessibility tree. Bridge checks run on
     // every platform, including the headless Linux and macOS runners.
     let a11y = live_a11y_ready(&app.handshake)?;
@@ -4681,7 +4702,7 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let doc = workspace.path("shape.ptz");
     shape_document(&doc)?;
-    let app = launch_live_with_shot("baking", Some("write"), false, true, None, Some(&doc))?;
+    let app = launch_live_with_open("baking", Some("write"), false, true, Some(&doc))?;
     // Snapshot assertions need an accessibility tree. Bridge checks run on
     // every platform, including the headless Linux and macOS runners.
     let a11y = live_a11y_ready(&app.handshake)?;
@@ -4818,8 +4839,7 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
     drop(app);
     std::thread::sleep(std::time::Duration::from_millis(500));
 
-    let read_only =
-        launch_live_with_shot("baking-read", Some("read"), false, true, None, Some(&doc))?;
+    let read_only = launch_live_with_open("baking-read", Some("read"), false, true, Some(&doc))?;
     let mut denied = json!({"layer_id": "shape-1"});
     denied["expected_version"] = json!(0);
     assert_eq!(
@@ -4862,7 +4882,7 @@ fn live_adjustment_and_rasterize_operations() -> Result<(), Box<dyn Error>> {
 fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
     let workspace = Workspace::new()?;
     let doc = workspace.fixture("canvas.ptz")?;
-    let app = launch_live_with_shot("canvas", Some("write"), false, true, None, Some(&doc))?;
+    let app = launch_live_with_open("canvas", Some("write"), false, true, Some(&doc))?;
     // Snapshot assertions need an accessibility tree. Bridge checks run on
     // every platform, including the headless Linux and macOS runners.
     let a11y = live_a11y_ready(&app.handshake)?;
@@ -4998,8 +5018,7 @@ fn live_canvas_operations() -> Result<(), Box<dyn Error>> {
     drop(app);
     std::thread::sleep(std::time::Duration::from_millis(500));
 
-    let read_only =
-        launch_live_with_shot("canvas-read", Some("read"), false, true, None, Some(&doc))?;
+    let read_only = launch_live_with_open("canvas-read", Some("read"), false, true, Some(&doc))?;
     let mut denied = json!({"width": 4.0, "height": 4.0});
     denied["expected_version"] = json!(0);
     assert_eq!(
@@ -5111,7 +5130,7 @@ fn mcp_live_call_exposes_the_editor_bridge() -> Result<(), Box<dyn Error>> {
     // See `live_selection_operations`: the live `state` reply for the demo
     // document is large enough to be cut on macOS.
     let doc = workspace.fixture("input.ptz")?;
-    let app = launch_live_with_shot("mcp-live", Some("write"), false, true, None, Some(&doc))?;
+    let app = launch_live_with_open("mcp-live", Some("write"), false, true, Some(&doc))?;
     // The MCP live_call path does not need an accessibility tree. Only the
     // ui-snapshot assertion is gated, so the handshake read-root check still
     // runs on the headless Linux and macOS runners.

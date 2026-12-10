@@ -347,8 +347,7 @@ impl App {
             let doc_size = self
                 .active_document
                 .as_ref()
-                .map(|document| document.canvas.dimensions())
-                .or_else(|| self.demo_canvas.as_ref().map(CanvasImage::dimensions));
+                .map(|document| document.canvas.dimensions());
             if let Some(doc_size) = doc_size
                 && let Some((x, y)) = crate::app::canvas_input::canvas_doc_coords(
                     position,
@@ -416,11 +415,6 @@ impl App {
         self.active_document
             .as_ref()
             .map(|document| document.canvas.dimensions())
-            .or_else(|| {
-                self.demo_canvas
-                    .as_ref()
-                    .map(crate::display::canvas_bridge::CanvasImage::dimensions)
-            })
     }
 
     /// The brush ring in document space, or `None` when no ring may show.

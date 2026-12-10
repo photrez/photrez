@@ -31,7 +31,7 @@ fn opacity_rows_print_the_layer_not_a_specimen() {
 #[test]
 fn transform_rows_read_the_layer_or_fall_back_to_the_baseline() {
     // The live branch is what a mounted document drives; the fallback is what
-    // the engine-less shot path paints, and it keeps the baseline's own numbers.
+    // renders when there is no layer, and it keeps the recorded numbers.
     assert_eq!(transform::row_text(Some(2.4), transform::REST_W), "2");
     assert_eq!(transform::row_text(Some(39.6), transform::REST_X), "40");
     assert_eq!(transform::row_text(None, transform::REST_W), "800");

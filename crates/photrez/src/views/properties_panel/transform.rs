@@ -6,10 +6,9 @@ use rust_i18n::t;
 use super::*;
 
 /// Whole pixels and whole degrees: the rows carry no fractional measure.
-/// The shot path launches without an engine, so it has no layer to read. These
-/// are the numbers the baseline paints for it: the demo document's full-canvas
-/// base layer at 0,0 in an 800x600 page, unscaled. A live document answers
-/// through `App::transform_readout`, which is what the mounted tests drive.
+/// With no layer to read, these are the resting numbers: a full-canvas base
+/// layer at 0,0 in an 800x600 page, unscaled. A live document answers through
+/// `App::transform_readout`, which is what the mounted tests drive.
 pub(super) const REST_X: &str = "0";
 pub(super) const REST_Y: &str = "0";
 pub(super) const REST_W: &str = "800";
@@ -27,8 +26,8 @@ pub(super) fn opacity_percent(opacity: f64) -> f32 {
     (opacity.clamp(0., 1.) * 100.).round() as f32
 }
 
-/// One row's text: the layer's own measure, or the baseline number when the shot
-/// path has no engine to read.
+/// One row's text: the layer's own measure, or the resting number when there
+/// is no layer to read.
 pub(super) fn row_text(value: Option<f64>, rest: &str) -> String {
     match value {
         Some(value) => format!("{}", value.round()),

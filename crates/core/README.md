@@ -94,8 +94,8 @@ application imports.
   write path. `PixelLayer` itself is still nameable by the host through this crate
   and carries public `pixels`, so the gate limits the package edge, not every
   method on a re-exported type.
-- The raw process-global registry remains behind the non-default `legacy-host`
-  feature. Do not re-export new functions from it.
+- The raw process-global registry is test-only. Do not re-export new functions
+  from it.
 - `geometry` and `parallel` are public leaf helpers with no in-repo caller. Do
   not add behavior there without a consumer.
 - `pixel::store -> raster::paint::raster` is a real composition edge. Do not
