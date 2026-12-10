@@ -52,6 +52,8 @@ pub(crate) fn run_ci() -> i32 {
             ],
         ),
         ("core tests", vec!["test", "-p", "photrez-core"]),
+        ("storage tests", vec!["test", "-p", "photrez-storage"]),
+        ("agent tests", vec!["test", "-p", "photrez-agent"]),
         ("workspace tests", vec!["test", "--workspace"]),
     ] {
         eprintln!("xtask ci: {label}");

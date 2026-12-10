@@ -10,7 +10,13 @@ pub mod engine;
 // The document model, owned by `photrez-document` and re-exported so callers keep
 // one entry point.
 pub mod document;
+// Crop preflight shared by the headless adapter and the editor bridge.
+pub mod crop_limits;
 pub mod geometry;
+// Resource limits the engine and the headless storage path both enforce.
+pub mod limits;
+// The refusal shape shared by the headless adapter and the editor bridge.
+pub mod operation;
 pub mod parallel;
 // Pixel ownership: the document-namespaced registry, the store that binds
 // buffers to a document's history, its byte accounting, and the image payload
@@ -27,3 +33,8 @@ pub use photrez_raster as raster;
 // metadata it draws lives in `document`.
 pub use photrez_render as render;
 pub(crate) mod wire;
+
+/// The bundled Inter face. The UI registers it for its own text, and the
+/// headless document and agent paths pass it to text compositing, so the bytes
+/// have one owner instead of a copy per crate.
+pub const INTER: &[u8] = include_bytes!("../assets/inter-latin.ttf");

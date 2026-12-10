@@ -102,6 +102,16 @@ jobs:
       - name: Render tests
         run: cargo test -p photrez-render
 
+      # The file boundary and document save/load path are headless, so they
+      # report on their own package before the app links.
+      - name: Storage tests
+        run: cargo test -p photrez-storage
+
+      # The operation surface and MCP server link no GPUI, so the headless
+      # adapter is tested without a display.
+      - name: Agent tests
+        run: cargo test -p photrez-agent
+
       # Lint gate: `-D warnings` keeps new code clippy-clean; fmt --check
       # keeps the tree rustfmt-stable (run `cargo fmt` locally when this fails).
       - name: Clippy (deny warnings)
@@ -142,6 +152,11 @@ jobs:
       # shaders, which the debug profile skips.
       - name: Build the app
         run: cargo build -p photrez
+
+      # The headless adapter ships as its own binary now, so its link is
+      # checked beside the app's instead of riding the workspace tests.
+      - name: Build the agent
+        run: cargo build -p photrez-agent
 
       - name: Docs (deny warnings)
         # `VAR=value command` is shell syntax; the Windows runner's default

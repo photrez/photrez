@@ -54,6 +54,9 @@ photrez-document = { opt-level = 3 }
 photrez-format = { opt-level = 3 }
 photrez-raster = { opt-level = 3 }
 photrez-render = { opt-level = 3 }
+# The headless document path decodes and encodes the same pixels as the app,
+# so it keeps the pixel crates' level in dev builds.
+photrez-storage = { opt-level = 3 }
 
 # Dev builds need backtraces, not variable-level DWARF: full debug info was most
 # of the 773 MB binary (292 MB with this setting). When a debugger needs

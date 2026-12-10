@@ -133,12 +133,12 @@ single-use token from `prepare-destructive`, `overwrite-file` replaces the
 target and `delete-file` moves it into `.photrez-quarantine` in the write root.
 
 ```bash
-cargo run -p photrez --bin photrez-agent -- inspect \
+cargo run -p photrez-agent -- inspect \
   --read-root <dir> --json <file.ptz>
-cargo run -p photrez --bin photrez-agent -- set-layer-visibility \
+cargo run -p photrez-agent -- set-layer-visibility \
   --read-root <dir> --write-root <dir> \
   --layer <layer-id> --visible false --json <input.ptz> <new-output.ptz>
-cargo run -p photrez --bin photrez-agent -- render \
+cargo run -p photrez-agent -- render \
   --read-root <dir> --write-root <dir> --json <input.ptz> <new-output.png>
 ```
 
@@ -490,10 +490,16 @@ Before opening a pull request, run the local workspace gates:
 ```bash
 cargo xtask ci        # format, clippy, core and workspace tests
 cargo build -p photrez
+cargo build -p photrez-agent
 ```
 
-The last command builds the shipped executable: the workspace tests only build
-test harnesses, so the app binary is linked here.
+The build commands link the shipped executable and the headless agent:
+the workspace tests only build test harnesses, so both binaries are linked
+here.
+
+`cargo test -p photrez --test agent` drives the `photrez-agent` binary for its
+live bridge tests, so run `cargo build -p photrez-agent` first when you run
+that target alone. A workspace test run builds it automatically.
 
 CI adds gates that `cargo xtask ci` does not run. Two need no runner setup.
 Install the tool once and run both checks locally before a pull request:
@@ -556,6 +562,7 @@ Describe changes in product and technical terms. Public documents must not link 
 ## Code Standards
 
 - **Application:** Native Rust with GPUI; `photrez-core` owns canonical document state, pixels, and history.
+- **Headless adapters:** `photrez-storage` owns document IO and the file boundary; `photrez-agent` owns the MCP server and CLI and links no GPUI.
 - **History Safety:** Always commit document state to history before executing destructive mutations.
 - **Design:** Follow the product guidance in `docs/DESIGN.md` and `docs/UI_GUIDE.md`.
 

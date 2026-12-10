@@ -1,0 +1,39 @@
+[package]
+name = "photrez-agent"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Headless document operations and the MCP adapter for Photrez"
+repository = "https://github.com/photrez/photrez"
+rust-version.workspace = true
+
+# The same strict gate the app carries: an unsafe block, dead code, or an
+# unwrap/expect/panic in non-test code fails the build. Tests may use them
+# through clippy.toml, and a justified suppression names its reason.
+[lints.rust]
+unsafe_code = "deny"
+dead_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+photrez-core = { path = "../core" }
+photrez-storage = { path = "../storage" }
+cap-std = "4.0.3"
+# CLI argument parsing and help text for the MCP and live adapters.
+clap = "4.6.7"
+# Official MCP Rust SDK. The maintainer approved 3.x; the exact pin keeps the
+# protocol behavior fixed.
+rmcp = { version = "=3.11.0", features = ["server", "transport-io", "schemars"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["rt", "io-std", "io-util", "sync"] }
+
+[dev-dependencies]
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
