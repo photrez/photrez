@@ -31,7 +31,7 @@ because it has not been built yet.
 | Shipped | Ten-tool rail: Move (`V`), Selection (`M`), Crop (`C`), Eyedropper (`I`), Brush (`B`), Eraser (`E`), Paint Bucket (`G`), Gradient (`Shift+G`), Shape (`U`), Text (`T`), with an option bar for the active tool. |
 | Shipped | Brush and eraser with separate size/hardness/strength plus flow and smoothing, six presets, a calibrated soft-edge profile, `[`/`]` size steps, Shift+`[`/`]` hardness steps, Shift-click straight lines, Shift-drag axis lock, Alt-hold colour sampling, and a right-click brush menu over the canvas. A 20% alpha size ring follows the pointer and keeps a centre crosshair for the brush. On Windows the ring is a separate click-through layered window, so moving it does not repaint the shell and the system pointer is hidden; other platforms paint the ring and hide the system pointer, and very large rings use the painted ring. On the Background layer the eraser paints the background swatch instead of erasing to transparent. |
 | Shipped | Paint Bucket with tolerance, contiguous toggle and selection-aware fill; Gradient with linear/radial types, presets, reverse, and a live distance/angle overlay during the drag. |
-| Shipped | Shape tool with ten kinds (rectangle, ellipse, line, triangle, star, block arrow, heart, diamond, speech bubble, hexagon) kept parametric, with fill and stroke popovers for colour and width. |
+| Shipped | Shape tool with ten kinds (rectangle, ellipse, line, triangle, star, block arrow, heart, diamond, speech bubble, hexagon) kept parametric, with fill and stroke popovers for colour and width. A shape layer saved with a linear or radial gradient fill renders from that definition (closed shapes; a Line renders its stroke instead); the popover edits solid colour only. |
 | Shipped | Eyedropper samples the composited canvas and shows the hex value, with an optional auto-copy preference. |
 | Partial | Crop with a Modern mode that tracks picture offset in screen pixels and renders nonzero offset and straighten rotation through a derived viewport raster; preview rebuilding is asynchronous. The bar supports handle resize, frame move, ratio presets and locking, Size mode at a 300 PPI base, delete-cropped-pixels and fill-background options, straighten and quarter-turn controls, five composition guides, arrow-key nudge and per-crop undo. Apply, Enter, the bar button and double-click share one region resolver; Classic mode moves the frame over a still picture. Gaps: low-zoom memory qualification, remaining lifecycle cases, snap and rotation ring, rotated Classic frame, hidden preview, and rendered shield or handle styling. |
 
@@ -64,9 +64,9 @@ because it has not been built yet.
 | --- | --- |
 | Shipped | Text tool (`T`): click starts an empty point-text session; typing is WYSIWYG through the document's own rasterizer; `Ctrl+Enter` commits one core history entry and names the layer from its content; Escape cancels; click-away commits; an empty buffer is discarded. |
 | Shipped | Text option bar and Properties typography branch carry font family, size, alignment, colour, and a stroke popover (width, colour, outside/center/inside); line height and tracking appear in edit mode. |
-| Partial | Text rendering covers regular point text fill and stroke; italic, underline, weights and area-text boxes are outside the current rasterizer subset. |
+| Shipped | Text rendering covers point and area text with fill, stroke, weight, italic, underline and strikethrough; golden PNGs pin the measured cases. |
 | Shipped | Text layers persist as re-editable metadata in `.ptz` and stay parametric across document boundaries. |
-| Shipped | Rasterize a text layer from its option bar: the rendered bitmap becomes the layer's own pixel content in one history entry, the layer then composites from those pixels, and it is no longer re-editable as text. Text the rasterizer cannot render, such as underline, strikethrough, uppercase or a bold weight, is refused with a typed error and stays a text layer. |
+| Shipped | Rasterize a text layer from its option bar: the rendered bitmap becomes the layer's own pixel content in one history entry, the layer then composites from those pixels, and it is no longer re-editable as text. Text that fails validation, such as a non-finite size, is refused with a typed error and stays a text layer. |
 
 ## Colour
 
@@ -121,6 +121,14 @@ because it has not been built yet.
 | Shipped | The window reopens at the remembered position, size and maximized state; a record that no longer lands on a connected display falls back to the centered default. |
 | Shipped | Image files dropped onto the window open as documents. |
 | Not implemented | A screen-reader accessibility tree: the current GPUI runtime exposes no platform accessibility provider. |
+
+## Automation
+
+| Status | Capability |
+| --- | --- |
+| Shipped | `photrez-agent` inspects and edits `.ptz` files and renders PNGs without starting the editor. CLI and MCP call one shared operation core. File access is limited to approved roots, and a non-destructive write never replaces an existing destination. The opt-in `overwrite_file` command can replace a destination when `--allow-destructive` and a valid confirmation token are supplied; it quarantines the original before publishing replacement bytes at the same path. Saves recheck at publication time that the destination directory still resolves beneath an approved root, and refuse before writing there if it was moved out mid-save. MCP serves a deterministic tool list over stdio, discoverable with `tools/list`; destructive tools appear only with `--allow-destructive`. The list includes text strokes, decorations, gradient paint and advanced crop. |
+| Shipped | Live editor control is opt-in. The editor writes a handshake file only for a launched session, and the agent presents a session id and token. Read consent allows state inspection; write consent allows broad live edits to the active document, including layer visibility changes, history steps, crop, rasterize, and layer transforms that can discard pixels. Every write carries the version last read from the open document. Live edits do not directly write the source `.ptz` file, but they can dirty the document and cause the editor to write it to an autosave cache. |
+| Shipped | `ui-snapshot` is a read-only view of the live editor. It lists accessibility controls and focus, reports enablement and a short reason for `set-layer-visibility`, `undo` and `redo`, and names the active document and layer. It needs a live session, a valid token, read consent and an active accessibility tree. With no document open the snapshot still succeeds and marks all three commands unavailable. Control bounds stay `null` because the debug accessibility tree does not carry rectangles. |
 
 ## Internationalization
 

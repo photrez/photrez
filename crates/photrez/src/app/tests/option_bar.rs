@@ -188,13 +188,17 @@ fn option_bar_controls_show_hover_tooltips(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         window.click("opt-stroke-enable", cx);
         window.render_frame(cx);
-        window.click("opt-fill", cx);
+        window.click("opt-fill-mode", cx);
+        window.render_frame(cx);
+        window.click("opt-fill-mode-option-2", cx);
         window.render_frame(cx);
         assert!(
             window.try_find("opt-fill-color").is_none(),
             "the fill swatch unmounts once Fill is off"
         );
-        window.click("opt-fill", cx);
+        window.click("opt-fill-mode", cx);
+        window.render_frame(cx);
+        window.click("opt-fill-mode-option-0", cx);
         window.render_frame(cx);
         assert!(
             window.try_find("opt-fill-color").is_some(),

@@ -343,6 +343,56 @@ fn transform_layer_flip_projects_onto_render_layer() {
 }
 
 #[test]
+fn transform_layer_refuses_locked_fields() {
+    // RED before fix: TransformLayer wrote x/y/rotation on locked layers and
+    // reported the requested transform as applied. GREEN: the base lock
+    // blocks every field, the position lock blocks x/y only (scale stays
+    // available, as in the editor), and the rotation lock blocks rotation.
+    let patch = |x: f64, rotation: f64, scale_x: f64| TransformPatch {
+        x,
+        y: 0.0,
+        scale_x,
+        scale_y: 1.0,
+        rotation,
+        flip_h: None,
+        flip_v: None,
+    };
+    let mut e = engine();
+    e.apply(env(Command::SetLayersLocked {
+        ids: vec!["L1".to_owned()],
+        kind: LockKind::Position,
+        locked: true,
+    }))
+    .unwrap();
+    let before = e.snapshot();
+    let rejected = e.apply(env(Command::TransformLayer {
+        id: "L1".into(),
+        transform: patch(5.0, 0.0, 1.0),
+    }));
+    assert_eq!(rejected.unwrap_err().code, "E_INVALID");
+    assert_eq!(e.snapshot(), before, "a refused transform must not mutate");
+    // Scale is not position: still allowed under the position lock.
+    e.apply(env(Command::TransformLayer {
+        id: "L1".into(),
+        transform: patch(0.0, 0.0, 2.0),
+    }))
+    .unwrap();
+    assert_eq!(find(&e, "L1").scale_x, 2.0);
+    e.apply(env(Command::SetLayersLocked {
+        ids: vec!["L1".to_owned()],
+        kind: LockKind::Rotation,
+        locked: true,
+    }))
+    .unwrap();
+    let rejected = e.apply(env(Command::TransformLayer {
+        id: "L1".into(),
+        transform: patch(0.0, 45.0, 2.0),
+    }));
+    assert_eq!(rejected.unwrap_err().code, "E_INVALID");
+    assert_eq!(find(&e, "L1").rotation, 0.0);
+}
+
+#[test]
 fn unknown_id_is_noop_for_metadata_arms() {
     // Mirrors DeleteLayer: a missing id is a silent no-op (no error).
     let mut e = engine();
@@ -526,6 +576,7 @@ pub(crate) fn shape_params() -> ShapeParams {
         height: 80.0,
         radius: 6.0,
         fill: ShapeFill {
+            gradient: None,
             kind: ShapeFillKind::Solid,
             color: "#E15A17".into(),
         },
@@ -678,6 +729,36 @@ fn set_layer_params_both_none_rejects_with_e_invalid() {
     assert_eq!(res.unwrap_err().code, "E_INVALID");
     // No mutation, no DV bump, no history entry.
     assert_eq!(e.snapshot(), before);
+}
+
+#[test]
+fn set_layer_params_refuses_oversized_nonempty_text() {
+    // RED before fix: an oversized empty text layer loads (the compositor
+    // skips glyph rasterization), but editing it to nonempty content at
+    // the same size saved a layer that then failed the seed check on
+    // reopen. GREEN: the transition is refused before mutation, while
+    // oversized EMPTY text stays editable.
+    let mut e = engine();
+    let before = e.snapshot();
+    let mut oversized = text_data();
+    oversized.font_size = 8192.0;
+    let res = e.apply(env(Command::SetLayerParams {
+        id: "L1".into(),
+        shape_params: None,
+        text_data: Some(oversized),
+    }));
+    assert_eq!(res.unwrap_err().code, "E_INVALID");
+    assert_eq!(e.snapshot(), before, "the refusal mutates nothing");
+
+    let mut empty = text_data();
+    empty.font_size = 8192.0;
+    empty.content = String::new();
+    e.apply(env(Command::SetLayerParams {
+        id: "L1".into(),
+        shape_params: None,
+        text_data: Some(empty),
+    }))
+    .expect("oversized empty text stays editable");
 }
 
 #[test]

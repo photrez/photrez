@@ -24,6 +24,12 @@ Version 3 is the production writer. A format change must be additive and ship a
 migrator; the writer's bytes are guarded by a tracked golden under
 `tests/fixtures/`. See [`docs/ptz-migration.md`](../../docs/ptz-migration.md).
 
+A shape gradient fill stays inside the version-3 union: the writer emits
+`fill.kind: "solid"` and carries the definition in the additive `gradient`
+field. A version-3 reader that knows only `none` and `solid` opens the file and
+paints the base colour; readers in this repository restore the gradient kind
+from the field. Do not write the `gradient` kind, which older readers reject.
+
 ## Test
 
 ```text

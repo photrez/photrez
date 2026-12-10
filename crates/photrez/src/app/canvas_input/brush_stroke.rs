@@ -38,6 +38,24 @@ impl App {
         }
     }
 
+    /// True when an active brush/eraser stroke targets `layer_id` and its
+    /// captured buffer dimensions differ from `width` x `height` (e.g. a
+    /// crop fill rebuilt the Background at the final canvas size). The
+    /// stroke indexes the target buffer by the captured stride, so it
+    /// must be cancelled before it can commit against the new buffer.
+    pub(crate) fn active_brush_buffer_changed(
+        &self,
+        layer_id: &str,
+        width: f64,
+        height: f64,
+    ) -> bool {
+        self.input.active_brush().is_some_and(|stroke| {
+            stroke.target.layer_id == layer_id
+                && (f64::from(stroke.target.width) != width
+                    || f64::from(stroke.target.height) != height)
+        })
+    }
+
     pub(super) fn clear_brush_axis(&mut self) {
         self.brush_axis_lock = None;
         self.brush_stroke_start = None;

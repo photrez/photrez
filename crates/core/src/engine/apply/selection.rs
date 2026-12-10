@@ -16,18 +16,21 @@ impl DocumentCore {
             Command::SetSelection { selection } => {
                 // Trust boundary: reject non-finite or negative-dimension geometry
                 // before any mutation (selection is host-driven; garbage in must
-                // not reach the engine state).
+                // not reach the engine state). A finite field can still overflow
+                // when corners are rotated, and the selection mask rejects those
+                // non-finite bounds later with a misleading "empty" error.
                 let bad = !selection.x.is_finite()
                     || !selection.y.is_finite()
                     || !selection.width.is_finite()
                     || !selection.height.is_finite()
                     || !selection.angle.is_finite()
                     || selection.width < 0.0
-                    || selection.height < 0.0;
+                    || selection.height < 0.0
+                    || !selection_corners_are_finite(&selection);
                 if bad {
                     return Err(ProtocolError {
                         code: "E_INVALID".to_string(),
-                        message: "setSelection requires finite x/y/width/height/angle and width/height >= 0".to_string(),
+                        message: "setSelection requires finite x/y/width/height/angle, finite rotated corners, and width/height >= 0".to_string(),
                     });
                 }
                 self.set_engine_selection(Some(selection));
@@ -96,8 +99,15 @@ impl DocumentCore {
             }
             Command::TransformLayer { id, transform } => {
                 if let Some(pos) = self.layers.position_by_id(&id) {
-                    let _e = self.begin_forward("Transform Layer", std::slice::from_ref(&id));
                     let mut layer = self.layers.get(pos).expect("layer present").clone();
+                    if let Some(reason) = super::batch::transform_lock_violation(&layer, &transform)
+                    {
+                        return Err(ProtocolError {
+                            code: "E_INVALID".to_string(),
+                            message: format!("TransformLayer on {id}: {reason}"),
+                        });
+                    }
+                    let _e = self.begin_forward("Transform Layer", std::slice::from_ref(&id));
                     layer.x = transform.x;
                     layer.y = transform.y;
                     layer.scale_x = transform.scale_x;
@@ -195,4 +205,25 @@ impl DocumentCore {
             _ => unreachable!("non-selection/transform command reached selection arm"),
         }
     }
+}
+
+/// Corners of a clockwise-rotated selection rectangle. Each field can be
+/// finite while the rotated corner still overflows, so the command guard checks
+/// the corners the selection mask will use.
+fn selection_corners_are_finite(selection: &SelectionState) -> bool {
+    let (sin, cos) = selection.angle.to_radians().sin_cos();
+    let center_x = selection.x + selection.width / 2.0;
+    let center_y = selection.y + selection.height / 2.0;
+    let half_width = selection.width / 2.0;
+    let half_height = selection.height / 2.0;
+    [
+        (-half_width, -half_height),
+        (half_width, -half_height),
+        (half_width, half_height),
+        (-half_width, half_height),
+    ]
+    .iter()
+    .all(|(dx, dy)| {
+        (center_x + dx * cos - dy * sin).is_finite() && (center_y + dx * sin + dy * cos).is_finite()
+    })
 }

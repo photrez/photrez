@@ -606,6 +606,9 @@ impl App {
             true,
             cx,
         )?;
+        // A pending Move gesture holds pre-crop absolute transforms;
+        // releasing it now must not restore them over the crop offset.
+        self.cancel_transform_drag(cx);
         self.crop_straighten_document_id = None;
         self.state.update(cx, |state, _| {
             let paint_target = state
@@ -632,6 +635,82 @@ impl App {
         }
         cx.notify();
         Ok(())
+    }
+
+    /// A live crop accepted by core shifts the document origin, so any
+    /// Crop-tool frame drawn against the old origin is stale. Discard the
+    /// frame, its gesture history, any pending Move drag, and pending
+    /// drawing gestures holding pre-crop coordinates; a refused crop, or
+    /// one that leaves coordinates unchanged, keeps all of them.
+    pub(crate) fn invalidate_crop_frame(&mut self, cx: &mut Context<Self>) {
+        self.cancel_transform_drag_without_refresh(cx);
+        // An active brush stroke captured the pre-crop canvas dimensions;
+        // committing it against the resized buffer would index out of
+        // bounds. Discard the stroke and its axis-lock preview with it.
+        self.input.cancel();
+        self.brush_axis_lock = None;
+        self.brush_stroke_start = None;
+        self.brush_stroke_start_screen = None;
+        self.crop_drag = None;
+        // A pending Crop, Selection, Shape, Gradient, or Text gesture
+        // still holds pre-crop coordinates; pointer-up or Escape would
+        // commit them against the shifted origin (a Shape drag's start
+        // stays in old coordinates while its endpoint maps to the new
+        // canvas). Discard by tool, not by snapshot presence: a Crop
+        // gesture creating a fresh frame has no crop_start yet but can
+        // already hold a modern preview in old coordinates.
+        if self.pending_gesture.as_ref().is_some_and(|gesture| {
+            matches!(
+                gesture.tool,
+                crate::state::ToolId::Crop
+                    | crate::state::ToolId::Selection
+                    | crate::state::ToolId::Shape
+                    | crate::state::ToolId::Gradient
+                    | crate::state::ToolId::Text
+            )
+        }) {
+            self.pending_gesture = None;
+        }
+        self.crop_straighten_document_id = None;
+        // A retained text draft keeps its pre-crop origin; core moved the
+        // layer, so rebase the draft onto the post-crop geometry (and let
+        // the preview redraw there) instead of leaving doc_x/doc_y stale.
+        if let Some(session) = self.state.read(cx).text_edit.clone()
+            && let Some(doc_id) = self
+                .active_document
+                .as_ref()
+                .map(|document| document.doc_id.clone())
+            && let Some((doc_x, doc_y)) = self
+                .sessions
+                .get(&doc_id)
+                .and_then(|session| session.loaded_document().content_snapshot())
+                .and_then(|content| {
+                    content
+                        .layers
+                        .iter()
+                        .find(|layer| layer.id == session.layer_id)
+                        .map(|layer| (layer.transform.x, layer.transform.y))
+                })
+            && (doc_x != session.doc_x || doc_y != session.doc_y)
+        {
+            self.state.update(cx, |state, _| {
+                if let Some(draft) = state.text_edit.as_mut() {
+                    draft.doc_x = doc_x;
+                    draft.doc_y = doc_y;
+                }
+            });
+            self.refresh_text_preview(cx);
+        }
+        self.state.update(cx, |state, _| {
+            state.crop_rect = None;
+            state.crop_hidden_preview = None;
+            state.crop_history.clear();
+            state.crop_redo.clear();
+            state.crop_offset = (0.0, 0.0);
+            state.crop_rotation = 0.0;
+            state.selection_drag = None;
+        });
+        cx.notify();
     }
 
     /// Crop-tool Cancel: discard the frame and its step history.

@@ -401,35 +401,6 @@ pub(super) fn reverse_button(cx: &gpui_kit::Context<crate::app::App>) -> impl In
 
 // ── Shape ──────────────────────────────────────────────────────────────────────
 
-/// The shape bar's Fill toggle, accent while
-/// filled and field-coloured while off.
-pub(super) fn fill_toggle(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
-    div()
-        .id("opt-fill")
-        .test_support()
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .h_flex()
-        .items_center()
-        .gap(px(ITEM_GAP))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(if enabled { ACCENT_20 } else { color::FIELD })
-        .px(px(PILL_PX))
-        .text_size(px(TEXT_SM))
-        .font_weight(if enabled {
-            FontWeight(600.)
-        } else {
-            FontWeight(500.)
-        })
-        .text_color(if enabled { color::WHITE } else { ZINC })
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-            app.toggle_shape_fill(cx);
-        }))
-        .child(String::from(t!("tools.fill")))
-}
-
 /// The shape bar's 22px fill colour swatch: the selected shape's fill in edit
 /// mode, the paint foreground while drawing the next shape. Clicking opens the
 /// picker on [`crate::state::ColorTarget::ShapeFill`].

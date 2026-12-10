@@ -56,6 +56,7 @@ fn canon_layer(i: usize) -> PtzLayer {
                 height: f * 40.0,
                 radius: f,
                 fill: ShapeFill {
+                    gradient: None,
                     kind: ShapeFillKind::Solid,
                     color: format!("#{:02X}0000", i * 10),
                 },
@@ -134,6 +135,39 @@ fn seeded_engine() -> DocumentCore {
     e
 }
 
+#[test]
+fn seeded_selection_inverts_instead_of_selecting_all() {
+    // RED before fix: seed_ptz loaded the selection into the replica
+    // only, so InvertSelection read the empty engine field and selected
+    // the whole canvas. GREEN: the engine selection seeds from the push.
+    let mut doc = doc_3();
+    doc.width = 64.0;
+    doc.height = 64.0;
+    doc.selection = Some(SelectionState {
+        x: 5.0,
+        y: 6.0,
+        width: 10.0,
+        height: 10.0,
+        angle: 0.0,
+        shape: None,
+        inverted: None,
+    });
+    let mut e = DocumentCore::new();
+    e.seed_layers(vec![render_layer(1), render_layer(2), render_layer(3)], 0);
+    e.seed_ptz(doc);
+    e.apply(env(Command::InvertSelection)).unwrap();
+    let selection = e
+        .ptz_content()
+        .and_then(|content| content.selection.clone())
+        .expect("selection present");
+    assert_eq!(selection.inverted, Some(true));
+    assert_eq!(
+        (selection.x, selection.y, selection.width, selection.height),
+        (5.0, 6.0, 10.0, 10.0),
+        "the saved rectangle inverts in place"
+    );
+}
+
 fn env(cmd: Command) -> CommandEnvelope {
     CommandEnvelope {
         contract_version: CONTRACT_VERSION,
@@ -192,6 +226,17 @@ fn set_opacity_updates_shadow_opacity_keeps_canonical_fields() {
 #[test]
 fn transform_layer_updates_transform_keeps_other_fields() {
     let mut e = seeded_engine();
+    // The seed locks L1's rotation; clear the locks so this test exercises
+    // the transform write itself, not the lock refusal (covered in
+    // commands::transform_layer_refuses_locked_fields).
+    for kind in [LockKind::Base, LockKind::Position, LockKind::Rotation] {
+        e.apply(env(Command::SetLayersLocked {
+            ids: vec!["L1".to_owned()],
+            kind,
+            locked: false,
+        }))
+        .unwrap();
+    }
     e.apply(env(Command::TransformLayer {
         id: "L1".to_string(),
         transform: TransformPatch {

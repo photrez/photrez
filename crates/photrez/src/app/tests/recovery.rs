@@ -116,6 +116,68 @@ fn startup_recovery_restores_autosaves_as_unsaved_tabs(cx: &mut gpui_kit::TestAp
     );
 }
 
+/// RED proof: before the deferral, the startup bridge replaced Recovery with
+/// AgentConsent, so the recovery prompt never appeared on an opted-in launch.
+/// The first dialog assertion fails on that old behavior; the last one fails
+/// without the release from the dialog-close path. Green: the test now runs
+/// the same orchestration as production, so a startup that loses the ordering
+/// fails here instead of passing on a hand-deferred consent.
+#[gpui_kit::test]
+fn agent_consent_waits_until_the_recovery_prompt_closes(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let cache = directory.path().join("recovery-cache");
+    let autosave_dir = cache.join("autosave");
+    std::fs::create_dir_all(&autosave_dir).expect("autosave directory");
+    std::fs::write(
+        autosave_dir.join("multi-doc.ptz"),
+        super::commands::multi_layer_archive_with(false),
+    )
+    .expect("recovery archive is written");
+    std::fs::write(
+        autosave_dir.join("manifest.json"),
+        br#"{"multi-doc":"Multi layer|1700000000000"}"#,
+    )
+    .expect("recovery manifest is written");
+    let file_io = Arc::new(
+        LocalFileIo::new(directory.path(), directory.path().join("approvals.json"))
+            .expect("file boundary opens"),
+    );
+    let (window, content) = mount_app(cx, None, Some(file_io));
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| app.prepare_recovery_from(&cache, cx));
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::Recovery)
+        );
+
+        // Stand in for `agent_bridge::start` without sockets or env changes.
+        // The shared helper must keep Recovery in front after consent lands.
+        crate::start_bridge_after_recovery(&content, cx, |app, cx| {
+            app.update(cx, |app, cx| {
+                app.state_for_test().update(cx, |state, cx| {
+                    state.active_dialog = Some(crate::state::DialogId::AgentConsent);
+                    cx.notify();
+                });
+            });
+        });
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::Recovery),
+            "the recovery prompt stays in front of consent"
+        );
+
+        content.update(cx, |app, cx| {
+            app.decline_autosaves(cx);
+            assert_eq!(
+                app.state_for_test().read(cx).active_dialog,
+                Some(crate::state::DialogId::AgentConsent),
+                "consent is released when recovery closes"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
 /// One document whose snapshot fails must not freeze the rest of the sweep.
 #[gpui_kit::test]
 fn autosave_writes_the_other_dirty_sessions_when_one_snapshot_fails(
