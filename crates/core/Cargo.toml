@@ -1,11 +1,11 @@
 [package]
 name = "photrez-core"
 version = "0.1.0"
-edition = "2024"
-publish = false
-license = "AGPL-3.0-or-later"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
 description = "Core image editing engine for Photrez"
-repository = "https://github.com/photrez/photrez"
+repository.workspace = true
 rust-version.workspace = true
 
 [lints]
@@ -26,9 +26,9 @@ photrez-document = { path = "../document" }
 photrez-format = { path = "../format" }
 photrez-raster = { path = "../raster" }
 photrez-render = { path = "../render" }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["float_roundtrip"] }
-rayon = "1.12.0"
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+rayon.workspace = true
 
 [dev-dependencies]
 uuid = { version = "1.7", features = ["v4"] }

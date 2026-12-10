@@ -1,11 +1,11 @@
 [package]
 name = "photrez-document"
 version = "0.1.0"
-edition = "2024"
-publish = false
-license = "AGPL-3.0-or-later"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
 description = "Canonical Photrez document model: layers, transforms, and layer parameters"
-repository = "https://github.com/photrez/photrez"
+repository.workspace = true
 rust-version.workspace = true
 
 [lints]
@@ -15,7 +15,7 @@ workspace = true
 crate-type = ["rlib"]
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
+serde.workspace = true
 # `float_roundtrip` keeps the f64 text spelling stable, which the `.ptz` writer
 # golden depends on. Match `photrez-core`.
-serde_json = { version = "1.0", features = ["float_roundtrip"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }

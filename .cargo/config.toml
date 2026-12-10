@@ -23,7 +23,7 @@
 # the workspace tasks live under `cargo xtask` for that reason.
 [alias]
 dev = ["run", "-p", "photrez"]
-# UI iteration profile: same dev settings, app crate at opt-level 1.
+# UI iteration profile: same dev settings, app crate at opt-level 0.
 ui = ["run", "--profile", "dev-ui", "-p", "photrez"]
 verify = ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]
 # Environment probe: rustc, cargo, bacon and linker availability.

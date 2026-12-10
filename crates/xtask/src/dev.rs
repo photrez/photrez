@@ -116,7 +116,7 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// UI iteration profile: same linker fix as `dev`, with the app crate at
-/// opt-level 1 (`dev-ui` in the workspace `Cargo.toml`).
+/// opt-level 0 (`dev-ui` in the workspace `Cargo.toml`).
 pub fn run_ui(args: &[String]) -> i32 {
     run_inner(args, Some("dev-ui"))
 }

@@ -1,11 +1,11 @@
 [package]
 name = "photrez-raster"
 version = "0.1.0"
-edition = "2024"
-publish = false
-license = "AGPL-3.0-or-later"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
 description = "Photrez pixel buffers, tiles, copy-on-write state, compute kernels, and paint and brush geometry"
-repository = "https://github.com/photrez/photrez"
+repository.workspace = true
 rust-version.workspace = true
 
 [lints]
@@ -20,10 +20,9 @@ crate-type = ["rlib"]
 test-reference = []
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
+serde.workspace = true
 
 [dev-dependencies]
 # Only the paint measurement experiments parallelize, and they are test code,
-# so this stays out of the package's production dependency set. The version
-# matches the one the workspace already resolves for `photrez-core`.
-rayon = "1.12.0"
+# so this stays out of the package's production dependency set.
+rayon.workspace = true

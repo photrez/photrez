@@ -10,10 +10,21 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.dependencies]
-# We will define shared dependencies here as we proceed.
+# Shared external crates. Members inherit the version with `workspace = true`
+# and add only the features their own code uses.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+rayon = "1.12.0"
+image = { version = "0.25", default-features = false }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+cap-std = "4.0.3"
 
 [workspace.package]
 rust-version = "1.98.1"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/photrez/photrez"
+publish = false
 
 # One dependency-free mechanism, one place: members opt in with
 # `[lints] workspace = true`. `crates/core` opts in and contains no `unsafe`
@@ -41,10 +52,11 @@ panic = "allow"
 # loop is production code, and at rustc's default debug codegen it dominates the
 # measurement. This is a profile override, not a behaviour change.
 [profile.dev.package]
-gpui-base = { opt-level = 2 }
-gpui-component = { opt-level = 2 }
-gpui-kit = { opt-level = 2 }
-gpui-pre = { opt-level = 2 }
+# Every external dependency gets optimised code and no debug info, which keeps
+# the GPUI stack fast and cuts the size and link time of the dependency tree.
+# Workspace members are not matched by `"*"`, so they keep `[profile.dev]`'s
+# line tables and the opt-levels named below.
+"*" = { opt-level = 2, debug = false }
 photrez = { opt-level = 2 }
 photrez-core = { opt-level = 3 }
 # The compositor, brush rasterizer, and codecs do the per-pixel work for every
@@ -72,7 +84,7 @@ debug = "line-tables-only"
 inherits = "dev"
 
 [profile.dev-ui.package]
-photrez = { opt-level = 1 }
+photrez = { opt-level = 0 }
 
 [profile.dev-fast]
 inherits = "dev"

@@ -9,52 +9,25 @@ if [ -n "$mingw_dir" ]; then
   export PATH
 fi
 
-# These are the gates this machine can run. `cargo deny check bans` is the
-# package graph. CI also runs the licence, advisory, and source checks, plus
-# the measurement-driver feature lint, the workflow lint, and the scan of the
-# changed files. Those need a database, a base ref, or a tool this hook does
-# not run.
+# These are the fast gates this machine can run. The full workspace tests run
+# in `cargo xtask ci` or CI, not here: a push should be checked, not blocked on
+# the whole suite.
 
 echo "============================================="
 echo "   Running Pre-Push Verification Pipeline   "
 echo "============================================="
 
 echo ""
-echo "[1/6] Running cargo fmt --check..."
+echo "[1/3] Running cargo fmt --check..."
 cargo fmt --check
 
 echo ""
-echo "[2/6] Running workspace Clippy..."
+echo "[2/3] Running workspace Clippy..."
 cargo clippy --workspace --all-targets -- -D warnings
 
 echo ""
-echo "[3/6] Checking the package graph..."
+echo "[3/3] Checking the package graph..."
 cargo deny check bans
 
 echo ""
-echo "[4/6] Checking the public surfaces..."
-echo ""
-# The documentation build is a CI gate (ci.yml), not a pre-push one: it is the
-# slowest step here, and an inline RUSTDOCFLAGS gives it a different cache
-# fingerprint from a plain `cargo doc`, so every push paid a full re-doc.
-
-echo ""
-echo "[5/6] Running workspace tests..."
-cargo test --workspace
-
-echo ""
-echo "[6/6] Building the app..."
-cargo build -p photrez
-
-echo ""
 echo "All pre-push checks passed. Proceeding with push."
-
-
-
-
-
-
-
-
-
-

@@ -1,10 +1,10 @@
 [package]
 name = "photrez"
 version = "0.2.0"
-edition = "2024"
-license = "AGPL-3.0-or-later"
-publish = false
-repository = "https://github.com/photrez/photrez"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 # Bare `cargo run -p photrez` must open the app, not demand a bin selection
 # between the product binary and the measurement binaries.
@@ -54,9 +54,9 @@ fontdb = "0.20"
 rust-i18n = "4.2"
 # Reads the release reference catalogs under tests/fixtures/i18n and the
 # measurement reports.
-serde_json = "1.0"
+serde_json.workspace = true
 
-zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+zip.workspace = true
 # One-shot frame wake for the measurement binary's on_next_frame wait.
 # futures 0.3.34 is already in this crate's lock via the gpui-kit tree; the
 # direct edge fetches no new package and is used only by the bench.
@@ -66,7 +66,7 @@ futures = "0.3"
 # in this crate's lock via the gpui-kit dependency tree - the direct edge
 # fetches no new package - and no default features, matching gpui-pre's own
 # edge, so the feature union does not move either.
-image = { version = "0.25", default-features = false }
+image.workspace = true
 
 [package.metadata.i18n]
 available-locales = ["en", "id", "bjn"]
