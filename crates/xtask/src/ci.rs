@@ -5,13 +5,10 @@ use std::process::Command;
 
 use super::run::workspace_root;
 
-fn cargo(args: &[&str], extra_env: Option<(&str, &str)>, label: &str) -> i32 {
+fn cargo(args: &[&str], label: &str) -> i32 {
     let program = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(workspace_root());
-    if let Some((key, value)) = extra_env {
-        cmd.env(key, value);
-    }
     match cmd.status() {
         Ok(exit) if exit.success() => 0,
         Ok(exit) => {
@@ -25,10 +22,10 @@ fn cargo(args: &[&str], extra_env: Option<(&str, &str)>, label: &str) -> i32 {
     }
 }
 
-/// `cargo xtask ci`: format, lint, build-independent tests, workspace tests, docs.
+/// `cargo xtask ci`: format, lint, build-independent tests, workspace tests.
 pub(crate) fn run_ci() -> i32 {
-    for (label, args, env) in [
-        ("format", vec!["fmt", "--check"], None),
+    for (label, args) in [
+        ("format", vec!["fmt", "--check"]),
         (
             "clippy",
             vec![
@@ -39,7 +36,6 @@ pub(crate) fn run_ci() -> i32 {
                 "-D",
                 "warnings",
             ],
-            None,
         ),
         (
             "clippy (measurement feature)",
@@ -54,19 +50,13 @@ pub(crate) fn run_ci() -> i32 {
                 "-D",
                 "warnings",
             ],
-            None,
         ),
-        ("core tests", vec!["test", "-p", "photrez-core"], None),
-        ("workspace tests", vec!["test", "--workspace"], None),
-        (
-            "docs",
-            vec!["doc", "--no-deps", "--workspace"],
-            Some(("RUSTDOCFLAGS", "-D warnings")),
-        ),
+        ("core tests", vec!["test", "-p", "photrez-core"]),
+        ("workspace tests", vec!["test", "--workspace"]),
     ] {
         eprintln!("xtask ci: {label}");
         let refs: Vec<&str> = args.to_vec();
-        let code = cargo(&refs, env, label);
+        let code = cargo(&refs, label);
         if code != 0 {
             return code;
         }

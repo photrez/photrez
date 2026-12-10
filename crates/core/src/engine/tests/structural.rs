@@ -556,6 +556,35 @@ fn rasterize_text_drops_text_data() {
 }
 
 #[test]
+fn rasterize_refuses_a_bitmap_past_the_layer_dimension_limit() {
+    // RED before fix: an oversized bitmap committed as a raster layer the
+    // save path then rejected. GREEN: refused at commit, layer unchanged.
+    let mut e = DocumentCore::new();
+    let mut t = mk("A", "Text", 10);
+    t.layer_type = Some(LayerType::Text);
+    t.text_data = Some(text_data());
+    e.seed_layers(vec![t], 0);
+    let result = e.apply(env(Command::RasterizeLayer {
+        id: "A".into(),
+        pixels: Some(RasterizePixels {
+            width: 20_000.0,
+            height: 1.0,
+            rgba: vec![0; 20_000 * 4],
+        }),
+    }));
+    assert_eq!(
+        result.unwrap_err().code,
+        "E_INVALID",
+        "an oversized bitmap must be refused before the type flip"
+    );
+    assert_eq!(
+        layer_by(&e, "A").layer_type,
+        Some(LayerType::Text),
+        "the layer stays parametric"
+    );
+}
+
+#[test]
 fn rasterize_noop_for_non_parametric_layer() {
     // A raster (non-parametric) layer is untouched by rasterize; the arm returns an
     // empty change vector (silent no-op, mirroring the host type guard).

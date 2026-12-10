@@ -360,10 +360,16 @@ impl App {
         self.display_scaled_preview_patch(dest, &composite, cx)
     }
 
-    /// Drop the cached preview buffers. The drag lifecycle calls this so the
-    /// next drag re-reads pixels and display scale from the current document.
+    /// Drop the cached preview buffers and any patches already pushed to
+    /// the canvas. The drag lifecycle calls this so the next drag
+    /// re-reads pixels and display scale from the current document, and a
+    /// cancelled drag leaves no preview painted over the document.
     pub(super) fn invalidate_transform_preview(&mut self) {
         self.transform_preview_cache = None;
+        if let Some(active) = self.active_document.as_mut() {
+            let retired = active.canvas.discard_preview_patches();
+            self.retired_textures.extend(retired);
+        }
     }
 
     fn display_region_composite(

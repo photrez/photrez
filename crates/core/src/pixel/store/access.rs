@@ -35,6 +35,21 @@ fn validate_seed_document(
         if layer.id.is_empty() || !layer_ids.insert(layer.id.as_str()) {
             return Err(format!("invalid or duplicate layer id: {}", layer.id));
         }
+        // The compositor rasterizes text at scale 1 and refuses a scaled
+        // font size above the renderer's glyph bound; a document carrying
+        // one would fail composition on reopen, so refuse it at seed.
+        if matches!(&layer.layer_type, LayerType::Text)
+            && let Some(data) = &layer.text_data
+            && !data.content.is_empty()
+        {
+            let font_px = data.font_size as f32;
+            if font_px > crate::render::MAX_GLYPH_FONT_PX {
+                return Err(format!(
+                    "text layer font size the renderer cannot rasterize: {}",
+                    layer.id
+                ));
+            }
+        }
         if matches!(&layer.layer_type, LayerType::Raster) {
             let pixels = document
                 .layers

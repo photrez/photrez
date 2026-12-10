@@ -521,6 +521,14 @@ impl DocumentCore {
                             .to_string(),
                     });
                 }
+                // The saved raster layer carries these dims; past the
+                // per-side limit the file cannot be reopened.
+                if pixels.width > 16_384.0 || pixels.height > 16_384.0 {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "rasterize pixel dimensions exceed the layer limit".to_string(),
+                    });
+                }
                 if pixels.rgba.len() != expected {
                     return Err(ProtocolError {
                         code: "E_INVALID".to_string(),

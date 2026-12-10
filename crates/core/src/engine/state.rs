@@ -262,8 +262,13 @@ impl DocumentCore {
 
         // Owner shadow: unconditional refresh so SelectAll / Invert read fresh dims.
         // The shadow mirrors the push exactly, so this reconcile is a near-no-op.
+        let pushed_selection = doc.selection.clone();
         self.replica = Some(PtzReplica::new(doc));
         self.reconcile_replica();
+        // Seed the engine-local selection from the push: state readers see
+        // the replica's selection, so InvertSelection must operate on the
+        // same rectangle instead of the empty engine field.
+        self.set_engine_selection(pushed_selection);
     }
 
     /// Read the seeded canonical document copy, if one has been stored.

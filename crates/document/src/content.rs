@@ -112,6 +112,15 @@ impl PtzDocumentContent {
     /// field behavior. Optional layer/document fields that are absent from the
     /// file deserialize to `None`. Malformed JSON returns `Err` (never panics).
     pub fn from_ptz_document_json(json: &str) -> Result<Self, String> {
-        serde_json::from_str(json).map_err(|e| e.to_string())
+        let mut content: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        // The persisted kind for a gradient fill is `solid`; the additive
+        // `gradient` field carries the definition. Restore the in-memory kind
+        // so the editor and agent render gradients instead of flat colour.
+        for layer in &mut content.layers {
+            if let Some(params) = layer.shape_params.as_mut() {
+                params.fill.restore_persisted_kind();
+            }
+        }
+        Ok(content)
     }
 }

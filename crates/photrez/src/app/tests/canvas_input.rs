@@ -784,6 +784,74 @@ fn large_documents_paint_a_viewport_projection(cx: &mut gpui_kit::TestAppContext
     .expect("test window remains open");
 }
 
+/// RED: a resize from a small canvas to one above the large-canvas threshold
+/// rebuilt the full composite on the edit path, because only the display size
+/// was checked. GREEN: the target size routes the resize through the
+/// large-canvas path, so no inline full composite runs.
+#[gpui_kit::test]
+fn resize_to_a_large_canvas_does_not_composite_inline(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 200, cx).expect("blank document");
+        });
+        window.render_frame(cx);
+        let before = content.read(cx).full_composites_for_test();
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.resize_canvas = Some(crate::state::ResizeSession {
+                    width_px: 1600,
+                    height_px: 1600,
+                    width: "1600".to_string(),
+                    height: "1600".to_string(),
+                    field: 0,
+                    unit: crate::units::DimensionUnit::Px,
+                    aspect: 1.0,
+                    aspect_locked: false,
+                    edited: Some(0),
+                });
+            });
+            app.apply_resize_canvas(cx).expect("canvas resizes");
+        });
+        assert_eq!(
+            content.read(cx).full_composites_for_test(),
+            before,
+            "a resize to a large canvas must not composite inline"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// RED: a stale completion cleared `canvas_refresh_active` before the
+/// generation check, so a later selection command could not replace the
+/// refresh that was still running. GREEN: only the current generation clears
+/// the flag.
+#[gpui_kit::test]
+fn stale_canvas_completion_keeps_the_current_refresh_active(cx: &mut gpui_kit::TestAppContext) {
+    use crate::display::canvas_bridge::CanvasImage;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 200, cx).expect("blank document");
+        });
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.canvas_refresh_active = true;
+            app.canvas_refresh_generation = 7;
+            let image = CanvasImage::from_rgba(1, 1, vec![0, 0, 0, 0]).expect("image");
+            app.finish_canvas_refresh_async("doc", 0, 6, Ok(image), cx);
+            assert!(
+                app.canvas_refresh_active,
+                "a stale completion must not clear the current refresh"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
 /// Layer metadata edits reuse the projection's source buffers. The history
 /// version moves, but no layer epoch changes, so the window thread copies no
 /// pixels for the next projection.

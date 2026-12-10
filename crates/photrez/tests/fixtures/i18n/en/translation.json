@@ -182,6 +182,7 @@
       "boxModeDesc": "Text box mode (Auto width vs Fixed box)",
       "textColor": "Text color",
       "fillColor": "Fill color",
+      "fillMode": "Fill mode",
       "strokeOptions": "Stroke outline options",
       "autoSelectTip": "Auto-Select Layer on Hover",
       "snapTip": "Enable Snapping",
