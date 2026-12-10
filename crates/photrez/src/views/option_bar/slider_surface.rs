@@ -210,9 +210,8 @@ impl Element for BarSliderSurface {
 }
 
 /// Give a track its focus and its keys: the inset band the option-bar pills use,
-/// and the arrow handler every `SliderTarget` shares. A host with no handle (an
-/// engine-less `--shot` launch, where there is no App to talk to) keeps the bare
-/// track, so the painted element does not change on that path.
+/// and the arrow handler every `SliderTarget` shares. A host with no handle
+/// keeps the bare track, so the painted element does not change on that path.
 ///
 /// Generic because a host's `div().id(..)` is not one named type: outside the
 /// `test-support` feature it is `Stateful<Div>`, inside it is the observed wrapper

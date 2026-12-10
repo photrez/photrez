@@ -14,7 +14,7 @@
 //!   is written outside the COW path (desync guard).
 
 use std::collections::HashMap;
-#[cfg(any(feature = "legacy-host", test))]
+#[cfg(test)]
 use std::sync::{Mutex, MutexGuard};
 
 use super::document_store::DocumentPixelStore;
@@ -23,9 +23,7 @@ use super::document_store::DocumentPixelStore;
 /// (replacing the flat process-global `PIXEL_STORE`). Lifecycle is driven from
 /// the host's pixel commands: open/close/add/remove/resize manage
 /// entries; a missing document namespace is created lazily on first layer init.
-#[cfg_attr(
-    not(feature = "legacy-host"),
-    doc = r#"
+#[doc = r#"
 
 The default core build exposes typed store operations but not the legacy global
 registry or its raw mutable internals.
@@ -65,13 +63,9 @@ fn main() {
     let _ = store.get_layer_mut("doc", "layer");
 }
 ```
-"#
-)]
+"#]
 #[derive(Default)]
 pub struct PixelStoreRegistry {
-    #[cfg(feature = "legacy-host")]
-    pub docs: HashMap<String, DocumentPixelStore>,
-    #[cfg(not(feature = "legacy-host"))]
     pub(crate) docs: HashMap<String, DocumentPixelStore>,
 }
 
@@ -86,15 +80,10 @@ impl PixelStoreRegistry {
 // Process-lifetime registry. The `static PIXEL_STORE: Option<HashMap<..>>`
 // global is replaced here by a document-namespaced owner; the outer `Option`
 // keeps the lazy-init pattern: the registry is built on first use, not eagerly.
-#[cfg(any(feature = "legacy-host", test))]
+#[cfg(test)]
 static REGISTRY: Mutex<Option<PixelStoreRegistry>> = Mutex::new(None);
 
-#[cfg(feature = "legacy-host")]
-pub fn registry() -> MutexGuard<'static, Option<PixelStoreRegistry>> {
-    REGISTRY.lock().unwrap()
-}
-
-#[cfg(all(not(feature = "legacy-host"), test))]
+#[cfg(test)]
 pub(crate) fn registry() -> MutexGuard<'static, Option<PixelStoreRegistry>> {
     REGISTRY.lock().unwrap()
 }

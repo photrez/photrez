@@ -23,7 +23,7 @@
 //!
 //! The button-to-icon/active mapping keys every button by the typed `ToolId`
 //! on the `Tool` struct and compares it against the `active_tool` argument,
-//! so the correct button is lit per shot.
+//! so the correct button is lit for the active tool.
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;

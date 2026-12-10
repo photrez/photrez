@@ -11,7 +11,6 @@ pub mod adjustments_panel;
 pub mod brush_menu;
 pub mod canvas_surface;
 pub mod color_picker;
-pub mod context_menus;
 pub mod dialogs;
 pub mod document_tabs;
 pub mod empty_state;

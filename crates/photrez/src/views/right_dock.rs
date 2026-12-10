@@ -41,8 +41,7 @@
 //! includes a 1px top border; canvas below the 38px header is 185 - 38 - 1 = 146.
 //!
 //! The dock reads its tab choice from [`AppState`]
-//! (`state::is_seeded` / `state::active` / `shot::is`
-//! are the same question asked of the shot id):
+//! (`inspector_tab` / `layer_tab`):
 //! each frame this view copies the two `Copy` fields `inspector_tab` and
 //! `layer_tab` from [`AppState`], matching the shell's selection.
 //! A tab click writes the clicked tab to [`AppState`] and notifies the root,

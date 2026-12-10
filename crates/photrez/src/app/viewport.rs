@@ -52,39 +52,9 @@ pub(crate) struct PanDrag {
 
 impl App {
     pub(crate) fn active_camera(&self) -> Option<Camera> {
-        if let Some(camera) = self
-            .active_document
+        self.active_document
             .as_ref()
             .and_then(|document| document.camera)
-        {
-            return Some(camera);
-        }
-        self.capture_camera()
-    }
-
-    /// The camera for a launch that named its zoom, and optionally its page
-    /// origin.
-    ///
-    /// A `--shot` launch has no document session, so the display live-fits and
-    /// the page scale changes with whatever chrome is hidden: 87 % with the
-    /// dock open, 98 % with it closed. `--zoom` pins the scale instead, so one
-    /// shot reads the same size under either layout.
-    ///
-    /// `--pan` places the page's top-left in element-local pixels instead of
-    /// centring it, which is the only way to ask for a page position that is
-    /// not the centred default.
-    pub(crate) fn capture_camera(&self) -> Option<Camera> {
-        let zoom = crate::shot::zoom()?;
-        let (doc_w, doc_h) = self
-            .active_document
-            .as_ref()
-            .map(|document| document.canvas.dimensions())
-            .or_else(|| self.demo_canvas.as_ref().map(|canvas| canvas.dimensions()))?;
-        let (viewport_w, viewport_h) = self.viewport_size()?;
-        if let Some((x, y)) = crate::shot::pan() {
-            return Camera::new(x, y, zoom);
-        }
-        Camera::centred_at(viewport_w, viewport_h, doc_w as f32, doc_h as f32, zoom)
     }
 
     pub(crate) fn viewport_size(&self) -> Option<(f32, f32)> {

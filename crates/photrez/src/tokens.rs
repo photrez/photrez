@@ -123,7 +123,7 @@ pub mod color {
     /// Verified rather than reasoned - sampling the border row/column of four
     /// independent shell baselines:
     ///
-    /// | shot | rule | pixels |
+    /// | surface | rule | pixels |
     /// |---|---|---|
     /// | `shell-titlebar` | bottom border | #333333 x 1366/1366 |
     /// | `shell-option-bar` | bottom border | #333333 x 781/781 |

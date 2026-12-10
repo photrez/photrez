@@ -15,9 +15,8 @@
 //! app offers none. The document-tab strip and the top-level
 //! menu triggers are also absent from the test access tree because their views
 //! do not call `.test_support()`; asserting them would require a production
-//! edit outside this lane. The native views remain visual-only or reachable
-//! only through a `--shot` state,
-//! or expose no corresponding production event; no handler or confirmation is
+//! edit outside this lane. The native views remain visual-only or expose no
+//! corresponding production event; no handler or confirmation is
 //! fabricated. These checks do not measure pixels, present interval,
 //! input-to-photon latency, or smoothness.
 //!
@@ -128,8 +127,7 @@ fn active_tab_label_sits_on_the_inactive_baseline(cx: &mut TestAppContext) {
 /// its clicks over the empty workspace, the Layers panel's own treatment.
 ///
 /// The starting tool and the document flag are written through the state
-/// entity so the test does not depend on the process-wide shot seed
-/// (`shot.rs` sets it per test binary).
+/// entity so the test starts from a known state.
 ///
 /// RED proof: re-attach the handlers unconditionally in `views/tool_rail.rs`
 /// and the first assert fails on the tool the inert click switched to.
@@ -146,7 +144,7 @@ fn tool_rail_click_updates_active_tool(cx: &mut TestAppContext) {
         assert_eq!(
             state.read(cx).active_tool,
             ToolId::Move,
-            "the test must start from Move regardless of the shot seed"
+            "the test must start from Move regardless of prior state"
         );
 
         window.click("brush", cx);
@@ -237,8 +235,7 @@ fn layer_drag_reorders_and_selects(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         let state = content.read(cx).state_for_test().clone();
         state.update(cx, |s, _| {
-            // Other tests in this binary set the process-wide shot id, which
-            // can seed the History tab; the rows only exist on Layers.
+            // The rows only exist on Layers, so pin the tab.
             s.layer_tab = LayerTab::Layers;
             s.layers = vec![
                 LayerRow {

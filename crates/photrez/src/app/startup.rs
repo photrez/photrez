@@ -12,9 +12,8 @@ impl App {
             .and_then(|_| services::settings::user_cache_root())
     }
 
-    /// Creates a new `App`, seeding `AppState` from the active shot id,
-    /// building the demo document's display snapshot through core, and
-    /// subscribing to the window geometry it will persist.
+    /// Creates a new `App`, wiring state, actions, focus and the startup
+    /// document, and subscribing to the window geometry it will persist.
     pub fn new(
         window: &mut Window,
         settings: Option<FileSettings>,
@@ -67,36 +66,7 @@ impl App {
         cache_root: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let shot_id = crate::shot::active();
-        let mut state = if shot_id.is_none() {
-            AppState::empty()
-        } else {
-            AppState::seeded(shot_id)
-        };
-        // A `--shot` launch seeds the demo document without a session, so the
-        // tab strip's projection from real sessions would be empty while the
-        // document is on screen. The seeded shell has one open document, so
-        // seed its display-only tab row to match.
-        if shot_id.is_some() {
-            state.seed_shot_tab();
-        }
-        // The demo document display snapshot belongs to the demo state: an
-        // empty-* launch renders no document, so its chrome (navigator
-        // thumbnail, canvas area, status-bar stats) must not show one.
-        let demo_canvas = if state.has_document {
-            let (width, height, rgba) = services::document::blank_white_document();
-            match CanvasImage::from_rgba(width, height, rgba) {
-                Ok(canvas) => Some(canvas),
-                Err(error) => {
-                    eprintln!(
-                        "photrez: the demo document was refused by the display seam: {error:?}"
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let state = AppState::empty();
 
         cx.bind_keys([
             KeyBinding::new("ctrl-n", NewDocumentAction, None),
@@ -363,7 +333,6 @@ impl App {
             dialog_was: None,
             pending_new_document_focus: false,
             picker_focus: cx.focus_handle(),
-            demo_canvas,
             active_document: None,
             document_tabs: Vec::new(),
             tab_cameras: HashMap::new(),
@@ -611,85 +580,6 @@ impl App {
             if let Err(error) = result {
                 eprintln!("photrez: startup document was not opened: {error}");
             }
-        }
-        if shot_id.is_some() && app.state.read(cx).has_document && app.active_document.is_none() {
-            app.install_shot_document(cx);
-        }
-        // install_shot_document reprojects the layer rows/flags from the core
-        // document, overwriting the transient state the shot seeded. Re-apply
-        // it so a real-window capture shows the live status sentence and row
-        // states rather than the resting ones.
-        if let Some(sid) = shot_id {
-            app.state.update(cx, |state, _| match sid {
-                "status-locked" => {
-                    state.active_tool = ToolId::Brush;
-                    if let Some(flags) = state.layer_flags.first_mut() {
-                        flags.locked = true;
-                    }
-                }
-                "status-gradient" => state.active_tool = ToolId::Gradient,
-                "badge-text" => {
-                    state.active_tool = ToolId::Move;
-                    state.layers[0].core_id = Some("shot-text-layer".into());
-                    state.layers[0].name = "Text".into();
-                    if let Some(flags) = state.layer_flags.first_mut() {
-                        flags.is_text = true;
-                    }
-                }
-                "dim-drag-source" => {
-                    state.layers[0].core_id = Some("shot-drag-layer".into());
-                    state.layers[0].name = "Raster".into();
-                    state.layer_drag_active = true;
-                    state.layer_drag_source = Some("shot-drag-layer".into());
-                }
-                _ => {}
-            });
-            if sid == "status-gradient" {
-                app.pending_gesture = Some(crate::input_policy::PendingGesture {
-                    tool: ToolId::Gradient,
-                    start: (100.0, 100.0),
-                    last: (400.0, 325.0),
-                    start_screen: (0.0, 0.0),
-                    last_screen: (0.0, 0.0),
-                    crop_start: None,
-                    crop_pasteboard: false,
-                    crop_replacement_started: false,
-                    crop_modern_create: false,
-                    crop_modern_drag_started: false,
-                    crop_modern_preview: None,
-                    crop_snap_targets: None,
-                    shift: false,
-                    alt: false,
-                });
-            }
-        }
-        // A `real-dialog-*` launch opens the live dialog through the same
-        // command the user's shortcut runs, so the launch shows the body the
-        // `dialog-*` fixture stubs.
-        match AppState::real_dialog_shot(shot_id) {
-            Some(crate::state::DialogId::NewDocument) => app.open_new_document(cx),
-            Some(crate::state::DialogId::Export) => app.export_document_action(&ExportDocument, cx),
-            Some(crate::state::DialogId::Print) => app.print_document_action(&PrintDocument, cx),
-            Some(crate::state::DialogId::ResizeCanvas) => {
-                if let Err(error) = app.begin_resize_canvas(window, cx) {
-                    eprintln!("photrez: the resize prompt was not opened: {error}");
-                }
-            }
-            // The layer rows carry the core id the prompt renames by, so the
-            // shot's own first row is the layer the launch renames.
-            Some(crate::state::DialogId::Rename) => {
-                let layer_id = app
-                    .state
-                    .read(cx)
-                    .layers
-                    .first()
-                    .and_then(|row| row.core_id.clone());
-                match layer_id {
-                    Some(id) => app.begin_rename_layer(id, window, cx),
-                    None => eprintln!("photrez: the rename prompt has no layer to rename"),
-                }
-            }
-            Some(_) | None => {}
         }
         // The recovery prompt comes after the explicit open: a document the
         // user asked for by name is on screen before an offer they did not ask

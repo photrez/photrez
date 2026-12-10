@@ -513,7 +513,7 @@ mod tests {
 
     /// Pins the resting data of the Crop bar. These
     /// constants are the source of truth that `variants::crop_items` composes, so every
-    /// label, checkbox default and dropdown value the baseline shot encodes is
+    /// label, checkbox default and dropdown value the recorded design encodes is
     /// asserted here.
     ///
     /// RED proof: flip `ratio_value` to `"Size"` (or `delete_checked` to

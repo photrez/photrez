@@ -15,22 +15,6 @@ use super::{
     ACTIONS_H, BAR_PX, BODY_PX, BODY_PY, BRAND, BTN_H, BTN_MIN_W, BTN_R, BTN_TEXT, CLOSE_BOX,
     CLOSE_ICON, FOOTER_FILL, GAP_2, SHELL_R, TITLE_TEXT, TITLEBAR_H,
 };
-/// The dialog shell: a rounded 1px-edged PANEL box with a 36px TOPBAR
-/// titlebar, a body, and a translucent TOPBAR footer.
-///
-/// Height is fixed rather than derived from the body so that a stubbed body
-/// still occupies the same space the real one will: a dialog whose footer moves
-/// when its body is filled in would make every before/after comparison lie.
-pub(super) fn dialog_shell(
-    title: &str,
-    w: f32,
-    h: f32,
-    body: Div,
-    cx_title: Option<(&gpui_kit::Context<crate::app::App>, crate::state::DialogId)>,
-) -> Div {
-    dialog_shell_with_actions(title, w, h, body, Vec::new(), cx_title)
-}
-
 /// The live shell with a caller-supplied titlebar close.
 pub(super) fn dialog_shell_live(
     title: &str,
@@ -65,18 +49,6 @@ pub(super) fn dialog_shell_auto_actions(
         .child(titlebar_with(title, close, cx_title))
         .child(div().w_full().px(px(BODY_PX)).py(px(BODY_PY)).child(body))
         .child(actions(buttons))
-}
-
-/// The shell with live footer buttons for a production dialog.
-pub(super) fn dialog_shell_with_actions(
-    title: &str,
-    w: f32,
-    h: f32,
-    body: Div,
-    buttons: Vec<gpui_kit::AnyElement>,
-    cx_title: Option<(&gpui_kit::Context<crate::app::App>, crate::state::DialogId)>,
-) -> Div {
-    dialog_shell_with_actions_live(title, w, h, body, buttons, close_box(), cx_title)
 }
 
 /// The live shell with a caller-supplied titlebar close.
@@ -298,8 +270,7 @@ pub(super) fn dialog_action_button(
 /// The handle carries the flag, so `Tab` lands on the field itself and the app
 /// reads focus instead of cycling a session index. The band while the field has
 /// keyboard focus is the shared inset one the slider tracks use, not a new
-/// treatment. A missing handle leaves the field as it was, which is how a
-/// `--shot` view with no App construction stays safe.
+/// treatment. A missing handle leaves the field as it was.
 pub(super) fn tabbable_field<E>(field: E, focus: &Option<FocusHandle>) -> E
 where
     E: InteractiveElement + StatefulInteractiveElement,

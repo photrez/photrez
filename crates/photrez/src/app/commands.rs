@@ -1070,7 +1070,7 @@ mod tests {
         let (window, content) = mount_commands_test_app(cx);
         cx.update_window(window.into(), |_, _, cx| {
             content.update(cx, |app, cx| {
-                app.install_shot_document(cx);
+                app.install_test_document(cx);
                 let doc_id = app
                     .active_document
                     .as_ref()
@@ -1222,7 +1222,7 @@ mod tests {
         let (window, content) = mount_commands_test_app(cx);
         cx.update_window(window.into(), |_, _, cx| {
             content.update(cx, |app, cx| {
-                app.install_shot_document(cx);
+                app.install_test_document(cx);
                 let doc_id = app
                     .active_document
                     .as_ref()
@@ -1270,7 +1270,7 @@ mod tests {
         let (window, content) = mount_commands_test_app(cx);
         cx.update_window(window.into(), |_, _, cx| {
             content.update(cx, |app, cx| {
-                app.install_shot_document(cx);
+                app.install_test_document(cx);
                 app.state.update(cx, |state, cx| {
                     state.active_dialog = Some(DialogId::AgentConsent);
                     cx.notify();
@@ -1378,7 +1378,7 @@ mod tests {
         let (window, content) = mount_commands_test_app(cx);
         cx.update_window(window.into(), |_, _, cx| {
             content.update(cx, |app, cx| {
-                app.install_shot_document(cx);
+                app.install_test_document(cx);
                 app.state.update(cx, |state, cx| {
                     state.active_dialog = Some(DialogId::Recovery);
                     cx.notify();

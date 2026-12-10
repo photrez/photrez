@@ -1,6 +1,6 @@
 //! The menu bar's popup menus: their appearance.
 //!
-//! # Where they sit, and the frame convention
+//! # Where they sit
 //!
 //! Every popup is **224px wide** with its top edge at **y=36** — 10px inside
 //! the 46px title bar, which is the same `title::MENU_PX` the triggers use. The x is
@@ -16,14 +16,6 @@
 //!
 //! Those heights are measured, not computed from the recorded entry list, and
 //! they do not all agree with it — see "What the measurements added" below.
-//!
-//! The popups are drawn inside a **transparent absolute 1366x820 frame** with
-//! each menu pinned at its capture origin. That is the convention
-//! `context_menus.rs`, `toasts.rs` and `tooltips.rs` already use, and it exists
-//! for one reason: GPUI has no `z_index`, so paint order is tree order, and the
-//! only way to draw over the shell is to cover the viewport and be appended
-//! late. `workspace.rs` gates this module on `shot::starts_with("menu-")` so a
-//! plain launch renders the default shell unchanged.
 //!
 //! # Row geometry, measured in `menu-file.png`
 //!
@@ -44,7 +36,7 @@
 //! The spacing arithmetic cross-checks the row height: the gaps between
 //! successive text bands are 29.5, 35.5, 28, 38.5 and 35.5px, and 28 = one
 //! row while 37 = row + separator. So rows are 28px and a separator block is
-//! 9px — the same figures `context_menus.rs` measured independently for
+//! 9px — the same figures measured independently for
 //! the pointer-anchored menus, which is reassuring given the two chrome
 //! sources differ.
 //!
@@ -79,8 +71,7 @@
 //!   only correct while the caller appends late.
 //! * Colour transitions, keyboard-focus rings and keyboard navigation are
 //!   interaction. The hovered row is painted by the shared row hover style,
-//!   with the pressed state on id-bearing rows. Seeded captures still use
-//!   `focus_bg` to paint their first row without a live pointer.
+//!   with the pressed state on id-bearing rows.
 //! * A global border colour would beat any per-element white border; these
 //!   menus ask for the divider value, which does resolve,
 //!   so `color::DIVIDER` is correct here rather than a fallback.
@@ -92,21 +83,20 @@
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, Entity, Hsla, TestSupportExt, div, px};
+use gpui_kit::{BoxShadow, Div, Entity, TestSupportExt, div, hsla, px};
 
 use crate::components::ui;
 use crate::i18n::{t, t_args};
-use crate::shot;
 use crate::state::{AppState, DialogId, MenuId};
 use crate::tokens::{color, title};
 
-/// The transparent frame the popups live in: the whole client area, so a menu
-/// hangs at its capture origin no matter where the tree puts this module.
-const FRAME_W: f32 = 1366.0;
-const FRAME_H: f32 = 820.0;
-
 /// Every popup is 224px wide in the baselines.
 const MENU_W: f32 = 224.0;
+
+/// The minimum width of every pointer-anchored context menu, measured at
+/// 210px. A different surface from the 224px menubar popups, so it is a
+/// separate constant.
+pub const CTX_W: f32 = 210.0;
 
 /// The popup's top edge, 10px inside the 46px bar.
 const MENU_TOP: f32 = 36.0;
@@ -145,62 +135,7 @@ const RECENT_TEXT: f32 = 11.0;
 /// 6px radius on the shell.
 const SHELL_R: f32 = 6.0;
 
-/// The hovered first row in the two `menu-*-hover-item` baselines:
-/// FIELD at 70% over the `#1e1e1e` panel reads `#232323` = 35/255 on
-/// the strip (crop y6..33 — the whole first row). A measured solid, so the
-/// value is exact under any blend path.
-const HOVER_ROW_FILL: Hsla = Hsla {
-    h: 0.0,
-    s: 0.0,
-    l: 35.0 / 255.0,
-    a: 1.0,
-};
-
-pub fn render(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl IntoElement {
-    let id = shot::active().unwrap_or("menu-file");
-    let body = match id {
-        "menu-file" => positioned(X_FILE, "menu-file-popup", file_menu(None, state, cx)),
-        "menu-file-hover-item" => positioned(
-            X_FILE,
-            "menu-file-popup",
-            file_menu(Some(HOVER_ROW_FILL), state, cx),
-        ),
-        "menu-edit" => positioned(
-            X_EDIT,
-            "menu-edit-popup",
-            edit_menu(state, true, true, true, true, true, cx),
-        ),
-        "menu-image" => positioned(X_IMAGE, "menu-image-popup", image_menu(state, cx)),
-        "menu-layer" => positioned(X_LAYER, "menu-layer-popup", layer_menu(state, cx)),
-        "menu-view" => positioned(X_VIEW, "menu-view-popup", view_menu(state, cx)),
-        "menu-window" => positioned(X_WINDOW, "menu-window-popup", window_menu()),
-        "menu-help" => positioned(X_HELP, "menu-help-popup", help_menu(state, cx)),
-        "menu-settings" => positioned(
-            X_SETTINGS,
-            "menu-settings-popup",
-            settings_menu(None, state, cx),
-        ),
-        "menu-settings-hover-item" => positioned(
-            X_SETTINGS,
-            "menu-settings-popup",
-            settings_menu(Some(HOVER_ROW_FILL), state, cx),
-        ),
-        // Unknown ids fall through to the default state.
-        _ => positioned(X_FILE, "menu-file-popup", file_menu(None, state, cx)),
-    };
-    // Transparent full-viewport frame, itself absolute so it disturbs no
-    // layout when appended. The caller appends late; late paints on top - the
-    // only stacking control GPUI offers, where an index would otherwise decide it.
-    div()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .w(px(FRAME_W))
-        .h(px(FRAME_H))
-        .child(body)
-}
-
-/// Pin a popup at its trigger origin inside the frame.
+/// Pin a popup at its trigger origin inside the overlay.
 fn positioned(x: f32, id: &'static str, menu: Div) -> impl IntoElement {
     menu.absolute()
         .id(id)
@@ -215,7 +150,7 @@ fn positioned(x: f32, id: &'static str, menu: Div) -> impl IntoElement {
 ///
 /// The overlay covers the window so a click anywhere closes it, mirroring the
 /// captured app's outside-click dismissal. The popup inherits the measured
-/// trigger origin and 224px width from the shot builders.
+/// trigger origin and 224px width from the measured popup geometry.
 // Separate availability flags map directly to the edit-menu actions.
 #[allow(clippy::too_many_arguments)]
 pub fn render_open(
@@ -229,7 +164,7 @@ pub fn render_open(
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
     let (x, id, popup) = match menu {
-        MenuId::File => (X_FILE, "menu-file-popup", file_menu(None, state, cx)),
+        MenuId::File => (X_FILE, "menu-file-popup", file_menu(state, cx)),
         MenuId::Edit => (
             X_EDIT,
             "menu-edit-popup",
@@ -248,11 +183,7 @@ pub fn render_open(
         MenuId::View => (X_VIEW, "menu-view-popup", view_menu(state, cx)),
         MenuId::Window => (X_WINDOW, "menu-window-popup", window_menu()),
         MenuId::Help => (X_HELP, "menu-help-popup", help_menu(state, cx)),
-        MenuId::Settings => (
-            X_SETTINGS,
-            "menu-settings-popup",
-            settings_menu(None, state, cx),
-        ),
+        MenuId::Settings => (X_SETTINGS, "menu-settings-popup", settings_menu(state, cx)),
     };
     let state_for_close = state.clone();
     let close = cx.listener(
@@ -362,33 +293,41 @@ fn menu_shell(entries: Vec<gpui_kit::AnyElement>) -> Div {
         .children(entries)
 }
 
+/// The context menus' shell: 210px, the same 6px corners, 1px border,
+/// panel fill, 4px vertical padding, clipping and shadow. One geometry
+/// source for the canvas and layer context menus.
+pub(crate) fn shell(entries: Vec<gpui_kit::AnyElement>) -> Div {
+    v_flex()
+        .w(px(CTX_W))
+        .rounded(px(SHELL_R))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::PANEL)
+        .py(px(SHELL_PY))
+        .overflow_hidden()
+        .shadow(menu_shadow())
+        .children(entries)
+}
+
+/// The context menus' `0 8px 24px rgba(0,0,0,0.45)` drop shadow.
+fn menu_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.0), px(8.0), hsla(0.0, 0.0, 0.0, 0.45)).blur_radius(px(24.0))]
+}
+
 /// File — 6 items, 3 separators, then `RecentFilesMenu`: a fourth
 /// separator and its empty-state row. See the module docs.
 ///
 /// `hover_first` paints the first row for `menu-file-hover-item`; the resting
 /// `menu-file` passes `None`.
-fn file_menu(
-    hover_first: Option<Hsla>,
-    state: &Entity<AppState>,
-    cx: &Context<crate::app::App>,
-) -> Div {
-    let new_document = match hover_first {
-        Some(fill) => ui::menu_row(
-            &t("menus.items.newDocument"),
-            Some("Ctrl+N"),
-            false,
-            Some(fill),
-        )
-        .into_any_element(),
-        None => command_row(
-            state,
-            &t("menus.items.newDocument"),
-            Some("Ctrl+N"),
-            "menu-new-document",
-            cx,
-            |app, cx| app.open_new_document(cx),
-        ),
-    };
+fn file_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
+    let new_document = command_row(
+        state,
+        &t("menus.items.newDocument"),
+        Some("Ctrl+N"),
+        "menu-new-document",
+        cx,
+        |app, cx| app.open_new_document(cx),
+    );
     menu_shell(vec![
         new_document,
         command_row(
@@ -791,25 +730,15 @@ fn help_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     )])
 }
 
-fn settings_menu(
-    hover_first: Option<Hsla>,
-    state: &Entity<AppState>,
-    cx: &Context<crate::app::App>,
-) -> Div {
-    let row = match hover_first {
-        Some(fill) => {
-            ui::menu_row(&t("menus.items.preferences"), None, false, Some(fill)).into_any_element()
-        }
-        None => dialog_row(
-            &t("menus.items.preferences"),
-            None,
-            "menu-preferences",
-            DialogId::Settings,
-            state,
-            cx,
-        ),
-    };
-    menu_shell(vec![row])
+fn settings_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
+    menu_shell(vec![dialog_row(
+        &t("menus.items.preferences"),
+        None,
+        "menu-preferences",
+        DialogId::Settings,
+        state,
+        cx,
+    )])
 }
 
 fn menu_entries(entries: Vec<impl IntoElement>) -> Vec<gpui_kit::AnyElement> {
@@ -881,7 +810,7 @@ pub fn render_context(
     let close_state = state.clone();
     // The canvas menu is 210 px wide with the context-menu shadow;
     // the menubar shell is 224 px, so the live menu uses the specimen shell.
-    let popup = crate::views::context_menus::shell(menu_entries(vec![
+    let popup = shell(menu_entries(vec![
         command_row_enabled(
             state,
             &t("menus.items.cut"),
@@ -1232,7 +1161,7 @@ pub fn render_layer_context(
             rows
         };
     let close_state = state.clone();
-    let popup = crate::views::context_menus::shell(menu_entries(entries))
+    let popup = shell(menu_entries(entries))
         .absolute()
         .left(px(position.0))
         .top(px(position.1))
@@ -1307,11 +1236,5 @@ mod tests {
             clamp_popup(-20.0, -30.0, 210.0, 401.0, 1366.0, 816.0),
             (0.0, 0.0)
         );
-    }
-
-    #[test]
-    fn hover_row_fill_is_232323() {
-        assert_eq!((HOVER_ROW_FILL.l * 255.0).round() as u8, 35);
-        assert_eq!(HOVER_ROW_FILL.a, 1.0);
     }
 }
