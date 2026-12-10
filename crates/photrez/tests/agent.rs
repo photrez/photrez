@@ -853,9 +853,21 @@ fn run_live_cli(handshake_path: &std::path::Path, args: &[&str]) -> Result<Value
 /// for this package's tests. Cargo mirrors every workspace binary into the
 /// workspace target directory; resolve that directory from the manifest, with a
 /// walk up from this test executable as the fallback for split target layouts.
+/// Package-only runs (`cargo test -p photrez --test agent`) must build it first.
 #[allow(clippy::expect_used, clippy::panic)] // Test helper: a missing path is unrecoverable.
 fn agent_binary() -> String {
     let name = format!("photrez-agent{}", std::env::consts::EXE_SUFFIX);
+    let executable = std::env::current_exe().expect("test executable path");
+    // Read the profile from this test executable: a stale binary in the other
+    // profile must never satisfy the lookup.
+    let profile = if executable
+        .components()
+        .any(|component| component.as_os_str() == "release")
+    {
+        "release"
+    } else {
+        "debug"
+    };
     let mut roots = Vec::new();
     if let Some(directory) = std::env::var_os("CARGO_TARGET_DIR") {
         roots.push(PathBuf::from(directory));
@@ -864,15 +876,12 @@ fn agent_binary() -> String {
         roots.push(workspace.join("target"));
     }
     for root in roots {
-        for profile in ["debug", "release"] {
-            let candidate = root.join(profile).join(&name);
-            if candidate.is_file() {
-                return candidate.to_string_lossy().into_owned();
-            }
+        let candidate = root.join(profile).join(&name);
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
         }
     }
-    let mut directory = std::env::current_exe()
-        .expect("test executable path")
+    let mut directory = executable
         .parent()
         .expect("test executable has a parent")
         .to_path_buf();
@@ -884,7 +893,9 @@ fn agent_binary() -> String {
             break;
         }
     }
-    panic!("{name} is missing; run `cargo build -p photrez-agent` first");
+    panic!(
+        "{name} is missing from the {profile} profile; run `cargo build -p photrez-agent` first"
+    );
 }
 
 fn agent_binary_in(directory: &Path, name: &str) -> Option<String> {

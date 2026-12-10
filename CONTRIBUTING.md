@@ -497,6 +497,10 @@ The build commands link the shipped executable and the headless agent:
 the workspace tests only build test harnesses, so both binaries are linked
 here.
 
+`cargo test -p photrez --test agent` drives the `photrez-agent` binary for its
+live bridge tests, so run `cargo build -p photrez-agent` first when you run
+that target alone. A workspace test run builds it automatically.
+
 CI adds gates that `cargo xtask ci` does not run. Two need no runner setup.
 Install the tool once and run both checks locally before a pull request:
 
