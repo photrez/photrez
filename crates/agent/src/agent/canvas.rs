@@ -19,8 +19,8 @@ use super::result::display_path;
 // shape, so it is defined once in `photrez-storage` and re-exported here for
 // the operation modules and the editor bridge.
 #[cfg(test)]
-pub(crate) use photrez_storage::crop_limits::decoded_bytes;
-pub(crate) use photrez_storage::crop_limits::{
+pub(crate) use photrez_core::crop_limits::decoded_bytes;
+pub(crate) use photrez_core::crop_limits::{
     reject_destructive_parametric_crossings, validate_crop_decoded_bytes,
     validate_crop_layer_count, validate_crop_output_size,
 };

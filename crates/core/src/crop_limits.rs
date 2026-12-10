@@ -4,10 +4,10 @@
 //! both owned by this crate, so they live beside their inputs rather than in
 //! one of the two callers.
 
-use photrez_core::document::content::{LayerType, PtzLayer};
-use photrez_core::render::{rasterize_text_preview, shape_raster_dimensions};
-
-use crate::error::OperationError;
+use crate::document::content::{LayerType, PtzLayer};
+use crate::limits::{MAX_DOCUMENT_DECODED_RGBA_BYTES, MAX_LAYER_COUNT, MAX_LAYER_DIMENSION};
+use crate::operation::{OperationError, next_action};
+use crate::render::{rasterize_text_preview, shape_raster_dimensions};
 
 /// Core mints one Background when a fill is requested and none exists. Count it
 /// before publication, because the loader rejects a saved stack above the limit.
@@ -17,21 +17,40 @@ pub fn validate_crop_layer_count(
     operation: &str,
 ) -> Result<(), OperationError> {
     let count = layers.len() + usize::from(adds_background);
-    if count > crate::ptz_limits::MAX_LAYER_COUNT {
+    if count > MAX_LAYER_COUNT {
         return Err(OperationError {
             code: "resource_limit",
             message: format!(
                 "{operation}: crop produces {count} layers; the PTZ limit is {}",
-                crate::ptz_limits::MAX_LAYER_COUNT
+                MAX_LAYER_COUNT
             ),
-            next_action: crate::error::next_action("resource_limit"),
+            next_action: next_action("resource_limit"),
         });
     }
     Ok(())
 }
 
+/// The decoded bytes a layer of this size may occupy, or zero when the size is
+/// outside the dimension or per-document budget. Mirrors the storage check the
+/// save path applies.
 pub fn decoded_bytes(width: f64, height: f64) -> u64 {
-    crate::ptz_limits::decoded_rgba_bytes(width as u64, height as u64).unwrap_or(0)
+    let width = width as u64;
+    let height = height as u64;
+    let Some(bytes) = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))
+    else {
+        return 0;
+    };
+    if width == 0
+        || height == 0
+        || width > MAX_LAYER_DIMENSION
+        || height > MAX_LAYER_DIMENSION
+        || bytes > MAX_DOCUMENT_DECODED_RGBA_BYTES
+    {
+        return 0;
+    }
+    bytes
 }
 
 /// Core stores shape and text in document.json; only rasters and a baked
@@ -65,14 +84,14 @@ pub fn validate_crop_decoded_bytes(
     if fills_background && !replaces_background {
         total = total.saturating_add(decoded_bytes(width, height));
     }
-    if total > crate::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES {
+    if total > MAX_DOCUMENT_DECODED_RGBA_BYTES {
         return Err(OperationError {
             code: "resource_limit",
             message: format!(
                 "{operation}: crop projects {total} decoded bytes; the per-document limit is {}",
-                crate::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES
+                MAX_DOCUMENT_DECODED_RGBA_BYTES
             ),
-            next_action: crate::error::next_action("resource_limit"),
+            next_action: next_action("resource_limit"),
         });
     }
     Ok(())
@@ -90,12 +109,12 @@ pub fn validate_crop_output_size(
 ) -> Result<(), OperationError> {
     let final_width = target_width.unwrap_or(width);
     let final_height = target_height.unwrap_or(height);
-    let limit = crate::ptz_limits::MAX_LAYER_DIMENSION as f64;
+    let limit = MAX_LAYER_DIMENSION as f64;
     if final_width > limit || final_height > limit {
         return Err(OperationError {
             code: "invalid_input",
             message: format!("{operation}: crop output size must be within the layer limit"),
-            next_action: crate::error::next_action("invalid_input"),
+            next_action: next_action("invalid_input"),
         });
     }
     Ok(())
@@ -182,7 +201,7 @@ pub fn reject_destructive_parametric_crossings(
     // Share core's crop coefficients exactly (including quarter turns):
     // a locally recomputed variant drifts at huge coordinates and lets
     // the guard accept bounds core then saves elsewhere.
-    let (crop_cos, crop_sin) = photrez_core::engine::crop_cos_sin(reduced_rotation);
+    let (crop_cos, crop_sin) = crate::engine::crop_cos_sin(reduced_rotation);
     // A locked raster keeps its placement and pixels under a destructive
     // crop (the bake skips it), so pixels outside the output would
     // survive a crop that asked to discard them. Refuse those here.
@@ -226,7 +245,7 @@ pub fn reject_destructive_parametric_crossings(
             message: format!(
                 "{operation}: a destructive crop cannot discard pixels from a locked raster layer outside the output; unlock it, crop around it, or set delete_cropped_pixels to false"
             ),
-            next_action: crate::error::next_action("invalid_input"),
+            next_action: next_action("invalid_input"),
         });
     }
     let crossing = layers.iter().any(|layer| {
@@ -323,7 +342,7 @@ pub fn reject_destructive_parametric_crossings(
             message: format!(
                 "{operation}: a destructive crop cannot clip a shape or text layer crossing the crop; rasterize it first or set delete_cropped_pixels to false"
             ),
-            next_action: crate::error::next_action("invalid_input"),
+            next_action: next_action("invalid_input"),
         });
     }
     Ok(())

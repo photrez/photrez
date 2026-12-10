@@ -13,7 +13,5 @@ pub mod image_files;
 pub mod ptz_limits;
 pub mod save_stream;
 
-pub mod crop_limits;
-
 #[cfg(test)]
 mod invalid_input;

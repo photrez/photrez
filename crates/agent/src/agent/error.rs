@@ -2,8 +2,8 @@ use std::path::Path;
 
 use photrez_storage::error::ServiceError;
 
-pub use photrez_storage::error::OperationError;
-pub(crate) use photrez_storage::error::next_action;
+pub use photrez_core::operation::OperationError;
+pub(crate) use photrez_core::operation::next_action;
 
 pub(super) fn map_error(
     error: &ServiceError,
