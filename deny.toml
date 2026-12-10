@@ -47,7 +47,12 @@ deny = [
     { crate = "photrez-raster", wrappers = ["photrez-render", "photrez-core"] },
     { crate = "photrez-format", wrappers = ["photrez-core"] },
     { crate = "photrez-render", wrappers = ["photrez-core"] },
-    { crate = "photrez-core", wrappers = ["photrez"] },
+    { crate = "photrez-core", wrappers = [
+        "photrez",
+        "photrez-storage",
+        "photrez-agent",
+    ] },
+    { crate = "photrez-storage", wrappers = ["photrez", "photrez-agent"] },
 ]
 
 [advisories]

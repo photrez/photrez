@@ -3,6 +3,10 @@ members = ["cargo:."]
 
 # Config for 'dist'
 [dist]
+# Only the editor application is released. The workspace now also holds the
+# headless storage and agent packages, and this explicit list keeps their
+# binaries out of the release archives.
+packages = ["photrez"]
 # The preferred dist version to use in CI (Cargo.toml SemVer syntax)
 cargo-dist-version = "0.34.0"
 # CI backends to support
