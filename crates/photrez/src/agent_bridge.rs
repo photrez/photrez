@@ -154,7 +154,7 @@ fn error(code: &str, message: &str) -> Value {
 
 /// The crop budgets are shared with the headless adapter, which reports a
 /// `OperationError`. The bridge returns that refusal without rebuilding it.
-fn operation_error(error: crate::agent::OperationError) -> Value {
+fn operation_error(error: photrez_storage::error::OperationError) -> Value {
     json!({
         "ok": false,
         "error": {
@@ -333,7 +333,7 @@ fn live_crop_options(params: &Value) -> Result<LiveCropOptions, Value> {
     let fill_background = match params.get("fill_background") {
         None => None,
         Some(Value::String(text)) => {
-            let Some(color) = crate::agent::parse_rgba_hex(text) else {
+            let Some(color) = photrez_core::protocol::parse_rgba_hex(text) else {
                 return Err(error(
                     "invalid_input",
                     "fill_background must be #RGB, #RRGGBB, or #RRGGBBAA",
@@ -2374,7 +2374,7 @@ impl PhotrezApp {
                 };
                 // Same budgets as the headless adapter: the loader would refuse
                 // an over-limit stack, so refuse it before core mutates.
-                if let Err(value) = crate::agent::validate_crop_output_size(
+                if let Err(value) = photrez_storage::crop_limits::validate_crop_output_size(
                     width,
                     height,
                     crop.target_width,
@@ -2400,13 +2400,13 @@ impl PhotrezApp {
                         .layers
                         .iter()
                         .any(|layer| layer.is_background == Some(true));
-                if let Err(value) = crate::agent::validate_crop_layer_count(
+                if let Err(value) = photrez_storage::crop_limits::validate_crop_layer_count(
                     &content.layers,
                     adds_background,
                     "apply_crop",
                 )
                 .and_then(|()| {
-                    crate::agent::validate_crop_decoded_bytes(
+                    photrez_storage::crop_limits::validate_crop_decoded_bytes(
                         &content.layers,
                         crop.fill_background.is_some(),
                         crop.target_width.unwrap_or(width),
@@ -2415,7 +2415,7 @@ impl PhotrezApp {
                     )
                 })
                 .and_then(|()| {
-                    crate::agent::reject_destructive_parametric_crossings(
+                    photrez_storage::crop_limits::reject_destructive_parametric_crossings(
                         &content.layers,
                         delete_cropped_pixels,
                         x,

@@ -5409,8 +5409,6 @@ dependencies = [
 name = "photrez"
 version = "0.2.0"
 dependencies = [
- "cap-std",
- "clap",
  "fontdb 0.20.0",
  "futures",
  "getrandom 0.4.3",
@@ -5419,13 +5417,27 @@ dependencies = [
  "image",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
+ "photrez-agent",
  "photrez-core",
- "rmcp",
+ "photrez-storage",
  "rust-i18n",
  "serde_json",
- "tokio",
  "ttf-parser 0.25.1",
  "windows-sys 0.52.0",
+ "zip",
+]
+
+[[package]]
+name = "photrez-agent"
+version = "0.1.0"
+dependencies = [
+ "cap-std",
+ "clap",
+ "photrez-core",
+ "photrez-storage",
+ "rmcp",
+ "serde_json",
+ "tokio",
  "zip",
 ]
 
@@ -5478,6 +5490,17 @@ dependencies = [
  "photrez-document",
  "photrez-raster",
  "tiny-skia",
+]
+
+[[package]]
+name = "photrez-storage"
+version = "0.1.0"
+dependencies = [
+ "cap-std",
+ "image",
+ "photrez-core",
+ "serde_json",
+ "zip",
 ]
 
 [[package]]

@@ -27,3 +27,8 @@ pub use photrez_raster as raster;
 // metadata it draws lives in `document`.
 pub use photrez_render as render;
 pub(crate) mod wire;
+
+/// The bundled Inter face. The UI registers it for its own text, and the
+/// headless document and agent paths pass it to text compositing, so the bytes
+/// have one owner instead of a copy per crate.
+pub const INTER: &[u8] = include_bytes!("../assets/inter-latin.ttf");

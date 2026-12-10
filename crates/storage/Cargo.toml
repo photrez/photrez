@@ -1,0 +1,35 @@
+[package]
+name = "photrez-storage"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Headless document loading, saving and file boundaries for Photrez"
+repository = "https://github.com/photrez/photrez"
+rust-version.workspace = true
+
+# The same strict gate the app carries: an unsafe block, dead code, or an
+# unwrap/expect/panic in non-test code fails the build. Tests may use them
+# through clippy.toml, and a justified suppression names its reason.
+[lints.rust]
+unsafe_code = "deny"
+dead_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+# Exposes the save-path failure injectors the app's session tests need.
+test-hooks = []
+
+[dependencies]
+photrez-core = { path = "../core" }
+cap-std = "4.0.3"
+image = { version = "0.25", default-features = false }
+serde_json = "1.0"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }

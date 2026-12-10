@@ -17,7 +17,6 @@
 //! The startup path (`run`) must not own: document state (`app/` +
 //! `photrez-core`), canvas painting (`display/`), or input policy (`input_policy/`).
 
-pub mod agent;
 pub(crate) mod agent_bridge;
 pub mod app;
 pub mod components;
@@ -43,7 +42,8 @@ use std::path::PathBuf;
 use services::settings::SettingsStore as _;
 
 /// Bundled Inter face for the UI and documents. DirectWrite requires TTF.
-pub(crate) const INTER: &[u8] = include_bytes!("../assets/inter-latin.ttf");
+/// The bytes are owned by `photrez-core`, which the headless paths also use.
+pub(crate) use photrez_core::INTER;
 
 /// Client-area size to open at: the default viewport.
 const CLIENT_W: f32 = 1366.;

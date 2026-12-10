@@ -45,13 +45,13 @@ fn text_bitmap_bytes(width: u32, height: u32) -> Option<usize> {
 /// `Family::Name("Arial")` goes through the machine's font database, so the
 /// metrics differ per OS (fontconfig aliases Arial to Liberation Sans on
 /// Linux; macOS hinting differs). Pinning the exact bytes - the same file the
-/// desktop app embeds as `INTER` (`crates/photrez/assets/inter-latin.ttf`,
+/// workspace embeds as `photrez_core::INTER` (`crates/core/assets/inter-latin.ttf`,
 /// sha256 `ccc88ca509e4b7c56fdedccb1632f24dce722c6e916dacc193a77f24e9af4f5a`) -
 /// keeps the golden comparisons identical on every platform. Rewrite the
 /// committed PNGs with the `write_goldens` test (`--ignored`) after an
 /// intentional rasterizer or font-bytes change.
 #[cfg(test)]
-pub(crate) const TEST_FONT: &[u8] = include_bytes!("../../photrez/assets/inter-latin.ttf");
+pub(crate) const TEST_FONT: &[u8] = include_bytes!("../../core/assets/inter-latin.ttf");
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RasterizedText {
