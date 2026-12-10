@@ -42,7 +42,7 @@
 //!
 //! `1 (border) + 8 (vertical padding) + 18.75 + 8 (vertical padding) + 1 =
 //! 36.75`. The line box is 12.5 x 1.5. GPUI's default line box is not 18.75,
-//! so [`LINE_H`] is spelled out. Glyph ink corroborates the box: cap tops at
+//! so `LINE_H` is spelled out. Glyph ink corroborates the box: cap tops at
 //! row 12 and the baseline at ~22, i.e. the line box occupies element rows
 //! 9..27.75 exactly as border + padding + line box says.
 //!
@@ -56,7 +56,7 @@
 //!
 //! Every child of the stack spans the *container's* width, which is the
 //! default for a stacked column. `gpui_kit`'s `v_flex()` defaults to
-//! `items_center()`, so [`host`] asks for `.items_stretch()` explicitly. The
+//! `items_center()`, so `host` asks for `.items_stretch()` explicitly. The
 //! container hugs its widest child.
 //!
 //! # Severity: three border colours, one pixel
@@ -108,7 +108,7 @@
 //! * **No stacking order.** GPUI has no stacking index, only tree order.
 //!   The caller must append the host **late** in the tree (after
 //!   `status_bar::render()`, as the last child of the window-sized root), and
-//!   [`host`] helps by returning an `absolute().inset(0.)` layer rather than
+//!   `host` helps by returning an `absolute().inset(0.)` layer rather than
 //!   an in-flow box, so it covers the window without disturbing layout.
 //!   Appended early, the dock paints over it.
 //! * The bottom-right anchoring assumes that layer's containing block is the

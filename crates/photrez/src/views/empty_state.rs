@@ -29,14 +29,14 @@
 //!
 //! * header 41 = 21 (a 14px h2 line) + 2 (the title's 2px top margin) + 18 (a 12px p line).
 //!   The icon box is 36 in a 41 row, i.e. centred at +2.5, and the recorded design
-//!   puts it at **+3**, so [`HEADER_ICON_OFFSET`] is a literal.
+//!   puts it at **+3**, so `HEADER_ICON_OFFSET` is a literal.
 //! * tile 51 = 2 borders + 16 (8px padding top and bottom) + 18 (a 12px label) + 15
 //!   (a 10px tag). Its 28px icon box is centred in the inner 33, i.e. +2.5, which
 //!   GPUI rounds the same way the design does, so it is left to `items_center`.
 //!
 //! A line-height of 1.5 is what makes 21 / 18 / 15 integers at all; the one
 //! exception is the 11px heading's 16.5, spent as **17**, which is why
-//! [`HEADING_LINE_H`] is 17 and the first tile lands where it does.
+//! `HEADING_LINE_H` is 17 and the first tile lands where it does.
 //!
 //! Columns: 20px of horizontal padding either side of the 518px content box, so
 //! 478 of usable width. The actions grid has a 10px gap -> 234 + 234; the

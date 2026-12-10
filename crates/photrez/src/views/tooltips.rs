@@ -30,7 +30,7 @@
 //! # Positioning
 //!
 //! A GPUI child element has no `position: fixed` and no portal, so
-//! [`render_live`] returns the tooltip as an absolutely positioned element in
+//! `render_live` returns the tooltip as an absolutely positioned element in
 //! window coordinates. The caller mounts it late in the tree: GPUI has no
 //! `z_index`, and late-in-tree is the only ordering that paints on top.
 //!
