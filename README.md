@@ -173,6 +173,7 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build -p photrez
+cargo build -p photrez-agent
 ```
 
 ## Platform notes
@@ -189,12 +190,14 @@ The archives are unsigned. Verify the checksum before you run them.
 
 | Crate | Owns |
 | --- | --- |
-| `crates/photrez` | GPUI shell, canvas display, input policy, views and platform services |
+| `crates/photrez` | GPUI shell, canvas display, input policy, views and GUI services |
 | `crates/core` | Engine, command dispatch, history, pixel registry and facade |
 | `crates/document` | Persisted content model, layer parameters and resource ids |
 | `crates/raster` | Pixel buffers, tiles, copy-on-write state and brush geometry |
 | `crates/format` | `.ptz` envelope, reader, writer and image codecs |
 | `crates/render` | CPU compositing, shape rasterization and text rasterization |
+| `crates/storage` | Headless document loading and saving, file boundary and archive limits |
+| `crates/agent` | Headless document operations, MCP server and live CLI |
 | `crates/xtask` | Repository tasks and version reporting |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime design. The archived predecessor lives in [photrez/photrez-legacy](https://github.com/photrez/photrez-legacy).

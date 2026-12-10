@@ -4,7 +4,9 @@ Photrez is a native Rust desktop image editor built with GPUI.
 
 ## Runtime
 
-- crates/photrez hosts the GPUI application, native window, input handling, and views.
+- crates/photrez hosts the GPUI application, native window, input handling, views,
+  and the GUI-only services (settings, window state, print, clipboard, fonts,
+  session, autosave).
 - crates/core provides photrez-core, the canonical document, pixel, and history authority.
 - crates/document provides photrez-document: the persisted layer content model, the
   layer parameters, and the layer metadata value the engine stores in history. It is a
@@ -18,9 +20,17 @@ Photrez is a native Rust desktop image editor built with GPUI.
   `photrez-document` only.
 - crates/render provides photrez-render: the CPU compositor and the shape and text
   rasterizers. It reads pixels through `RenderInput` and names no registry.
+- crates/storage provides photrez-storage: the file boundary, archive and decode
+  limits, document loading and saving, and image import/export. It depends on
+  `photrez-core` and links no GPUI, MCP, async runtime, or CLI parser.
+- crates/agent provides photrez-agent: the headless operation surface, the MCP
+  server binary, and the live CLI. It depends on `photrez-core` and
+  `photrez-storage` and links no GPUI.
 - crates/xtask provides workspace tooling.
 
-`photrez` depends on `photrez-core`. `photrez-core` depends on `photrez-document`,
+`photrez` depends on `photrez-core` and `photrez-storage`. `photrez-storage`
+depends on `photrez-core`, and `photrez-agent` depends on `photrez-core` and
+`photrez-storage`. `photrez-core` depends on `photrez-document`,
 `photrez-raster`, `photrez-format`, and `photrez-render`. `photrez-format` and
 `photrez-render` depend on `photrez-document`, and `photrez-render` also depends on
 `photrez-raster`; `photrez-document` and `photrez-raster` are leaves. The core
@@ -39,13 +49,16 @@ Document state, pixels, and history belong to photrez-core. GPUI owns transient 
 Native window and input
         |
         v
-GPUI application (crates/photrez)
-        | document operations
-        v
-photrez-core (crates/core) ──┬─> photrez-document (crates/document)
-                             ├─> photrez-raster   (crates/raster)
-                             ├─> photrez-format   (crates/format)
-                             └─> photrez-render   (crates/render)
+GPUI application (crates/photrez) ──> photrez-storage (crates/storage)
+        | document operations                 |
+        v                                     v
+photrez-core (crates/core) <──────────────────┘
+        |  ──┬─> photrez-document (crates/document)
+        |    ├─> photrez-raster   (crates/raster)
+        |    ├─> photrez-format   (crates/format)
+        |    └─> photrez-render   (crates/render)
         | derived document view
         v
 Native display
+
+headless adapters (crates/agent) ──> photrez-storage ──> photrez-core
