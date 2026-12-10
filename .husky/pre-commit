@@ -3,7 +3,7 @@ echo "============================================="
 echo "   Running Pre-Commit Verification Pipeline  "
 echo "============================================="
 
-STAGED=$(git diff --cached --name-only --diff-filter=ACM)
+STAGED=$(git diff --cached --name-only --diff-filter=ACMR)
 
 # 0a. Block internal workflow labels in staged source files
 if printf '%s\n' "$STAGED" | grep -E '\.(rs|sh)$' | xargs grep -ln 'ponytail:' 2>/dev/null | grep -q .; then
