@@ -1,5 +1,3 @@
-//! Registry access: document and layer lifecycle plus the read accessors.
-
 use super::PixelStoreRegistry;
 use crate::document::content::{LayerType, PtzDocumentContent};
 use crate::pixel::document_store::DocumentPixelStore;
@@ -35,9 +33,8 @@ fn validate_seed_document(
         if layer.id.is_empty() || !layer_ids.insert(layer.id.as_str()) {
             return Err(format!("invalid or duplicate layer id: {}", layer.id));
         }
-        // The compositor rasterizes text at scale 1 and refuses a scaled
-        // font size above the renderer's glyph bound; a document carrying
-        // one would fail composition on reopen, so refuse it at seed.
+        // A font size above the renderer's glyph bound would fail composition
+        // on reopen, so refuse it at seed.
         if matches!(&layer.layer_type, LayerType::Text)
             && let Some(data) = &layer.text_data
             && !data.content.is_empty()
@@ -86,11 +83,10 @@ impl PixelStoreRegistry {
             .get(doc_id)
             .ok_or_else(|| format!("document not initialized: {doc_id}"))?;
         validate_seed_document(doc_id, document, &content)?;
-        self.docs
-            .get_mut(doc_id)
-            .expect("validated document namespace exists")
-            .history
-            .seed_ptz(content);
+        let Some(document) = self.docs.get_mut(doc_id) else {
+            return Err(format!("document not initialized: {doc_id}"));
+        };
+        document.history.seed_ptz(content);
         Ok(())
     }
 
@@ -104,10 +100,8 @@ impl PixelStoreRegistry {
             .map(|replica| &replica.doc)
     }
 
-    /// Apply one typed command to the document's native history/pixel store.
-    ///
-    /// This is the native input/undo seam: it exposes command application, not
-    /// the raw `DocumentPixelStore` or its layer maps.
+    /// Apply one typed command to the document's native history/pixel store,
+    /// without exposing the raw store or its layer maps.
     pub fn apply_command(
         &mut self,
         doc_id: &str,
@@ -195,9 +189,8 @@ impl PixelStoreRegistry {
 }
 
 impl crate::render::input::RenderInput for PixelStoreRegistry {
-    /// The committed canonical pixels of one layer. This is the render path's
-    /// whole view of the store: it cannot reach the mutable accessor or the
-    /// history stream through it.
+    /// The committed canonical pixels of one layer: the render path's whole
+    /// view, with no access to the mutable store or history.
     fn layer_pixels(
         &self,
         document_id: &str,

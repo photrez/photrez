@@ -1,6 +1,3 @@
-//! Per-document pixel store: the canonical per-layer buffers, the per-layer
-//! `StateNode` canon, and the document's authoritative history stream.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -15,28 +12,23 @@ use crate::engine::history::PixelDelta;
 /// this module only: the pixel -> document edge stays one-way.
 pub(crate) use crate::engine::DocumentSnapshot;
 
-/// Per-document pixel store: owns one `PixelLayer` per raster layer id AND the
-/// document's authoritative history stream. Created/destroyed by the enclosing
-/// `PixelStoreRegistry` lifecycle.
+/// Per-document pixel store: one `PixelLayer` per raster layer id plus the
+/// document's authoritative history stream, owned by `PixelStoreRegistry`.
 #[derive(Default)]
 pub struct DocumentPixelStore {
     pub layers: HashMap<String, PixelLayer>,
     /// Single authoritative history cursor for this document. Pixel deltas are
     /// stored as `EntryPayload::Pixel` entries here.
     pub history: DocumentCore,
-    /// Per-layer immutable `StateNode` canonical COW seam (arena + current
-    /// state). Kept in sync with `PixelLayer`; produces the `Arc<StateNode>`
-    /// before/after pairs the history stream stores, and is re-anchored on
-    /// undo/redo. Owns NO strong pixel bytes beyond the current + base arcs.
+    /// Per-layer immutable `StateNode` COW seam, kept in sync with `PixelLayer`
+    /// and re-anchored on undo/redo.
     pub state_nodes: HashMap<String, LayerState>,
 }
 
 impl DocumentPixelStore {
-    /// Seed (or replace) the canonical buffer for `layer_id`. Replacement is
-    /// intentional: it is how a failed commit recovers (re-seed from the host). A
-    /// wholesale re-seed invalidates the layer's StateNode canon AND drops its
-    /// pixel history entries (the cached before/after `Arc<StateNode>`s are
-    /// stale against the new bytes; replaying them would corrupt the layer).
+    /// Seed or replace the canonical buffer, which is how a failed commit
+    /// recovers. A re-seed invalidates the StateNode canon and pixel history:
+    /// cached before/after nodes would replay stale bytes.
     pub fn init_layer(&mut self, layer_id: &str, w: u32, h: u32, bytes: Vec<u8>) {
         self.layers
             .insert(layer_id.to_string(), PixelLayer::new(w, h, bytes));
@@ -50,11 +42,8 @@ impl DocumentPixelStore {
         self.state_nodes.remove(layer_id);
     }
 
-    /// Resize: recreate the buffer at new dimensions (old index math is gone).
-    /// The new dims change the tile grid, so the layer's StateNode canon AND its
-    /// pixel history entries are both invalidated: undo/redo MUST NOT replay a
-    /// stale-dim `Arc<StateNode>` onto the smaller/larger buffer (a real crash
-    /// repro — see the resize corrective batch).
+    /// Resize: recreate the buffer and invalidate the StateNode canon and pixel
+    /// history, since replaying a stale-dim node onto it is a real crash repro.
     pub fn resize_layer(&mut self, layer_id: &str, w: u32, h: u32, bytes: Vec<u8>) {
         self.layers
             .insert(layer_id.to_string(), PixelLayer::new(w, h, bytes));
@@ -62,19 +51,16 @@ impl DocumentPixelStore {
         self.history.invalidate_layer(layer_id);
     }
 
-    /// Get-or-create the per-layer `LayerState` canon, seeded lazily from
-    /// the row-major `PixelLayer` (the ONLY full ingest — once per layer, never
-    /// per op; aligned with the perf warning). Returns `None` if the layer
-    /// has no pixel storage.
+    /// Get-or-create the per-layer canon, seeded lazily from `PixelLayer` (the
+    /// only full ingest). `None` when the layer has no pixel storage.
     pub(crate) fn layer_state(&mut self, layer_id: &str) -> Option<&mut LayerState> {
-        // Initial dims snapshot for the cross-check below (asserted on the
-        // already-present state so a stale-dim canon is caught before replay).
+        // Dims snapshot for the desync cross-check below.
         let (lw, lh) = {
             let layer = self.layers.get(layer_id)?;
             (layer.width, layer.height)
         };
         if !self.state_nodes.contains_key(layer_id) {
-            let layer = self.layers.get(layer_id).expect("checked above");
+            let layer = self.layers.get(layer_id)?;
             let ls = LayerState::new(
                 layer_id,
                 layer.width,
@@ -84,7 +70,7 @@ impl DocumentPixelStore {
             );
             self.state_nodes.insert(layer_id.to_string(), ls);
         }
-        let ls = self.state_nodes.get_mut(layer_id).expect("present");
+        let ls = self.state_nodes.get_mut(layer_id)?;
         // Desync cross-check (I1/I9): the per-layer canon must track the live
         // PixelLayer dims; a stale-dim canon would panic on replay.
         let cur = ls.current_state();
@@ -93,16 +79,10 @@ impl DocumentPixelStore {
         Some(ls)
     }
 
-    /// Build the `(before, after)` `Arc<StateNode>` pair for a commit by
-    /// COW-ing the change regions into the current per-layer state. `after` may
-    /// contain full-tile OR sub-tile (dirty-rect) patches — the touched tiles
-    /// are re-tiled copy-on-touch (no full-layer ingest).
-    ///
-    /// Trust boundary: this is the seam a caller (the host via
-    /// `apply_pixel_patch` / `write_region`) feeds patch geometry into. Malformed
-    /// input — zero w/h, OOB, or len != w*h*4 — is validated HERE and returns
-    /// `None` so the commit is gracefully skipped (no cursor move, no history
-    /// entry) instead of panicking on `cow_batch`'s internal asserts.
+    /// COW the change regions into the current state and return the
+    /// `(before, after)` pair for a commit. Malformed patch geometry (zero w/h,
+    /// OOB, or len != w*h*4) returns `None`, so the commit is skipped instead of
+    /// tripping `cow_batch`'s asserts.
     pub(crate) fn cow_tiles(
         &mut self,
         layer_id: &str,
@@ -144,22 +124,10 @@ impl DocumentPixelStore {
         Some(ls.cow_batch(&regions, epoch))
     }
 
-    /// Execute one protocol command for this document and COMPLETE any pixel
-    /// step the engine started.
-    ///
-    /// `DocumentCore::apply` owns the history cursor but not the pixel
-    /// buffer, so when the cursor tip is a `Pixel` entry the walker moves the
-    /// cursor and parks `(layer, tiles, node)` in `pending_pixel`. This method
-    /// is the other half: it replays the tiles into the canonical `PixelLayer`,
-    /// re-anchors the layer's `StateNode` canon so the next commit COWs from the
-    /// restored state, bumps the epoch, and reports the tiles to the host on
-    /// `CommandResult::pixel_patches`.
-    ///
-    /// The host is the PROJECTION for that result: it must upload these tiles
-    /// and must not run a pixel step of its own, or one press undoes twice.
-    /// Apply one typed command and project any pending pixel step onto the
-    /// canonical buffers. The host uses this for native input and undo/redo; it
-    /// does not expose raw registry internals.
+    /// Apply one typed command and complete any parked pixel step: replay
+    /// tiles, re-anchor the canon, bump the epoch and report tiles on
+    /// `pixel_patches`. The host must upload them and not run its own pixel
+    /// step, or one press undoes twice.
     pub fn apply_command(
         &mut self,
         envelope: crate::wire::command::CommandEnvelope,
@@ -195,23 +163,14 @@ impl DocumentPixelStore {
         Ok(result)
     }
 
-    /// Write replayed tiles into the canonical buffer and bump its epoch.
-    /// A layer with no buffer here has nothing to restore into, so it reports
-    /// epoch 0 (the cursor move stays authoritative - see `apply_command`).
-    /// Execute the pixel half of a parametric rasterize: materialize the
-    /// host-rendered bitmap as the rasterized layer's canonical buffer. The
-    /// buffer rides no pixel-history entry — the rasterize's own metadata
-    /// entry is the undo unit, and undoing it returns the layer to its
-    /// parametric form (the materialized buffer then sits unused until a
-    /// re-rasterize replaces it).
+    /// Materialize the host bitmap as the layer's buffer. No pixel-history
+    /// entry: the metadata entry is the undo unit.
     fn apply_rasterize_pixels(&mut self, plan: crate::engine::rasterize_bake::RasterizePlan) {
         self.init_layer(&plan.layer_id, plan.width, plan.height, plan.rgba);
     }
 
-    /// Apply the adjustment bake's pixel half: write the baked bytes into
-    /// the canonical buffer and fold the before/after `StateNode` pair into
-    /// the metadata entry's `pixel_deltas`, so undoing the bake restores the
-    /// pixels too.
+    /// Write the baked bytes and fold the before/after pair into
+    /// `pixel_deltas`, so undo restores the pixels too.
     fn apply_adjustment_bake(&mut self, plan: crate::engine::adjustment_bake::ApplyAdjustmentPlan) {
         let Some((w, h, epoch)) = self
             .layers
@@ -226,8 +185,7 @@ impl DocumentPixelStore {
             || h != plan.height
             || plan.rgba.len() != w as usize * h as usize * 4
         {
-            // The baked buffer must match the canonical raster one-to-one;
-            // refuse inconsistent bakes rather than corrupt the canon.
+            // Refuse an inconsistent bake rather than corrupt the canon.
             return;
         }
         let patch = TilePatch {
@@ -256,15 +214,13 @@ impl DocumentPixelStore {
         );
     }
 
-    /// Execute the pixel half of a destructive crop: discard every pixel that
-    /// fell outside the new document, then fold the resulting before/after
-    /// states into the crop's metadata entry. One command, one history step.
+    /// Pixel half of a destructive crop: discard outside pixels and fold the
+    /// before/after states into the crop's entry. One command, one history step.
     fn apply_crop_bake(&mut self, plan: crate::engine::crop_bake::CropBakePlan) {
         let mut deltas = Vec::new();
         if let Some(fill) = &plan.fill {
-            // Bake the colour UNDER the Background and replace its bitmap with
-            // the document-sized result of "fill the canvas, then draw the
-            // cropped Background over it", baked into the Background layer.
+            // Bake the colour under the Background, then draw the cropped
+            // Background over it at document size.
             let doc_w = plan.doc_width.max(0.0) as u32;
             let doc_h = plan.doc_height.max(0.0) as u32;
             if fill.create_background {
@@ -358,6 +314,8 @@ impl DocumentPixelStore {
         }
     }
 
+    /// Write replayed tiles into the canonical buffer and bump its epoch. A
+    /// layer with no buffer reports epoch 0; the cursor move stays authoritative.
     fn write_restored_tiles(
         &mut self,
         layer_id: &str,
@@ -370,9 +328,8 @@ impl DocumentPixelStore {
             .get(layer_id)
             .is_some_and(|layer| layer.width != node_w || layer.height != node_h);
         if needs_resize {
-            // A destructive step may change a layer's bitmap size (a baked
-            // Background). Tiles are meaningless across sizes, so replay the
-            // whole state and re-seed the canon from those bytes.
+            // A baked Background may change bitmap size; tiles are meaningless
+            // across sizes, so replay the whole state and re-seed the canon.
             let bytes = node.to_row_major();
             self.state_nodes.remove(layer_id);
             let epoch = match self.layers.get_mut(layer_id) {

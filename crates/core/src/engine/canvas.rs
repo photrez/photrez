@@ -1,28 +1,13 @@
-// Canvas-size command-arm bodies (Crop Canvas / Apply Crop / Resize Canvas).
-// Canvas command family, kept separate from the apply dispatcher so both stay
-// under the size cap; this is a sibling `impl DocumentCore` block (method visibility is
-// per-impl, not per module).
-//
-// These arms manage the engine document size (`doc_size`), undoable state that is
-// distinct from the LayerSet. Each opens a forward native entry (begin_forward /
-// finish_forward) like the metadata arms, sets `doc_size`, and (for the crop arms)
-// re-derives every unlocked layer's transform. The delta is an ordered Upsert of
-// EVERY layer in final engine order for the crop arms; Resize Canvas emits an
-// empty layer delta (its only effect is the document size, which rides the
-// snapshot). Document size is restored on undo/redo by the apply() walker, which
-// swaps `doc_size` from the entry's captured pre/post values.
+// Canvas-size arms set undoable `doc_size`; crop arms also re-derive layer
+// transforms and restate every layer, while Resize Canvas emits an empty delta.
 use super::*;
 use crate::document::content::{BlendMode, LayerType};
 
 const MAX_CROP_OUTPUT: f64 = 16_384.0;
 
-/// Sine/cosine of the negated crop rotation, shared by the crop placement
-/// here and the agent preflight so both compute identical coefficients.
-/// Exact quarter turns use exact coefficients: sin(-pi) is not exactly
-/// zero, and at huge coordinates that residue moves saved bounds by
-/// whole pixels while an exact-zero guard accepts them as inside.
-/// Divide before multiplying so |rot| up to f64::MAX stays finite on the
-/// general path.
+/// Sine/cosine of the negated crop rotation, shared with the agent preflight.
+/// Exact quarter turns use exact coefficients, and division precedes
+/// multiplication so large |rot| stays finite.
 pub fn crop_cos_sin(rot_degrees: f64) -> (f64, f64) {
     match (-rot_degrees).rem_euclid(360.0) {
         0.0 => (1.0, 0.0),
@@ -44,9 +29,8 @@ fn e_invalid(msg: &str) -> ProtocolError {
     }
 }
 
-/// Normalize a rotation angle in degrees to the canonical (-180, 180] range:
-/// `angle % 360`, then `> 180 -> -360`, then `< -180 -> +360`. Checked against
-/// the worked examples -270 -> 90, 360 -> 0, 181 -> -179.
+/// Normalize degrees to (-180, 180]: `angle % 360`, then fold the excess.
+/// -270 -> 90, 360 -> 0, 181 -> -179.
 fn normalize_rotation(angle_deg: f64) -> f64 {
     let mut a = angle_deg % 360.0;
     if a > 180.0 {
@@ -59,17 +43,9 @@ fn normalize_rotation(angle_deg: f64) -> f64 {
 }
 
 impl DocumentCore {
-    /// Crop the canvas: shift every unlocked layer's position by (-x, -y) and set
-    /// the document size to (width, height). The crop is non-destructive: layer
-    /// positions move, layer pixels do not. Locked layers are untouched (the
-    /// guard is `!layer.locked`); `LayerMeta.locked` is `Option<bool>`, so
-    /// `Some(true)` is locked and `None`/`false` is not.
-    ///
-    /// Trust boundary: reject non-finite inputs with E_INVALID before any
-    /// mutation. NaN and Inf pass `<= 0` comparisons, so only this check rejects
-    /// them. The `width <= 0 || height <= 0` guard makes a non-positive size a
-    /// SILENT no-op (no history entry; the apply() tail still bumps DV). x/y
-    /// may be any sign (negative offsets are legal).
+    /// Crop the canvas: shift every unlocked layer by (-x, -y) and set the
+    /// document size. Non-finite inputs are rejected and a non-positive size is
+    /// a silent no-op; layer pixels are untouched.
     pub(crate) fn apply_crop_canvas(
         &mut self,
         x: f64,
@@ -85,14 +61,14 @@ impl DocumentCore {
             return Ok(Vec::new());
         }
         let affected: Vec<String> = self.layers.0.iter().map(|l| l.id.clone()).collect();
-        // Compute every derived position before touching any layer: a
-        // finite offset can still overflow a layer's finite position to
-        // infinity (1e308 - -1e308), and that must reject the whole crop
-        // instead of committing an unrenderable placement.
+        // Compute every position before touching any layer: a finite offset can
+        // still overflow to infinity, which must reject the whole crop.
         let mut updates = Vec::new();
         let mut i = 0;
         while i < self.layers.0.len() {
-            let layer = self.layers.get(i).expect("layer present").clone();
+            let Some(layer) = self.layers.get(i).cloned() else {
+                break;
+            };
             if layer.locked != Some(true) {
                 let mut changed = layer;
                 changed.x -= x;
@@ -138,22 +114,9 @@ impl DocumentCore {
             .collect())
     }
 
-    /// Apply a (non-destructive) crop with optional rotation and target size.
-    /// Implements the non-destructive apply-crop branch exclusively; the
-    /// pixel-baking cropped-pixel-delete and fill-background-color variants remain
-    /// outside this command and are NOT represented here.
-    /// For each unlocked layer, recenters it into the crop region,
-    /// rotates it around the crop center, scales it to the (optional) target
-    /// dimensions, and re-derives its final transform. Locked layers are skipped;
-    /// `flips` are preserved unchanged.
-    ///
-    /// Trust boundary: reject non-finite x/y/width/height/rotation with E_INVALID
-    /// before any mutation, so no NaN reaches the layer transforms. A target size
-    /// given as a half-pair (one of targetWidth/targetHeight without the other) is
-    /// invalid (the target size is taken as a complete {w,h} pair). Non-positive
-    /// width/height is a SILENT no-op (the first guard, checked before reading the
-    /// target size); a target size that resolves to <= 0 is also a SILENT no-op so
-    /// the document size can never collapse to 0x0.
+    /// Apply a non-destructive crop with optional rotation and target size to
+    /// every unlocked layer, preserving flips. Non-finite geometry and a half
+    /// target pair are rejected; a non-positive size or target is a silent no-op.
     #[allow(clippy::too_many_arguments)] // flat args mirror the apply-crop command struct
     pub(crate) fn apply_apply_crop(
         &mut self,
@@ -167,9 +130,8 @@ impl DocumentCore {
         delete_cropped_pixels: bool,
         fill_background: Option<[u8; 4]>,
     ) -> Result<Vec<LayerChange>, ProtocolError> {
-        // Reduce modulo 360 so an equivalent rotation places every layer the
-        // same way; a huge finite angle would otherwise lose its meaning in the
-        // radian conversion. Non-finite input stays non-finite and is rejected.
+        // Reduce modulo 360 so equivalent rotations place layers identically;
+        // a huge finite angle would lose meaning in the radian conversion.
         let rot = rotation.unwrap_or(0.0) % 360.0;
         if ![x, y, width, height, rot].iter().all(|v| v.is_finite()) {
             return Err(e_invalid(
@@ -195,9 +157,8 @@ impl DocumentCore {
         }
         let final_w = target_width.unwrap_or(width);
         let final_h = target_height.unwrap_or(height);
-        // A target size that collapses to zero or below is a silent no-op (same
-        // convention as the non-positive crop rect above) so a zero-target
-        // apply_apply_crop can never collapse the document size to 0x0.
+        // A target that collapses to zero or below is a silent no-op, so the
+        // document size can never become 0x0.
         if final_w <= 0.0 || final_h <= 0.0 {
             return Ok(Vec::new());
         }
@@ -211,8 +172,8 @@ impl DocumentCore {
         let (cos, sin) = crop_cos_sin(rot);
         let export_scale_x = final_w / width;
         let export_scale_y = final_h / height;
-        // Existing Background content is sampled after the crop transform. If
-        // no Background exists, the fill creates one at the end of layer order.
+        // Existing Background content is sampled after the crop transform;
+        // otherwise the fill creates one at the end of layer order.
         let existing_background_id = fill_background.and_then(|_| {
             self.layers
                 .0
@@ -233,11 +194,8 @@ impl DocumentCore {
             None
         };
         let background_id = existing_background_id.or_else(|| new_background_id.clone());
-        // The fill bakes an opaque bitmap into the existing Background's
-        // own layer. Anywhere but the bottom of the stack that bitmap
-        // would hide every layer beneath it in the result, so refuse
-        // before anything mutates. A newly created Background is exempt:
-        // its bitmap already composites what was below.
+        // The fill bakes an opaque bitmap into the Background; anywhere but the
+        // bottom it would hide every layer beneath, so refuse. A new one is exempt.
         if fill_background.is_some()
             && let Some(background) = background_id
                 .as_ref()
@@ -249,9 +207,8 @@ impl DocumentCore {
                 "applyCrop cannot fill a non-raster Background layer; use a raster Background or omit fill_background",
             ));
         }
-        // The stack is top-first (index 0 paints last, on top); the bottom
-        // of the stack is the last index, where Reorder re-seats the
-        // Background. A fill is only safe there.
+        // The stack is top-first (index 0 paints last); the Background is
+        // re-seated at the last index, the only safe place for a fill.
         if fill_background.is_some()
             && let Some(position) = background_id
                 .as_ref()
@@ -263,11 +220,8 @@ impl DocumentCore {
                 "applyCrop cannot fill a Background that is not the bottom layer without hiding the layers beneath it; move it to the bottom or omit fill_background",
             ));
         }
-        // The fill is baked into the Background bitmap, so the layer's own
-        // opacity and adjustments would restyle the requested colour
-        // (50% opacity renders it translucent; brightness shifts it).
-        // Refuse fills on a Background whose settings would change the
-        // requested colour; the artwork keeps its settings untouched.
+        // The fill is baked into the Background bitmap, so its opacity and
+        // adjustments would restyle the requested colour. Refuse those.
         if fill_background.is_some()
             && let Some(background) = background_id
                 .as_ref()
@@ -279,10 +233,8 @@ impl DocumentCore {
                 "applyCrop cannot fill a Background with opacity or adjustments; reset them to identity or omit fill_background",
             ));
         }
-        // The fill replaces the existing Background's pixels and resets
-        // its placement, which the locked-layer skip above must not let
-        // through silently: a base-locked Background is untouched by a
-        // crop, fill included. Refuse before anything mutates.
+        // The fill replaces the Background's pixels and resets its placement,
+        // which the locked-layer skip must not let through silently.
         if fill_background.is_some()
             && let Some(background) = background_id
                 .as_ref()
@@ -298,18 +250,17 @@ impl DocumentCore {
         if let Some(id) = &new_background_id {
             affected.push(id.clone());
         }
-        // Compute every moved layer before touching any of them: a non-finite
-        // placement must reject the whole crop, not leave a half-updated
-        // document whose saved `null` coordinate cannot be reopened.
+        // Compute every moved layer before touching any: a non-finite placement
+        // must reject the whole crop, not leave a half-updated document.
         let mut updates = Vec::new();
         let mut i = 0;
         while i < self.layers.0.len() {
-            let layer = self.layers.get(i).expect("layer present").clone();
+            let Some(layer) = self.layers.get(i).cloned() else {
+                break;
+            };
             if layer.locked != Some(true) {
-                // NOTE: layer dims are Option<f64> on the render layer (absent
-                // for engine-minted layers); None is unreachable in this engine
-                // (the native shadow always seeds width/height), so 0.0 keeps the
-                // center math finite rather than panicking on an unwrap.
+                // Dims are Option on the render layer; the native shadow always
+                // seeds them, so 0.0 only keeps the center math finite.
                 let lw = layer.width.unwrap_or(0.0);
                 let lh = layer.height.unwrap_or(0.0);
                 let lsx = layer.scale_x;
@@ -326,10 +277,8 @@ impl DocumentCore {
                 let final_cy = nlcy * export_scale_y;
                 let final_scale_x = lsx * export_scale_x;
                 let final_scale_y = lsy * export_scale_y;
-                // Normalize the layer angle first: subtracting the reduced
-                // crop rotation from a huge finite angle rounds in binary64
-                // (2^60 - 136 becomes 2^60 - 128), so equal rotations would
-                // not cancel.
+                // Normalize first: subtracting from a huge finite angle rounds
+                // in binary64, so equal rotations would not cancel.
                 let final_rotation = normalize_rotation(normalize_rotation(layer.rotation) - rot);
                 let new_x = final_cx - (lw * final_scale_x.abs()) / 2.0;
                 let new_y = final_cy - (lh * final_scale_y.abs()) / 2.0;
@@ -341,24 +290,10 @@ impl DocumentCore {
                         "applyCrop would place a layer at a non-finite coordinate",
                     ));
                 }
-                // The destructive bake keeps or clears a source pixel by
-                // its mapped center. Only a grid-aligned final placement
-                // (no net rotation) keeps exactly the pixels the center
-                // test should; anything else can discard a pixel whose
-                // footprint still paints inside the output, as when equal
-                // layer and crop rotations cancel but the mapped center
-                // lands on a half-pixel. A flip mirrors centers onto the
-                // same grid, so an aligned flipped placement is safe.
-                // Grid alignment alone is not enough: the compositor
-                // bilinearly samples neighbouring texels, so a cleared
-                // texel just outside the output can still contribute to
-                // a retained edge pixel (a 3px raster at scale 2 cropped
-                // to 4px loses its third column's 25% weight in the last
-                // pixel). The Background a fill resets to identity is
-                // exempt: the fill samples it through its placement and
-                // the bake then runs at the reset placement, clearing
-                // nothing. Locked layers never reach here (skipped
-                // above) and preserve their pixels.
+                // The bake keeps or clears a source pixel by its mapped center,
+                // so only a grid-aligned placement keeps exactly what the center
+                // test should. Bilinear sampling can still lose an edge pixel; a
+                // fill-reset Background is exempt and locked layers never get here.
                 let fill_resets_background = fill_background.is_some()
                     && background_id.as_deref() == Some(layer.id.as_str())
                     && layer.width.is_some()
@@ -372,9 +307,8 @@ impl DocumentCore {
                             || (offset % final_scale).abs() < 1e-9
                             || (final_scale - (offset % final_scale)).abs() < 1e-9
                     };
-                    // True when a texel the bake would clear sits within
-                    // one texel spacing of a retained edge sample, so the
-                    // compositor blends it into a retained pixel.
+                    // True when a cleared texel sits within one spacing of a
+                    // retained edge sample, so the compositor blends it in.
                     let loses_samples = |offset: f64, spacing: f64, count: f64, final_size: f64| {
                         if spacing <= 0.0 || count <= 0.0 {
                             return false;
@@ -396,9 +330,8 @@ impl DocumentCore {
                         }
                         false
                     };
-                    // A raster whose every texel center remains inside the
-                    // output loses no sampled pixels whatever its offset:
-                    // the bake clears nothing, so alignment cannot matter.
+                    // Every texel center inside the output loses nothing, so
+                    // alignment cannot matter.
                     let fully_retained = final_rotation == 0.0 && {
                         let axis_inside =
                             |offset: f64, spacing: f64, count: f64, final_size: f64| {
@@ -485,8 +418,7 @@ impl DocumentCore {
                 basic_adjustment: None,
             });
         }
-        // The fill plan samples the post-crop Background before metadata resets
-        // its placement to the document origin.
+        // Sample the post-crop Background before metadata resets its placement.
         let background_fill = match (fill_background, background_id.as_ref()) {
             (Some(color), Some(layer_id)) => self
                 .layers
@@ -516,11 +448,12 @@ impl DocumentCore {
             _ => None,
         };
         if let Some(fill) = &background_fill {
-            // The baked Background is document-sized and axis aligned; its
-            // pixels are replaced by the store, so the metadata must describe
-            // that identity placement in the same entry.
+            // The store replaces the baked Background's document-sized pixels,
+            // so the metadata must describe that identity placement too.
             for index in 0..self.layers.0.len() {
-                let mut layer = self.layers.get(index).expect("layer present").clone();
+                let Some(mut layer) = self.layers.get(index).cloned() else {
+                    continue;
+                };
                 if layer.id != fill.layer_id {
                     continue;
                 }
@@ -585,15 +518,9 @@ impl DocumentCore {
             .collect())
     }
 
-    /// Resize the canvas to (width, height). The effect is non-layer: only the
-    /// document size changes, no layer is touched.
-    ///
-    /// Trust boundary: reject non-finite dims with E_INVALID before mutation,
-    /// since NaN passes a `<= 0` test. Non-positive dims are a SILENT no-op (no
-    /// entry; DV still bumps at the tail). The arm emits an EMPTY layer delta; its
-    /// real effect (the document size) is not expressible as a layer delta, so
-    /// consumers must re-read the snapshot (which now carries the dims). The entry
-    /// records the document size so undo/redo restores it.
+    /// Resize the canvas: only the document size changes. Non-finite dims are
+    /// rejected and non-positive ones are a silent no-op. The layer delta is
+    /// empty, so consumers re-read the snapshot; the entry restores it on undo.
     pub(crate) fn apply_resize_canvas(
         &mut self,
         width: f64,

@@ -1,14 +1,10 @@
-//! Pixel write paths: patch commits, region writes, composite commits and the
-//! pixel undo/redo replay.
-
 use super::PixelStoreRegistry;
 use crate::raster::paint::raster::{RasterDab, RasterTip, raster_shadow};
 use crate::raster::tile::TilePatch;
 use std::time::Instant;
 
-/// Where one brush commit spent its time, plus the tile-aligned crop it
-/// rasterized. `crop_w == width && crop_h == height` means the stroke covered
-/// the whole layer. Timing fields are diagnostic only.
+/// Where one brush commit spent its time, plus its tile-aligned crop. Timing
+/// fields are diagnostic only.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CommitPhases {
     pub crop_x: u32,
@@ -37,18 +33,11 @@ fn premul(buf: &[u8], i: usize) -> [u8; 4] {
 }
 
 impl PixelStoreRegistry {
-    // ── Unified pixel history (authoritative) ──
-    // These route through the document's `DocumentCore` so the pixel history
-    // cursor is the SAME cursor used by metadata history. They write the
-    // canonical `PixelLayer.pixels` + bump `epoch` directly. The legacy
-    // per-layer `undo_stack`/`redo_stack` history mechanism was removed; the only
-    // pixel history is now the document's `DocumentCore` (bounded to
-    // `max_depth`). Locking is external (the process-lifetime `REGISTRY` Mutex);
-    // here we operate directly on the `docs` HashMap.
+    // Unified pixel history: one cursor shared with metadata history, bounded
+    // by `max_depth`. Locking is external (the process-lifetime `REGISTRY` Mutex).
 
-    /// Commit a brush/baked-pixel op: open a native `Pixel` history entry,
-    /// write `after` into the canonical buffer, bump epoch, increment
-    /// `DocumentVersion` exactly once. Returns `(after_tiles, epoch, version)`.
+    /// Commit a brush/baked-pixel op as one `Pixel` entry: write `after`, bump
+    /// epoch, and return `(after_tiles, epoch, version)`.
     pub fn apply_pixel_patch(
         &mut self,
         doc_id: &str,
@@ -60,15 +49,13 @@ impl PixelStoreRegistry {
         // Validate the layer exists BEFORE opening a history entry, so a failed
         // commit (missing layer) does NOT leave a phantom cursor movement.
         let epoch = doc.layers.get(layer_id)?.epoch();
-        // Build the before/after `Arc<StateNode>` pair by COW-ing the change
-        // regions into the maintained per-layer canon. The `before`/`after`
-        // tile-patch args are the caller's pre/post image; they stay unchanged
-        // (row-major + host surface byte-identical).
+        // COW the change regions into the per-layer canon; the caller's
+        // pre/post tile-patch args stay byte-identical to the host surface.
         let (before_arc, after_arc) = doc.cow_tiles(layer_id, &after, epoch)?;
+        let layer = doc.layers.get_mut(layer_id)?;
         let version = doc
             .history
             .apply_pixel_patch(layer_id, before_arc, after_arc);
-        let layer = doc.layers.get_mut(layer_id).unwrap();
         for t in &after {
             layer.write_tile(t);
         }
@@ -76,12 +63,8 @@ impl PixelStoreRegistry {
         Some((after, epoch_after, version))
     }
 
-    /// Fill: write an explicit RGBA region into the canonical buffer as ONE
-    /// `Pixel` history entry (mirrors the brush's single-step contract).
-    /// Returns `(before_tiles, after_tiles, epoch, version)`. Bumps epoch+version
-    /// exactly once; the unified history cursor advances one step. The Rust entry
-    /// is subordinate to the document history stream that drives undo/redo — there
-    /// is NO separate host-visible step, so an undo is exactly ONE user action.
+    /// Fill: write an explicit RGBA region as ONE `Pixel` entry, returning
+    /// `(before_tiles, after_tiles, epoch, version)`.
     #[allow(clippy::too_many_arguments)] // flat args mirror the pixel-write command struct
     pub fn write_region(
         &mut self,
@@ -93,9 +76,8 @@ impl PixelStoreRegistry {
         h: usize,
         rgba: Vec<u8>,
     ) -> Option<(Vec<TilePatch>, Vec<TilePatch>, u64, u64)> {
-        // Validate layer + region bounds BEFORE opening a history entry, so a
-        // failed write (bad layer / out-of-bounds / size mismatch) leaves no
-        // phantom cursor movement.
+        // Validate layer and bounds BEFORE opening a history entry, so a failed
+        // write leaves no phantom cursor movement.
         if x < 0 || y < 0 || w == 0 || h == 0 {
             return None;
         }
@@ -132,14 +114,13 @@ impl PixelStoreRegistry {
                 let tile_y = (ty * TW) as i64;
                 let tile_w = TW.min(lw as usize - tx * TW);
                 let tile_h = TW.min(lh as usize - ty * TW);
-                // Full-tile BEFORE = current canonical region (exact pre-image).
+                // BEFORE = the exact canonical pre-image.
                 let b_data = {
                     let layer = self.docs.get(doc_id)?.layers.get(layer_id)?;
                     layer.snapshot_region(tile_x, tile_y, tile_w, tile_h)
                 };
-                // Full-tile AFTER = canonical with the region-overlapping span
-                // replaced by the incoming rgba (so a tile partially outside the
-                // region keeps its existing pixels).
+                // AFTER = BEFORE with the region span replaced by `rgba`, so a
+                // partially covered tile keeps its other pixels.
                 let mut a_data = b_data.clone();
                 let rx0 = x.max(tile_x);
                 let ry0 = y.max(tile_y);
@@ -176,17 +157,9 @@ impl PixelStoreRegistry {
         Some((before, after, epoch, version))
     }
 
-    /// Bug 1 fix — canonical-owner commit.
-    /// Compute the `before` (exact pre-stroke canonical tiles) and `after`
-    /// (composite of canonical pixels + dab batch) for the dirty region WITHOUT
-    /// mutating the canonical buffer. The caller applies `after` via
-    /// `apply_pixel_patch`. `before` is the history pre-image; `after` is the
-    /// final canonical tile state after compositing (not dab-on-white).
-    ///
-    /// The raster is bounded to the tile-aligned rectangle covering every dab's
-    /// footprint. A dab cannot change a pixel outside that rectangle, so the
-    /// emitted tiles are byte-identical to a full-layer pass while the
-    /// premultiply/allocation cost scales with the stroke, not the document.
+    /// Compute `before` (exact pre-stroke tiles) and `after` (canonical pixels
+    /// plus the dab batch) without mutating the buffer. The raster is bounded to
+    /// the dabs' tile-aligned rectangle, so cost scales with the stroke.
     #[allow(clippy::too_many_arguments)] // flat args mirror the compute-commit command struct
     pub fn compute_commit(
         &self,
@@ -382,10 +355,8 @@ impl PixelStoreRegistry {
         Some((before, after))
     }
 
-    /// Full canonical-owner commit: ensure the layer exists (init only when Rust
-    /// has no store entry — lifecycle-safe, never goes stale), compute the
-    /// composite, then apply it through the unified history. Returns
-    /// `(before, after, epoch, version)`.
+    /// Ensure the layer exists, compute the composite and apply it through
+    /// history. Returns `(before, after, epoch, version)`.
     #[allow(clippy::too_many_arguments)] // flat args mirror the commit-pixels command struct
     pub fn commit_pixels(
         &mut self,
@@ -415,9 +386,8 @@ impl PixelStoreRegistry {
         )
     }
 
-    /// [`Self::commit_pixels`] plus the bounded-crop/phase record used by the
-    /// input measurement harness. `phases` is diagnostic only; the committed
-    /// pixels and history entry are identical.
+    /// [`Self::commit_pixels`] plus the diagnostic crop/phase record. The
+    /// committed pixels and history entry are identical.
     #[allow(clippy::too_many_arguments)] // mirror of `commit_pixels`
     pub fn commit_pixels_with_phases(
         &mut self,
@@ -433,8 +403,7 @@ impl PixelStoreRegistry {
         include_tiles: bool,
         phases: Option<&mut CommitPhases>,
     ) -> Option<(Vec<TilePatch>, Vec<TilePatch>, u64, u64)> {
-        // Bug 2 fix: ensure-if-absent (idempotent). No host-side seeded flag
-        // needed; Rust is the single source of truth for whether the layer exists.
+        // Ensure-if-absent: Rust is the single source of truth for existence.
         if self.get_layer(doc_id, layer_id).is_none() {
             self.add_layer(doc_id, layer_id, w as u32, h as u32, bytes)
                 .ok()?;
@@ -464,10 +433,8 @@ impl PixelStoreRegistry {
         Some((before, after, epoch, version))
     }
 
-    /// Undo via the unified stream. Returns `(layer_id, tiles, epoch, version)`.
-    /// `None` when there is nothing to undo (or a pending-external barrier).
-    /// The undone state's `Arc<StateNode>` is also re-anchored onto the
-    /// per-layer canon so a subsequent commit COWs from the post-undo state.
+    /// Undo via the unified stream, returning `(layer_id, tiles, epoch,
+    /// version)`. The undone node is re-anchored for the next commit.
     pub fn undo_pixel(&mut self, doc_id: &str) -> Option<(String, Vec<TilePatch>, u64, u64)> {
         let doc = self.docs.get_mut(doc_id)?;
         let res = doc.history.undo_pixel().ok()?;
@@ -512,12 +479,8 @@ fn micros(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
-/// Tile-aligned rectangle covering every dab's raster footprint.
-///
-/// Alignment matters: `raster_shadow` extracts whole 256 px tiles, so a crop
-/// that started mid-tile would emit a partial edge tile whose bytes no longer
-/// match the full pass. A tile-aligned crop reproduces the same tile set after
-/// shifting local coordinates back by the crop origin.
+/// Tile-aligned rectangle covering every dab: `raster_shadow` extracts whole
+/// 256 px tiles, so a mid-tile crop would emit a mismatched partial edge tile.
 fn commit_crop_rect(
     w: usize,
     h: usize,
