@@ -15,6 +15,10 @@ dist = true
 ignored = ["gpui-component"]
 
 [features]
+default = ["agent-bridge"]
+# The live editor bridge: loopback listener, consent dialog, accessibility
+# snapshot, and the random token source it needs.
+agent-bridge = ["dep:getrandom"]
 # The measurement driver reads GPUI's present trace, so it enables the
 # profiler in the toolkit; the default application build does not.
 input-measurement = ["gpui-kit/profiler"]
@@ -38,7 +42,7 @@ expect_used = "deny"
 panic = "deny"
 
 [dependencies]
-getrandom = "0.4"
+getrandom = { version = "0.4", optional = true }
 # Exact pin (`=0.9.0`): which GPUI API this builds against must be
 # readable from the manifest alone. The profiler feature belongs to the
 # measurement crate (`photrez-bench`), not the application.
@@ -85,6 +89,10 @@ windows-sys = { version = "0.52", features = [
   "Win32_System_Threading",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[[test]]
+name = "agent"
+required-features = ["agent-bridge"]
 
 [dev-dependencies]
 # The live bridge tests drive the headless adapter through its own crate.

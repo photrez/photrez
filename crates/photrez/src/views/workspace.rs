@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
+#[cfg(feature = "agent-bridge")]
 use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, Context, Entity, Pixels, TestSupportExt, Window, div, px};
@@ -49,6 +50,7 @@ const RING: f32 = 3.0;
 /// Renewal control for a grant that passed its deadline. Reopening the dialog
 /// hands the choice to the existing allow-read and allow-write buttons; only
 /// that explicit choice resets the deadline.
+#[cfg(feature = "agent-bridge")]
 fn bridge_expired_bar(cx: &mut Context<crate::app::App>) -> impl IntoElement {
     div()
         .id("bridge-expired-bar")
@@ -89,6 +91,10 @@ fn bridge_expired_bar(cx: &mut Context<crate::app::App>) -> impl IntoElement {
         )
 }
 
+#[cfg(not(feature = "agent-bridge"))]
+fn bridge_expired_bar(_cx: &mut Context<crate::app::App>) -> impl IntoElement {
+    div()
+}
 /// Render the full shell for one frame.
 ///
 /// Geometry of the shell regions:
@@ -783,6 +789,7 @@ fn canvas_hitbox(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "agent-bridge")]
     #[test]
     fn bridge_renew_is_a_keyboard_accessible_button() {
         // RED before fix: the expired-bar strings were hardcoded in English.

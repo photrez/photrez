@@ -377,11 +377,17 @@ impl App {
             saved_at: None,
             settings,
             sessions: SessionRegistry::default(),
+            #[cfg(feature = "agent-bridge")]
             a11y_snapshot: None,
+            #[cfg(feature = "agent-bridge")]
             a11y_tree_owner: None,
+            #[cfg(feature = "agent-bridge")]
             a11y_active: false,
+            #[cfg(feature = "agent-bridge")]
             bridge: None,
+            #[cfg(feature = "agent-bridge")]
             bridge_task: None,
+            #[cfg(feature = "agent-bridge")]
             pending_bridge_consent: false,
             file_io,
             retired_textures: Vec::new(),

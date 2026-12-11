@@ -197,6 +197,7 @@ impl App {
     /// A live write to a layer the open opacity drag covers supersedes the
     /// drag. Drop its queued value and preview so releasing the slider cannot
     /// put back the value it held before the write.
+    #[cfg(feature = "agent-bridge")]
     pub(crate) fn cancel_opacity_drag_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
         // The drag commits to the primary selected layer, so a write to any
         // other layer in a multi-selection must leave the drag alone. A
@@ -213,6 +214,7 @@ impl App {
     /// A live adjustment write supersedes an open adjustment drag on the
     /// same layer: the write sets every channel, so releasing the slider
     /// afterwards would restore the drag's retained values over it.
+    #[cfg(feature = "agent-bridge")]
     pub(crate) fn cancel_adjustment_drag_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
         let same_layer = self
             .selected_layer(cx)
@@ -227,6 +229,7 @@ impl App {
     /// preview composite stale: it holds pixels from before the write. Drop
     /// only the preview. The drag stays, and its newest value moves into the
     /// pending slot so the release still commits it.
+    #[cfg(any(feature = "agent-bridge", test))]
     pub(crate) fn invalidate_slider_preview_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
         let captured = self.slider_preview.as_ref().is_some_and(|preview| {
             preview.layer_id == layer_id || preview.layers.iter().any(|(id, ..)| id == layer_id)
@@ -250,6 +253,7 @@ impl App {
         );
     }
 
+    #[cfg(feature = "agent-bridge")]
     fn discard_slider_drag(&mut self, cx: &mut Context<Self>) {
         self.last_slider_preview_update = None;
         self.slider_preview_next = None;
@@ -960,6 +964,7 @@ impl App {
 
 /// A live write supersedes the drag only when both the property and the
 /// primary layer match. A brightness drag on the same layer keeps its value.
+#[cfg(any(feature = "agent-bridge", test))]
 fn opacity_drag_covers(drag_opacity: bool, same_layer: bool) -> bool {
     drag_opacity && same_layer
 }

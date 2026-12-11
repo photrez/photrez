@@ -943,6 +943,7 @@ impl App {
     /// `layer_id`. The live bridge uses this to decide whether a crop
     /// fill that resets the Background placement also invalidates the
     /// drag, whose preview still holds the pre-fill placement.
+    #[cfg(feature = "agent-bridge")]
     pub(crate) fn transform_drag_targets(&self, layer_id: &str) -> bool {
         self.transform_drag
             .as_ref()
@@ -961,6 +962,7 @@ impl App {
     /// Cancel without scheduling a refresh: the live-crop acceptance path
     /// already scheduled one through apply_layer_command, and a second
     /// full refresh would only invalidate the first composite.
+    #[cfg(feature = "agent-bridge")]
     pub(crate) fn cancel_transform_drag_without_refresh(&mut self, cx: &mut Context<Self>) -> bool {
         self.cancel_transform_drag_inner(cx, false)
     }

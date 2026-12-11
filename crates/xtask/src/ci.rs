@@ -65,6 +65,19 @@ pub(crate) fn run_ci() -> i32 {
                 "warnings",
             ],
         ),
+        (
+            "clippy (no default features)",
+            vec![
+                "clippy",
+                "-p",
+                "photrez",
+                "--no-default-features",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        ),
         ("storage tests", vec!["test", "-p", "photrez-storage"]),
         ("agent tests", vec!["test", "-p", "photrez-agent"]),
     ];

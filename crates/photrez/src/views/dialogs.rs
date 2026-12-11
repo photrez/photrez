@@ -43,6 +43,7 @@
 
 use gpui_kit::base::{FocusTrapElement, h_flex, v_flex};
 use gpui_kit::component::Icon;
+#[cfg(feature = "agent-bridge")]
 use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -198,12 +199,14 @@ fn settings_body_live(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::ap
 ///
 /// The agent-consent overlay has two states: a modal prompt before access is
 /// granted and a non-modal Revoke control after it.
+#[cfg(feature = "agent-bridge")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConsentControls {
     Prompt,
     Revoke,
 }
 
+#[cfg(feature = "agent-bridge")]
 fn consent_controls(granted: bool) -> ConsentControls {
     if granted {
         ConsentControls::Revoke
@@ -214,6 +217,7 @@ fn consent_controls(granted: bool) -> ConsentControls {
 
 /// A consent action that is a real keyboard target. `Button` carries focus
 /// and Enter/Space activation; the label names the control for assistive tech.
+#[cfg(feature = "agent-bridge")]
 fn consent_button(id: &'static str, label: &str, primary: bool) -> Button {
     Button::new(id)
         .h(px(BTN_H))
@@ -232,8 +236,13 @@ fn consent_button(id: &'static str, label: &str, primary: bool) -> Button {
         .accessibility_label(label.to_owned())
 }
 
+#[cfg(not(feature = "agent-bridge"))]
+pub fn bridge_granted_bar(_cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
+    div()
+}
 /// Non-modal control shown while access is granted. It stays mounted after
 /// the consent dialog closes so the user can revoke without reopening it.
+#[cfg(feature = "agent-bridge")]
 pub fn bridge_granted_bar(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
     div()
         .id("bridge-granted-bar")
@@ -281,6 +290,8 @@ pub fn render_dialog(
     window: &mut gpui_kit::Window,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
+    #[cfg(not(feature = "agent-bridge"))]
+    let _ = bridge_granted;
     let framed = match dialog {
         DialogId::DirtyClose => dirty_close_shell(state, dialog, cx).into_any_element(),
         DialogId::NewDocument => div()
@@ -410,6 +421,7 @@ pub fn render_dialog(
                 ))
                 .into_any_element()
         }
+        #[cfg(feature = "agent-bridge")]
         DialogId::AgentConsent => {
             if consent_controls(bridge_granted) == ConsentControls::Revoke {
                 bridge_granted_bar(cx).into_any_element()
@@ -696,7 +708,7 @@ fn dirty_close_shell(
         ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "agent-bridge"))]
 mod consent_tests {
     use super::*;
 
