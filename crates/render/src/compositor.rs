@@ -517,14 +517,13 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, composite: &Composit
             let dst = (((y - region.y as i64) as usize * region.width as usize)
                 + (x - region.x as i64) as usize)
                 * 4;
-            let mut dst_pixel: [u8; 4] = out[dst..dst + 4]
-                .try_into()
-                .expect("destination pixel is four bytes");
-            let src_pixel: [u8; 4] = source[src..src + 4]
-                .try_into()
-                .expect("source pixel is four bytes");
-            source_over(&mut dst_pixel, src_pixel, opacity, blend_mode);
-            out[dst..dst + 4].copy_from_slice(&dst_pixel);
+            let Some(src_pixel) = pixel_at(source, src) else {
+                continue;
+            };
+            let Some(dst_pixel) = pixel_at_mut(out, dst) else {
+                continue;
+            };
+            source_over(dst_pixel, src_pixel, opacity, blend_mode);
         }
     }
 }
@@ -584,14 +583,25 @@ fn composite_transformed(
             src_pixel[3] = alpha;
             let dst =
                 (((y - region.y as usize) * region.width as usize) + (x - region.x as usize)) * 4;
-            let mut dst_pixel: [u8; 4] = out[dst..dst + 4]
-                .try_into()
-                .expect("destination pixel is four bytes");
-            source_over(&mut dst_pixel, src_pixel, opacity, blend_mode);
-            out[dst..dst + 4].copy_from_slice(&dst_pixel);
+            let Some(dst_pixel) = pixel_at_mut(out, dst) else {
+                continue;
+            };
+            source_over(dst_pixel, src_pixel, opacity, blend_mode);
         }
     }
 }
+
+/// The four-byte pixel at `index`, or `None` when the slice is too short.
+fn pixel_at(bytes: &[u8], index: usize) -> Option<[u8; 4]> {
+    let end = index.checked_add(4)?;
+    bytes.get(index..end)?.try_into().ok()
+}
+
+fn pixel_at_mut(bytes: &mut [u8], index: usize) -> Option<&mut [u8; 4]> {
+    let end = index.checked_add(4)?;
+    bytes.get_mut(index..end)?.try_into().ok()
+}
+
 fn sample_bilinear(source: &[u8], width: usize, height: usize, u: f64, v: f64) -> [u8; 4] {
     let x = (u - 0.5).clamp(0.0, (width - 1) as f64);
     let y = (v - 0.5).clamp(0.0, (height - 1) as f64);

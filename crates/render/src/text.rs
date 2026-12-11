@@ -4,8 +4,6 @@
 //! fill/stroke text, weight, style and decoration; the committed PNGs under
 //! `tests/goldens/text/` pin the measured cases.
 
-#![cfg_attr(not(test), allow(dead_code))] // the production document render caller lands with the open workflow.
-
 use super::shape::parse_hex_color;
 use cosmic_text::{
     Align, Attrs, Buffer, Color, Command as OutlineCommand, Family, FontSystem, Metrics, Shaping,
@@ -1119,12 +1117,9 @@ mod tests {
             data.box_height = 40.0;
             data.align = align;
             data.underline = Some(true);
-            // Red/green proof: on the old code this panicked with EmptyInk.
-            // cosmic-text put the glyphs near x=400 while `line_w` reported only
-            // the "Ag" advance, so the line_w + 12 scratch bitmap clipped all of
-            // them; sizing both bitmaps from the inner layout width turns it green.
-            // The underline proves more than a midpoint hit: it must run from
-            // the first to the last ink column without being cut by the box.
+            // cosmic-text places the glyphs near x=400 while `line_w` reports
+            // only the "Ag" advance, so both bitmaps are sized from the inner
+            // layout width. The underline proves the full run survives the box.
             let result = rasterize_text(&data, Some(TEST_FONT), 1.0)
                 .unwrap_or_else(|error| panic!("{label} area text rasterizes: {error:?}"));
             assert!(alpha_sum(&result) > 0, "{label} area text paints no ink");
@@ -1183,8 +1178,8 @@ mod tests {
 
     #[test]
     fn extreme_font_size_fails_as_invalid_size_instead_of_overflowing() {
-        // RED before fix: the pixel dimensions saturated and the allocation
-        // expression overflowed, panicking instead of returning an error.
+        // Saturating pixel dimensions overflow the allocation expression, so
+        // the size must be refused rather than panic.
         let (mut data, scale) = advanced_params("area_wrap");
         data.font_size = 1.0e6;
         assert!(
@@ -1198,8 +1193,8 @@ mod tests {
 
     #[test]
     fn a_line_height_that_rounds_to_zero_is_refused() {
-        // RED before fix: a tiny positive line height passed the f64 check,
-        // became 0.0 as f32, and `Buffer::new` panicked.
+        // A tiny positive line height becomes 0.0 as f32, and `Buffer::new`
+        // panics on a zero line height.
         let (mut data, scale) = advanced_params("area_wrap");
         data.line_height = 1.0e-50;
         assert!(
@@ -1213,8 +1208,7 @@ mod tests {
 
     #[test]
     fn an_oversized_stroke_is_refused_before_doubling() {
-        // RED before fix: the scaled pad was cast to u32 and doubled, which
-        // panicked in an overflow-checked build instead of returning InvalidSize.
+        // The scaled pad is cast to u32 and doubled, which must not overflow.
         let (mut data, scale) = advanced_params("area_wrap");
         data.content = "Ag".to_owned();
         data.box_height = 100.0;
@@ -1246,11 +1240,10 @@ mod tests {
 
     #[test]
     fn area_cap_clipping_all_horizontal_ink_is_refused() {
-        // RED before fix: a 40px-wide area box with a 100px inside stroke
-        // capped the bitmap to 40px while the draw origin stayed at
-        // x>=102, so every glyph was clipped and rasterization returned
-        // a blank bitmap that materialization would have baked over the
-        // editable text. GREEN: InvalidSize before materialization.
+        // A 40px area box with a 100px inside stroke caps the bitmap while the
+        // draw origin stays past it, so every glyph is clipped. Refuse with
+        // InvalidSize before materialization can bake a blank raster over the
+        // editable text.
         let mut data = params();
         data.content = "Ag".to_owned();
         data.font_size = 16.0;
@@ -1279,9 +1272,9 @@ mod tests {
 
     #[test]
     fn oversized_font_rasterization_is_refused_before_glyph_images() {
-        // RED before fix: a 50,000px font reached swash shaping, whose
-        // per-glyph image allocation grows with the square of the size
-        // and is not bounded by the scratch bitmap budget.
+        // A 50,000px font would reach swash shaping, whose per-glyph image
+        // allocation grows with the square of the size and is not bounded by
+        // the scratch bitmap budget.
         let mut data = params();
         data.font_size = 50_000.0;
         assert!(
@@ -1295,12 +1288,11 @@ mod tests {
 
     #[test]
     fn italic_point_text_keeps_its_left_overhang() {
-        // RED before fix: the scratch pass drew at the 2px origin, so
-        // synthesized italic ink left of it was clipped before measuring.
-        // GREEN: the left reserve measures it, and the final bitmap widens
-        // and shifts to keep it. U+0135 (j with circumflex) is mapped by the
-        // test font, and its descender has a negative left bearing, so it is
-        // the ink a clipping scratch origin loses first.
+        // The scratch pass reserves room left of the 2px origin, because
+        // synthesized italic ink can extend left of it and would be clipped
+        // before measuring. U+0135 (j with circumflex) is mapped by the test
+        // font, and its descender has a negative left bearing, so it is the
+        // ink a clipping scratch origin loses first.
         let mut data = params();
         data.content = "\u{135}".to_owned();
         data.font_size = 96.0;
@@ -1334,10 +1326,10 @@ mod tests {
 
     #[test]
     fn stroke_pushing_ink_outside_the_area_box_is_refused() {
-        // RED before fix: a 100px inside stroke moved the draw origin past
-        // the 40px-tall capped bitmap, so opaque text rasterized blank and
-        // could replace the editable layer. GREEN: refused; transparent
-        // text keeps its intentionally empty bitmap.
+        // A 100px inside stroke moves the draw origin past the 40px-tall
+        // capped bitmap, so opaque text must be refused rather than return a
+        // blank raster that could replace the editable layer. Transparent text
+        // keeps its intentionally empty bitmap.
         let mut data = params();
         data.box_mode = TextBoxMode::Area;
         data.box_width = 400.0;
@@ -1363,11 +1355,9 @@ mod tests {
 
     #[test]
     fn fully_transparent_text_rasterizes_as_a_transparent_layer() {
-        // RED before fix: the scratch pass drew with alpha zero, found no ink
-        // and returned EmptyInk, so a saved transparent text layer could not be
-        // rendered at all.
-        // GREEN: glyph geometry supplies the ink bounds and the final fill is
-        // transparent; ordinary translucent text keeps its alpha.
+        // Glyph geometry supplies the ink bounds even when the fill is fully
+        // transparent, so a saved transparent text layer still renders;
+        // ordinary translucent text keeps its alpha.
         let mut data = params();
         data.color = "#00000000".to_owned();
         let transparent =
@@ -1388,10 +1378,8 @@ mod tests {
         );
     }
 
-    /// RED before fix: the inside-stroke mask came from the painted fill, so a
-    /// transparent fill gave an all-zero mask and the opaque inside stroke
-    /// painted nothing. GREEN: the mask comes from glyph coverage, so the
-    /// stroke shows while the fill stays transparent.
+    /// The inside-stroke mask comes from glyph coverage, not the painted fill,
+    /// so an opaque stroke shows through a transparent fill.
     #[test]
     fn transparent_fill_keeps_an_opaque_inside_stroke() {
         let mut data = params();
@@ -1414,9 +1402,8 @@ mod tests {
         );
     }
 
-    /// RED before fix: the outside stroke was composited with no mask, so its
-    /// inner half coloured the glyph interior of a transparent fill. GREEN:
-    /// inverse glyph coverage removes that half while the outer half stays.
+    /// Inverse glyph coverage keeps an outside stroke off the glyph interior
+    /// while its outer half stays.
     #[test]
     fn transparent_fill_keeps_an_outside_stroke_outside_the_glyph() {
         let mut data = params();
@@ -1459,10 +1446,8 @@ mod tests {
         assert!(alpha_sum(&stroked) > 0, "the outer stroke must still paint");
     }
 
-    /// RED before fix: source-over compositing of the outside stroke multiplied
-    /// its alpha by the fill's transparency, so two complementary half-coverage
-    /// layers produced three-quarter alpha at the glyph edge. GREEN: the
-    /// contributions add, so the edge reaches full coverage.
+    /// Complementary half-coverage layers add to full alpha at the glyph edge;
+    /// source-over would multiply the stroke by the fill's transparency.
     #[test]
     fn disjoint_fill_and_stroke_coverage_adds_to_full_alpha() {
         let mut fill = vec![0u8, 0, 0, 128];
@@ -1481,10 +1466,8 @@ mod tests {
         );
     }
 
-    /// RED before fix: the outside mask existed only below fill alpha 255, so
-    /// one step from opaque changed an antialiased stroke edge from 255 to 191.
-    /// GREEN: the inverse glyph mask applies to every fill, so edge alpha tracks
-    /// the fill opacity by at most one step.
+    /// The inverse glyph mask applies at every fill alpha, so a one-step fill
+    /// change moves an antialiased stroke edge by at most one step.
     #[test]
     fn outside_stroke_edge_coverage_is_continuous_at_full_opacity() {
         let stroked = |color: &str| {
@@ -1524,10 +1507,8 @@ mod tests {
         );
     }
 
-    /// RED before fix: the measured italic overhang grew the width, but area
-    /// mode capped it back to the box and clipped right-aligned ink. GREEN:
-    /// right/centre lines shift left by the measured overhang while the bitmap
-    /// stays exactly the area box size.
+    /// Right/centre area lines shift left by the measured overhang, so italic
+    /// ink stays inside the box-sized bitmap.
     #[test]
     fn right_aligned_area_italic_keeps_overhang_inside_the_box() {
         let mut data = base_text();
@@ -1548,9 +1529,8 @@ mod tests {
         );
     }
 
-    /// RED before fix: a translucent stroke was rasterized with its alpha and
-    /// `source_over` multiplied by the same alpha, squaring its opacity. GREEN:
-    /// the mask stays opaque and the opacity is applied once.
+    /// The stroke mask stays opaque and `source_over` applies the opacity once,
+    /// so a translucent stroke is not squared.
     #[test]
     fn translucent_stroke_applies_opacity_once() {
         let peak_alpha = |hex: &str| -> u8 {
@@ -1719,9 +1699,8 @@ mod tests {
         std::env::var("PHOTREZ_UPDATE_GOLDENS").as_deref() == Ok("1")
     }
 
-    /// RED before fix: left alignment wrapped to the full box width, so a line
-    /// ending near the box had ink on the last bitmap column (zero padding).
-    /// GREEN: wrapping uses the padded inner width and keeps the right pad.
+    /// Wrapping uses the padded inner width, so a left-aligned line ending near
+    /// the box keeps the right pad instead of painting the last column.
     #[test]
     fn left_area_text_keeps_right_padding_when_a_line_fills_the_box() {
         let mut data = base_text();
@@ -1738,10 +1717,8 @@ mod tests {
         );
     }
 
-    /// RED before fix: italic skew put ink on the last column of a width built
-    /// from advances alone (slack 0, narrower than upright). GREEN: the scratch
-    /// pass measures the horizontal overhang, so italic ink keeps its padding
-    /// while upright dimensions stay unchanged.
+    /// The scratch pass measures the horizontal overhang, so italic ink keeps
+    /// its padding while upright dimensions stay unchanged.
     #[test]
     fn italic_ink_overhang_keeps_the_right_padding() {
         let mut data = base_text();
@@ -1767,10 +1744,9 @@ mod tests {
         );
     }
 
-    /// RED before fix: the overhang reserve ignored the second `stroke_pad` of
-    /// an outside stroke, so italic ink and its outline ran into the right edge.
-    /// GREEN: the outside stroke reserves the full extent plus padding, and
-    /// upright outside-stroke dimensions stay unchanged.
+    /// An outside stroke reserves its full extent plus padding, so italic ink
+    /// and its outline stay inside the right edge; upright dimensions are
+    /// unchanged.
     #[test]
     fn italic_outside_stroke_keeps_its_right_extent_inside_the_bitmap() {
         let mut data = base_text();
@@ -1795,9 +1771,8 @@ mod tests {
         );
     }
 
-    /// RED before fix: the area cap dropped the extra outside-stroke room, and
-    /// the shift used only the fill overhang, so the outline reached the right
-    /// edge. GREEN: the shift uses the stroke-inclusive extent after the cap.
+    /// The shift uses the stroke-inclusive extent after the area cap, so the
+    /// outline stays inside the right edge.
     #[test]
     fn right_aligned_area_italic_outside_stroke_keeps_its_right_extent() {
         let mut data = base_text();

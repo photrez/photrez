@@ -4,8 +4,6 @@
 //! round caps and joins, and anti-aliasing. `tiny-skia` is the backend, so the
 //! fill/stroke pipeline produces Skia-compatible geometry.
 
-#![cfg_attr(not(test), allow(dead_code))] // the production document render caller lands with the open workflow.
-
 use std::f64::consts::PI;
 
 use tiny_skia::{
@@ -628,10 +626,9 @@ mod tests {
         assert_ne!(linear.pixels, radial.pixels, "both gradients match");
     }
 
-    /// RED: pre-scaled shader endpoints make an 8x8 red -> blue linear gradient
-    /// reach only about a quarter of its range, so the far corner stays red-
-    /// dominant. GREEN: endpoints stay in shape space, `fill_path` applies the
-    /// supersample transform once, and the far corner turns blue-dominant.
+    /// Endpoints stay in shape space, so `fill_path` applies the supersample
+    /// transform once and an 8x8 red -> blue gradient reaches blue at the far
+    /// corner.
     #[test]
     fn gradient_linear_reaches_its_last_stop_at_the_far_corner() {
         let result = rasterize_shape(&gradient_params(ShapeGradientKind::Linear))
@@ -646,9 +643,8 @@ mod tests {
         );
     }
 
-    /// RED: an off-centre two-point conical gradient masks part of the rect,
-    /// so opaque stops with Pad spread still leave transparent pixels.
-    /// GREEN: the radial geometry covers every pixel of the filled shape.
+    /// The radial geometry covers every pixel of the filled shape, so opaque
+    /// stops with Pad spread leave no transparent pixels.
     #[test]
     fn radial_gradient_colors_every_covered_pixel() {
         let result = rasterize_shape(&gradient_params(ShapeGradientKind::Radial))
