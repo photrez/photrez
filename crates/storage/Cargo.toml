@@ -1,11 +1,11 @@
 [package]
 name = "photrez-storage"
 version = "0.1.0"
-edition = "2024"
-publish = false
-license = "AGPL-3.0-or-later"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
 description = "Headless document loading, saving and file boundaries for Photrez"
-repository = "https://github.com/photrez/photrez"
+repository.workspace = true
 rust-version.workspace = true
 
 # The same strict gate the app carries: an unsafe block, dead code, or an
@@ -29,7 +29,7 @@ test-hooks = []
 
 [dependencies]
 photrez-core = { path = "../core" }
-cap-std = "4.0.3"
-image = { version = "0.25", default-features = false }
-serde_json = "1.0"
-zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+cap-std.workspace = true
+image.workspace = true
+serde_json.workspace = true
+zip.workspace = true

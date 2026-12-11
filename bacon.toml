@@ -8,11 +8,20 @@
 # lands on the child PATH without a manual step.
 #
 # Run from the repository root: `bacon` for the default check job,
-# `bacon run` for the watch loop, `cargo xtask watch` for the same loop.
+# `bacon clippy` for the workspace lint gate, `bacon nextest` for the test
+# suite, `bacon run` for the watch loop, `cargo xtask watch` for the same loop.
 default_job = "check"
 
 [jobs.check]
 command = ["cargo", "check", "-p", "photrez", "--color", "always"]
+need_stdout = false
+
+[jobs.clippy]
+command = ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]
+need_stdout = false
+
+[jobs.nextest]
+command = ["cargo", "nextest", "run", "--workspace"]
 need_stdout = false
 
 # Rebuild and restart the app on every save. `background = false` shows the

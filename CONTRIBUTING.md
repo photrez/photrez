@@ -108,10 +108,10 @@ running the workspace gate as one command.
 
 ```bash
 cargo xtask dev       # build and run, MinGW directory on child PATH on GNU hosts
-cargo xtask dev-ui    # same, dev-ui profile (app crate at opt-level 1)
+cargo xtask dev-ui    # same, dev-ui profile (app crate at opt-level 0)
 cargo xtask watch     # rebuild and restart on save through bacon
 cargo xtask doctor    # toolchain, bacon and linker probe
-cargo xtask ci        # format, clippy, core and workspace tests
+cargo xtask ci        # format, clippy, and workspace tests
 cargo xtask set-version <semver>  # single-source the app version
 ```
 
@@ -488,7 +488,7 @@ retry. Do not treat `unknown_outcome` as proof that the edit was refused.
 Before opening a pull request, run the local workspace gates:
 
 ```bash
-cargo xtask ci        # format, clippy, core and workspace tests
+cargo xtask ci        # format, clippy, and workspace tests
 cargo build -p photrez
 cargo build -p photrez-agent
 ```
@@ -501,19 +501,17 @@ here.
 live bridge tests, so run `cargo build -p photrez-agent` first when you run
 that target alone. A workspace test run builds it automatically.
 
-CI adds gates that `cargo xtask ci` does not run. Two need no runner setup.
-Install the tool once and run both checks locally before a pull request:
+CI adds gates that `cargo xtask ci` does not run. The unused-dependency check
+needs no runner setup. Install the tool once and run it locally before a pull
+request:
 
 ```bash
 cargo install cargo-machete --locked --version 0.9.1  # once
 cargo machete                                         # declared but unused dependencies
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
 ```
 
-Run the documentation command from `bash`, including on Windows: PowerShell
-reads `VAR=value command` as a command name. CI also runs `cargo-deny`, the
-`typos` check, and the separate `packaging-lint` workflow. Those need their own
-tools or runner setup.
+CI also runs `cargo-deny`, the `typos` check, and the separate
+`packaging-lint` workflow. Those need their own tools or runner setup.
 
 CI installs `cargo-nextest` 0.9.152 for the workspace test job. Setting
 `.config/nextest.toml` pins that version locally; install it with:
@@ -527,8 +525,9 @@ cargo test --doc --workspace   # nextest does not run doctests
 Nextest runs each test in its own process and caps app tests at four workers,
 which keeps GPUI windows from exhausting the runner. The separate
 `packaging-lint` workflow checks shell syntax, manifests, and release notice
-files without a Rust build. The pre-push hook runs the gates this machine can
-run, including the documentation build and the repository scripts.
+files without a Rust build. The pre-push hook runs the fast gates this machine
+can run: formatting, clippy, and the package-graph check. The full workspace
+tests run in `cargo xtask ci` or CI.
 
 ## Pull Request Guidelines
 

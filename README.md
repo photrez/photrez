@@ -149,7 +149,7 @@ Use the Rust toolchain pinned by `rust-toolchain.toml`. Run `cargo xtask doctor`
 ```bash
 cargo dev                          # Run the app with the dev profile
 cargo xtask dev                    # Same, with the Windows GNU linker directory on PATH
-cargo ui                           # UI iteration profile, photrez at opt-level 1
+cargo ui                           # UI iteration profile, photrez at opt-level 0
 cargo xtask watch                  # Rebuild and restart the app on save (hot reload)
 bacon                              # Save-triggered cargo check -p photrez
 cargo build --release -p photrez   # Release binary at target/release/photrez
@@ -159,7 +159,7 @@ Workspace tasks (only what plain cargo cannot do on its own):
 
 ```bash
 cargo xtask dev        # build and run with the GNU linker directory on PATH
-cargo xtask dev-ui     # same, dev-ui profile (app crate at opt-level 1)
+cargo xtask dev-ui     # same, dev-ui profile (app crate at opt-level 0)
 cargo xtask watch      # rebuild and restart on save through bacon
 cargo xtask doctor     # toolchain, bacon and linker probe
 ```

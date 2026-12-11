@@ -12,7 +12,7 @@
 //!     `cargo run` works when the directory is already on PATH).
 //!
 //! xtask dev-ui [-- <app args>]
-//!     Same as dev, with the dev-ui profile (app crate at opt-level 1).
+//!     Same as dev, with the dev-ui profile (app crate at opt-level 0).
 //!
 //! xtask mingw-dir
 //!     Print the MinGW directory the windows-gnu toolchain needs.
@@ -21,7 +21,7 @@
 //!     Rebuild and restart on save through bacon (default job: run).
 //!
 //! xtask ci
-//!     Run the workspace gate: format, clippy, core and workspace tests, docs.
+//!     Run the workspace gate: format, clippy, and workspace tests.
 //!
 //! xtask set-version <semver>
 //!     Rewrite the app crate version in one place and confirm it through
@@ -29,7 +29,7 @@
 //!     read-back restores the manifest bytes it replaced.
 //! ```
 //!
-//! `ci` wraps the same check, clippy, test and doc commands the runner uses.
+//! `ci` wraps the same check, clippy, and test commands the runner uses.
 //! The app aliases in
 //! `.cargo/config.toml` (`cargo dev`, `cargo ui`) and these subcommands are
 //! the entry points for humans and agents alike; they read the manifests they
@@ -84,8 +84,7 @@ fn print_help() {
          \x20     through cargo metadata. A lower number is refused, and a\n\
          \x20     refused read-back restores the manifest bytes it replaced.\n\
          \x20 xtask ci\n\
-         \x20     Run the workspace gate: format, clippy, core and workspace\n\
-         \x20     tests, and docs.\n\
+         \x20     Run the workspace gate: format, clippy, and workspace tests.\n\
          \n\
          See CONTRIBUTING.md for the full command list."
     );

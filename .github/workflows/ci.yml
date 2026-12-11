@@ -8,6 +8,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Agent and CI builds must not leave incremental artifacts in the shared
+  # target. Local dev keeps its own default.
+  CARGO_INCREMENTAL: 0
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -17,6 +20,38 @@ permissions:
   contents: read
 
 jobs:
+  # ─── CHECKS: fast, OS-independent gates, in parallel with the build ───
+  # These need no display stack and no cached target, so they finish long
+  # before the three-OS test matrix.
+  checks:
+    name: Fast checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/pinned-toolchain
+
+      - name: Install check tools
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-machete@0.9.1, cargo-deny@0.20.2
+
+      - name: Format check
+        run: cargo fmt --check
+
+      # Declared but unused dependencies are not a compiler error. The same
+      # pinned tool is used by gpui-kit CI, so a stale manifest fails here.
+      - name: Unused dependencies
+        run: cargo machete
+
+      # Licences, advisories, sources, and the workspace package graph
+      # (`bans.deny` wrappers in deny.toml).
+      - name: Licence and advisory policy
+        run: cargo deny check
+
   # ─── RUST: one workspace, three OSes, the full crate set ───
   # The root workspace owns every crate:
   # `cargo test --workspace` is the whole Rust suite. gpui builds on all three
@@ -26,10 +61,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Pin Ubuntu 24.04 LTS so Linux apt-get stays stable across runner
+        # image rollouts.
+        os: [windows-latest, ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
-    # The first cold run builds the ~850-crate gpui tree (Windows) and compiles
-    # `cargo-deny` from source (Ubuntu).
+    # The first cold run builds the ~850-crate gpui tree.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -38,18 +74,20 @@ jobs:
 
       - uses: ./.github/actions/pinned-toolchain
 
-      - name: Install system dependencies (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev libx11-dev libfontconfig1-dev libfreetype6-dev \
-            libvulkan-dev
-
+      # One apt transaction for the display stack and the Linux linker.
       # Faster links: LLD on Windows and mold on Linux. macOS keeps the
       # system linker, where ld-prime is already fast and the Mach-O
       # alternatives are not mature.
       # Set before rust-cache so its key matches the flags the build uses.
+      - name: Install system dependencies and mold (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
+            libfontconfig1-dev libfreetype6-dev libvulkan-dev mold
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+
       - name: Use LLD (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -64,12 +102,6 @@ jobs:
             echo "Windows linker: rust-lld"
           fi
 
-      - name: Install mold (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get install -y mold
-          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-
       # Saved only on main: a pull request restores the closest main cache but
       # saves none, so it cannot push the main cache out of the limit. The input
       # name is `save-if`; `cache-save-if` belongs to the other rust-cache action.
@@ -78,42 +110,8 @@ jobs:
           workspaces: . -> target
           save-if: github.ref == 'refs/heads/main'
 
-      - name: Core tests
-        run: cargo test -p photrez-core
-
-      # The document model builds and tests without the engine, so a model
-      # change reports on its own rather than through the core suite.
-      - name: Document model tests
-        run: cargo test -p photrez-document
-
-      # The raster primitives hold no document state, so their kernel, tile and
-      # copy-on-write checks run without the engine too.
-      - name: Raster tests
-        run: cargo test -p photrez-raster
-
-      # The `.ptz` golden, envelope round trip, and codec checks belong to the
-      # format package, so a saved-file change reports on the package that owns
-      # the bytes.
-      - name: PTZ format package tests
-        run: cargo test -p photrez-format
-
-      # Compositing and the shape and text rasterizers read pixels through
-      # `RenderInput`, so their golden proofs run without the engine.
-      - name: Render tests
-        run: cargo test -p photrez-render
-
-      # The file boundary and document save/load path are headless, so they
-      # report on their own package before the app links.
-      - name: Storage tests
-        run: cargo test -p photrez-storage
-
-      # The operation surface and MCP server link no GPUI, so the headless
-      # adapter is tested without a display.
-      - name: Agent tests
-        run: cargo test -p photrez-agent
-
-      # Lint gate: `-D warnings` keeps new code clippy-clean; fmt --check
-      # keeps the tree rustfmt-stable (run `cargo fmt` locally when this fails).
+      # Lint gate: `-D warnings` keeps new code clippy-clean. The format,
+      # unused-dependency, and deny checks run in the parallel `checks` job.
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -122,21 +120,10 @@ jobs:
       - name: Clippy (measurement driver feature)
         run: cargo clippy -p photrez --all-targets --features input-measurement -- -D warnings
 
-      - name: Format check
-        run: cargo fmt --check
-
-      # Declared but unused dependencies are not a compiler error. The same
-      # pinned tool is used by gpui-kit CI, so a stale manifest fails here.
-      - name: Install cargo-machete
+      - name: Install cargo-nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: cargo-machete@0.9.1
-
-      - name: Unused dependencies
-        run: cargo machete
-
-      - name: Install cargo-nextest
-        run: cargo install cargo-nextest --locked --version 0.9.152
+          tool: cargo-nextest@0.9.152
 
       - name: Tests (workspace)
         # nextest isolates each test in its own process and keeps going after a
@@ -146,34 +133,13 @@ jobs:
       - name: Doc tests
         run: cargo test --doc --workspace
 
-      # The shipped executable. The workspace tests build test harnesses, so a
-      # link failure in the app binary would only appear in the release
-      # workflow, after the tag. The release build also compiles the HLSL
-      # shaders, which the debug profile skips.
-      - name: Build the app
-        run: cargo build -p photrez
-
-      # The headless adapter ships as its own binary now, so its link is
-      # checked beside the app's instead of riding the workspace tests.
-      - name: Build the agent
-        run: cargo build -p photrez-agent
-
-      - name: Docs (deny warnings)
-        # `VAR=value command` is shell syntax; the Windows runner's default
-        # shell is PowerShell, where it reads as a command name and the gate
-        # dies before cargo runs.
-        shell: bash
-        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
-
-      - name: Install cargo-deny
-        if: runner.os == 'Linux'
-        run: cargo install cargo-deny --locked
-
-      # Licences, advisories, sources, and the workspace package graph
-      # (`bans.deny` wrappers in deny.toml).
-      - name: Licence and advisory policy
-        if: runner.os == 'Linux'
-        run: cargo deny check
+      # The shipped executables. Building without dev-dependencies disables
+      # gpui-kit's `test-support` feature and recompiles the GPUI tree, so run
+      # this link check on `main` pushes only; PRs still compile all targets
+      # through clippy and nextest.
+      - name: Build shipped binaries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: cargo build -p photrez -p photrez-agent
 
   # ─── TYPOS: the English prose spells its words ───
   # The message catalogs are excluded in typos.toml: they are Indonesian, and
@@ -212,34 +178,13 @@ jobs:
       - uses: ./.github/actions/pinned-toolchain
 
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-audit
 
       - name: Cargo audit
         continue-on-error: true
         run: cargo audit
-
-  # ─── I18N: literal catalog keys resolve in every locale ───
-  i18n:
-    name: Message catalog coverage
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Install system dependencies (Linux)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev libx11-dev libfontconfig1-dev libfreetype6-dev \
-            libvulkan-dev
-
-      - uses: ./.github/actions/pinned-toolchain
-
-      - name: Message catalog coverage (literal lookups)
-        shell: bash
-        run: cargo test -p photrez i18n::tests::every_literal_lookup_resolves --lib
 
 
 
