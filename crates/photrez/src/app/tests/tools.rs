@@ -11,6 +11,7 @@ use photrez_core::document::layer_params::{ShapeFillKind, ShapeKind};
 
 mod brush_cursor;
 mod brush_preview_and_move;
+#[cfg(feature = "perf-probes")]
 mod latency;
 mod layer_edits;
 mod option_bar_live;
@@ -469,7 +470,7 @@ fn eyedropper_samples_the_composite_not_the_selected_layer(cx: &mut gpui_kit::Te
 
 /// Opening the selection shape menu (dispatch + render).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn selection_shape_menu_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -843,7 +844,7 @@ fn select_supports_arrow_navigation_and_click_away(cx: &mut gpui_kit::TestAppCon
 /// The clock advances at the test-context level: the pending notify task
 /// re-enters the app and cannot run inside a window closure's borrow.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn snap_tooltip_hover_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -967,7 +968,7 @@ fn typography_section_edits_the_selected_text_layer(cx: &mut gpui_kit::TestAppCo
 }
 
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn text_typing_preview_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

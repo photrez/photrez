@@ -30,6 +30,6 @@ cargo test -p photrez-render
 
 The golden proofs compare against committed PNGs under `tests/goldens/`. Text
 goldens pin one font by exact bytes, described on `TEST_FONT` in `src/text.rs`.
-The `write_goldens` and `write_multilayer_golden` tests are `#[ignore]`d
-fixture writers: run them deliberately, with `--ignored`, only when a
-rasterizer change is intended, and commit the PNGs in the same change.
+The verification tests regenerate their own golden when run with
+`PHOTREZ_UPDATE_GOLDENS=1`: do that deliberately, only when a rasterizer change
+is intended, and commit the PNGs in the same change.

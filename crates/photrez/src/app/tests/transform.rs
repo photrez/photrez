@@ -786,7 +786,7 @@ fn controls_with_no_selection_do_nothing(cx: &mut gpui_kit::TestAppContext) {
 /// selection and repaints. The measured span is the dispatch pair plus one
 /// frame; reseeding the selection between samples is host-side.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn canvas_click_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -1000,7 +1000,7 @@ fn cancelling_a_move_marquee_restores_the_initial_selection(cx: &mut gpui_kit::T
 /// that repaints the moved layer. The press and the preview frames are warm-up;
 /// the measured event is release -> visible result.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn transform_commit_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

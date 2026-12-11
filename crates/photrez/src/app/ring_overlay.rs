@@ -562,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "performance measurement; run explicitly"]
+    #[cfg(feature = "perf-probes")]
     fn ring_rasterize_latency() {
         let ring = key(200.0, 120.0, 0.4, 1.5, true);
         let mut samples = Vec::new();

@@ -343,7 +343,7 @@ fn the_export_quality_track_answers_arrow_keys(cx: &mut gpui_kit::TestAppContext
 
 /// Perf: opening the export dialog and painting its body.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn export_dialog_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

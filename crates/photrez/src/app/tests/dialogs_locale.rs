@@ -4,6 +4,7 @@
 // They share no fixture with the document-tab tests above, which is why they are a module.
 use super::*;
 use gpui_kit::test::TestWindowExt as _;
+#[cfg(feature = "perf-probes")]
 use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
 
 fn language_option(locale: crate::i18n::Locale) -> String {
@@ -139,7 +140,7 @@ fn startup_locale_comes_from_the_stored_preference(cx: &mut gpui_kit::TestAppCon
 /// the preference, and repaints the whole shell. Re-opening the list between
 /// samples is host-side state, outside the measured span.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn language_switch_latency(cx: &mut gpui_kit::TestAppContext) {
     use crate::i18n::{self, Locale};
 
@@ -426,7 +427,7 @@ fn about_dialog_mounts_its_links_and_closes(cx: &mut gpui_kit::TestAppContext) {
 /// state change plus one frame, the same protocol as the other dialog
 /// surfaces.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn about_dialog_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -632,7 +633,7 @@ fn dialog_drag_uses_the_window_width_for_horizontal_room(cx: &mut gpui_kit::Test
 /// Perf: the titlebar close dismisses the dialog and repaints the shell.
 /// Re-opening between samples is host-side state, outside the measured span.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn dialog_close_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -695,7 +696,7 @@ fn dialog_close_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// Perf: toggling the language list repaints the dialog.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn settings_language_toggle_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

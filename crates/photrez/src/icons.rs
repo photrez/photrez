@@ -44,7 +44,7 @@ use std::sync::Mutex;
 /// a call site that wants a width other than the baked-in one - the same icon
 /// at `1.75` in an option bar and `2` in the title bar, say - asks here:
 ///
-/// ```ignore
+/// ```text
 /// Icon::default().data(icons::with_stroke(icons::CHEVRON_DOWN, 2.0))
 /// ```
 ///

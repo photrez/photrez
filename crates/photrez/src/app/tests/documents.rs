@@ -470,7 +470,7 @@ fn a_second_press_on_a_preset_creates_the_document(cx: &mut gpui_kit::TestAppCon
 /// Preset press -> repaint. Ignored by default because parallel test load
 /// inflates the percentiles; run with `--ignored --exact`.
 #[gpui_kit::test]
-#[ignore = "perf measurement; run serially with --ignored --exact"]
+#[cfg(feature = "perf-probes")]
 fn new_document_preset_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -850,7 +850,7 @@ fn resize_canvas_units_offer_points_and_unlocked_fields_stay_independent(
 /// dialog. Measured with the same down+up dispatch as the other surfaces so
 /// the click helper's extra render does not inflate the samples.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn resize_unit_switch_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

@@ -62,7 +62,7 @@ fn undo_restores_the_page_and_redo_restores_the_shape(cx: &mut gpui_kit::TestApp
 }
 
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn history_undo_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

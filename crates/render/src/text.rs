@@ -860,9 +860,16 @@ mod tests {
     /// platform, not a defect; the cross-platform guarantees those differences
     /// must not break are pinned by `pinned_face_rasterization_is_deterministic`
     /// and `rasterization_tracks_font_size_and_line_count`, which run everywhere.
+    ///
+    /// `PHOTREZ_UPDATE_GOLDENS=1` rewrites the tracked goldens first, then stops:
+    /// a regenerated file is reviewed in the diff, not trusted in the same run.
     #[cfg(windows)]
     #[test]
     fn advanced_text_measures_against_pinned_goldens() {
+        if update_goldens_requested() {
+            write_goldens();
+            return;
+        }
         for (name, png) in TEXT_GOLDENS {
             let golden = image::load_from_memory(png)
                 .unwrap_or_else(|error| panic!("{name}.png decodes: {error}"))
@@ -1585,9 +1592,15 @@ mod tests {
 
     /// See `advanced_text_measures_against_pinned_goldens` for why the pixel
     /// comparison is Windows-scoped and what runs everywhere instead.
+    ///
+    /// `PHOTREZ_UPDATE_GOLDENS=1` rewrites the tracked goldens first, then stops.
     #[cfg(windows)]
     #[test]
     fn single_line_point_text_matches_pinned_font_golden() {
+        if update_goldens_requested() {
+            write_goldens();
+            return;
+        }
         let golden = image::load_from_memory(GOLDEN)
             .expect("text golden decodes")
             .to_rgba8();
@@ -1677,10 +1690,9 @@ mod tests {
     }
 
     /// Regenerate the golden fixtures from the pinned font (see `TEST_FONT`).
-    /// Run explicitly after an intentional rasterizer or font-bytes change:
-    /// `cargo test -p photrez-core --lib -- render::text::tests::write_goldens --ignored`
-    #[test]
-    #[ignore = "fixture writer: run explicitly to regenerate the goldens"]
+    /// Called by the comparison tests when `PHOTREZ_UPDATE_GOLDENS=1`; the
+    /// resulting diff is the record of an intentional rasterizer or font change.
+    #[cfg(windows)]
     fn write_goldens() {
         let single =
             rasterize_text(&params(), Some(TEST_FONT), 1.0).expect("single line rasterizes");
@@ -1690,6 +1702,11 @@ mod tests {
             let result = rasterize_text(&data, Some(TEST_FONT), scale).expect("text rasterizes");
             save_golden(name, &result);
         }
+    }
+
+    #[cfg(windows)]
+    fn update_goldens_requested() -> bool {
+        std::env::var("PHOTREZ_UPDATE_GOLDENS").as_deref() == Ok("1")
     }
 
     /// RED before fix: left alignment wrapped to the full box width, so a line
@@ -1882,6 +1899,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     fn save_golden(name: &str, result: &RasterizedText) {
         let path = format!(
             "{}/tests/goldens/text/{name}.png",

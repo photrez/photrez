@@ -175,7 +175,7 @@ fn eraser_on_the_background_paints_the_background_color(cx: &mut gpui_kit::TestA
 /// Perf: one Alt+Right brush-adjust move updates the Size/Hardness HUD
 /// and paints a frame, the surface's production update path.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn brush_hud_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -416,7 +416,7 @@ fn hovering_a_non_active_layer_paints_the_hover_highlight(cx: &mut gpui_kit::Tes
 
 /// The hover-move-to-frame latency for the highlight path.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn hover_highlight_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

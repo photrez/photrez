@@ -90,7 +90,7 @@ fn new_document_history_starts_at_open(cx: &mut gpui_kit::TestAppContext) {
 /// A history row jump (dispatch + one render), alternating between the
 /// two stroke entries so every sample restores a different state.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn history_row_jump_latency(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
     let directory = TestDirectory::new();

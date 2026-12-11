@@ -697,11 +697,9 @@ const FALLBACK_RENDERED: &[char] = &[
 /// Gate: every non-ASCII code point the embedded `id` catalog uses must
 /// render - from the registered face (`crate::INTER`, the same bytes
 /// `app.rs` hands to `add_fonts`) or, for the reviewed list above, from
-/// the toolkit's fallback stack. Ignored by default because it parses the
-/// font binary; run explicitly:
-/// `cargo test -p photrez i18n::tests::indonesian_glyph_coverage -- --ignored`
+/// the toolkit's fallback stack. It parses the embedded font binary, so it
+/// needs no display and runs with the normal suite.
 #[test]
-#[ignore = "font gate; run explicitly"]
 fn indonesian_glyph_coverage() {
     let id = load(Locale::Id);
     let mut corpus = std::collections::BTreeSet::new();

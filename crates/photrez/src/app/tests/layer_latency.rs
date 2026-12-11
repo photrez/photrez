@@ -1,5 +1,6 @@
-// Latency probes for the Layers panel. Each one is `#[ignore]`d and run explicitly,
-// because parallel load inflates the p95: the eye toggle, the Properties refresh after a
+// Latency probes for the Layers panel. They compile only with the
+// `perf-probes` feature and run serially, because parallel load inflates the
+// p95: the eye toggle, the Properties refresh after a
 // lock, the guarded background-lock click plus its toast, and the blend control press.
 use super::canvas_input::{mount_archive_app, select_layer};
 use super::layers_panel::flags;
@@ -9,7 +10,7 @@ use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
 
 /// The layer row eye toggle response (dispatch + one render).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn layer_eye_toggle_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_archive_app(
@@ -69,7 +70,7 @@ fn layer_eye_toggle_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// The Properties status refresh after a Layers lock toggle.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn properties_status_refresh_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_archive_app(
@@ -134,7 +135,7 @@ fn properties_status_refresh_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// The guarded row-lock click plus the toast paint (dispatch + render).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn background_lock_toast_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_archive_app(
@@ -220,7 +221,7 @@ fn background_lock_toast_latency(cx: &mut gpui_kit::TestAppContext) {
 /// the Layers select plus the frame that repaints the canvas with the new
 /// blend mode.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn blend_cycle_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, _content, _source) = mount_archive_app(

@@ -99,7 +99,7 @@ fn right_click_with_the_brush_opens_the_live_brush_menu(cx: &mut gpui_kit::TestA
 /// Right-click -> panel paint. Ignored by default because parallel test load
 /// inflates the percentiles; run with `--ignored --exact`.
 #[gpui_kit::test]
-#[ignore = "perf measurement; run serially with --ignored --exact"]
+#[cfg(feature = "perf-probes")]
 fn brush_menu_open_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
