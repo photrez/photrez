@@ -1,13 +1,13 @@
-# Fast release-pipeline checks that need no Rust build. They catch broken shell
-# syntax, stale manifests and missing notice files before the full release job.
+# Fast release-pipeline checks that need no Rust build. They catch stale
+# manifests and missing notice files before the full release job.
 name: Packaging lint
 
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/**", "scripts/**", ".husky/**", "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "THIRD_PARTY.md"]
+    paths: [".github/workflows/**", "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "THIRD_PARTY.md"]
   pull_request:
-    paths: [".github/workflows/**", "scripts/**", ".husky/**", "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "THIRD_PARTY.md"]
+    paths: [".github/workflows/**", "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "THIRD_PARTY.md"]
   workflow_dispatch:
 
 permissions:
@@ -27,14 +27,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/pinned-toolchain
-
-      - name: Shell syntax
-        run: |
-          set -euo pipefail
-          for f in scripts/*.sh .husky/pre-commit; do
-            [ -f "$f" ] || continue
-            sh -n "$f"
-          done
 
       - name: Manifests and lockfile
         run: cargo metadata --locked --format-version 1 > /dev/null

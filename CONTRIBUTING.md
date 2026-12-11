@@ -524,10 +524,8 @@ cargo test --doc --workspace   # nextest does not run doctests
 
 Nextest runs each test in its own process and caps app tests at four workers,
 which keeps GPUI windows from exhausting the runner. The separate
-`packaging-lint` workflow checks shell syntax, manifests, and release notice
-files without a Rust build. The pre-push hook runs the fast gates this machine
-can run: formatting, clippy, and the package-graph check. The full workspace
-tests run in `cargo xtask ci` or CI.
+`packaging-lint` workflow checks manifests and release notice files without a
+Rust build.
 
 ## Pull Request Guidelines
 
