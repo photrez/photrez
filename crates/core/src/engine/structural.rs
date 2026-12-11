@@ -1,19 +1,5 @@
-// Structural-command-arm bodies (duplicate / merge-down / merge-selected / flatten
-// / rasterize). Kept separate from the apply dispatcher so both stay under the
-// size cap; this is a sibling `impl DocumentCore` block (method
-// visibility is per-impl, not per module).
-//
-// These arms are UNDOABLE graph transitions: each opens a forward native entry
-// (begin_forward / finish_forward) exactly like the metadata arms, emits a delta of
-// Removes (for every vanished id, with its resource_id) followed by an Upsert of
-// EVERY remaining / new layer in final engine order. The delta is therefore a
-// complete, ordered restatement of the surviving stack: any consumer that applies
-// structural deltas must rebuild stacking from this upsert sequence (or refresh the
-// full snapshot). An in-place consumer that replaces found ids and tail-appends
-// unknown ids cannot reconstruct mid-stack inserts, so the host does NOT process
-// these structural deltas in place
-// (the host refreshes the full snapshot instead). The document version is bumped via
-// the apply() tail.
+// Structural arms emit Removes for vanished ids then every surviving layer as an
+// ordered Upsert, so the host must refresh the full snapshot rather than apply in place.
 use super::*;
 use crate::document::content::{BlendMode, LayerType};
 use crate::engine::duplicate_name::next_duplicate_name;
@@ -26,10 +12,8 @@ fn e_invalid(msg: &str) -> ProtocolError {
     }
 }
 
-/// Read the canonical-shadow document dims, or E_INVALID when no shadow is seeded.
-/// The native structural arm reads the seeded canonical shadow (the engine keeps
-/// no doc dims of its own), so a merge/flatten before the host seeds the shadow
-/// rejects rather than guessing.
+/// Document dims from the canonical shadow, or E_INVALID when none is seeded:
+/// the engine keeps no dims of its own.
 fn canonical_dims(engine: &DocumentCore) -> Result<(f64, f64), ProtocolError> {
     match &engine.replica {
         Some(sh) => Ok((sh.doc.width, sh.doc.height)),
@@ -40,12 +24,9 @@ fn canonical_dims(engine: &DocumentCore) -> Result<(f64, f64), ProtocolError> {
 }
 
 impl DocumentCore {
-    /// Duplicate a layer verbatim, inserting the clone directly above the source.
-    /// The clone inherits every field (type/visible/opacity/blend/transform incl.
-    /// flip, width/height, adjustments, shape/text params) but gets a fresh
-    /// resource id (it owns an independent bitmap) and drops the background flag
-    /// and all bottom/locks.
-    /// Name follows the numeric-suffix rule of the duplicate-name planner.
+    /// Duplicate a layer above its source with a fresh resource id (it owns an
+    /// independent bitmap), dropping the background flag and bottom locks. The
+    /// name follows the duplicate-name planner.
     pub(crate) fn apply_duplicate(
         &mut self,
         id: &str,
@@ -61,14 +42,15 @@ impl DocumentCore {
                 new_id
             )));
         }
-        // Unknown source id is a silent no-op (same as DeleteLayer). The host-side
-        // duplicate throws on an unknown id - a documented divergence.
-        // The host owns identity checks before sending, so this is safe).
+        // Unknown source id is a silent no-op, unlike the host-side duplicate,
+        // which throws (documented divergence).
         let pos = match self.layers.position_by_id(id) {
             Some(p) => p,
             None => return Ok(Vec::new()),
         };
-        let src = self.layers.get(pos).expect("layer present").clone();
+        let Some(src) = self.layers.get(pos).cloned() else {
+            return Ok(Vec::new());
+        };
         let names: Vec<&str> = self.layers.0.iter().map(|l| l.name.as_str()).collect();
         let name = next_duplicate_name(&names, &src.name);
         let rid = self.next_resource;
@@ -97,10 +79,9 @@ impl DocumentCore {
             .collect())
     }
 
-    /// Merge a layer down into the one below it. The merged node is a raster layer
-    /// named after the bottom layer, blending with the bottom layer's blend mode, locked
-    /// when either source is locked. Replaces the two sources at the pair's
-    /// position. Unknown id or a bottom-most layer is a silent no-op.
+    /// Merge a layer down: a raster node named after the bottom layer, with its
+    /// blend mode, locked when either source is. Unknown id or a bottom-most
+    /// layer is a silent no-op.
     pub(crate) fn apply_merge_down(
         &mut self,
         id: &str,
@@ -124,8 +105,12 @@ impl DocumentCore {
             // Nothing below: cannot merge (index guard).
             return Ok(Vec::new());
         }
-        let top = self.layers.get(pos).expect("layer present").clone();
-        let bottom = self.layers.get(bottom_pos).expect("layer present").clone();
+        let Some(top) = self.layers.get(pos).cloned() else {
+            return Ok(Vec::new());
+        };
+        let Some(bottom) = self.layers.get(bottom_pos).cloned() else {
+            return Ok(Vec::new());
+        };
         let name = bottom.name.clone();
         let locked = bottom.locked == Some(true) || top.locked == Some(true);
         let blend_mode = bottom.blend_mode.clone().unwrap_or(BlendMode::Normal);
@@ -167,9 +152,8 @@ impl DocumentCore {
         };
         let affected = vec![top.id.clone(), bottom.id.clone(), merged_id.to_string()];
         let _e = self.begin_forward("Merge Down", &affected);
-        // Remove the pair (bottom first, then top - indices are stable because the
-        // bottom sits above top's index only relative to itself) and insert the
-        // merged node back at the pair's original position.
+        // Remove bottom first, then top: the higher removal does not shift `pos`.
+        // Insert the merged node back at the pair's original position.
         let set = self
             .layers
             .removed(bottom_pos)
@@ -195,10 +179,8 @@ impl DocumentCore {
         Ok(changes)
     }
 
-    /// Merge multiple selected layers into one raster node at the highest stack
-    /// position (first occurrence index) among them. Blend mode is always Normal;
-    /// locked when ANY selected layer is locked. Fewer than two matched ids is a
-    /// silent no-op (only ids present in the engine count).
+    /// Merge selected layers into one raster node at their highest position:
+    /// Normal blend, locked when ANY is. Fewer than two matches is a no-op.
     pub(crate) fn apply_merge_selected(
         &mut self,
         ids: &[String],
@@ -264,22 +246,19 @@ impl DocumentCore {
             text_data: None,
             basic_adjustment: None,
         };
-        // Highest stack position (first occurrence index) among the selected.
-        let highest_pos = selected
-            .iter()
-            .filter_map(|sel| self.layers.position_by_id(&sel.id))
-            .min()
-            .expect("selected layer present in engine");
-        let mut affected: Vec<String> = selected.iter().map(|s| s.id.clone()).collect();
-        affected.push(merged_id.to_string());
-        let _e = self.begin_forward("Merge Selected Layers", &affected);
-        // Remove all selected ids in descending index order (keeps indices stable),
-        // then insert the merged node at the highest selected position.
+        // Remove all selected ids in descending index order (keeps indices
+        // stable), then insert the merged node at the highest selected position.
         let mut positions: Vec<usize> = selected
             .iter()
             .filter_map(|s| self.layers.position_by_id(&s.id))
             .collect();
+        let Some(highest_pos) = positions.iter().copied().min() else {
+            return Ok(Vec::new());
+        };
         positions.sort_unstable_by(|a, b| b.cmp(a));
+        let mut affected: Vec<String> = selected.iter().map(|s| s.id.clone()).collect();
+        affected.push(merged_id.to_string());
+        let _e = self.begin_forward("Merge Selected Layers", &affected);
         let mut set = self.layers.clone();
         for p in &positions {
             set = set.removed(*p);
@@ -302,9 +281,7 @@ impl DocumentCore {
         Ok(changes)
     }
 
-    /// Flatten every layer into a single Background node. The node is a raster
-    /// layer named "Background", not locked, but carrying the background flag and
-    /// position/rotation locks the real Background layers carry. A single-layer
+    /// Flatten every layer into one Background raster node. A single-layer
     /// document is a silent no-op.
     pub(crate) fn apply_flatten(
         &mut self,
@@ -344,8 +321,8 @@ impl DocumentCore {
             }),
             layer_type: Some(LayerType::Raster),
             blend_mode: Some(BlendMode::Normal),
-            // flatten rule: locked stays false; the bg flags carry
-            // the locks.
+            // Flatten rule: locked stays false; the background flags carry the
+            // locks.
             locked: Some(false),
             lock_transparency: None,
             lock_position: Some(true),
@@ -386,19 +363,9 @@ impl DocumentCore {
         Ok(changes)
     }
 
-    /// Rasterize a parametric (shape/text) layer to a plain raster layer: drop the
-    /// shape/text params, keep bitmap/dims/transform/adjustments intact. A
-    /// non-parametric layer is a silent no-op (the shape and text rasterize
-    /// guards return silently).
-    ///
-    /// `pixels` carries the host-rendered bitmap that materializes the layer's
-    /// canonical buffer (parametric layers are metadata-only — "typed add;
-    /// rasterization stays host-side"). With it, the layer's dimensions become
-    /// the bitmap's, matching the rule that a text layer always carries its
-    /// bitmap at bitmap-sized dims; the buffer itself is drained by
-    /// `DocumentPixelStore` through `pending_rasterize`. Without it the flip is
-    /// metadata-only (the historical behaviour that left the layer
-    /// un-compositable — the documented rasterize defect).
+    /// Bake a basic adjustment into the pixels: clear it and adopt the bitmap
+    /// dims. A non-zero adjustment requires the baked buffer, drained through
+    /// `pending_adjustment_bake`; unknown id or zero adjustment is a no-op.
     pub(crate) fn apply_adjustment(
         &mut self,
         id: &str,
@@ -408,7 +375,9 @@ impl DocumentCore {
             Some(p) => p,
             None => return Ok(Vec::new()),
         };
-        let layer = self.layers.get(pos).expect("layer present").clone();
+        let Some(layer) = self.layers.get(pos).cloned() else {
+            return Ok(Vec::new());
+        };
         let Some(adjustment) = layer.basic_adjustment.clone() else {
             return Ok(Vec::new());
         };
@@ -470,18 +439,14 @@ impl DocumentCore {
         Ok(vec![LayerChange::Upsert { layer: nl }])
     }
 
-    /// Rasterize a parametric (shape/text) layer to a plain raster layer: drop the
-    /// shape/text params, keep bitmap/dims/transform/adjustments. A non-parametric
-    /// layer is a silent no-op.
+    /// Rasterize a parametric (shape/text) layer: drop its params, keep bitmap,
+    /// dims, transform and adjustments. A non-parametric layer is a silent
+    /// no-op.
     ///
-    /// `pixels` carries the host-rendered bitmap that materializes the layer's
-    /// canonical buffer (parametric layers are metadata-only — "typed add;
-    /// rasterization stays host-side"). With it, the layer's dimensions become
-    /// the bitmap's, matching the rule that a text layer always carries its
-    /// bitmap at bitmap-sized dims; the buffer itself is drained by
-    /// `DocumentPixelStore` through `pending_rasterize`. Without it the flip is
-    /// metadata-only (the historical behaviour that left the layer
-    /// un-compositable — the documented rasterize defect).
+    /// `pixels` is the host-rendered bitmap that materializes the canonical
+    /// buffer, drained by `DocumentPixelStore` through `pending_rasterize`. With
+    /// it the layer becomes bitmap-sized; without it the change is metadata-only
+    /// and the layer stays un-compositable (the documented rasterize defect).
     pub(crate) fn apply_rasterize(
         &mut self,
         id: &str,
@@ -492,12 +457,12 @@ impl DocumentCore {
             None => return Ok(Vec::new()),
         };
         // Capture the original parametric kind before overwriting.
-        let kind = {
-            let l = self.layers.get(pos).expect("layer present");
-            match &l.layer_type {
-                Some(LayerType::Shape) | Some(LayerType::Text) => l.layer_type.clone().unwrap(),
-                _ => return Ok(Vec::new()),
-            }
+        let Some(layer) = self.layers.get(pos) else {
+            return Ok(Vec::new());
+        };
+        let kind = match &layer.layer_type {
+            Some(kind @ (LayerType::Shape | LayerType::Text)) => kind.clone(),
+            _ => return Ok(Vec::new()),
         };
         let material = match pixels {
             Some(pixels) => {
@@ -542,8 +507,10 @@ impl DocumentCore {
             }
             None => None,
         };
+        let Some(mut nl) = self.layers.get(pos).cloned() else {
+            return Ok(Vec::new());
+        };
         let _e = self.begin_forward("Rasterize Layer", &[id.to_string()]);
-        let mut nl = self.layers.get(pos).expect("layer present").clone();
         nl.layer_type = Some(LayerType::Raster);
         match kind {
             LayerType::Shape => nl.shape_params = None,
@@ -551,8 +518,7 @@ impl DocumentCore {
             _ => {}
         }
         if let Some((width, height, rgba)) = &material {
-            // The materialized bitmap defines the layer frame (text layers
-            // always carry bitmap-sized dims).
+            // The materialized bitmap defines the layer frame.
             nl.width = Some(f64::from(*width));
             nl.height = Some(f64::from(*height));
             self.pending_rasterize = Some(crate::engine::rasterize_bake::RasterizePlan {
@@ -562,8 +528,7 @@ impl DocumentCore {
                 rgba: rgba.clone(),
             });
         }
-        // basic_adjustment / has_adjustments, bitmap dims (without a
-        // materialized bitmap), and transform are kept.
+        // Adjustments, dims (without a materialized bitmap) and transform stay.
         nl.dirty_rect = Some(Rect {
             x: 0,
             y: 0,

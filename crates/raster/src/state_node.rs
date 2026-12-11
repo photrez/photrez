@@ -1,30 +1,11 @@
-//! Production canonical persistent-pixel-ownership data model:
-//! `StateNode -> TileRef -> Arc<[u8]>` (packed, tile-major) + an ARENA index
-//! (Weak, not strong), plus a byte-free copy-on-write seam over the layer's
-//! current state.
-//!
-//! PACKED-STORE MODEL: the base/live layer is ONE packed `Arc<[u8]>`
-//! (tile-major, contiguous, edge tiles clipped) — a single allocation, not N
-//! per-tile allocations. Each `TileRef` is a SUBARRAY into that shared buffer:
-//! `block` holds the shared packed `Arc<[u8]>` and `offset` is the tile's byte
-//! offset within it. Untouched tiles keep sharing the same `Arc` (and the same
-//! offset); an edited tile (COW) gets a FRESH `Arc<[u8]>` (offset 0) holding just
-//! that tile's bytes. `bytes()` yields a zero-allocation `&[u8]` slice.
-//!
-//! Invariants honored: I1 immutable published state;
-//! I2 no public mutable backing; I3 mutation => COW; I4 old state unchanged on
-//! COW; I5 one refcount mechanism (Arc); I6 zero-ref reclaimed; I7 redo
-//! invalidation releases; I8 per-layer scope (per-layer packed buffer); I9
-//! immutable nodes never edited in place.
+//! Persistent pixel ownership: immutable `StateNode`s over packed tile-major
+//! `Arc<[u8]>` buffers, honoring invariants I1 through I9.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
-// `state_node` is now a PRODUCTION module. The independent reference copy
-// (test-only) is referenced ONLY by the `#[cfg(test)]` helpers below
-// (`to_packed` / `to_row_major`) — production code keeps zero dependency on
-// that test helper.
+// Test-only independent reference copy, used only by the `cfg(test)` helpers.
 #[cfg(test)]
 use crate::reference::{PackedView, PixelReader, assert_byte_eq};
 
@@ -34,9 +15,8 @@ pub const TILE: u32 = 256;
 
 pub type StateNodeId = u64;
 
-/// Live-object counter for leak tests (test build only). Tile byte-buffers are
-/// tracked via `Arc` refcounts (`Weak`/`strong_count`), not a global counter,
-/// because a packed `Arc<[u8]>` is shared by many `TileRef`s.
+/// Live-object counter for leak tests. Tile buffers are tracked by `Arc`
+/// refcounts instead, because one packed buffer is shared by many `TileRef`s.
 pub(crate) static LIVE_STATE_NODES: AtomicUsize = AtomicUsize::new(0);
 
 /// Layer dims + version/epoch stamp.
@@ -60,11 +40,8 @@ impl StateMeta {
     }
 }
 
-/// The sharing unit is an `Arc<[u8]>` (immutable straight-alpha tile bytes). For
-/// a tile in the live packed buffer it is a SUBARRAY of the shared packed
-/// `Arc<[u8]>` (via `offset`); for an edited tile it is a FRESH `Arc<[u8]>` that
-/// owns just that tile's bytes (`offset == 0`). Immutable after publication;
-/// mutation goes through COW (a fresh Arc).
+/// An immutable tile: a subarray of the shared packed buffer, or a fresh
+/// `Arc<[u8]>` for one COW-edited tile.
 #[derive(Debug)]
 pub struct TileRef {
     pub grid_x: u32,
@@ -101,8 +78,7 @@ impl TileRef {
         }
     }
 
-    /// Build a tile ref that OWNS a fresh block (COW edited tile). `bytes` is
-    /// copied exactly once into the fresh `Arc<[u8]>` (no double-copy).
+    /// Build a COW tile that owns a fresh block; `bytes` is copied exactly once.
     pub fn owning(grid_x: u32, grid_y: u32, w: u32, h: u32, bytes: &[u8]) -> Self {
         assert_eq!((w * h * 4) as usize, bytes.len(), "owning tile byte len");
         TileRef {
@@ -121,11 +97,8 @@ impl TileRef {
         &self.block[self.offset..self.offset + len]
     }
 
-    /// Exact per-tile identity for the production touch-set: an injective
-    /// `(data_ptr, offset)` pair. Two tiles share the same packed `Arc<[u8]>`
-    /// subarray iff both the data pointer AND the byte offset are equal — this
-    /// is the HashMap key for `state_node_touched_patches`, so distinct tiles
-    /// never collide and an untouched tile keeps the SAME key across COW.
+    /// Injective `(data_ptr, offset)` identity for the touch-set map: distinct
+    /// tiles never collide, and an untouched tile keeps its key across COW.
     pub fn identity_key(&self) -> (usize, usize) {
         (self.block.as_ref().as_ptr() as usize, self.offset)
     }
@@ -142,9 +115,8 @@ impl TileRef {
     }
 }
 
-/// Immutable state descriptor. Owns NO pixel bytes directly; bytes live in the
-/// `Arc<[u8]>` (shared packed subarray) referenced by the tiles. Immutable
-/// after publication.
+/// Immutable state descriptor: the tiles' `Arc<[u8]>` buffers, never pixels
+/// owned directly. Immutable after publication.
 #[derive(Debug)]
 pub struct StateNode {
     pub id: StateNodeId,
@@ -158,11 +130,8 @@ impl StateNode {
         StateNode { id, tiles, meta }
     }
 
-    /// Materialize this state as row-major RGBA.
-    ///
-    /// Used when a step changes a layer's bitmap SIZE: tile patches are
-    /// meaningless across sizes, so the restore path replays the whole state
-    /// instead. Every other path keeps using per-tile deltas.
+    /// Materialize as row-major RGBA for restores across a bitmap size change,
+    /// where tile patches are meaningless. Other paths keep per-tile deltas.
     pub fn to_row_major(&self) -> Vec<u8> {
         let width = self.meta.width as usize;
         let height = self.meta.height as usize;
@@ -189,10 +158,8 @@ impl Drop for StateNode {
     }
 }
 
-/// Arena: an INDEX of live state ids -> `Weak<StateNode>`. It is NOT the
-/// retention mechanism — retention is the strong `Arc` held by history entries,
-/// the layer's base, and the current state. Using `Weak` means eviction /
-/// truncation / layer drop actually reclaim states (I6, I7).
+/// Weak index of live states. History, the layer base and the current state
+/// own the strong `Arc`s, so eviction and layer drop reclaim states (I6, I7).
 pub struct Arena {
     map: HashMap<StateNodeId, Weak<StateNode>>,
     next_id: StateNodeId,
@@ -227,20 +194,19 @@ impl Default for Arena {
     }
 }
 
-/// Byte-free LayerAccess-style seam over the current canonical StateNode.
-/// Owns NO pixel bytes; bytes live in `Arc<[u8]>` (shared packed subarray) via
-/// the current StateNode. The base layer is the ONE packed `Arc<[u8]>`.
-// `layer_id` scopes the state per layer (I8) and is retained for the model.
-#[allow(dead_code)]
+/// Byte-free seam over the current canonical `StateNode`; pixel bytes stay in
+/// the shared `Arc<[u8]>` buffers.
 pub struct LayerState {
+    /// Scopes the state to one layer (I8). No reader yet; kept so two layers'
+    /// states cannot be mixed without a visible identity.
+    #[allow(dead_code)]
     layer_id: String,
     arena: Arena,
     current_id: StateNodeId,
     /// The layer's permanent anchor state (state[0]); always alive.
     base: Arc<StateNode>,
-    /// The STRONG Arc of the live current state, kept in lockstep with
-    /// `current_id`. `cow_batch` / `set_current` advance it directly (the
-    /// caller owns any cursor / history stream).
+    /// Strong `Arc` of the live current state, kept in lockstep with
+    /// `current_id`; the caller owns any cursor or history stream.
     current_arc: Arc<StateNode>,
 }
 
@@ -255,9 +221,8 @@ pub fn tiled_state_node(
     assert_eq!((w * h * 4) as usize, row_major.len(), "row-major len");
     let tiles_w = w.div_ceil(TILE);
     let tiles_h = h.div_ceil(TILE);
-    // ONE tile-major packed buffer for the whole base layer (single alloc;
-    // pre-sized to avoid the realloc-doubling ingest regression). Edge tiles
-    // are clipped to layer bounds; concatenating them yields exactly w*h*4 bytes.
+    // ONE pre-sized packed buffer for the base layer, avoiding the
+    // realloc-doubling ingest regression; clipped tiles concatenate to w*h*4.
     let tile_count = (tiles_w * tiles_h) as usize;
     let mut packed = Vec::with_capacity((w * h * 4) as usize);
     let mut offsets = Vec::with_capacity(tile_count);
@@ -307,10 +272,8 @@ pub fn tiled_state_node(
     )
 }
 
-/// A change region in absolute layer pixel coords (top-left origin, RGBA rows).
-/// `data` is `w*h*4` straight-alpha. Used by the production COW seam; it can
-/// be a FULL clipped tile OR an arbitrary sub-tile dirty rect (the tile the
-/// region intersects is re-tiled / spliced on write).
+/// A change region in absolute layer pixels, `w*h*4` straight-alpha bytes:
+/// a full clipped tile or a sub-tile dirty rect.
 pub struct RegionChange {
     pub x: u32,
     pub y: u32,

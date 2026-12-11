@@ -1,18 +1,5 @@
-// Multi-layer command arms: every mutation a single user gesture asks for is
-// committed inside one begin_forward/finish_forward pair, so one undo step
-// restores or discards the whole gesture.
-//
-// Validation is all-or-nothing. An empty list, a repeated id in the list, an
-// id that no layer owns, a mismatch between the id and the new-id lists of
-// `DuplicateLayers`, a duplicate or empty new id, or a non-finite number
-// rejects with E_INVALID before any mutation and the engine is left
-// unchanged. Unknown ids are never silently skipped inside a batch.
-//
-// Unchanged members are skipped per field, and an all-no-op batch creates no
-// history entry. The delta carries an Upsert per changed layer for the
-// transform and metadata arms (in envelope order), a Remove per deleted
-// layer for `DeleteLayers`, and the full restated layer set for
-// `DuplicateLayers` (the same shape `DuplicateLayer` emits).
+// Multi-layer arms commit one gesture in one begin_forward/finish_forward pair.
+// Validation is all-or-nothing before any mutation, and Upserts keep envelope order.
 
 use super::*;
 use crate::engine::duplicate_name::next_duplicate_name;
@@ -25,8 +12,8 @@ fn e_invalid(msg: &str) -> ProtocolError {
 }
 
 impl DocumentCore {
-    /// Resolve `ids` to layer positions in envelope order, rejecting empty
-    /// lists, repeated ids and unknown ids before any mutation.
+    /// Resolve `ids` to positions in envelope order, rejecting empty lists,
+    /// repeated ids and unknown ids before any mutation.
     fn batch_positions(&self, ids: &[String], command: &str) -> Result<Vec<usize>, ProtocolError> {
         if ids.is_empty() {
             return Err(e_invalid(&format!("{command} needs at least one layer id")));
@@ -117,7 +104,7 @@ impl DocumentCore {
         patches: &[TransformLayerEntry],
     ) -> Result<Vec<LayerChange>, ProtocolError> {
         let ids: Vec<String> = patches.iter().map(|entry| entry.id.clone()).collect();
-        self.batch_positions(&ids, "groupTransformLayers")?;
+        let positions = self.batch_positions(&ids, "groupTransformLayers")?;
         for entry in patches {
             let patch = &entry.transform;
             if ![
@@ -138,21 +125,18 @@ impl DocumentCore {
         }
         // Skip entries whose absolute transform already matches the layer;
         // an all-no-op gesture would otherwise fake a dirty commit.
-        let changed: Vec<&TransformLayerEntry> = patches
+        let changed: Vec<(usize, LayerMeta, &TransformLayerEntry)> = patches
             .iter()
-            .filter(|entry| {
-                self.layers
-                    .position_by_id(&entry.id)
-                    .map(|pos| transform_differs(self.layers.get(pos).expect("validated"), entry))
-                    .unwrap_or(false)
+            .zip(&positions)
+            .filter_map(|(entry, &pos)| {
+                let layer = self.layers.get(pos)?;
+                transform_differs(layer, entry).then(|| (pos, layer.clone(), entry))
             })
             .collect();
         if changed.is_empty() {
             return Ok(Vec::new());
         }
-        for entry in &changed {
-            let pos = self.layers.position_by_id(&entry.id).expect("validated");
-            let layer = self.layers.get(pos).expect("validated");
+        for (_, layer, entry) in &changed {
             if let Some(reason) = transform_lock_violation(layer, &entry.transform) {
                 return Err(e_invalid(&format!(
                     "groupTransformLayers on {}: {reason}",
@@ -160,12 +144,13 @@ impl DocumentCore {
                 )));
             }
         }
-        let affected: Vec<String> = changed.iter().map(|entry| entry.id.clone()).collect();
+        let affected: Vec<String> = changed
+            .iter()
+            .map(|(_, _, entry)| entry.id.clone())
+            .collect();
         let begin = self.begin_forward("Transform Layers", &affected);
         let mut changes = Vec::with_capacity(changed.len());
-        for entry in changed {
-            let pos = self.layers.position_by_id(&entry.id).expect("validated");
-            let mut layer = self.layers.get(pos).expect("validated").clone();
+        for (pos, mut layer, entry) in changed {
             layer.x = entry.transform.x;
             layer.y = entry.transform.y;
             layer.scale_x = entry.transform.scale_x;
@@ -197,27 +182,27 @@ impl DocumentCore {
         mut apply: impl FnMut(&mut LayerMeta) -> bool,
     ) -> Result<Vec<LayerChange>, ProtocolError> {
         self.batch_positions(ids, label)?;
-        // Discover the changed subset on cloned values first; only then are
-        // layers replaced and history written.
-        let changed: Vec<usize> = ids
+        // Discover the changed subset on cloned values first, so layers are
+        // replaced and history is written only for real changes.
+        let changed: Vec<(usize, usize, LayerMeta)> = ids
             .iter()
             .enumerate()
             .filter_map(|(index, id)| {
                 let pos = self.layers.position_by_id(id)?;
                 let mut probe = self.layers.get(pos)?.clone();
-                apply(&mut probe).then_some(index)
+                apply(&mut probe).then_some((index, pos, probe))
             })
             .collect();
         if changed.is_empty() {
             return Ok(Vec::new());
         }
-        let affected: Vec<String> = changed.iter().map(|&index| ids[index].clone()).collect();
+        let affected: Vec<String> = changed
+            .iter()
+            .map(|&(index, ..)| ids[index].clone())
+            .collect();
         let begin = self.begin_forward(label, &affected);
         let mut changes = Vec::with_capacity(changed.len());
-        for &index in &changed {
-            let id = &ids[index];
-            let pos = self.layers.position_by_id(id).expect("validated");
-            let mut layer = self.layers.get(pos).expect("validated").clone();
+        for (_, pos, mut layer) in changed {
             apply(&mut layer);
             layer.dirty_rect = Some(Rect {
                 x: 0,
@@ -233,26 +218,23 @@ impl DocumentCore {
     }
 
     fn apply_delete_layers(&mut self, ids: &[String]) -> Result<Vec<LayerChange>, ProtocolError> {
-        self.batch_positions(ids, "deleteLayers")?;
-        // Capture every id and its resource before any removal; emit the
-        // delta in envelope order. Removals run bottom-to-top so the working
-        // indices stay valid.
+        let positions = self.batch_positions(ids, "deleteLayers")?;
+        // Capture every id and resource before removal, in envelope order.
+        // Removals run bottom-to-top so the indices stay valid.
         let captured: Vec<(String, u32)> = ids
             .iter()
-            .map(|id| {
-                let pos = self.layers.position_by_id(id).expect("validated");
-                let layer = self.layers.get(pos).expect("validated");
-                (id.clone(), layer.resource_id)
+            .zip(&positions)
+            .filter_map(|(id, &pos)| {
+                self.layers
+                    .get(pos)
+                    .map(|layer| (id.clone(), layer.resource_id))
             })
             .collect();
         let mut order: Vec<usize> = (0..ids.len()).collect();
-        order.sort_unstable_by_key(|&index| {
-            std::cmp::Reverse(self.layers.position_by_id(&ids[index]).expect("validated"))
-        });
+        order.sort_unstable_by_key(|&index| std::cmp::Reverse(positions[index]));
         let begin = self.begin_forward("Delete Layer", ids);
         for &index in &order {
-            let pos = self.layers.position_by_id(&ids[index]).expect("validated");
-            self.layers = self.layers.removed(pos);
+            self.layers = self.layers.removed(positions[index]);
         }
         self.finish_forward(begin);
         Ok(captured
@@ -270,7 +252,7 @@ impl DocumentCore {
             return Err(e_invalid("duplicateLayers needs one new id per source id"));
         }
         // Every structural mistake is rejected before the first mutation.
-        self.batch_positions(ids, "duplicateLayers")?;
+        let positions = self.batch_positions(ids, "duplicateLayers")?;
         let mut seen = std::collections::BTreeSet::new();
         for (index, new_id) in new_ids.iter().enumerate() {
             if new_id.is_empty() {
@@ -290,18 +272,16 @@ impl DocumentCore {
             }
         }
         let begin = self.begin_forward("Duplicate Layer", new_ids);
-        // Process the sources from the top of the stack downward; a clone sits
-        // at and above its source, so earlier insertions only shift the
-        // indices this loop re-reads afterward.
+        // Process sources top-down: a clone is inserted at its source, so earlier
+        // insertions never shift a source still to be read.
         let mut order: Vec<usize> = (0..ids.len()).collect();
-        order.sort_unstable_by_key(|&index| {
-            std::cmp::Reverse(self.layers.position_by_id(&ids[index]).expect("validated"))
-        });
+        order.sort_unstable_by_key(|&index| std::cmp::Reverse(positions[index]));
         for index in order {
-            let src_id = &ids[index];
             let new_id = &new_ids[index];
-            let pos = self.layers.position_by_id(src_id).expect("validated");
-            let src = self.layers.get(pos).expect("validated").clone();
+            let pos = positions[index];
+            let Some(src) = self.layers.get(pos).cloned() else {
+                continue;
+            };
             let names: Vec<&str> = self.layers.0.iter().map(|l| l.name.as_str()).collect();
             let name = next_duplicate_name(&names, &src.name);
             let rid = self.next_resource;
@@ -329,10 +309,8 @@ impl DocumentCore {
     }
 }
 
-/// Why a patch may not move `layer`, mirroring the editor's lock rules:
-/// the base lock blocks every field, the position lock blocks x/y, and
-/// the rotation lock blocks rotation. Scale and flips stay available to
-/// a position-locked layer, as in the editor's transform fields.
+/// Why a patch may not move `layer`: base lock blocks all fields, position
+/// blocks x/y, rotation blocks rotation. Scale and flips stay available.
 pub(super) fn transform_lock_violation(
     layer: &LayerMeta,
     patch: &TransformPatch,

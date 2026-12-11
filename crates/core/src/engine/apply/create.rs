@@ -1,5 +1,3 @@
-// Layer creation/mutation arms for DocumentCore::apply.
-
 use super::*;
 use crate::document::content::{BlendMode, LayerType};
 
@@ -64,10 +62,8 @@ impl DocumentCore {
                 shape_params,
                 text_data,
             } => {
-                // Host owns identity + placement: the active layer is UI state the
-                // engine must not assume, so the id (minted by the caller) and insertion
-                // index (above the active layer) travel with the command. Reject a
-                // duplicate or empty id so the host's id space stays unambiguous.
+                // Host owns identity and placement: the minted id and insertion
+                // index travel with the command. Reject a duplicate or empty id.
                 if id.is_empty() {
                     return Err(ProtocolError {
                         code: "E_INVALID".to_string(),
@@ -122,11 +118,8 @@ impl DocumentCore {
                     text_data: None,
                     basic_adjustment: None,
                 };
-                // Typed add (metadata only; rasterization stays host-side): when the
-                // envelope carries a layer type, project the true value. The typed
-                // create defaults: type is taken from the command, blend mode stays
-                // Normal, and the matching
-                // nested payload (shape_params / text_data) is carried verbatim.
+                // Typed add is metadata only: project the type and carry the
+                // matching nested payload verbatim (rasterization stays host-side).
                 if let Some(lt) = layer_type {
                     layer.layer_type = Some(lt.clone());
                     match lt {
@@ -238,9 +231,10 @@ impl DocumentCore {
                 Ok(vec![LayerChange::Upsert { layer }])
             }
             Command::DeleteLayer { id } => {
-                if let Some(pos) = self.layers.position_by_id(&id) {
+                if let Some(pos) = self.layers.position_by_id(&id)
+                    && let Some(resource_id) = self.layers.get(pos).map(|layer| layer.resource_id)
+                {
                     let _e = self.begin_forward("Delete Layer", std::slice::from_ref(&id));
-                    let resource_id = self.layers.get(pos).expect("layer present").resource_id;
                     self.layers = self.layers.removed(pos);
                     self.finish_forward(_e);
                     Ok(vec![LayerChange::Remove {

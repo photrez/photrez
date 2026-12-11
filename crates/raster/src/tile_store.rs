@@ -1,16 +1,6 @@
-//! Production tile-major packed TileStore. This is the
-//! canonical byte store for the pack/upload path: ONE contiguous packed buffer
-//! per layer, with per-tile `{ offset, w, h }` descriptors so extraction is a
-//! zero-allocation `&[u8]` slice. Edge tiles are clipped to layer bounds.
-//!
-//! CANONICAL PACK ORDER: grid_x (tx) outer, grid_y (ty) inner —
-//! `(0,0), (0,1), ... (1,0), ...`. Every tile is `w_eff * h_eff * 4` bytes
-//! (full tiles are `TILE*TILE*4`; edge tiles are clipped to layer bounds).
-//! `descs` stores per-tile `{ offset, w, h }` so extraction never over-reads.
-//!
-//! The store API is the canonical pack/upload surface. Not every item here is
-//! reached by the lib build, so dead-code is allowed at the module level; the
-//! document engine uses the packed store itself.
+//! Tile-major packed `TileStore`: canonical pack order is grid_x outer,
+//! grid_y inner, with clipped edge tiles described by `{ offset, w, h }`.
+// The lib build reaches none of this yet.
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -60,9 +50,8 @@ impl TileStore {
         );
         let tiles_w = w.div_ceil(TILE);
         let tiles_h = h.div_ceil(TILE);
-        // Pre-size `packed` to the exact final byte count (concatenating clipped
-        // edge tiles yields exactly `w*h*4` bytes) — avoids the realloc-doubling
-        // ingest regression measured at ~44ms @4096².
+        // Pre-size to the exact final byte count (clipped tiles concatenate to
+        // w*h*4), avoiding the realloc-doubling ingest regression.
         let mut packed = Vec::with_capacity((w * h * 4) as usize);
         let mut descs = Vec::with_capacity((tiles_w * tiles_h) as usize);
         for tx in 0..tiles_w {
@@ -137,9 +126,8 @@ impl TileStore {
     }
 }
 
-/// Reconstruct a tile-major packed buffer from clipped per-tile bytes given in
-/// canonical pack order. Missing tiles are zero-filled. Used as the independent
-/// `packed_from_tiles` reconstruction (test 11).
+/// Reconstruct a packed buffer from clipped tiles in canonical order, zero-filling
+/// missing ones: the independent packing-identity check.
 pub fn packed_from_tiles(
     w: u32,
     h: u32,
@@ -196,7 +184,7 @@ mod tests {
         b
     }
 
-    // (4) tile boundary math: top-left / edge / corner / partial / cross-256.
+    // Tile boundary math: top-left, edge, corner, partial and cross-256.
     #[test]
     fn tile_boundary_math_exact_1x1() {
         let s = TileStore::new(100, 100, &row_major(100, 100, 3));
@@ -258,7 +246,7 @@ mod tests {
         }
     }
 
-    // (11) packing identity: new(w,h,row) == packed_from_tiles == round-trip row-major.
+    // Packing identity: new(w,h,row) == packed_from_tiles == round-trip row-major.
     #[test]
     fn packing_roundtrip_identity() {
         for (w, h) in [(100u32, 100u32), (257, 300), (512, 513)] {
@@ -279,7 +267,7 @@ mod tests {
         }
     }
 
-    // (9) tile-major extract vs the independent reference copy, several sizes.
+    // Tile-major extract against the independent reference copy at several sizes.
     #[test]
     fn tile_major_extract_matches_reference() {
         for (w, h) in [(100u32, 100u32), (257, 300), (512, 513)] {
@@ -311,11 +299,7 @@ mod tests {
         assert_eq!(s.descs[2].h, 256);
     }
 
-    // ── Packed tile store (canonical order / zero-copy) ──
-
-    // Index mapping is tx-outer/ty-inner AND the packed buffer is
-    // contiguous in canonical order (each tile's offset is the cumulative byte
-    // length of the preceding tiles; the last tile ends exactly at packed.len()).
+    // Index mapping is tx-outer/ty-inner and the packed offsets are cumulative.
     #[test]
     fn tile_store_index_mapping_contiguous_multitile() {
         let w = 513u32;
@@ -338,8 +322,7 @@ mod tests {
         assert_eq!(cur, (w * h * 4) as usize, "contiguity yields exactly w*h*4");
     }
 
-    // `extract_tile` is ZERO-COPY — it returns a slice that ALIASES the
-    // packed buffer (no per-tile allocation, no copy).
+    // `extract_tile` is zero-copy: it aliases the packed buffer.
     #[test]
     fn extract_zero_copy_aliases_packed() {
         let w = 300u32;
@@ -361,9 +344,8 @@ mod tests {
         }
     }
 
-    // Export/upload reconstruction — packed -> row-major must be
-    // byte-equal to the original row-major source (and to the independent
-    // reference copy's packed view) at the canonical edge/partial sizes.
+    // Export reconstruction: packed -> row-major must equal the original and
+    // the reference packed view at edge and partial sizes.
     #[test]
     fn export_reconstructs_row_major_equal_to_reference() {
         for (w, h) in [(100u32, 100u32), (300u32, 300u32), (513u32, 513u32)] {
