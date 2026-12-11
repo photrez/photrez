@@ -358,7 +358,9 @@ impl App {
             slider_frame_generation: 0,
             slider_preview: None,
             last_slider_preview_update: None,
+            #[cfg(feature = "input-measurement")]
             frame_samples: std::collections::VecDeque::new(),
+            #[cfg(feature = "input-measurement")]
             frame_collector: gpui_kit::profiler::FrameTimingCollector::new(),
             snap_guides: Vec::new(),
             hover_pos: None,

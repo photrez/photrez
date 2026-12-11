@@ -54,7 +54,7 @@ pub(crate) fn run_ci() -> i32 {
             vec![
                 "clippy",
                 "-p",
-                "photrez",
+                "photrez-bench",
                 "--all-targets",
                 "--features",
                 "input-measurement",

@@ -26,11 +26,15 @@ Photrez is a native Rust desktop image editor built with GPUI.
 - crates/agent provides photrez-agent: the headless operation surface, the MCP
   server binary, and the live CLI. It depends on `photrez-core` and
   `photrez-storage` and links no GPUI.
+- crates/bench provides photrez-bench: the `measure-frames` and `measure-input`
+  measurement binaries. It links the application library and `photrez-core`, and
+  is the only crate that enables the GPUI profiler.
 - crates/xtask provides workspace tooling.
 
 `photrez` depends on `photrez-core` and `photrez-storage`. `photrez-storage`
 depends on `photrez-core`, and `photrez-agent` depends on `photrez-core` and
-`photrez-storage`. `photrez-core` depends on `photrez-document`,
+`photrez-storage`. `photrez-bench` depends on `photrez` and `photrez-core`.
+`photrez-core` depends on `photrez-document`,
 `photrez-raster`, `photrez-format`, and `photrez-render`. `photrez-format` and
 `photrez-render` depend on `photrez-document`, and `photrez-render` also depends on
 `photrez-raster`; `photrez-document` and `photrez-raster` are leaves. The core

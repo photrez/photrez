@@ -1,7 +1,7 @@
 # Frame-pacing measurements
 
 Frame pacing is measured in the running application:
-`cargo run -p photrez --bin measure-frames` records dispatch, composite and
+`cargo run -p photrez-bench --bin measure-frames` records dispatch, composite and
 presentation timings for a synthetic stroke, and `measure-input` records the
 first-pixel and preview-push latencies the responsiveness budget is stated
 against. Every row either one prints names the build profile it ran under, `dev`

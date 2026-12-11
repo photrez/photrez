@@ -316,9 +316,12 @@ pub struct App {
     /// Latest value shown as a preview during the drag; committed to core
     /// once on pointer-up.
     last_slider_preview_update: Option<slider::PendingSliderUpdate>,
-    /// Last 120 draw durations for the dev frame readout.
+    /// Last 120 draw durations for the dev frame readout. The sampler exists
+    /// only with the measurement feature, which enables the GPUI profiler.
+    #[cfg(feature = "input-measurement")]
     frame_samples: std::collections::VecDeque<Duration>,
     /// Profiler ring the drill readout drains each render.
+    #[cfg(feature = "input-measurement")]
     frame_collector: gpui_kit::profiler::FrameTimingCollector,
     /// Active smart-guide lines while a transform snaps.
     snap_guides: Vec<(bool, f64)>,
@@ -493,6 +496,7 @@ impl App {
     }
 
     /// Drain finished draws and fold them into the dev frame readout.
+    #[cfg(feature = "input-measurement")]
     fn poll_frame_metrics(&mut self) {
         for event in self.frame_collector.collect_unseen() {
             if let gpui_kit::profiler::FrameEvent::Draw(timing) = event {
@@ -505,9 +509,18 @@ impl App {
     }
 
     /// The live p50/p95 over the last 120 draws; empty until the first draw.
+    /// Without the measurement feature no profiler events exist, so the
+    /// resting metrics are returned and the Frame cell keeps its layout.
     pub fn frame_metrics(&self) -> crate::views::status_bar::FrameMetrics {
-        let samples: Vec<Duration> = self.frame_samples.iter().copied().collect();
-        crate::views::status_bar::frame_metrics_from_samples(&samples)
+        #[cfg(feature = "input-measurement")]
+        {
+            let samples: Vec<Duration> = self.frame_samples.iter().copied().collect();
+            crate::views::status_bar::frame_metrics_from_samples(&samples)
+        }
+        #[cfg(not(feature = "input-measurement"))]
+        {
+            crate::views::status_bar::FrameMetrics::default()
+        }
     }
 
     /// Writes the last seen geometry when it differs from the record already on
@@ -847,6 +860,7 @@ impl Render for App {
         // The geometry is sampled here because this is the only place the root
         // is handed a live window every frame.
         self.remember_bounds(window);
+        #[cfg(feature = "input-measurement")]
         self.poll_frame_metrics();
         let frame = self.frame_metrics();
         if std::mem::take(&mut self.pending_new_document_focus) {

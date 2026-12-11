@@ -1,0 +1,58 @@
+[package]
+name = "photrez-bench"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Measurement binaries for Photrez frame pacing and input latency"
+
+# The measurement binaries are the only code here, so the crate carries the
+# same strict lints the application does: an unsafe block, dead code, or an
+# unwrap/expect/panic in non-test code all fail the build. Tests may unwrap
+# (clippy.toml), and a justified suppression carries its reason on the
+# attribute line.
+[lints.rust]
+unsafe_code = "deny"
+dead_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[features]
+# The input-latency driver lives in the application library behind its own
+# feature; this forwards it so `measure-input` stays opt-in.
+input-measurement = ["photrez/input-measurement"]
+
+[dependencies]
+photrez = { path = "../photrez" }
+photrez-core = { path = "../core" }
+# `profiler` enables the platform present trace both binaries read. Keeping it
+# here, not in `photrez`, keeps the application's default build free of it.
+gpui-kit = { version = "=0.9.0", features = ["profiler", "gpui-fast"] }
+# One-shot frame wake for the measurement binary's on_next_frame wait.
+futures = "0.3"
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# GDI capture and own-window lookup for the measure-frames paint-prove.
+windows-sys = { version = "0.52", features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_Xps",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[[bin]]
+name = "measure-frames"
+path = "src/bin/measure-frames/main.rs"
+
+[[bin]]
+name = "measure-input"
+path = "src/bin/measure-input/main.rs"
+required-features = ["input-measurement"]

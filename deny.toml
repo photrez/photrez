@@ -51,6 +51,7 @@ deny = [
         "photrez",
         "photrez-storage",
         "photrez-agent",
+        "photrez-bench",
     ] },
     { crate = "photrez-storage", wrappers = ["photrez", "photrez-agent"] },
 ]
