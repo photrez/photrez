@@ -5,9 +5,12 @@ use std::io::{Read, Write};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 
-use cap_std::fs::{Dir, OpenOptions};
+use cap_std::fs::Dir;
+#[cfg(windows)]
+use cap_std::fs::OpenOptions;
 use serde_json::{Value, json};
 
+#[cfg(windows)]
 use super::QUARANTINE_DIR;
 use super::error::{
     error, ok, post_stage_failed, pre_consume_failed, published_not_durable, published_unconfirmed,
@@ -20,6 +23,8 @@ use super::platform::{create_replacement_file, open_source_nonblocking};
 use super::platform::{open_for_dacl, replacement_dacl};
 #[cfg(unix)]
 use super::platform::{preserve_replacement_policy, read_replacement_policy};
+#[cfg(unix)]
+use super::publish::path_names_identity;
 use super::publish::{
     finish_publication, link_no_replace, no_replace_supported, open_destination_parent,
 };

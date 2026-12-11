@@ -847,6 +847,8 @@ fn handshake_pipe_is_refused_without_blocking() {
 #[cfg(unix)]
 #[test]
 fn a_replaced_read_root_is_refused() {
+    use photrez_storage::file_io::root_still_names;
+
     let workspace = TestWorkspace::new("live-root-swap");
     let root = workspace.path().join("root");
     fs::create_dir_all(&root).expect("read root");

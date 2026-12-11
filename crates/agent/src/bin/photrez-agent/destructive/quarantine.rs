@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cap_std::fs::Dir;
+#[cfg(unix)]
+use cap_std::fs::MetadataExt;
 use serde_json::{Value, json};
 
 use super::QUARANTINE_DIR;

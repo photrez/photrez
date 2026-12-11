@@ -492,6 +492,7 @@ fn replacement_carries_the_target_owner_and_mode() {
 #[cfg(target_os = "linux")]
 #[test]
 fn replacement_copies_an_extended_access_acl() {
+    use cap_std::fs::{OpenOptions, OpenOptionsExt};
     use std::os::unix::fs::PermissionsExt;
 
     let (_workspace, base, _dir) = test_dir();
@@ -1896,6 +1897,8 @@ fn quarantine_symlink_is_not_followed() {
 #[cfg(unix)]
 #[test]
 fn a_fifo_at_a_working_directory_name_is_refused_without_waiting() {
+    use std::time::Duration;
+
     let (_workspace, base, dir) = test_dir();
     crate::unix_policy::create_fifo(&dir, QUARANTINE_DIR).expect("plant a fifo");
     let reader = dir.try_clone().expect("clone root handle");
@@ -2185,6 +2188,8 @@ fn recovery_record_write_failure_removes_only_its_own_sidecar() {
 #[cfg(unix)]
 #[test]
 fn source_read_uses_the_read_root_handle() {
+    use std::io::Read;
+
     let base = std::env::temp_dir().join(format!("photrez-source-{}-", new_id()));
     let root = base.join("read-root");
     let outside = base.join("outside.ptz");
@@ -2214,6 +2219,8 @@ fn source_read_uses_the_read_root_handle() {
 #[cfg(unix)]
 #[test]
 fn source_open_is_non_blocking() {
+    use std::time::Duration;
+
     let (_workspace, base, dir) = test_dir();
     let pipe = Path::new("pipe.ptz");
     let status = std::process::Command::new("mkfifo")

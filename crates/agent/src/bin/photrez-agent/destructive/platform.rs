@@ -8,7 +8,7 @@ use cap_std::fs::{Dir, OpenOptions};
 pub(super) mod replacement_dacl;
 
 #[cfg(unix)]
-use crate::unix_policy;
+use cap_std::fs::OpenOptionsExt;
 /// Make a working directory private to the account running the agent.
 ///
 /// The token and quarantine directories hold records the agent treats as its
