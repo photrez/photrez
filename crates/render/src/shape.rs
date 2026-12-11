@@ -902,7 +902,13 @@ mod tests {
 
     #[test]
     fn remaining_shape_goldens_match_their_pinned_frames_within_shape_tolerance() {
+        let updating = std::env::var("PHOTREZ_UPDATE_GOLDENS").as_deref() == Ok("1");
         for (name, png) in SHAPE_GOLDENS {
+            // The gradient entries are rewritten by the Windows comparison in
+            // update mode; this test still pins every other shape.
+            if updating && matches!(*name, "gradient_linear" | "gradient_radial") {
+                continue;
+            }
             let golden = image::load_from_memory(png)
                 .unwrap_or_else(|error| panic!("{name}.png decodes: {error}"))
                 .to_rgba8();

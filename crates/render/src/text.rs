@@ -746,6 +746,9 @@ mod tests {
     /// comparison below.
     #[cfg(windows)]
     const GOLDEN: &[u8] = include_bytes!("../tests/goldens/text/ag-inter-16.png");
+    /// The multi-line reference PNGs, read only by the Windows-scoped pixel
+    /// comparison below.
+    #[cfg(windows)]
     const TEXT_GOLDENS: &[(&str, &[u8])] = &[
         (
             "multiline_left",

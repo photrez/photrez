@@ -11,6 +11,8 @@ use photrez_core::document::layer_params::{ShapeFillKind, ShapeKind};
 
 mod brush_cursor;
 mod brush_preview_and_move;
+// Wall-clock probes; run serially:
+// `cargo test -p photrez --features perf-probes -- --test-threads=1`.
 #[cfg(feature = "perf-probes")]
 mod latency;
 mod layer_edits;

@@ -184,6 +184,7 @@ pub struct FrameMetrics {
 /// The resting frame metrics; `frame_text` formats these
 /// through `FrameMetrics::p50_str` / `p95_str` so the literal the test
 /// asserts against and the literal the cell paints come from the same source.
+#[cfg(test)]
 const FRAME: FrameMetrics = FrameMetrics {
     p50_ms: 1.1,
     p95_ms: 1.9,
@@ -368,11 +369,10 @@ fn divided_field(label: &str, value: &str) -> impl IntoElement {
 /// Measured pixel levels: `Frame:` at [`STATUS_COLOR`]
 /// (60%, peaks ~122), `{p50}ms p50` bold in `color::TEXT` (peaks 202), and the
 /// ` p95 {p95}ms` tail at [`FRAME_TAIL_COLOR`] (one flat ~94 level - the
-/// number is not bold). With no live samples the resting values are
-/// `p50 = 1.1`, `p95 = 1.9`.
+/// number is not bold). With no samples the cell reads `Frame: -- p50 p95 --`
+/// instead of presenting fixed values as measurements.
 fn divided_frame(frame: FrameMetrics) -> impl IntoElement {
-    let active = if frame.frames == 0 { FRAME } else { frame };
-    ruled(frame_text(&active, STATUS_COLOR))
+    ruled(frame_text(&frame, STATUS_COLOR))
 }
 
 /// One fragment of the Frame cell: its text, its colour, and whether it is
@@ -388,8 +388,14 @@ struct FrameRun {
 /// Extracted as a standalone function so the run structure is testable without
 /// inspecting the opaque `StyledText` (its fields are private in GPUI).
 fn frame_run_specs(metrics: &FrameMetrics, status_color: Hsla) -> Vec<FrameRun> {
-    let p50 = metrics.p50_str();
-    let p95 = metrics.p95_str();
+    // No samples means no measurement: show an unavailable value, without a
+    // unit, rather than a plausible fixed number.
+    let measured = metrics.frames > 0;
+    let (p50, p95, unit) = if measured {
+        (metrics.p50_str(), metrics.p95_str(), "ms")
+    } else {
+        ("--".to_string(), "--".to_string(), "")
+    };
     vec![
         FrameRun {
             text: "Frame: ".to_string(), // i18n-exempt: not in catalog
@@ -397,7 +403,7 @@ fn frame_run_specs(metrics: &FrameMetrics, status_color: Hsla) -> Vec<FrameRun> 
             bold: false,
         },
         FrameRun {
-            text: format!("{p50}ms p50"),
+            text: format!("{p50}{unit} p50"),
             color: color::TEXT,
             bold: true,
         },
@@ -405,7 +411,7 @@ fn frame_run_specs(metrics: &FrameMetrics, status_color: Hsla) -> Vec<FrameRun> 
             // One run, not two: ` p95 {p95}ms` is one
             // plain-text-at-40% run, and the tail measures one
             // flat ~94 level across its whole width.
-            text: format!(" p95 {p95}ms"),
+            text: format!(" p95 {p95}{unit}"),
             color: FRAME_TAIL_COLOR,
             bold: false,
         },
@@ -628,6 +634,15 @@ mod tests {
     fn frame_metrics_source_values() {
         assert_eq!(FRAME.p50_str(), "1.1");
         assert_eq!(FRAME.p95_str(), "1.9");
+    }
+
+    /// Without samples the cell must not show the resting literals as if they
+    /// were measured; it shows an unavailable value and no unit.
+    #[test]
+    fn frame_cell_reports_unavailable_without_samples() {
+        let runs = frame_run_specs(&FrameMetrics::default(), STATUS_COLOR);
+        let full: String = runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(full, "Frame: -- p50 p95 --");
     }
 
     #[test]

@@ -561,6 +561,8 @@ mod tests {
         assert_ne!(base, key(20.0, 20.0, 0.0, 1.0, true));
     }
 
+    /// Wall-clock probe; run serially:
+    /// `cargo test -p photrez --features perf-probes -- --test-threads=1`.
     #[test]
     #[cfg(feature = "perf-probes")]
     fn ring_rasterize_latency() {

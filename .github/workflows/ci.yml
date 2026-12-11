@@ -116,9 +116,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       # The input-latency driver compiles only behind this feature, so the
-      # plain clippy step above never lints it on any OS. Lint it explicitly.
+      # plain clippy step above never lints it on any OS. The driver lives in
+      # `photrez` and `photrez-bench` forwards the feature, so lint both.
       - name: Clippy (measurement driver feature)
-        run: cargo clippy -p photrez-bench --all-targets --features input-measurement -- -D warnings
+        run: cargo clippy -p photrez -p photrez-bench --all-targets --features input-measurement -- -D warnings
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11

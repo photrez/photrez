@@ -28,7 +28,8 @@ Photrez is a native Rust desktop image editor built with GPUI.
   `photrez-storage` and links no GPUI.
 - crates/bench provides photrez-bench: the `measure-frames` and `measure-input`
   measurement binaries. It links the application library and `photrez-core`, and
-  is the only crate that enables the GPUI profiler.
+  enables the GPUI profiler (as does `photrez` when built with
+  `input-measurement`).
 - crates/xtask provides workspace tooling.
 
 `photrez` depends on `photrez-core` and `photrez-storage`. `photrez-storage`

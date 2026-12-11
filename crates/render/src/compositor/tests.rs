@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_input::MapInput;
+#[cfg(windows)]
 use crate::text::TEST_FONT;
 use photrez_document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D};
 use photrez_document::layer_params::{
@@ -568,6 +569,8 @@ fn text_layer_composites_its_bitmap_at_the_transform() {
 /// them. The text layer renders with the pinned `TEST_FONT` face so the
 /// golden is reproducible on every OS; `write_multilayer_golden` regenerates
 /// the committed PNG from this fixture.
+/// The pinned-font multilayer document, used by the Windows golden comparison.
+#[cfg(windows)]
 fn multilayer_fixture() -> (MapInput, PtzDocumentContent) {
     let mut registry = MapInput::default();
     registry.open_document("composite-multilayer");

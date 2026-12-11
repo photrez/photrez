@@ -185,8 +185,8 @@ fn a_double_press_on_a_preset_creates_the_document(cx: &mut gpui_kit::TestAppCon
     .expect("test window remains open");
 }
 
-/// Preset press -> repaint. Ignored by default because parallel test load
-/// inflates the percentiles; run with `--ignored --exact`.
+/// Preset press -> repaint. Compiled only with `perf-probes`; run serially:
+/// `cargo test -p photrez --features perf-probes -- --test-threads=1`.
 #[gpui_kit::test]
 #[cfg(feature = "perf-probes")]
 fn new_document_preset_latency(cx: &mut gpui_kit::TestAppContext) {

@@ -2,6 +2,7 @@
 // `perf-probes` feature and run serially, because parallel load inflates the
 // p95: the eye toggle, the Properties refresh after a
 // lock, the guarded background-lock click plus its toast, and the blend control press.
+// Run: `cargo test -p photrez --features perf-probes -- --test-threads=1`.
 use super::canvas_input::{mount_archive_app, select_layer};
 use super::layers_panel::flags;
 use super::*;
