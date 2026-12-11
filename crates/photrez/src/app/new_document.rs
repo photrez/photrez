@@ -16,6 +16,7 @@ use crate::state::{DialogId, NewDocCategory, NewDocField, NewDocumentSession};
 use crate::units::DimensionUnit;
 
 use super::App;
+#[cfg(feature = "agent-bridge")]
 use super::commands::bridge_consent_is_displaced;
 
 /// Native clicks carry no reliable click count, so a second press landing inside
@@ -72,6 +73,7 @@ impl App {
             return;
         }
         // Any route that opens New Document must not lose the consent prompt.
+        #[cfg(feature = "agent-bridge")]
         if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
             self.pending_bridge_consent = true;
         }

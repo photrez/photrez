@@ -17,6 +17,7 @@
 //! The startup path (`run`) must not own: document state (`app/` +
 //! `photrez-core`), canvas painting (`display/`), or input policy (`input_policy/`).
 
+#[cfg(feature = "agent-bridge")]
 pub(crate) mod agent_bridge;
 pub mod app;
 pub mod components;
@@ -123,6 +124,7 @@ pub fn init_gpui_host(
 ///
 /// The installer is injected so the recovery regression test exercises this
 /// order without binding a socket or changing the bridge environment.
+#[cfg(feature = "agent-bridge")]
 pub(crate) fn start_bridge_after_recovery(
     app: &gpui_kit::Entity<app::App>,
     cx: &mut App,
@@ -231,6 +233,7 @@ pub fn run() {
         // startup cannot proceed without a window; the message is the diagnostic
         gpui_kit::open_window(options, cx, move |window, cx| {
             let app = cx.new(|cx| app::App::new(window, settings, open_path, cx));
+            #[cfg(feature = "agent-bridge")]
             start_bridge_after_recovery(&app, cx, agent_bridge::start);
             app
         })

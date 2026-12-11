@@ -642,6 +642,7 @@ impl App {
     /// frame, its gesture history, any pending Move drag, and pending
     /// drawing gestures holding pre-crop coordinates; a refused crop, or
     /// one that leaves coordinates unchanged, keeps all of them.
+    #[cfg(feature = "agent-bridge")]
     pub(crate) fn invalidate_crop_frame(&mut self, cx: &mut Context<Self>) {
         self.cancel_transform_drag_without_refresh(cx);
         // An active brush stroke captured the pre-crop canvas dimensions;

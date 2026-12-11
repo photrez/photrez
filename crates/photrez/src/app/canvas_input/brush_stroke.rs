@@ -43,6 +43,7 @@ impl App {
     /// crop fill rebuilt the Background at the final canvas size). The
     /// stroke indexes the target buffer by the captured stride, so it
     /// must be cancelled before it can commit against the new buffer.
+    #[cfg(feature = "agent-bridge")]
     pub(crate) fn active_brush_buffer_changed(
         &self,
         layer_id: &str,

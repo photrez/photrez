@@ -42,6 +42,8 @@ depends on `photrez-core`, and `photrez-agent` depends on `photrez-core` and
 re-exports keep the application on one entry point, and
 `deny.toml` enforces that graph: each package may be a direct dependency only of the packages named in its `wrappers` entry.
 
+The application's default `agent-bridge` feature owns the opt-in loopback live-control listener, its consent dialog, and the accessibility snapshot it serves. Building `photrez` with `--no-default-features` removes them and the `getrandom` token source; no other dependency or `gpui-kit` feature changes.
+
 The application has no embedded browser, JavaScript runtime, or application IPC bridge.
 
 The crate-level ownership rules and invariants for `photrez-core` are in

@@ -358,18 +358,24 @@ pub struct App {
     /// selection key) at capture, tree JSON). The selection key changes
     /// with the active layer, so a tree painted for one layer is never
     /// served beside another layer's id.
+    #[cfg(feature = "agent-bridge")]
     pub(crate) a11y_snapshot: Option<(Option<A11yOwner>, String)>,
     /// The document identity of the previous render. GPUI reports the last
     /// completed frame's tree, so that identity produced the tree read now.
+    #[cfg(feature = "agent-bridge")]
     a11y_tree_owner: Option<Option<A11yOwner>>,
     /// Whether assistive technology was active when the snapshot was captured.
+    #[cfg(feature = "agent-bridge")]
     pub(crate) a11y_active: bool,
     /// Opt-in live bridge. `None` means no listener exists at all.
+    #[cfg(feature = "agent-bridge")]
     pub(crate) bridge: Option<crate::agent_bridge::Bridge>,
     /// UI task that drains bridge requests on the app thread.
+    #[cfg(feature = "agent-bridge")]
     pub(crate) bridge_task: Option<gpui_kit::Task<()>>,
     /// A consent prompt the startup bridge installed while Recovery was open.
     /// It is shown once that dialog closes, never over the recovery choice.
+    #[cfg(feature = "agent-bridge")]
     pending_bridge_consent: bool,
     /// The file boundary that opened the active document. Save writes through
     /// the same boundary, so an unapproved path cannot become a save target.
@@ -633,6 +639,7 @@ impl App {
         self.reset_transient_for_active_document(cx);
         // A write prepared from the previous document's state must not be
         // applied after a replacement, even if its serialized id is reused.
+        #[cfg(feature = "agent-bridge")]
         if let Some(bridge) = self.bridge.as_mut() {
             bridge.state_doc_id = None;
             bridge.state_generation = bridge.state_generation.wrapping_add(1);
@@ -643,8 +650,11 @@ impl App {
         // instance. A replacement can keep the same serialized id while showing
         // different controls, so drop the tree until a frame for this instance
         // lands; until then the bridge reports ui_unavailable.
-        self.a11y_snapshot = None;
-        self.a11y_tree_owner = None;
+        #[cfg(feature = "agent-bridge")]
+        {
+            self.a11y_snapshot = None;
+            self.a11y_tree_owner = None;
+        }
         if let Some(path) = recent_path.as_deref() {
             self.record_recent_file(path, cx);
         }
@@ -716,8 +726,10 @@ fn ensure_ptz_path(path: &Path) -> Result<PathBuf, String> {
 /// owner publishes no tree; the bridge stays unavailable until a frame for the
 /// current instance lands.
 /// (document id, instance generation, selection key) that painted a tree.
+#[cfg(feature = "agent-bridge")]
 type A11yOwner = (String, u64, (u64, Option<String>));
 
+#[cfg(feature = "agent-bridge")]
 fn a11y_frame_snapshot(
     current_doc: Option<A11yOwner>,
     tree_owner: Option<Option<A11yOwner>>,
@@ -729,6 +741,7 @@ fn a11y_frame_snapshot(
     tree.map(|tree| (current_doc, tree))
 }
 
+#[cfg(feature = "agent-bridge")]
 fn a11y_snapshot_needs_frame(tree: Option<&str>) -> bool {
     tree.is_none_or(str::is_empty)
 }
@@ -754,9 +767,13 @@ impl Render for App {
             window.remove_window();
         }
         self.window_scale = window.scale_factor();
-        self.a11y_active = window.is_a11y_active();
+        #[cfg(feature = "agent-bridge")]
+        {
+            self.a11y_active = window.is_a11y_active();
+        }
         // Only the live bridge reads the captured tree. Drop the cached tree
         // when no bridge exists so a stale one is never served after revoke.
+        #[cfg(feature = "agent-bridge")]
         if self.bridge.is_some() {
             let instance_generation = self
                 .bridge
@@ -793,6 +810,7 @@ impl Render for App {
         }
         self.maybe_schedule_viewport_projection(cx);
         self.maybe_schedule_crop_preview(cx);
+        #[cfg(feature = "agent-bridge")]
         self.maybe_schedule_consent_redraw(cx);
         if self.state.read(cx).overlay_owns_canvas() {
             crate::app::cursor::set_rotate(false, 0);
@@ -898,9 +916,14 @@ impl Render for App {
         // One consent observation feeds both bars: sampling granted and
         // expired separately could mount Revoke and Renew together if the
         // deadline passes between the two calls.
-        let consent = self.bridge_consent();
-        let consent_granted = consent != crate::agent_bridge::BridgeConsent::None;
-        let consent_expired = !consent_granted && self.bridge_consent_expired();
+        #[cfg(feature = "agent-bridge")]
+        let (consent_granted, consent_expired) = {
+            let consent = self.bridge_consent();
+            let granted = consent != crate::agent_bridge::BridgeConsent::None;
+            (granted, !granted && self.bridge_consent_expired())
+        };
+        #[cfg(not(feature = "agent-bridge"))]
+        let (consent_granted, consent_expired) = (false, false);
         let canvas = self
             .active_document
             .as_ref()
@@ -945,7 +968,7 @@ impl Render for App {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "agent-bridge"))]
 mod a11y_capture_tests {
     use super::{a11y_frame_snapshot, a11y_snapshot_needs_frame};
 

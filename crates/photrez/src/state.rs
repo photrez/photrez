@@ -127,6 +127,7 @@ pub enum DialogId {
     Print,
     Rename,
     ResizeCanvas,
+    #[cfg(feature = "agent-bridge")]
     AgentConsent,
 }
 

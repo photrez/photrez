@@ -122,6 +122,7 @@ fn startup_recovery_restores_autosaves_as_unsaved_tabs(cx: &mut gpui_kit::TestAp
 /// without the release from the dialog-close path. Green: the test now runs
 /// the same orchestration as production, so a startup that loses the ordering
 /// fails here instead of passing on a hand-deferred consent.
+#[cfg(feature = "agent-bridge")]
 #[gpui_kit::test]
 fn agent_consent_waits_until_the_recovery_prompt_closes(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

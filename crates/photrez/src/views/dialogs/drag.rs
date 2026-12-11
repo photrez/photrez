@@ -36,6 +36,7 @@ fn slot(dialog: DialogId) -> usize {
         DialogId::Print => 6,
         DialogId::Rename => 7,
         DialogId::ResizeCanvas => 8,
+        #[cfg(feature = "agent-bridge")]
         DialogId::AgentConsent => 9,
     }
 }

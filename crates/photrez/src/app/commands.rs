@@ -34,6 +34,7 @@ use crate::state::DialogId;
 static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Whether a new dialog replaces a bridge-consent prompt.
+#[cfg(feature = "agent-bridge")]
 pub(super) fn bridge_consent_is_displaced(current: Option<&DialogId>) -> bool {
     current == Some(&DialogId::AgentConsent)
 }
@@ -81,6 +82,7 @@ impl App {
             return true;
         }
         self.pending_close = Some(super::CloseIntent::Window { doc_id });
+        #[cfg(feature = "agent-bridge")]
         if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
             self.pending_bridge_consent = true;
         }
@@ -162,6 +164,7 @@ impl App {
             .is_some_and(|session| session.is_dirty());
         if dirty {
             self.pending_close = Some(super::CloseIntent::Document { doc_id });
+            #[cfg(feature = "agent-bridge")]
             if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
                 self.pending_bridge_consent = true;
             }
@@ -173,6 +176,7 @@ impl App {
         }
         // A clean close also replaces the consent prompt. Record it before
         // the document state clears the dialog.
+        #[cfg(feature = "agent-bridge")]
         if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
             self.pending_bridge_consent = true;
         }
@@ -271,7 +275,10 @@ impl App {
                 self.close_document_tab_unchecked(&doc_id, cx);
             }
             super::CloseIntent::Window { doc_id } => {
-                self.pending_bridge_consent = false;
+                #[cfg(feature = "agent-bridge")]
+                {
+                    self.pending_bridge_consent = false;
+                }
                 self.close_document_by_id(&doc_id, cx);
                 self.pending_window_close = true;
             }
@@ -566,6 +573,7 @@ impl App {
             self.set_status_error(Some("Export failed: no active document".into()), cx);
             return;
         }
+        #[cfg(feature = "agent-bridge")]
         if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
             self.pending_bridge_consent = true;
         }
@@ -795,6 +803,7 @@ impl App {
         printers: Result<Vec<String>, PrintError>,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(feature = "agent-bridge")]
         if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
             self.pending_bridge_consent = true;
         }
@@ -931,6 +940,7 @@ impl App {
         Ok(())
     }
 
+    #[cfg(feature = "agent-bridge")]
     /// Put the startup Recovery dialog back over a consent prompt the bridge
     /// installed. The prompt waits for the dialog-close path.
     pub(crate) fn defer_bridge_consent(&mut self, cx: &mut Context<Self>) {
@@ -944,6 +954,10 @@ impl App {
         self.pending_bridge_consent = true;
     }
 
+    #[cfg(not(feature = "agent-bridge"))]
+    pub(crate) fn maybe_show_pending_bridge_consent(&mut self, _cx: &mut Context<Self>) {}
+
+    #[cfg(feature = "agent-bridge")]
     /// Show a deferred bridge consent prompt once no dialog covers the shell.
     pub(crate) fn maybe_show_pending_bridge_consent(&mut self, cx: &mut Context<Self>) {
         if self.bridge_consent() != crate::agent_bridge::BridgeConsent::None {
@@ -980,6 +994,7 @@ impl App {
             Some(DialogId::Settings) => self.close_settings(cx),
             Some(DialogId::About) => self.close_active_dialog(cx),
             // Escape on the consent prompt is a denial, like its Deny button.
+            #[cfg(feature = "agent-bridge")]
             Some(DialogId::AgentConsent) => self.deny_bridge(cx),
             _ => {}
         }
@@ -1042,6 +1057,7 @@ mod tests {
     /// prompt; Cancel cleared the dialog without restoring consent, leaving the
     /// bridge with no control to reopen it. GREEN: the displacement is recorded
     /// and Cancel releases the prompt again.
+    #[cfg(feature = "agent-bridge")]
     #[test]
     fn dirty_close_preserves_a_displaced_consent_prompt() {
         assert!(bridge_consent_is_displaced(Some(&DialogId::AgentConsent)));
@@ -1065,6 +1081,7 @@ mod tests {
     /// detect a removed displacement recording). GREEN: closing a dirty
     /// document records the displacement, and Cancel brings the consent
     /// prompt back with the document still open and dirty.
+    #[cfg(feature = "agent-bridge")]
     #[gpui_kit::test]
     fn dirty_close_cancel_restores_a_displaced_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
         let (window, content) = mount_commands_test_app(cx);
@@ -1126,6 +1143,7 @@ mod tests {
     /// RED: Save As cancel or failure cleared `pending_close` but left consent
     /// pending with no open dialog. GREEN: every failed close releases consent,
     /// document-only close restores it, and confirmed window quit retires it.
+    #[cfg(feature = "agent-bridge")]
     #[test]
     fn close_attempts_release_or_retire_deferred_consent() {
         let source = include_str!("commands.rs");
@@ -1161,6 +1179,7 @@ mod tests {
 
     /// RED: clean close replaced AgentConsent without recording its displacement.
     /// GREEN: the document closes, then the pending consent prompt returns.
+    #[cfg(feature = "agent-bridge")]
     #[gpui_kit::test]
     fn clean_close_closes_document_and_restores_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
         let source = include_str!("commands.rs")
@@ -1265,6 +1284,7 @@ mod tests {
 
     /// RED: Export replaced AgentConsent without recording or restoring it.
     /// GREEN: closing or confirming Export releases the pending prompt.
+    #[cfg(feature = "agent-bridge")]
     #[gpui_kit::test]
     fn export_dialog_restores_displaced_consent(cx: &mut gpui_kit::TestAppContext) {
         let (window, content) = mount_commands_test_app(cx);
@@ -1302,6 +1322,7 @@ mod tests {
 
     /// RED: Ctrl+N replaced AgentConsent, and Cancel cleared the dialog without
     /// restoring it. Green: Cancel and Create both release the deferred prompt.
+    #[cfg(feature = "agent-bridge")]
     #[gpui_kit::test]
     fn new_document_restores_displaced_consent(cx: &mut gpui_kit::TestAppContext) {
         let (window, content) = mount_commands_test_app(cx);
