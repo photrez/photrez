@@ -413,6 +413,7 @@ mod recovery;
 
 mod canvas_input;
 
+#[cfg(feature = "perf-probes")]
 mod layer_latency;
 
 mod layers_panel;
@@ -423,6 +424,7 @@ mod rail;
 
 mod selection_clipboard;
 
+#[cfg(feature = "perf-probes")]
 mod selection_latency;
 
 mod selection;

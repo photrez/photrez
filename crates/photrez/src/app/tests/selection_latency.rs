@@ -1,6 +1,8 @@
 // The three selection latency legs: a cross-document paste, a marquee commit and a
-// rotation commit. Each is `#[ignore]`d and run serially on purpose, because parallel
-// load inflates the p95, and each times a dispatch plus the committed frame.
+// rotation commit. They compile only with the `perf-probes` feature and run
+// serially on purpose, because parallel load inflates the p95, and each times a
+// dispatch plus the committed frame.
+// Run: `cargo test -p photrez --features perf-probes -- --test-threads=1`.
 
 use super::canvas_input::{page, set_tool, tab_to_canvas, window_point};
 use super::selection::{dispatch, set_selection};
@@ -11,7 +13,7 @@ use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Platfo
 
 /// The cross-document paste's event-to-frame latency.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn cross_document_paste_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -85,7 +87,7 @@ fn cross_document_paste_latency(cx: &mut gpui_kit::TestAppContext) {
 /// dispatches down/move/up through the production canvas path and times one
 /// render, then verifies the selection actually committed.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn selection_marquee_commit_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -184,7 +186,7 @@ fn selection_marquee_commit_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// The rotate-pin release commit's event-to-frame latency.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn selection_rotation_commit_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

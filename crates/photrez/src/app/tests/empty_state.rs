@@ -161,7 +161,7 @@ fn closing_the_last_document_clears_the_document_projection(cx: &mut gpui_kit::T
 }
 
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn empty_workspace_preset_latency(cx: &mut gpui_kit::TestAppContext) {
     let (window, content) = mount_app(cx, None, None);
     cx.update_window(window.into(), |_, window, cx| {

@@ -5,7 +5,7 @@ use super::*;
 
 /// The Move bar's toggle response (dispatch + one render).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn move_bar_toggle_click_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, _content, _source) = mount_fixture_app(cx, &directory);
@@ -51,7 +51,7 @@ fn move_bar_toggle_click_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// The inspector dock tab switch (dispatch + one render).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn dock_tab_switch_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -109,7 +109,7 @@ fn dock_tab_switch_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// Opening the brush preset menu from the overflow (dispatch + render).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn brush_overflow_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -172,7 +172,7 @@ fn brush_overflow_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// Opening the shape kind menu (dispatch + render).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn shape_kind_menu_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -241,7 +241,7 @@ fn shape_kind_menu_latency(cx: &mut gpui_kit::TestAppContext) {
 /// move frames are warm-up: the measured event is the one that commits the
 /// layer and paints the result, like the other tool-commit budgets.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn shape_draw_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -318,7 +318,7 @@ fn shape_draw_latency(cx: &mut gpui_kit::TestAppContext) {
 /// dispatch through the frame that paints the cursor ring. Measured on a
 /// fresh 800x600 document per sample, like the other overlay latencies.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn brush_cursor_hover_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -369,7 +369,7 @@ fn brush_cursor_hover_latency(cx: &mut gpui_kit::TestAppContext) {
 /// The gradient tool's release -> committed gradient frame, measured on
 /// a fresh 800x600 document like the shape commit above.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn gradient_draw_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -451,7 +451,7 @@ fn gradient_draw_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// Picking a bucket tolerance preset (dispatch + render).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn bucket_tolerance_preset_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -513,7 +513,7 @@ fn bucket_tolerance_preset_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// Hovering the eyedropper HEX badge (hover -> tooltip paint).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn eyedropper_hex_tooltip_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -557,7 +557,7 @@ fn eyedropper_hex_tooltip_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// Opening the gradient type menu (dispatch + render).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn gradient_type_menu_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

@@ -1,14 +1,14 @@
 //! The crop performance probes: the latency of arming the crop, opening the
-//! ratio list, switching to the Size mode and toggling Delete. Each runs on
-//! its own (`--ignored --nocapture`), because parallel load inflates the
-//! numbers.
+//! ratio list, switching to the Size mode and toggling Delete. They compile
+//! only with the `perf-probes` feature and run one at a time
+//! (`--test-threads=1`), because parallel load inflates the numbers.
 
 use super::*;
 
 /// Perf: arming Crop seeds the full-page frame and repaints. The reset to
 /// Move between samples is host-side and outside the measured span.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn crop_frame_open_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -50,9 +50,9 @@ fn crop_frame_open_latency(cx: &mut gpui_kit::TestAppContext) {
 
 /// Crop bar `Delete` toggle latency: raw MouseDown+MouseUp at the control plus
 /// one `render_frame`. The kit `click` helper must not be timed (it renders
-/// before dispatching). `#[ignore]`: perf probes run explicitly.
+/// before dispatching). Compiled only with the `perf-probes` feature.
 #[gpui_kit::test]
-#[ignore]
+#[cfg(feature = "perf-probes")]
 fn crop_toggle_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -119,7 +119,7 @@ fn crop_toggle_latency(cx: &mut gpui_kit::TestAppContext) {
 /// Perf: choosing the Size mode (`crop-ratio` -> `crop-ratio-size`)
 /// repaints the bar with the W/H fields and the unit trigger.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn crop_size_mode_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -188,7 +188,7 @@ fn crop_size_mode_latency(cx: &mut gpui_kit::TestAppContext) {
 /// Perf: opening/closing the Aspect Ratio dropdown rebuilds the list and
 /// repaints the option bar.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn crop_ratio_open_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

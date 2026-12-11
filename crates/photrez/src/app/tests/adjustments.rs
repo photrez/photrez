@@ -234,7 +234,7 @@ fn clicking_the_thumb_overhang_jumps_the_slider(cx: &mut gpui_kit::TestAppContex
 }
 
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn adjustment_slider_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

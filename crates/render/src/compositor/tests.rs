@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_input::MapInput;
+#[cfg(windows)]
 use crate::text::TEST_FONT;
 use photrez_document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D};
 use photrez_document::layer_params::{
@@ -568,6 +569,8 @@ fn text_layer_composites_its_bitmap_at_the_transform() {
 /// them. The text layer renders with the pinned `TEST_FONT` face so the
 /// golden is reproducible on every OS; `write_multilayer_golden` regenerates
 /// the committed PNG from this fixture.
+/// The pinned-font multilayer document, used by the Windows golden comparison.
+#[cfg(windows)]
 fn multilayer_fixture() -> (MapInput, PtzDocumentContent) {
     let mut registry = MapInput::default();
     registry.open_document("composite-multilayer");
@@ -690,9 +693,26 @@ fn multilayer_fixture() -> (MapInput, PtzDocumentContent) {
 /// pinned-face rasterizer differs by sub-pixel coverage on other platforms.
 /// The cross-platform guarantees are `render::text`'s determinism and scale
 /// tests, which run everywhere.
+///
+/// `PHOTREZ_UPDATE_GOLDENS=1` rewrites the tracked golden first, then stops:
+/// the diff is reviewed before the new image is trusted.
 #[cfg(windows)]
 #[test]
 fn multilayer_document_matches_pinned_font_golden() {
+    if std::env::var("PHOTREZ_UPDATE_GOLDENS").as_deref() == Ok("1") {
+        let (registry, content) = multilayer_fixture();
+        let result = composite_layers_with_font_data(&content, &registry, Some(TEST_FONT))
+            .expect("composite succeeds");
+        let image = image::RgbaImage::from_raw(result.width, result.height, result.pixels)
+            .expect("composite pixels match the document dimensions");
+        image
+            .save(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/goldens/multilayer.png"
+            ))
+            .expect("multilayer golden writes");
+        return;
+    }
     const GOLDEN: &[u8] = include_bytes!("../../tests/goldens/multilayer.png");
 
     let (registry, content) = multilayer_fixture();
@@ -737,25 +757,6 @@ fn multilayer_document_matches_pinned_font_golden() {
         result.pixels, baseline.pixels,
         "hidden and zero-opacity layers must not change the output"
     );
-}
-
-/// Regenerate `render/goldens/multilayer.png` from the pinned-font fixture.
-/// Run explicitly after an intentional compositor or font-bytes change:
-/// `cargo test -p photrez-core --lib -- render::compositor::tests::write_multilayer_golden --ignored`
-#[test]
-#[ignore = "fixture writer: run explicitly to regenerate the multilayer golden"]
-fn write_multilayer_golden() {
-    let (registry, content) = multilayer_fixture();
-    let result = composite_layers_with_font_data(&content, &registry, Some(TEST_FONT))
-        .expect("composite succeeds");
-    let image = image::RgbaImage::from_raw(result.width, result.height, result.pixels)
-        .expect("composite pixels match the document dimensions");
-    image
-        .save(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/goldens/multilayer.png"
-        ))
-        .expect("multilayer golden writes");
 }
 
 #[test]

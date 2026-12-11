@@ -13,6 +13,13 @@ ui = { max-threads = 4 }
 filter = 'package(photrez)'
 test-group = 'ui'
 
+# Latency probes measure wall-clock time. Reserve the whole machine for each
+# one so tests running in parallel cannot inflate the reported p95. They exist
+# only when the `perf-probes` feature is enabled.
+[[profile.default.overrides]]
+filter = 'test(/_latency$/)'
+threads-required = "num-test-threads"
+
 [profile.ci]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 10 }

@@ -774,6 +774,24 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn gradient_goldens_match_exactly_on_windows() {
+        if std::env::var("PHOTREZ_UPDATE_GOLDENS").as_deref() == Ok("1") {
+            for (name, kind) in [
+                ("gradient_linear", ShapeGradientKind::Linear),
+                ("gradient_radial", ShapeGradientKind::Radial),
+            ] {
+                let result = rasterize_shape(&gradient_params(kind)).expect("gradient rasterizes");
+                let path = format!(
+                    "{}/tests/goldens/shape/{name}.png",
+                    env!("CARGO_MANIFEST_DIR")
+                );
+                let image = image::RgbaImage::from_raw(result.width, result.height, result.pixels)
+                    .unwrap_or_else(|| panic!("{name}: pixel buffer matches its dimensions"));
+                image
+                    .save(&path)
+                    .unwrap_or_else(|error| panic!("{path} writes: {error}"));
+            }
+            return;
+        }
         for (name, png) in GRADIENT_GOLDENS {
             let golden = image::load_from_memory(png)
                 .unwrap_or_else(|error| panic!("{name}.png decodes: {error}"))
@@ -884,7 +902,23 @@ mod tests {
 
     #[test]
     fn remaining_shape_goldens_match_their_pinned_frames_within_shape_tolerance() {
+        let updating = std::env::var("PHOTREZ_UPDATE_GOLDENS").as_deref() == Ok("1");
         for (name, png) in SHAPE_GOLDENS {
+            // In update mode the gradient files may have just been rewritten,
+            // and `include_bytes!` is a compile-time snapshot: compare the file
+            // on disk instead so the entry is still checked whether or not the
+            // writer ran.
+            let disk;
+            let png: &[u8] = if updating && matches!(*name, "gradient_linear" | "gradient_radial") {
+                disk = std::fs::read(format!(
+                    "{}/tests/goldens/shape/{name}.png",
+                    env!("CARGO_MANIFEST_DIR")
+                ))
+                .unwrap_or_else(|error| panic!("{name}.png reads: {error}"));
+                &disk
+            } else {
+                png
+            };
             let golden = image::load_from_memory(png)
                 .unwrap_or_else(|error| panic!("{name}.png decodes: {error}"))
                 .to_rgba8();
@@ -1063,28 +1097,5 @@ mod tests {
         assert_eq!(parse_hex_color("#0f08"), Some([0, 255, 0, 136]));
         assert_eq!(parse_hex_color("#11223344"), Some([17, 34, 51, 68]));
         assert_eq!(parse_hex_color("112233"), None);
-    }
-
-    /// Regenerate the gradient fixtures after an intentional shader change:
-    /// `cargo test -p photrez-render --lib -- --ignored --exact
-    /// shape::tests::write_gradient_goldens`.
-    #[test]
-    #[ignore = "fixture writer: run explicitly to regenerate the gradient goldens"]
-    fn write_gradient_goldens() {
-        for (name, kind) in [
-            ("gradient_linear", ShapeGradientKind::Linear),
-            ("gradient_radial", ShapeGradientKind::Radial),
-        ] {
-            let result = rasterize_shape(&gradient_params(kind)).expect("gradient rasterizes");
-            let path = format!(
-                "{}/tests/goldens/shape/{name}.png",
-                env!("CARGO_MANIFEST_DIR")
-            );
-            let image = image::RgbaImage::from_raw(result.width, result.height, result.pixels)
-                .unwrap_or_else(|| panic!("{name}: pixel buffer matches its dimensions"));
-            image
-                .save(&path)
-                .unwrap_or_else(|error| panic!("{path} writes: {error}"));
-        }
     }
 }

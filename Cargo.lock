@@ -5442,6 +5442,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "photrez-bench"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui-kit",
+ "photrez",
+ "photrez-core",
+ "serde_json",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
 name = "photrez-core"
 version = "0.1.0"
 dependencies = [

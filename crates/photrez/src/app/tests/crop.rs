@@ -2061,7 +2061,7 @@ fn selecting_crop_opens_the_frame_over_the_whole_page(cx: &mut gpui_kit::TestApp
 /// Perf: arming Crop seeds the full-page frame and repaints. The reset to
 /// Move between samples is host-side and outside the measured span.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn crop_frame_open_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -4738,9 +4738,9 @@ fn size_mode_requires_a_target_without_mutating_the_document(cx: &mut gpui_kit::
 
 /// Crop bar `Delete` toggle latency: raw MouseDown+MouseUp at the control plus
 /// one `render_frame`. The kit `click` helper must not be timed (it renders
-/// before dispatching). `#[ignore]`: perf probes run explicitly.
+/// before dispatching). Compiled only with the `perf-probes` feature.
 #[gpui_kit::test]
-#[ignore]
+#[cfg(feature = "perf-probes")]
 fn crop_toggle_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -4968,7 +4968,7 @@ fn crop_size_mode_converts_at_300_ppi_and_swaps(cx: &mut gpui_kit::TestAppContex
 /// Perf: choosing the Size mode (`crop-ratio` -> `crop-ratio-size`)
 /// repaints the bar with the W/H fields and the unit trigger.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn crop_size_mode_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -5037,7 +5037,7 @@ fn crop_size_mode_latency(cx: &mut gpui_kit::TestAppContext) {
 /// Perf: opening/closing the Aspect Ratio dropdown rebuilds the list and
 /// repaints the option bar.
 #[gpui_kit::test]
-#[ignore = "perf: run serially (--ignored --nocapture); parallel load inflates p95"]
+#[cfg(feature = "perf-probes")]
 fn crop_ratio_open_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -5685,6 +5685,9 @@ fn crop_quarter_turn_buttons_update_both_modes_and_mini_history(cx: &mut gpui_ki
     .expect("test window remains open");
 }
 
+/// The accessibility tree is built only when `GPUI_A11Y_ACTIVE=1` is in the
+/// environment before the window opens, so this stays ignored: the test cannot
+/// enable it after startup. Run it explicitly with that variable set.
 #[gpui_kit::test]
 #[ignore = "requires GPUI_A11Y_ACTIVE=1; run explicitly"]
 fn crop_straighten_slider_exposes_accessible_step_actions(cx: &mut gpui_kit::TestAppContext) {

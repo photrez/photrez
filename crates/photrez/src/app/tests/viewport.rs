@@ -101,7 +101,7 @@ fn ctrl_wheel_zooms_around_the_cursor_and_plain_wheel_pans(cx: &mut gpui_kit::Te
 
 /// Zoom shortcut -> status bar readout refresh (press + one render).
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn status_zoom_readout_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
@@ -349,7 +349,7 @@ fn navigator_click_centres_the_camera_on_the_clicked_document_point(
 /// Navigator click recentre latency (dispatch + one render).
 /// Measured explicitly: concurrent suite load inflates this click path.
 #[gpui_kit::test]
-#[ignore = "performance measurement; run explicitly"]
+#[cfg(feature = "perf-probes")]
 fn navigator_click_latency(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

@@ -58,6 +58,9 @@ panic = "allow"
 # line tables and the opt-levels named below.
 "*" = { opt-level = 2, debug = false }
 photrez = { opt-level = 2 }
+# The measurement binaries share the app's optimised seam, so a measurement
+# is not distorted by unoptimised harness code.
+photrez-bench = { opt-level = 2 }
 photrez-core = { opt-level = 3 }
 # The compositor, brush rasterizer, and codecs do the per-pixel work for every
 # edit. At opt-level 0 a 12 MP composite takes about 1.2 s, so the dev build

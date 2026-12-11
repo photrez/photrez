@@ -561,8 +561,10 @@ mod tests {
         assert_ne!(base, key(20.0, 20.0, 0.0, 1.0, true));
     }
 
+    /// Wall-clock probe; run serially:
+    /// `cargo test -p photrez --features perf-probes -- --test-threads=1`.
     #[test]
-    #[ignore = "performance measurement; run explicitly"]
+    #[cfg(feature = "perf-probes")]
     fn ring_rasterize_latency() {
         let ring = key(200.0, 120.0, 0.4, 1.5, true);
         let mut samples = Vec::new();
