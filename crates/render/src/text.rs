@@ -870,7 +870,7 @@ mod tests {
     #[test]
     fn advanced_text_measures_against_pinned_goldens() {
         if update_goldens_requested() {
-            write_goldens();
+            write_advanced_goldens();
             return;
         }
         for (name, png) in TEXT_GOLDENS {
@@ -1601,7 +1601,7 @@ mod tests {
     #[test]
     fn single_line_point_text_matches_pinned_font_golden() {
         if update_goldens_requested() {
-            write_goldens();
+            write_single_line_golden();
             return;
         }
         let golden = image::load_from_memory(GOLDEN)
@@ -1692,14 +1692,21 @@ mod tests {
         }
     }
 
-    /// Regenerate the golden fixtures from the pinned font (see `TEST_FONT`).
-    /// Called by the comparison tests when `PHOTREZ_UPDATE_GOLDENS=1`; the
-    /// resulting diff is the record of an intentional rasterizer or font change.
+    /// Regenerate the single-line golden from the pinned font (see
+    /// `TEST_FONT`). Called by its comparison test when
+    /// `PHOTREZ_UPDATE_GOLDENS=1`.
     #[cfg(windows)]
-    fn write_goldens() {
+    fn write_single_line_golden() {
         let single =
             rasterize_text(&params(), Some(TEST_FONT), 1.0).expect("single line rasterizes");
         save_golden("ag-inter-16", &single);
+    }
+
+    /// Regenerate the multi-line goldens from the pinned font. Called by their
+    /// comparison test when `PHOTREZ_UPDATE_GOLDENS=1`; the resulting diff is
+    /// the record of an intentional rasterizer or font change.
+    #[cfg(windows)]
+    fn write_advanced_goldens() {
         for (name, _) in TEXT_GOLDENS {
             let (data, scale) = advanced_params(name);
             let result = rasterize_text(&data, Some(TEST_FONT), scale).expect("text rasterizes");

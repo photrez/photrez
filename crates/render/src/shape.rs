@@ -904,11 +904,21 @@ mod tests {
     fn remaining_shape_goldens_match_their_pinned_frames_within_shape_tolerance() {
         let updating = std::env::var("PHOTREZ_UPDATE_GOLDENS").as_deref() == Ok("1");
         for (name, png) in SHAPE_GOLDENS {
-            // The gradient entries are rewritten by the Windows comparison in
-            // update mode; this test still pins every other shape.
-            if updating && matches!(*name, "gradient_linear" | "gradient_radial") {
-                continue;
-            }
+            // In update mode the gradient files may have just been rewritten,
+            // and `include_bytes!` is a compile-time snapshot: compare the file
+            // on disk instead so the entry is still checked whether or not the
+            // writer ran.
+            let disk;
+            let png: &[u8] = if updating && matches!(*name, "gradient_linear" | "gradient_radial") {
+                disk = std::fs::read(format!(
+                    "{}/tests/goldens/shape/{name}.png",
+                    env!("CARGO_MANIFEST_DIR")
+                ))
+                .unwrap_or_else(|error| panic!("{name}.png reads: {error}"));
+                &disk
+            } else {
+                png
+            };
             let golden = image::load_from_memory(png)
                 .unwrap_or_else(|error| panic!("{name}.png decodes: {error}"))
                 .to_rgba8();

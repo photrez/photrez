@@ -18,7 +18,7 @@ test-group = 'ui'
 # only when the `perf-probes` feature is enabled.
 [[profile.default.overrides]]
 filter = 'test(/_latency$/)'
-threads-required = "num-cpus"
+threads-required = "num-test-threads"
 
 [profile.ci]
 fail-fast = false
