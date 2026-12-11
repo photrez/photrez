@@ -4,6 +4,12 @@ use std::path::Path;
 use super::durability::create_new_file;
 use cap_std::fs::{Dir, OpenOptions};
 
+/// Copy the replaced file's DACL onto the replacement temp on Windows.
+///
+/// The temp is created in the quarantine directory, so without this it
+/// inherits that directory's access instead of the target's. The DACL is set
+/// protected: the copied entries already include everything the target
+/// inherited, and parent inheritance must not add access the target denied.
 #[cfg(windows)]
 pub(super) mod replacement_dacl;
 
@@ -279,12 +285,6 @@ pub(super) fn preserve_replacement_policy(
     Ok(())
 }
 
-/// Copy the replaced file's DACL onto the replacement temp on Windows.
-///
-/// The temp is created in the quarantine directory, so without this it
-/// inherits that directory's access instead of the target's. The DACL is set
-/// protected: the copied entries already include everything the target
-/// inherited, and parent inheritance must not add access the target denied.
 /// Open a source without waiting for a writer. On Unix a pipe swapped in
 /// after validation would otherwise block `open` until a writer appears.
 pub(super) fn open_source_nonblocking(
