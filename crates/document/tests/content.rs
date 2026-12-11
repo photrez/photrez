@@ -2,7 +2,7 @@ use photrez_document::content::*;
 use serde::Serialize;
 use serde_json::Value;
 
-#[allow(clippy::expect_used)] // clippy.toml exempts tests; this helper is not inside a #[test] fn
+#[allow(clippy::expect_used)] // clippy.toml's test exemption does not cover integration-test helpers
 fn assert_enum_json<T: Serialize>(value: &T, expected: &str) {
     let json = serde_json::to_value(value).expect("enum serializes");
     assert_eq!(
