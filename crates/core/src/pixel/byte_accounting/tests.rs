@@ -353,6 +353,30 @@ fn one_untouched_tile_of_four_shares_exactly_that_tile() {
     assert_eq!(g.tile_count, 7, "4 anchor tiles + 3 fresh");
 }
 
+/// Equal `StateNode` ids in separate layer arenas must stay distinct states:
+/// the dedup key is the allocation address, not the numeric id. Two 1x1 layers
+/// each mint ids 0 and 1 from their own `LayerState` arena, so an id-keyed walk
+/// would collapse four states to two.
+#[test]
+fn equal_state_ids_in_separate_layer_arenas_stay_distinct() {
+    let (mut reg, doc, first) = seeded(1, 1, 0);
+    let second = "acct-layer-2".to_string();
+    reg.add_layer(&doc, &second, 1, 1, vec![0; 4])
+        .expect("second layer");
+    for layer in [&first, &second] {
+        reg.apply_pixel_patch(&doc, layer, vec![tile(0, 0, 1, 1, 9)])
+            .expect("commit to each layer");
+    }
+
+    let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    assert_eq!(
+        g.state_count, 4,
+        "two states per layer; ids repeat across arenas but addresses do not"
+    );
+    assert_eq!(g.tile_count, 4, "one 1x1 tile per state");
+    assert_eq!(g.total_bytes, 16, "4 tiles x 1x1 x 4 bytes");
+}
+
 /// A seeded layer that has never been committed has ONE state, not two: base and
 /// current are the same `Arc` (`cow.rs:33-36`), so the visit-once dedup collapses
 /// them. Pinned so a future reader is not surprised by `state_count == 1` on an

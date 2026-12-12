@@ -151,8 +151,7 @@ impl PixelStoreRegistry {
                 });
             }
         }
-        let res = self.apply_pixel_patch(doc_id, layer_id, after.clone())?;
-        let (_after, epoch, version) = res;
+        let (after, epoch, version) = self.apply_pixel_patch(doc_id, layer_id, after)?;
         Some((before, after, epoch, version))
     }
 
@@ -394,10 +393,8 @@ impl PixelStoreRegistry {
             phases,
         )?;
         let started = Instant::now();
-        let res = self.apply_pixel_patch(doc_id, layer_id, after.clone())?;
+        let (after, epoch, version) = self.apply_pixel_patch(doc_id, layer_id, after)?;
         phases.apply_us = micros(started);
-        // res = (after_tiles, epoch, version)
-        let (_after_tiles, epoch, version) = res;
         Some((before, after, epoch, version))
     }
 
