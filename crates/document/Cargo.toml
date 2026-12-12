@@ -8,17 +8,8 @@ description = "Canonical Photrez document model: layers, transforms, and layer p
 repository.workspace = true
 rust-version.workspace = true
 
-# The same strict gate the app carries: an unsafe block, dead code, or an
-# unwrap/expect/panic in non-test code fails the build. Tests may use them
-# through clippy.toml, and a justified suppression names its reason.
-[lints.rust]
-unsafe_code = "deny"
-dead_code = "deny"
-
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
+[lints]
+workspace = true
 
 [lib]
 crate-type = ["rlib"]

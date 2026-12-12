@@ -42,9 +42,7 @@ pub fn begin_stroke(
         }],
         tip,
         eraser,
-        size,
         dab_alpha,
-        start: (x, y),
         last: (x, y),
     }
 }

@@ -196,32 +196,6 @@ impl AutosaveStore {
         Ok(true)
     }
 
-    pub(crate) fn clear_all(&self) -> Result<usize, ServiceError> {
-        let mut manifest = self.read_manifest()?;
-        let mut removed = Vec::new();
-        let mut first_error = None;
-        for doc_id in manifest.entries.keys() {
-            match remove_archive(&self.archive_path(doc_id)?) {
-                Ok(()) => removed.push(doc_id.clone()),
-                Err(error) => {
-                    if first_error.is_none() {
-                        first_error = Some(error);
-                    }
-                }
-            }
-        }
-        for doc_id in &removed {
-            manifest.entries.remove(doc_id);
-        }
-        if !removed.is_empty() {
-            self.write_manifest(&manifest)?;
-        }
-        if let Some(error) = first_error {
-            return Err(error);
-        }
-        Ok(removed.len())
-    }
-
     pub(crate) fn cleanup_stale(&self, now_ms: u64) -> Result<usize, ServiceError> {
         let mut manifest = self.read_manifest()?;
         let stale = manifest
@@ -332,51 +306,6 @@ impl AutosaveStore {
     fn fail_next_manifest_rename(&self) {
         self.fail_before_manifest_rename
             .store(true, Ordering::Relaxed);
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum SaveJob {
-    Manual(String),
-    Autosave(String),
-}
-
-#[derive(Default)]
-pub(crate) struct SaveQueue {
-    running: Option<SaveJob>,
-    pending: Option<SaveJob>,
-}
-
-impl SaveQueue {
-    pub(crate) fn enqueue_manual(&mut self, doc_id: impl Into<String>) -> bool {
-        let job = SaveJob::Manual(doc_id.into());
-        if self.running.is_none() {
-            self.running = Some(job);
-            return true;
-        }
-        if self.pending.is_some() {
-            return false;
-        }
-        self.pending = Some(job);
-        true
-    }
-
-    pub(crate) fn enqueue_autosave(&mut self, doc_id: impl Into<String>) -> bool {
-        if self.running.is_some() || self.pending.is_some() {
-            return false;
-        }
-        self.running = Some(SaveJob::Autosave(doc_id.into()));
-        true
-    }
-
-    pub(crate) fn complete(&mut self) -> Option<SaveJob> {
-        self.running.take()?;
-        self.running = self.pending.take();
-        self.running.clone()
-    }
-
-    pub(crate) fn pending(&self) -> Option<&SaveJob> {
-        self.pending.as_ref()
     }
 }
 

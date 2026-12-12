@@ -8,19 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 description = "Measurement binaries for Photrez frame pacing and input latency"
 
-# The measurement binaries are the only code here, so the crate carries the
-# same strict lints the application does: an unsafe block, dead code, or an
-# unwrap/expect/panic in non-test code all fail the build. Tests may unwrap
-# (clippy.toml), and a justified suppression carries its reason on the
-# attribute line.
-[lints.rust]
-unsafe_code = "deny"
-dead_code = "deny"
-
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
+[lints]
+workspace = true
 
 [features]
 # The input-latency driver lives in the application library behind its own

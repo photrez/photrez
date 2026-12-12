@@ -1,3 +1,8 @@
+// The print backend is Windows-only. Other hosts compile this module but
+// return `UnsupportedPlatform`, so its Windows-facing items have no caller
+// there.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 mod cancellation;
 mod error;
 mod geometry;
@@ -45,7 +50,6 @@ pub(crate) struct PrintService {
 impl PrintService {
     /// Enumerate installed printers. The print dialog that consumes this lands
     /// with the mounted shell workflow.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn list_printers(&self) -> Result<Vec<String>, PrintError> {
         #[cfg(windows)]
         {

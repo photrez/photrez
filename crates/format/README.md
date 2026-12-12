@@ -8,11 +8,10 @@ and depends only on `photrez-document`.
 - `file`: the `document.json` envelope, its writer and its reader. The format header, the
   session fields the loader restores, and the per-layer bitmap keys that must stay null
   are all defined here.
-- `validate`: the native seed-payload parse.
 - `export`: the image payload codecs. They work on byte buffers and dimensions, so
   they name no document or pixel type.
-- `fixtures`: the shared real `.ptz` documents, behind the `ptz-test-fixtures`
-  feature so the shipped library does not carry fixture text.
+- `fixtures`: the shared real `.ptz` documents, compiled only into test builds
+  so the shipped library does not carry fixture text.
 
 ## Does not own
 

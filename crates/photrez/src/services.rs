@@ -12,14 +12,9 @@
 
 pub use photrez_storage::{document, error, file_io, image_files, ptz_limits, save_stream};
 
-#[allow(dead_code)]
 pub(crate) mod autosave;
 pub mod clipboard;
-#[allow(dead_code)]
-pub(crate) mod fonts;
-#[allow(dead_code)]
 pub(crate) mod print;
-#[allow(dead_code)]
 pub(crate) mod session;
 pub mod settings;
 pub mod window_state;

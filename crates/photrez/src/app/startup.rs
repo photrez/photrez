@@ -562,7 +562,6 @@ impl App {
         register_global_action::<tool_settings::ToggleSnapAction>(cx, App::toggle_snap_action);
         register_global_action::<layers::MergeLayerDownAction>(cx, App::merge_layer_down_action);
         register_global_action::<layers::FlattenDocumentAction>(cx, App::flatten_document_action);
-        register_global_action::<layers::StampVisibleAction>(cx, App::stamp_visible_action);
         register_global_action::<selection::SelectAllAction>(cx, App::select_all_action);
         register_global_action::<selection::DeselectAction>(cx, App::deselect_action);
         register_global_action::<selection::ToggleSelectionEditModeAction>(

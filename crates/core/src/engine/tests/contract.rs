@@ -31,17 +31,14 @@ fn rejects_wrong_contract_version() {
 }
 
 #[test]
-fn snapshot_vs_delta_semantics() {
+fn snapshot_reports_version_after_ping() {
     let mut eng = DocumentCore::new();
-    let r1 = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::Ping { echo: "a".into() },
-        })
-        .unwrap();
-    assert!(r1.delta.is_applicable(0));
-    assert!(!r1.delta.is_applicable(999));
+    eng.apply(CommandEnvelope {
+        contract_version: CONTRACT_VERSION,
+        expected_version: None,
+        command: Command::Ping { echo: "a".into() },
+    })
+    .unwrap();
     let snap = eng.snapshot();
     assert_eq!(snap.version, 1);
     assert_eq!(snap.layers.len(), 1);

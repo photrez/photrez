@@ -12,6 +12,7 @@ mod shape;
 mod text;
 
 use brush::*;
+#[cfg(test)]
 pub use crop::crop_params;
 use crop::*;
 use paint_tools::*;

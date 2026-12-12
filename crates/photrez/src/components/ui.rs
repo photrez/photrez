@@ -56,10 +56,8 @@ use crate::tokens::color;
 mod fields;
 mod slider;
 
-pub use fields::{
-    editable_num_field, field_chrome, live_num_field, num_field, prop_row, select_field,
-};
-pub use slider::{centre_fill, gradient_segments, slider};
+pub use fields::{live_num_field, num_field, prop_row, select_field};
+pub use slider::slider;
 
 // ── Geometry ─────────────────────────────────────────────────────────────────
 
@@ -466,11 +464,10 @@ mod tests {
     /// `centre_fill` positions a centre-origin fill: 0% sits at the centre
     /// tick with zero width; positive values fill rightward from the centre;
     /// negative values fill leftward from the centre; and the width is always
-    /// `|value| / 2`. RED proof: invert the sign of `width` and the negative
-    /// assertions flip.
+    /// `|value| / 2`.
     #[test]
     fn centre_fill_is_signed_and_centred() {
-        use super::centre_fill;
+        use super::slider::centre_fill;
 
         assert_eq!(centre_fill(0.0), (50.0, 0.0));
         assert_eq!(centre_fill(100.0), (50.0, 50.0));
@@ -481,7 +478,6 @@ mod tests {
 
     /// The shared field box is exactly 24px tall — the one dimension every
     /// field control restates, captured here as `FIELD_H`.
-    /// RED proof: change `FIELD_H` to anything else and this fails.
     #[test]
     fn field_height_is_24px() {
         assert_eq!(super::FIELD_H, 24.0);
@@ -494,9 +490,6 @@ mod tests {
     /// snapshot exposes bounds and visibility only), so this pins the values the
     /// call sites hand to `.shadow(...)`; each site is cited by the surface
     /// that uses it.
-    ///
-    /// RED proof: drop `.inset()` from any helper and its `inset` assertion
-    /// fails; edit an offset, blur or alpha and that row fails.
     #[test]
     fn inset_wells_are_the_reference_shadow_layers() {
         use gpui_kit::{hsla, px};
@@ -523,8 +516,6 @@ mod tests {
 
     /// An inset ring is a 1px spread shadow with no offset or blur, drawn
     /// inside the edge, in the colour it was given.
-    /// RED proof: drop `.inset()` or change the spread and the ring assertions
-    /// fail; pass a colour through and compare it to prove the argument is used.
     #[test]
     fn inset_ring_is_a_one_pixel_inset_spread() {
         use gpui_kit::{hsla, px};
@@ -540,7 +531,6 @@ mod tests {
 
     /// The halo is the inset ring's mirror: same 1px spread, no offset or blur,
     /// but drawn outside the box.
-    /// RED proof: add `.inset()` or change the spread and the assertions fail.
     #[test]
     fn outset_ring_is_a_one_pixel_halo_outside_the_box() {
         use gpui_kit::{hsla, px};
@@ -553,7 +543,6 @@ mod tests {
     }
 
     /// The focus band is 1.5px wide and drawn inset.
-    /// RED proof: round the spread to 1px or drop `.inset()` and it fails.
     #[test]
     fn focus_band_is_a_one_and_a_half_pixel_inset_band() {
         use gpui_kit::px;
@@ -566,8 +555,6 @@ mod tests {
 
     /// Both field cues are the accent at 70% and only exist while the field is
     /// being edited; the edge they replace is a colour the site keeps itself.
-    /// RED proof: make a cue return the full accent, or give an inactive field a
-    /// layer, and these fail.
     #[test]
     fn field_cues_are_accent_seventy_and_only_while_active() {
         use crate::tokens::color;

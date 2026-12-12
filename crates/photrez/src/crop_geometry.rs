@@ -141,7 +141,6 @@ pub(crate) fn crop_guide_segments(
 pub enum CropField {
     Size,
     Custom,
-    Angle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

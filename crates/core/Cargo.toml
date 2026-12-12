@@ -8,26 +8,11 @@ description = "Core image editing engine for Photrez"
 repository.workspace = true
 rust-version.workspace = true
 
-# An unsafe block, dead code, or an unwrap/expect/panic in non-test code fails
-# the build. Tests may use them through clippy.toml; a suppression names why.
-[lints.rust]
-unsafe_code = "deny"
-dead_code = "deny"
-
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
+[lints]
+workspace = true
 
 [lib]
 crate-type = ["rlib"]
-
-[features]
-# Test-only fixtures for the `.ptz` writer round-trip. Off by default so the
-# fixture JSON is not compiled into the shipped library; the core test build
-# gets the same module through `cfg(any(test, feature = ...))`, so a host that
-# wants to reuse the fixtures enables this explicitly.
-ptz-test-fixtures = ["photrez-format/ptz-test-fixtures"]
 
 [dependencies]
 photrez-document = { path = "../document" }
@@ -36,7 +21,6 @@ photrez-raster = { path = "../raster" }
 photrez-render = { path = "../render" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
-rayon.workspace = true
 
 [dev-dependencies]
 uuid = { version = "1.7", features = ["v4"] }

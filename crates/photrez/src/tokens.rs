@@ -41,11 +41,10 @@ pub mod color {
     mod variants;
 
     pub use variants::{
-        ACCENT_15, BLACK_40, BLACK_55, BLUE_500, CHECK_DARK, CHECK_LIGHT, FIELD_CAPTION,
-        HOVER_BORDER, PINK_500, RED_500, RED_500_85, ROSE_500, SLIDER_DARK, SLIDER_MID_BRIGHT,
-        SLIDER_MID_CONTRAST, SLIDER_THUMB, TEXT_55, TEXT_90, TEXT_DIM_60, TEXT_DIM_80,
-        TOOL_MARK_08, WHITE, WHITE_5, WHITE_10, WHITE_20, WHITE_30, WHITE_45, WHITE_45_PCT,
-        WHITE_55, WHITE_80, YELLOW_500, ZINC_100, ZINC_300,
+        ACCENT_15, BLACK_40, BLACK_55, BLUE_500, CHECK_DARK, FIELD_CAPTION, PINK_500, RED_500,
+        RED_500_85, ROSE_500, SLIDER_DARK, SLIDER_MID_BRIGHT, SLIDER_MID_CONTRAST, SLIDER_THUMB,
+        TEXT_55, TEXT_90, TEXT_DIM_60, TEXT_DIM_80, TOOL_MARK_08, WHITE, WHITE_5, WHITE_10,
+        WHITE_20, WHITE_30, WHITE_45, WHITE_45_PCT, WHITE_55, YELLOW_500, ZINC_100, ZINC_300,
     };
 
     /// `oklch(0.205 0 0)` = `#171717` = rgb(23, 23, 23)
@@ -281,6 +280,7 @@ pub mod color {
     };
 
     /// `oklch(0.255 0 0)` = `#232323` = rgb(35, 35, 35)
+    #[cfg(test)]
     pub const TAB_ACTIVE: Hsla = Hsla {
         h: 0.0,
         s: 0.0,
@@ -338,9 +338,8 @@ pub mod color {
 
 /// Static dimensions for the title bar and the menu bar, in pixels.
 ///
-/// Kept separate from [`dim`] because both surfaces define their own
-/// `MENU_TEXT`, and the two are different sizes (11px in the tool fly-out,
-/// 12px in the application menu).
+/// Kept separate from [`dim`] because these surfaces size their own controls
+/// rather than sharing the tool rail's scale.
 pub mod title {
     /// 46px tall for the header row. Its box includes its own border, so the
     /// 1px bottom edge is taken out of this, leaving 45px of content - which is
@@ -415,8 +414,6 @@ pub mod title {
     pub const ICON_15: f32 = 15.0;
     /// 12px square - the maximize icon.
     pub const ICON_12: f32 = 12.0;
-    /// A 1.75 stroke width on every icon in this component.
-    pub const ICON_STROKE: f32 = 1.75;
 }
 
 /// Static dimensions for the tool rail, in pixels.
@@ -437,9 +434,6 @@ pub mod dim {
     pub const TOOL_BTN_RADIUS: f32 = 5.0;
     /// 18px square - tool button icon.
     pub const ICON: f32 = 18.0;
-    /// A 1.6 stroke width passed as `strokeWidth` to every icon.
-    /// lucide's default is 2.
-    pub const ICON_STROKE: f32 = 1.6;
     /// 1px - divider height.
     pub const DIVIDER_H: f32 = 1.0;
     /// 24px (1.5rem) - divider width.
@@ -462,8 +456,6 @@ pub mod dim {
     pub const TRIANGLE_INSET: f32 = 4.0;
     /// 5px - sub-variant triangle.
     pub const TRIANGLE: f32 = 5.0;
-    /// 11px - fly-out menu row font size.
-    pub const MENU_TEXT: f32 = 11.0;
 }
 
 /// Test-only HSL to 8-bit RGB. The palette stores HSL, so this reproduces the

@@ -1,8 +1,10 @@
 use super::PrintError;
 
+#[cfg(test)]
 pub(crate) const PPI: f64 = 96.0;
 pub(crate) const MM_PER_INCH: f64 = 25.4;
 
+#[cfg(test)]
 pub(crate) fn mm_to_unit(mm: f64, unit: &str) -> f64 {
     match unit {
         "mm" => mm,
@@ -13,6 +15,7 @@ pub(crate) fn mm_to_unit(mm: f64, unit: &str) -> f64 {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn unit_to_mm(value: f64, unit: &str) -> f64 {
     match unit {
         "mm" => value,

@@ -92,14 +92,6 @@ pub const WHITE_55: Hsla = Hsla {
     a: 0.055,
 };
 
-/// White at 8% - the menu trigger whose popup is open.
-pub const WHITE_80: Hsla = Hsla {
-    h: 0.0,
-    s: 0.0,
-    l: 1.0,
-    a: 0.08,
-};
-
 /// Red at 85% on hover - the close-window button.
 ///
 /// The red stop is `oklch(63.7% 0.237 25.331)` = `#FB2C36` =
@@ -170,18 +162,6 @@ pub const FIELD_CAPTION: Hsla = Hsla {
     a: 1.0,
 };
 
-/// `#4B515D` - the border a field moves to on hover
-///
-/// Only `SelectField` and `EditableNumField` ask for it; `NumField` has no
-/// hover state at all, which is a real difference between the two and not
-/// an omission.
-pub const HOVER_BORDER: Hsla = Hsla {
-    h: 0.611111,
-    s: 0.107071,
-    l: 0.329412,
-    a: 1.0,
-};
-
 /// `#d8dce2` - the `Slider` thumb.
 pub const SLIDER_THUMB: Hsla = Hsla {
     h: 0.600000,
@@ -215,21 +195,8 @@ pub const SLIDER_MID_CONTRAST: Hsla = Hsla {
     a: 1.0,
 };
 
-/// `#2d3139` - the light square of the transparency checkerboard that sits
-/// under the layer-Opacity and brush-Strength slider tracks.
-///
-/// Paired with [`CHECK_DARK`]. Both are painted as an alternating checker
-/// pattern rather than a flat fill, so a solid colour cannot substitute: the
-/// alternation is the point, since a slider that fades to full transparency
-/// has to show *something* through it.
-pub const CHECK_LIGHT: Hsla = Hsla {
-    h: 0.611111,
-    s: 0.117647,
-    l: 0.200000,
-    a: 1.0,
-};
-
-/// `#1a1d24` - the dark square of that checkerboard.
+/// `#1a1d24` - the dark square of the transparency checkerboard under the
+/// slider tracks.
 pub const CHECK_DARK: Hsla = Hsla {
     h: 0.616667,
     s: 0.161290,

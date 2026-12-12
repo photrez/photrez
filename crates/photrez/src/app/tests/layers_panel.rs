@@ -94,9 +94,6 @@ fn row_eye_toggle_hides_the_layer_and_undo_restores_it(cx: &mut gpui_kit::TestAp
 /// The row's eye leads: it sits at the row's 14px leading inset, left of the
 /// thumbnail, in a 24px button - the position the reference mounts it at -
 /// instead of hanging off the row's trailing end.
-///
-/// RED proof: against the trailing-eye row this fails on the position assert,
-/// which finds the eye half a row away.
 #[gpui_kit::test]
 fn row_eye_leads_the_row_at_the_leading_inset(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -752,6 +749,31 @@ fn stamp_visible_adds_a_composited_layer_and_undo_removes_it(cx: &mut gpui_kit::
         });
     })
     .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn stamp_visible_action_stamps_exactly_one_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    let count = |cx: &mut gpui_kit::TestAppContext| {
+        cx.read(|cx| {
+            content
+                .read(cx)
+                .active_core_layer_count_for_test()
+                .expect("archive has layers")
+        })
+    };
+    let before = count(cx);
+    cx.dispatch_action(window.into(), crate::app::layers::StampVisibleAction);
+    assert_eq!(
+        count(cx),
+        before + 1,
+        "one dispatched action stamps one layer"
+    );
 }
 
 #[gpui_kit::test]
@@ -1691,9 +1713,6 @@ fn layer_drag_ghost_carries_the_icon_tile(cx: &mut gpui_kit::TestAppContext) {
 
 /// The layers empty state's rhythm matches the presets card: the supporting
 /// line sits 4px under its title, not a full 12px step under it.
-///
-/// RED proof: against the uniform 12px-gap empty state this fails on the
-/// measured 12px gap between title and supporting line.
 #[gpui_kit::test]
 fn layers_empty_state_keeps_the_presets_rhythm(cx: &mut gpui_kit::TestAppContext) {
     let (window, _content) = mount_app(cx, None, None);
@@ -1713,9 +1732,6 @@ fn layers_empty_state_keeps_the_presets_rhythm(cx: &mut gpui_kit::TestAppContext
 /// The panel's controls answer nothing while no document is open: the blend
 /// select, the opacity steppers, the header lock and the footer's New Layer
 /// lose their clicks, so a stray click cannot leave a command error behind.
-///
-/// RED proof: re-attach the handlers unconditionally in `views/layers.rs` and
-/// the first click fails this on the status error it leaves behind.
 #[gpui_kit::test]
 fn panel_controls_answer_nothing_while_no_document_is_open(cx: &mut gpui_kit::TestAppContext) {
     let (window, content) = mount_app(cx, None, None);
