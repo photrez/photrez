@@ -30,6 +30,8 @@ pub(crate) mod input_policy;
 pub(crate) mod palette;
 pub mod services;
 pub(crate) mod state;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub(crate) mod tokens;
 pub(crate) mod units;
 pub(crate) mod views;

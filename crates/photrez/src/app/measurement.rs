@@ -246,37 +246,11 @@ mod tests {
         size,
     };
     use std::cell::RefCell;
-    use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/bounded-raster.ptz");
-    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-    struct TestDirectory(PathBuf);
-
-    impl TestDirectory {
-        fn new() -> Self {
-            let id = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "photrez-input-measurement-{}-{id}",
-                std::process::id()
-            ));
-            std::fs::create_dir(&path).expect("create test directory");
-            // Link-free spelling: the file boundary rejects a path behind a link.
-            Self(std::fs::canonicalize(&path).unwrap_or(path))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_support::ScratchDirectory as TestDirectory;
 
     fn mount_app(
         cx: &mut gpui_kit::TestAppContext,

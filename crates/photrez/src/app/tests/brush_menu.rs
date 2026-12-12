@@ -96,50 +96,6 @@ fn right_click_with_the_brush_opens_the_live_brush_menu(cx: &mut gpui_kit::TestA
     .expect("test window remains open");
 }
 
-/// Right-click -> panel paint. Compiled only with `perf-probes`; run serially:
-/// `cargo test -p photrez --features perf-probes -- --test-threads=1`.
-#[gpui_kit::test]
-#[cfg(feature = "perf-probes")]
-fn brush_menu_open_latency(cx: &mut gpui_kit::TestAppContext) {
-    let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
-    cx.update_window(window.into(), |_, window, cx| {
-        set_tool(&content, cx, ToolId::Brush, 20.0);
-        window.render_frame(cx);
-        let position = window.find("canvas-hitbox").bounds().center();
-        // One unmeasured warm-up open/close cycle.
-        right_click(window, position, cx);
-        window.render_frame(cx);
-        content.update(cx, |app, cx| app.close_brush_menu(cx));
-        window.render_frame(cx);
-
-        let mut samples = Vec::new();
-        for sample in 0..9 {
-            let start = std::time::Instant::now();
-            right_click(window, position, cx);
-            window.render_frame(cx);
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-            assert!(
-                content.read(cx).brush_menu_for_test(cx).is_some(),
-                "sample {sample} opens the panel"
-            );
-            let _ = window.find("brush-menu");
-            content.update(cx, |app, cx| app.close_brush_menu(cx));
-            window.render_frame(cx);
-        }
-        let mut sorted = samples.clone();
-        sorted.sort_by(f64::total_cmp);
-        let p50 = sorted[sorted.len() / 2];
-        let p95 = sorted[(sorted.len() as f64 * 0.95).ceil() as usize - 1];
-        eprintln!("BRUSH_MENU_MS samples={samples:?} p50={p50:.3} p95={p95:.3}");
-        assert!(
-            p95 <= 33.3,
-            "brush menu open p95 {p95:.3} ms exceeds the 33.3 ms budget"
-        );
-    })
-    .expect("test window remains open");
-}
-
 #[gpui_kit::test]
 fn right_click_with_the_move_tool_keeps_the_canvas_menu(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

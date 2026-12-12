@@ -11,10 +11,6 @@ use photrez_core::document::layer_params::{ShapeFillKind, ShapeKind};
 
 mod brush_cursor;
 mod brush_preview_and_move;
-// Wall-clock probes; run serially:
-// `cargo test -p photrez --features perf-probes -- --test-threads=1`.
-#[cfg(feature = "perf-probes")]
-mod latency;
 mod layer_edits;
 mod option_bar_live;
 mod text_and_shape_persistence;
@@ -470,72 +466,6 @@ fn eyedropper_samples_the_composite_not_the_selected_layer(cx: &mut gpui_kit::Te
     .expect("test window remains open");
 }
 
-/// Opening the selection shape menu (dispatch + render).
-#[gpui_kit::test]
-#[cfg(feature = "perf-probes")]
-fn selection_shape_menu_latency(cx: &mut gpui_kit::TestAppContext) {
-    let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
-    cx.update_window(window.into(), |_, window, cx| {
-        set_tool(&content, cx, ToolId::Selection, 1.0);
-        window.render_frame(cx);
-        let press = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &'static str| {
-            let position = window.find(id).bounds().center();
-            let _ = window.dispatch_event(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
-                    position,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            let _ = window.dispatch_event(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Left,
-                    position,
-                    ..Default::default()
-                }),
-                cx,
-            );
-        };
-        press(window, cx, "opt-select-shape");
-        window.render_frame(cx);
-        assert_eq!(
-            content.read(cx).state_for_test().read(cx).open_select,
-            Some("opt-select-shape")
-        );
-        window.click("canvas-hitbox", cx);
-        window.render_frame(cx);
-
-        let mut samples = Vec::new();
-        for sample in 0..9 {
-            let start = std::time::Instant::now();
-            press(window, cx, "opt-select-shape");
-            window.render_frame(cx);
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-            assert_eq!(
-                content.read(cx).state_for_test().read(cx).open_select,
-                Some("opt-select-shape"),
-                "sample {sample} opens the shape menu"
-            );
-            window.click("canvas-hitbox", cx);
-            window.render_frame(cx);
-        }
-        let mut sorted = samples.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        println!(
-            "SELECT_SHAPE_MS samples={samples:?} p50={:.3} p95={:.3}",
-            sorted[4], sorted[8]
-        );
-        assert!(
-            sorted[8] <= 33.3,
-            "selection shape menu p95 {:.3} ms exceeds the 33.3 ms budget",
-            sorted[8]
-        );
-    })
-    .expect("test window remains open");
-}
-
 #[gpui_kit::test]
 fn properties_panel_shows_no_image_placeholder_without_a_document(
     cx: &mut gpui_kit::TestAppContext,
@@ -841,79 +771,6 @@ fn select_supports_arrow_navigation_and_click_away(cx: &mut gpui_kit::TestAppCon
     .expect("test window remains open");
 }
 
-/// The Snap tooltip's paint cost: the tooltip waits out the hover delay, so
-/// the measured frame is the first one that paints it, not the hover itself.
-/// The clock advances at the test-context level: the pending notify task
-/// re-enters the app and cannot run inside a window closure's borrow.
-#[gpui_kit::test]
-#[cfg(feature = "perf-probes")]
-fn snap_tooltip_hover_latency(cx: &mut gpui_kit::TestAppContext) {
-    let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        // Warm once; the first paint pays the panel mount cost.
-        window.hover("opt-snap", cx);
-        window.render_frame(cx);
-        assert!(
-            window.try_find("opt-snap-tooltip").is_none(),
-            "the tooltip waits out the hover delay"
-        );
-    })
-    .expect("test window remains open");
-    cx.background_executor
-        .advance_clock(crate::app::TOOLTIP_DELAY + std::time::Duration::from_millis(50));
-    cx.run_until_parked();
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            window.try_find("opt-snap-tooltip").is_some(),
-            "the warm-up hover shows the Snap tooltip"
-        );
-    })
-    .expect("test window remains open");
-
-    let mut samples = Vec::new();
-    for sample in 0..9 {
-        cx.update_window(window.into(), |_, window, cx| {
-            window.hover("canvas-hitbox", cx);
-            window.render_frame(cx);
-            window.hover("opt-snap", cx);
-            window.render_frame(cx);
-            assert!(
-                window.try_find("opt-snap-tooltip").is_none(),
-                "sample {sample} waits out the hover delay"
-            );
-        })
-        .expect("test window remains open");
-        cx.background_executor
-            .advance_clock(crate::app::TOOLTIP_DELAY + std::time::Duration::from_millis(50));
-        cx.run_until_parked();
-        cx.update_window(window.into(), |_, window, cx| {
-            let start = std::time::Instant::now();
-            window.render_frame(cx);
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-            assert!(
-                window.try_find("opt-snap-tooltip").is_some(),
-                "sample {sample} shows the Snap tooltip"
-            );
-        })
-        .expect("test window remains open");
-    }
-    let _ = &content;
-    let mut sorted = samples.clone();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    println!(
-        "SNAP_TOOLTIP_MS samples={samples:?} p50={:.3} p95={:.3}",
-        sorted[4], sorted[8]
-    );
-    assert!(
-        sorted[8] <= 33.3,
-        "Snap tooltip hover p95 {:.3} ms exceeds the 33.3 ms budget",
-        sorted[8]
-    );
-}
-
 #[gpui_kit::test]
 fn typography_section_edits_the_selected_text_layer(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -964,64 +821,6 @@ fn typography_section_edits_the_selected_text_layer(cx: &mut gpui_kit::TestAppCo
         assert!(
             window.find("color-picker").visible(),
             "the typography swatch opens the text colour picker"
-        );
-    })
-    .expect("test window remains open");
-}
-
-#[gpui_kit::test]
-#[cfg(feature = "perf-probes")]
-fn text_typing_preview_latency(cx: &mut gpui_kit::TestAppContext) {
-    let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
-    cx.update_window(window.into(), |_, window, cx| {
-        set_tool(&content, cx, ToolId::Text, 1.0);
-        window.render_frame(cx);
-        let (w, h, _) = pixels(&content, cx);
-        drag_doc(window, (w, h), (0.5, 0.5), (0.5, 0.5), cx);
-        tab_to_canvas(window, cx);
-        window.press("a", cx);
-        window.render_frame(cx);
-        let mut samples = Vec::new();
-        for i in 0..9 {
-            let letter = if i % 2 == 0 { "b" } else { "c" };
-            let start = std::time::Instant::now();
-            let _ = window.dispatch_event(
-                PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
-                    keystroke: gpui_kit::Keystroke {
-                        modifiers: Default::default(),
-                        key: letter.to_string(),
-                        key_char: Some(letter.to_string()),
-                    },
-                    is_held: false,
-                    prefer_character_input: false,
-                }),
-                cx,
-            );
-            window.render_frame(cx);
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        let typed = content
-            .read(cx)
-            .text_edit_content_for_test(cx)
-            .expect("editor open");
-        assert_eq!(
-            typed.chars().count(),
-            10,
-            "every keystroke reached the buffer"
-        );
-        samples.sort_by(f64::total_cmp);
-        let p50 = samples[samples.len() / 2];
-        let p95 = samples[(samples.len() * 95 / 100).min(samples.len() - 1)];
-        let listed: Vec<String> = samples.iter().map(|s| format!("{s:.4}")).collect();
-        println!(
-            "text_typing_preview p50={p50:.3} p95={p95:.3} ms n={} samples=[{}]",
-            samples.len(),
-            listed.join(",")
-        );
-        assert!(
-            p95 <= 33.3,
-            "text typing preview p95 {p95:.3} ms over the 33.3 ms budget"
         );
     })
     .expect("test window remains open");

@@ -8,14 +8,7 @@ use photrez_core::document::content::{SelectionShape, SelectionState};
 mod commands;
 mod rotate;
 
-pub(super) fn dispatch(
-    window: &mut gpui_kit::Window,
-    event: PlatformInput,
-    cx: &mut gpui_kit::App,
-) {
-    let _ = window.dispatch_event(event, cx);
-    window.render_frame(cx);
-}
+pub(super) use super::dispatch;
 
 pub(super) fn set_selection(
     content: &Entity<App>,

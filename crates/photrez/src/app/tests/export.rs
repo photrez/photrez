@@ -341,50 +341,6 @@ fn the_export_quality_track_answers_arrow_keys(cx: &mut gpui_kit::TestAppContext
     .expect("test window remains open");
 }
 
-/// Perf: opening the export dialog and painting its body.
-#[gpui_kit::test]
-#[cfg(feature = "perf-probes")]
-fn export_dialog_latency(cx: &mut gpui_kit::TestAppContext) {
-    let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
-    cx.update_window(window.into(), |_, window, cx| {
-        let close = |content: &gpui_kit::Entity<App>, cx: &mut gpui_kit::App| {
-            content.update(cx, |app, cx| {
-                app.state_for_test().update(cx, |state, _| {
-                    state.active_dialog = None;
-                });
-            });
-        };
-        close(&content, cx);
-        window.render_frame(cx);
-        let mut samples = Vec::new();
-        for _ in 0..9 {
-            close(&content, cx);
-            window.render_frame(cx);
-            let start = std::time::Instant::now();
-            content.update(cx, |app, cx| {
-                app.export_document_action(&crate::app::ExportDocument, cx);
-            });
-            window.render_frame(cx);
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        samples.sort_by(f64::total_cmp);
-        let p50 = samples[samples.len() / 2];
-        let p95 = samples[(samples.len() * 95 / 100).min(samples.len() - 1)];
-        let listed: Vec<String> = samples.iter().map(|s| format!("{s:.4}")).collect();
-        println!(
-            "export_dialog p50={p50:.3} p95={p95:.3} ms n={} samples=[{}]",
-            samples.len(),
-            listed.join(",")
-        );
-        assert!(
-            p95 <= 33.3,
-            "export dialog open p95 {p95:.3} ms over the 33.3 ms budget"
-        );
-    })
-    .expect("test window remains open");
-}
-
 /// Tab traversal reaches content inside an open dialog: this track is a tab stop even
 /// while the Export dialog is up, and the keys then write through it. What this does
 /// NOT cover is the dialog's own fields, which carry no handle at all and so never

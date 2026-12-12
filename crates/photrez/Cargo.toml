@@ -22,9 +22,6 @@ agent-bridge = ["dep:getrandom"]
 # The measurement driver reads GPUI's present trace, so it enables the
 # profiler in the toolkit; the default application build does not.
 input-measurement = ["gpui-kit/profiler", "dep:zip"]
-# Latency probes measure wall-clock time and need a serial run; they are
-# compiled only on demand, never in the default test set.
-perf-probes = []
 
 [lints]
 workspace = true

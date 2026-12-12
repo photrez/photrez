@@ -1019,6 +1019,9 @@ fn printer_list_result(result: Result<Vec<String>, PrintError>) -> (Vec<String>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tests::open_test_window;
+    #[cfg(feature = "agent-bridge")]
+    use crate::app::tests::{TestDirectory, mount_fixture_app};
 
     fn mount_commands_test_app(
         cx: &mut gpui_kit::TestAppContext,
@@ -1026,77 +1029,18 @@ mod tests {
         gpui_kit::WindowHandle<gpui_kit::base::Root>,
         gpui_kit::Entity<App>,
     ) {
-        use gpui_kit::base::Root;
-        use gpui_kit::{AppContext, Bounds, Point, WindowBounds, WindowOptions, px, size};
-
-        cx.update(|cx| {
-            crate::init_gpui_host(cx, None);
-            cx.set_reduce_motion(true);
-            crate::views::title_bar::init(&cx.svg_renderer());
-            crate::app::load_fonts(cx);
-        });
-        cx.update(|cx| {
-            let bounds = Bounds {
-                origin: Point::default(),
-                size: size(px(1366.), px(820.)),
-            };
-            let (window, content) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| App::new(window, None, None, cx)),
-            )
-            .expect("open test window");
-            (window.downcast::<Root>().expect("base root"), content)
-        })
+        open_test_window(cx, 1366.0, |window, cx| App::new(window, None, None, cx))
     }
 
-    /// RED: after autosave restore, DirtyClose overwrote a deferred AgentConsent
-    /// prompt; Cancel cleared the dialog without restoring consent, leaving the
-    /// bridge with no control to reopen it. GREEN: the displacement is recorded
-    /// and Cancel releases the prompt again.
-    #[cfg(feature = "agent-bridge")]
-    #[test]
-    fn dirty_close_preserves_a_displaced_consent_prompt() {
-        assert!(bridge_consent_is_displaced(Some(&DialogId::AgentConsent)));
-        assert!(!bridge_consent_is_displaced(None));
-        assert!(!bridge_consent_is_displaced(Some(&DialogId::Recovery)));
-        let cancel = include_str!("commands.rs")
-            .split("fn dirty_close_cancel(")
-            .nth(1)
-            .expect("cancel body")
-            .split("\n    pub(crate) fn ")
-            .next()
-            .expect("cancel fn only");
-        assert!(
-            cancel.contains("self.maybe_show_pending_bridge_consent(cx)"),
-            "Cancel must release the consent prompt DirtyClose displaced"
-        );
-    }
-
-    /// RED: DirtyClose replaced AgentConsent without the mounted flow
-    /// proving Cancel restores it (the source-string test above cannot
-    /// detect a removed displacement recording). GREEN: closing a dirty
-    /// document records the displacement, and Cancel brings the consent
-    /// prompt back with the document still open and dirty.
+    /// A dirty close records the consent prompt it displaces, and Cancel
+    /// brings it back with the document still open and dirty.
     #[cfg(feature = "agent-bridge")]
     #[gpui_kit::test]
     fn dirty_close_cancel_restores_a_displaced_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
         let (window, content) = mount_commands_test_app(cx);
         cx.update_window(window.into(), |_, _, cx| {
             content.update(cx, |app, cx| {
-                app.install_test_document(cx);
-                let doc_id = app
-                    .active_document
-                    .as_ref()
-                    .expect("the test document is installed")
-                    .doc_id
-                    .clone();
-                app.sessions
-                    .mark_dirty(&doc_id)
-                    .expect("mark the test document dirty");
+                let doc_id = dirty_document_with_consent(app, cx);
                 assert!(
                     app.sessions
                         .get(&doc_id)
@@ -1104,10 +1048,6 @@ mod tests {
                         .is_dirty(),
                     "the test document must take the dirty-close branch"
                 );
-                app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::AgentConsent);
-                    cx.notify();
-                });
 
                 app.close_document_action(&CloseDocument, cx);
 
@@ -1140,104 +1080,238 @@ mod tests {
         .expect("test window remains open");
     }
 
-    /// RED: Save As cancel or failure cleared `pending_close` but left consent
-    /// pending with no open dialog. GREEN: every failed close releases consent,
-    /// document-only close restores it, and confirmed window quit retires it.
+    /// Install the test document, mark it dirty and put the consent prompt up.
     #[cfg(feature = "agent-bridge")]
-    #[test]
-    fn close_attempts_release_or_retire_deferred_consent() {
-        let source = include_str!("commands.rs");
-        let clear = source
-            .split("fn clear_close_intent(")
-            .nth(1)
-            .expect("clear close intent")
-            .split("\n    fn save_document_to")
-            .next()
-            .expect("clear close intent body");
-        assert!(clear.contains("self.maybe_show_pending_bridge_consent(cx)"));
-
-        let dirty_save = source
-            .split("pub(crate) fn dirty_close_save(")
-            .nth(1)
-            .expect("dirty close save")
-            .split("\n    pub(crate) fn save_document_action")
-            .next()
-            .expect("dirty close save body");
-        assert!(dirty_save.contains("self.maybe_show_pending_bridge_consent(cx)"));
-
-        let finish = source
-            .split("fn finish_close_intent(")
-            .nth(1)
-            .expect("finish close intent")
-            .split("\n    /// Save then close.")
-            .next()
-            .expect("finish close intent body");
-        assert!(finish.contains("CloseIntent::Document"));
-        assert!(finish.contains("self.maybe_show_pending_bridge_consent(cx)"));
-        assert!(finish.contains("self.pending_bridge_consent = false"));
+    fn dirty_document_with_consent(app: &mut App, cx: &mut gpui_kit::Context<App>) -> String {
+        app.install_test_document(cx);
+        let doc_id = app
+            .active_document
+            .as_ref()
+            .expect("the test document is installed")
+            .doc_id
+            .clone();
+        app.sessions
+            .mark_dirty(&doc_id)
+            .expect("mark the test document dirty");
+        app.state.update(cx, |state, cx| {
+            state.active_dialog = Some(DialogId::AgentConsent);
+            cx.notify();
+        });
+        doc_id
     }
 
-    /// RED: clean close replaced AgentConsent without recording its displacement.
-    /// GREEN: the document closes, then the pending consent prompt returns.
+    /// Discarding a dirty close restores the consent prompt it displaced.
+    #[cfg(feature = "agent-bridge")]
+    #[gpui_kit::test]
+    fn dirty_close_discard_restores_a_displaced_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                dirty_document_with_consent(app, cx);
+                app.close_document_action(&CloseDocument, cx);
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::DirtyClose));
+
+                app.dirty_close_discard(cx);
+
+                assert!(app.active_document.is_none(), "discard closes the document");
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "discard restores the displaced consent prompt"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// A successful dirty save closes the document and restores the consent
+    /// prompt it displaced.
+    #[cfg(feature = "agent-bridge")]
+    #[gpui_kit::test]
+    fn dirty_close_save_closes_and_restores_a_displaced_consent_prompt(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let directory = TestDirectory::new();
+        let (window, content, _source) = mount_fixture_app(cx, &directory);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.mark_active_document_dirty_for_test()
+                    .expect("the fixture session accepts an edit");
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+                app.close_document_action(&CloseDocument, cx);
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::DirtyClose));
+
+                app.dirty_close_save(cx);
+
+                assert!(
+                    app.active_document.is_none(),
+                    "a saved close closes the document"
+                );
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "save restores the displaced consent prompt"
+                );
+                assert!(
+                    app.state.read(cx).status_error.is_none(),
+                    "the save succeeds"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// A failed dirty save restores the consent prompt and keeps the document
+    /// open.
+    #[cfg(feature = "agent-bridge")]
+    #[gpui_kit::test]
+    fn dirty_close_save_failure_restores_a_displaced_consent_prompt(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let directory = TestDirectory::new();
+        let (window, content, _source) = mount_fixture_app(cx, &directory);
+        std::fs::remove_dir_all(directory.path()).expect("the scratch root is removable");
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.mark_active_document_dirty_for_test()
+                    .expect("the fixture session accepts an edit");
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+                app.close_document_action(&CloseDocument, cx);
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::DirtyClose));
+
+                app.dirty_close_save(cx);
+
+                assert!(
+                    app.active_document.is_some(),
+                    "a failed save keeps the document open"
+                );
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "the failed save restores the displaced consent prompt"
+                );
+                assert!(
+                    app.state
+                        .read(cx)
+                        .status_error
+                        .as_deref()
+                        .is_some_and(|error| error.starts_with("Save failed")),
+                    "the failure is reported"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// Cancelling the Save As prompt a dirty close opens restores the consent
+    /// prompt and keeps the document open.
+    #[cfg(feature = "agent-bridge")]
+    #[gpui_kit::test]
+    fn dirty_close_save_as_cancel_restores_a_displaced_consent_prompt(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                dirty_document_with_consent(app, cx);
+                app.close_document_action(&CloseDocument, cx);
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::DirtyClose));
+                app.dirty_close_save(cx);
+            });
+        })
+        .expect("test window remains open");
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "a source-less document asks for a path"
+        );
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                assert!(
+                    app.active_document.is_some(),
+                    "a cancelled Save As keeps the document open"
+                );
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "cancelling Save As restores the displaced consent prompt"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// A confirmed window quit retires the displaced consent prompt instead of
+    /// restoring it.
+    #[cfg(feature = "agent-bridge")]
+    #[gpui_kit::test]
+    fn window_quit_retires_a_displaced_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                dirty_document_with_consent(app, cx);
+                assert!(
+                    !app.should_close_window(cx),
+                    "a dirty document asks before closing"
+                );
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::DirtyClose));
+                assert!(
+                    app.pending_bridge_consent,
+                    "the close records the displaced consent prompt"
+                );
+
+                app.dirty_close_discard(cx);
+
+                assert!(
+                    !app.pending_bridge_consent,
+                    "a confirmed quit retires the prompt"
+                );
+                assert!(app.pending_window_close, "the window close is armed");
+                assert_eq!(app.state.read(cx).active_dialog, None);
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// Print Now restores the displaced consent prompt before it attempts the
+    /// print.
+    #[cfg(feature = "agent-bridge")]
+    #[gpui_kit::test]
+    fn print_now_restores_a_displaced_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+                app.open_print_dialog_with_printers(Ok(Vec::new()), cx);
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::Print));
+
+                app.print_now(cx);
+
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "print restores the displaced consent prompt"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// A clean close closes the document and then restores the consent prompt
+    /// it displaced; closing Print does the same.
     #[cfg(feature = "agent-bridge")]
     #[gpui_kit::test]
     fn clean_close_closes_document_and_restores_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
-        let source = include_str!("commands.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .expect("production source before tests");
-        let clean_close = source
-            .split("pub(crate) fn close_document_action(")
-            .nth(1)
-            .expect("close action")
-            .split("\n    fn close_active_document(")
-            .next()
-            .expect("close action body");
-        let clean_branch = clean_close
-            .split("// A clean close also replaces the consent prompt.")
-            .nth(1)
-            .expect("clean close branch")
-            .split("self.close_active_document(cx);")
-            .next()
-            .expect("clean close displacement check");
-        assert!(
-            clean_branch.contains("bridge_consent_is_displaced("),
-            "the clean branch must record a displaced consent prompt"
-        );
-        let by_id = source
-            .split("fn close_document_by_id(")
-            .nth(1)
-            .expect("close by id")
-            .split("\n    /// Cancel the dirty-close prompt")
-            .next()
-            .expect("close by id body");
-        assert!(by_id.contains("self.maybe_show_pending_bridge_consent(cx)"));
-        let quit = source
-            .split("super::CloseIntent::Window { doc_id } => {")
-            .nth(1)
-            .expect("window intent")
-            .split("\n        }")
-            .next()
-            .expect("window intent body");
-        assert!(quit.contains("self.pending_bridge_consent = false"));
-
-        let print_open = source
-            .split("pub(crate) fn open_print_dialog_with_printers(")
-            .nth(1)
-            .expect("print dialog open")
-            .split("\n    /// Re-list the platform printers")
-            .next()
-            .expect("print dialog open body");
-        assert!(print_open.contains("bridge_consent_is_displaced("));
-        let print_now = source
-            .split("pub(crate) fn print_now(")
-            .nth(1)
-            .expect("print action")
-            .split("\n    #[cfg(test)]")
-            .next()
-            .expect("print action body");
-        assert!(print_now.contains("self.maybe_show_pending_bridge_consent(cx)"));
-
         let (window, content) = mount_commands_test_app(cx);
         cx.update_window(window.into(), |_, _, cx| {
             content.update(cx, |app, cx| {
@@ -1282,8 +1356,7 @@ mod tests {
         .expect("test window remains open");
     }
 
-    /// RED: Export replaced AgentConsent without recording or restoring it.
-    /// GREEN: closing or confirming Export releases the pending prompt.
+    /// Closing or confirming Export releases the consent prompt it displaced.
     #[cfg(feature = "agent-bridge")]
     #[gpui_kit::test]
     fn export_dialog_restores_displaced_consent(cx: &mut gpui_kit::TestAppContext) {
@@ -1320,8 +1393,8 @@ mod tests {
         .expect("test window remains open");
     }
 
-    /// RED: Ctrl+N replaced AgentConsent, and Cancel cleared the dialog without
-    /// restoring it. Green: Cancel and Create both release the deferred prompt.
+    /// Cancel and Create both release the consent prompt New Document
+    /// displaced.
     #[cfg(feature = "agent-bridge")]
     #[gpui_kit::test]
     fn new_document_restores_displaced_consent(cx: &mut gpui_kit::TestAppContext) {
@@ -1364,8 +1437,8 @@ mod tests {
         .expect("test window remains open");
     }
 
-    /// RED: Ctrl+N replaced the startup Recovery prompt, so the user lost the
-    /// recovery choice. Green: Recovery keeps the window until the user picks.
+    /// New Document keeps the startup Recovery prompt, which owns the window
+    /// until the user picks.
     #[gpui_kit::test]
     fn new_document_does_not_replace_the_recovery_prompt(cx: &mut gpui_kit::TestAppContext) {
         let (window, content) = mount_commands_test_app(cx);
@@ -1392,8 +1465,8 @@ mod tests {
         .expect("test window remains open");
     }
 
-    /// RED: Print, Export and Close replaced the startup Recovery prompt, so
-    /// the user lost the recovery choice. Green: Recovery keeps the window.
+    /// Print, Export and Close keep the startup Recovery prompt, which owns
+    /// the window until the user picks.
     #[gpui_kit::test]
     fn global_shortcuts_do_not_replace_the_recovery_prompt(cx: &mut gpui_kit::TestAppContext) {
         let (window, content) = mount_commands_test_app(cx);

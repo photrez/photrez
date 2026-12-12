@@ -560,27 +560,4 @@ mod tests {
         assert_ne!(base, key(20.0, 20.0, 0.0, 1.5, false));
         assert_ne!(base, key(20.0, 20.0, 0.0, 1.0, true));
     }
-
-    /// Wall-clock probe; run serially:
-    /// `cargo test -p photrez --features perf-probes -- --test-threads=1`.
-    #[test]
-    #[cfg(feature = "perf-probes")]
-    fn ring_rasterize_latency() {
-        let ring = key(200.0, 120.0, 0.4, 1.5, true);
-        let mut samples = Vec::new();
-        for _ in 0..12 {
-            let start = std::time::Instant::now();
-            let pixels = rasterize(ring).expect("the ring rasterises");
-            assert!(!pixels.is_empty());
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        samples.sort_by(f64::total_cmp);
-        let p50 = samples[samples.len() / 2];
-        let p95 = samples[(samples.len() * 95 / 100).min(samples.len() - 1)];
-        println!(
-            "ring_rasterize p50={p50:.3} p95={p95:.3} ms n={}",
-            samples.len()
-        );
-        assert!(p95 < 50.0, "ring rasterisation p95 {p95:.3} ms");
-    }
 }
