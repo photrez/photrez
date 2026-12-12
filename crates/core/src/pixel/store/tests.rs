@@ -10,7 +10,6 @@ use crate::raster::tile::TilePatch;
 mod apply_adjustment;
 mod crop_bake;
 mod history_round_trip;
-mod history_unification;
 mod invalid_input;
 mod lifecycle;
 mod native_authority;
@@ -71,24 +70,9 @@ fn apply_pixel_patch_moves_cursor_and_bumps_version_once() {
     let mut r = reg();
     r.open_document("docA");
     r.add_layer("docA", "L1", 8, 8, vec![0; 8 * 8 * 4]).unwrap();
-    let _ = r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 8, 8, 0)],
-        vec![tile(0, 0, 8, 8, 10)],
-    );
-    let _ = r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 8, 8, 10)],
-        vec![tile(0, 0, 8, 8, 20)],
-    );
-    let _ = r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 8, 8, 20)],
-        vec![tile(0, 0, 8, 8, 30)],
-    );
+    let _ = r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 8, 8, 10)]);
+    let _ = r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 8, 8, 20)]);
+    let _ = r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 8, 8, 30)]);
     assert_eq!(r.get_history_cursor("docA"), Some(3));
     assert_eq!(r.get_history_version("docA"), Some(3));
     assert_eq!(r.get_layer("docA", "L1").unwrap().pixels[0], 30);
@@ -101,26 +85,11 @@ fn mixed_brush_adjustment_brush_undo_redo_exact() {
     r.add_layer("docA", "L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
 
     // A: brush -> 11
-    r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 1, 1, 0)],
-        vec![tile(0, 0, 1, 1, 11)],
-    );
+    r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 1, 1, 11)]);
     // B: adjustment/baked -> 22
-    r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 1, 1, 11)],
-        vec![tile(0, 0, 1, 1, 22)],
-    );
+    r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 1, 1, 22)]);
     // C: brush -> 33
-    r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 1, 1, 22)],
-        vec![tile(0, 0, 1, 1, 33)],
-    );
+    r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 1, 1, 33)]);
 
     assert_eq!(r.get_history_cursor("docA"), Some(3));
     assert_eq!(r.get_layer("docA", "L1").unwrap().pixels[0], 33);
@@ -153,18 +122,8 @@ fn cross_layer_undo_reverts_only_last_entry_layer() {
     r.open_document("docA");
     r.add_layer("docA", "L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
     r.add_layer("docA", "L2", 1, 1, vec![0, 0, 0, 255]).unwrap();
-    r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 1, 1, 0)],
-        vec![tile(0, 0, 1, 1, 11)],
-    );
-    r.apply_pixel_patch(
-        "docA",
-        "L2",
-        vec![tile(0, 0, 1, 1, 0)],
-        vec![tile(0, 0, 1, 1, 22)],
-    );
+    r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 1, 1, 11)]);
+    r.apply_pixel_patch("docA", "L2", vec![tile(0, 0, 1, 1, 22)]);
     // undo reverts L2 only
     r.undo_pixel("docA").unwrap();
     assert_eq!(r.get_layer("docA", "L2").unwrap().pixels[0], 0);
@@ -176,12 +135,7 @@ fn apply_pixel_patch_missing_layer_does_not_move_cursor() {
     let mut r = reg();
     r.open_document("docA");
     // No layer seeded -- the command must fail WITHOUT pushing a history entry.
-    let res = r.apply_pixel_patch(
-        "docA",
-        "L-missing",
-        vec![tile(0, 0, 1, 1, 0)],
-        vec![tile(0, 0, 1, 1, 5)],
-    );
+    let res = r.apply_pixel_patch("docA", "L-missing", vec![tile(0, 0, 1, 1, 5)]);
     assert!(res.is_none(), "no entry pushed for missing layer");
     assert_eq!(
         r.get_history_cursor("docA"),
@@ -197,12 +151,7 @@ fn document_isolation_of_history_cursor() {
     r.open_document("docB");
     r.add_layer("docA", "L", 1, 1, vec![0, 0, 0, 255]).unwrap();
     r.add_layer("docB", "L", 1, 1, vec![0, 0, 0, 255]).unwrap();
-    r.apply_pixel_patch(
-        "docA",
-        "L",
-        vec![tile(0, 0, 1, 1, 0)],
-        vec![tile(0, 0, 1, 1, 77)],
-    );
+    r.apply_pixel_patch("docA", "L", vec![tile(0, 0, 1, 1, 77)]);
     // undo on docB (empty) must be a no-op
     assert!(r.undo_pixel("docB").is_none());
     assert_eq!(r.get_history_cursor("docA"), Some(1));
@@ -214,26 +163,11 @@ fn new_command_after_undo_invalidates_redo() {
     let mut r = reg();
     r.open_document("docA");
     r.add_layer("docA", "L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
-    r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 1, 1, 0)],
-        vec![tile(0, 0, 1, 1, 1)],
-    );
-    r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 1, 1, 1)],
-        vec![tile(0, 0, 1, 1, 2)],
-    );
+    r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 1, 1, 1)]);
+    r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 1, 1, 2)]);
     r.undo_pixel("docA").unwrap(); // cursor 1
     // new branch
-    r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 1, 1, 1)],
-        vec![tile(0, 0, 1, 1, 9)],
-    );
+    r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 1, 1, 9)]);
     assert_eq!(r.get_history_cursor("docA"), Some(2));
     // redo must be inert (truncated)
     assert!(r.redo_pixel("docA").is_none());
@@ -247,12 +181,7 @@ fn deep_history_cursor_unchanged_across_many_entries() {
     r.add_layer("docA", "L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
     let n: u8 = 50;
     for i in 1..=n {
-        r.apply_pixel_patch(
-            "docA",
-            "L1",
-            vec![tile(0, 0, 1, 1, i - 1)],
-            vec![tile(0, 0, 1, 1, i)],
-        );
+        r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 1, 1, i)]);
     }
     assert_eq!(r.get_history_cursor("docA"), Some(n as usize));
     assert_eq!(r.get_history_version("docA"), Some(n as u64));
@@ -856,13 +785,12 @@ fn apply_pixel_patch_rejects_malformed_input_gracefully() {
 
     let oob = tile(60, 0, 64, 64, 7);
     assert!(
-        r.apply_pixel_patch("d", "L", vec![], vec![oob]).is_none(),
+        r.apply_pixel_patch("d", "L", vec![oob]).is_none(),
         "OOB patch must be rejected gracefully"
     );
     let zero_w = tile(0, 0, 0, 64, 7);
     assert!(
-        r.apply_pixel_patch("d", "L", vec![], vec![zero_w])
-            .is_none(),
+        r.apply_pixel_patch("d", "L", vec![zero_w]).is_none(),
         "zero-width patch must be rejected gracefully"
     );
     let mm = TilePatch {
@@ -873,7 +801,7 @@ fn apply_pixel_patch_rejects_malformed_input_gracefully() {
         data: vec![0u8; 4 * 4 * 4 - 1],
     };
     assert!(
-        r.apply_pixel_patch("d", "L", vec![], vec![mm]).is_none(),
+        r.apply_pixel_patch("d", "L", vec![mm]).is_none(),
         "len-mismatch patch must be rejected gracefully"
     );
 

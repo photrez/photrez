@@ -19,11 +19,7 @@ pub struct DocumentCore {
     pub(crate) cursor: usize,
     pub(crate) next_seq: u64,
     pub(crate) max_depth: usize, // Bound the pixel-only history stream (FIFO eviction of the oldest entry).
-    pub(crate) max_entries: usize, // Bound metadata/snapshot entries so renames cannot grow the stream forever.
-    pub(crate) adapters: Vec<String>, // "native" is implicit and always available
-    // External-pending barrier: while Some, the host owes a
-    // protocol_history_cursor_commit and every command is rejected until then.
-    pub(crate) pending_external: Option<(u64, String)>,
+    pub(crate) max_entries: usize, // Bound metadata entries so renames cannot grow the stream forever.
     // Set by the Undo/Redo walker for a `Pixel` entry, then drained by
     // `DocumentPixelStore` right after `apply()`: the engine owns no pixels.
     pub(crate) pending_pixels: Vec<(String, Vec<TilePatch>, Arc<StateNode>)>,
@@ -45,9 +41,6 @@ pub struct DocumentCore {
     // Replica of the persisted content, reconciled with layer edits. `None`
     // until seeded; `incomplete` flags layers the next push must reconstruct.
     pub(crate) replica: Option<PtzReplica>,
-    // External REDO steps handed off with no layer restatement. Counted rather
-    // than raised: an error would strand the pending-external barrier.
-    pub(crate) external_post_state_gaps: u64,
 }
 impl Default for DocumentCore {
     fn default() -> Self {
@@ -60,8 +53,6 @@ impl Default for DocumentCore {
             next_seq: 1,
             max_depth: 50,
             max_entries: MAX_HISTORY_ENTRIES,
-            adapters: Vec::new(),
-            pending_external: None,
             pending_pixels: Vec::new(),
             pending_crop_bake: None,
             pending_rasterize: None,
@@ -69,7 +60,6 @@ impl Default for DocumentCore {
             replica: None,
             selection: None,
             doc_size: None,
-            external_post_state_gaps: 0,
         }
     }
 }
@@ -94,11 +84,6 @@ impl DocumentCore {
     /// shadow seed) has set it.
     pub fn doc_size(&self) -> Option<(f64, f64)> {
         self.doc_size
-    }
-
-    /// Borrow the layer set for an O(1) pre-transition capture.
-    pub(crate) fn layers(&self) -> &LayerSet {
-        &self.layers
     }
 
     /// Read the current engine selection state, if any.
@@ -170,17 +155,6 @@ impl DocumentCore {
         // Keep `next_resource` ahead of any id the push carried.
         if let Some(max_res) = self.layers.iter().map(|l| l.resource_id).max() {
             self.next_resource = self.next_resource.max(max_res.saturating_add(1));
-        }
-
-        // A host-handoff entry's sync: capture the post-sync side so undo/redo
-        // can restore layer order. Only an empty slot is filled.
-        if self.cursor > 0 {
-            let post_sync = self.layers.clone();
-            if let EntryPayload::External { after, .. } = &mut self.entries[self.cursor - 1].payload
-                && after.is_none()
-            {
-                *after = Some(post_sync);
-            }
         }
 
         // Unconditional refresh so SelectAll / Invert read fresh dims; the

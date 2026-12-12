@@ -39,68 +39,7 @@ impl DocumentCore {
                 message: format!("expected version {} got {}", expected, self.version),
             });
         }
-        // External-pending barrier (history-stream invariant): a host handoff is
-        // outstanding — no new command may enter until the cursor commit lands.
-        if let Some((seq, dir)) = &self.pending_external {
-            return Err(ProtocolError {
-                code: "E_EXTERNAL_PENDING".to_string(),
-                message: format!(
-                    "external history transition pending: commit seq {} direction {} first",
-                    seq, dir
-                ),
-            });
-        }
         let base = self.version;
-        // History stream: external record is its own transition event.
-        if let Command::RecordExternalTransition {
-            label,
-            affected_layer_ids,
-            adapter_id,
-            token,
-            memory_cost_bytes,
-            doc_size_before,
-            doc_size_after,
-            minted_layer_ids,
-        } = envelope.command
-        {
-            self.record_external(
-                &label,
-                &affected_layer_ids,
-                &adapter_id,
-                &token,
-                memory_cost_bytes,
-                doc_size_before,
-                doc_size_after,
-                &minted_layer_ids,
-            )?;
-            // Note: record_external already bumps version; do not bump again.
-            // Layers unchanged here - reconcile intentionally skipped (host executes
-            // external mutation out-of-band).
-            return Ok(CommandResult {
-                document_version: self.version,
-                delta: RenderDelta {
-                    base_version: base,
-                    version: self.version,
-                    changes: Vec::new(),
-                    width: None,
-                    height: None,
-                },
-                status: Some("external-recorded".to_string()),
-                external_seq: None,
-                pixel_patches: None,
-                external_token: None,
-            });
-        }
-        // Walker handoff marker: set when an undo/redo step lands on an
-        // EXTERNAL entry — host executes via its adapter then confirms with
-        // protocol_history_cursor_commit (which performs the DV bump).
-        let mut external_handoff: Option<u64> = None;
-        let mut handoff_dir = "";
-        // The host's token for the External entry this step landed on, handed
-        // back so the host can find the pre-op rasters it parked under that
-        // token at record time. Set by the undo and redo External arms; None for
-        // every other step.
-        let mut external_token: Option<String> = None;
         // Additive document-size signal for this delta: set by the canvas-size arms
         // and by the undo/redo walker when a canvas entry's dimensions are restored.
         // None for every other command, so the delta stays byte-identical.
@@ -131,8 +70,7 @@ impl DocumentCore {
             | Command::SelectAll
             | Command::InvertSelection
             | Command::TransformLayer { .. }
-            | Command::SetOpacity { .. }
-            | Command::BrushStroke { .. }) => self.apply_selection_or_transform_arm(cmd)?,
+            | Command::SetOpacity { .. }) => self.apply_selection_or_transform_arm(cmd)?,
             // -- Structural command arms (duplicate / merge-down / merge-selected /
             //    flatten / rasterize) --
             // Each arm delegates to a private helper in document/structural.rs
@@ -208,50 +146,10 @@ impl DocumentCore {
                 }
                 changes
             }
-            // Handled by the early-return above (kept for exhaustiveness).
-            Command::RecordExternalTransition { .. } => Vec::new(),
             Command::Undo => {
                 if self.cursor == 0 {
                     // No-op undo: DV still bumps (accepted transition event).
                     Vec::new()
-                } else if matches!(
-                    &self.entries[self.cursor - 1].payload,
-                    EntryPayload::External { .. }
-                ) {
-                    // External (host-handoff) entry: restore the captured layer
-                    // order natively and emit the ordered restatement, then route
-                    // the host handoff so the external store steps its own cursor (the
-                    // cursor moves on the cursor commit, not here).
-                    let (seq, changes) = self.restore_external_layers(self.cursor - 1, "undo");
-                    // Document size: both halves are HOST-supplied (the engine's
-                    // own `doc_size` is baseline-only and goes stale after the
-                    // first host crop, so it is never the source here). Surface a
-                    // size delta only when the host supplied BOTH halves and they
-                    // differ. BOTH is required: a half-supplied pair is an
-                    // incomplete answer, and restoring whichever half happens to be
-                    // present would resize the document to a size the host never
-                    // said this transition was undoing. A metadata External
-                    // (delete/move/reorder), an absent after half, or a size-neutral
-                    // mutation with equal halves therefore emits no size at all,
-                    // which keeps it an empty layer delta for the host and leaves
-                    // its fall-through routing untouched.
-                    let (before_size, after_size, token) =
-                        match &self.entries[self.cursor - 1].payload {
-                            EntryPayload::External {
-                                doc_size_before,
-                                doc_size_after,
-                                token,
-                                ..
-                            } => (*doc_size_before, *doc_size_after, Some(token.clone())),
-                            _ => (None, None, None),
-                        };
-                    external_token = token;
-                    if before_size.is_some() && after_size.is_some() && before_size != after_size {
-                        delta_dims = before_size;
-                    }
-                    external_handoff = Some(seq);
-                    handoff_dir = "undo";
-                    changes
                 } else {
                     let e = &self.entries[self.cursor - 1];
                     match &e.payload {
@@ -263,7 +161,7 @@ impl DocumentCore {
                             ..
                         } => {
                             let new_layers =
-                                Self::restore_with_foreign(&self.layers, before, after, true);
+                                Self::restore_with_foreign(&self.layers, before, after);
                             // `new_layers` is the merged end state (captured entry
                             // vector + foreign survivors). `diff_walker` emits Remove
                             // for ids the entry introduced (current \ merged) and an
@@ -330,50 +228,12 @@ impl DocumentCore {
                             }
                             Vec::new()
                         }
-                        EntryPayload::Snapshot { .. } => {
-                            // Snapshot undo/redo is handled by the dedicated
-                            // undo_snapshot/redo_snapshot path (it restores the
-                            // metadata + bitmap-token reference); the metadata
-                            // walker leaves Snapshot entries untouched.
-                            Vec::new()
-                        }
-                        // External entries are handled above (captured native
-                        // order restore + host handoff); unreachable here.
-                        EntryPayload::External { .. } => Vec::new(),
                     }
                 }
             }
             Command::Redo => {
                 if self.cursor >= self.entries.len() {
                     Vec::new()
-                } else if matches!(
-                    &self.entries[self.cursor].payload,
-                    EntryPayload::External { .. }
-                ) {
-                    // External (host-handoff) entry: see the undo arm. Redo
-                    // restores the up-projected side captured at the sync.
-                    let (seq, changes) = self.restore_external_layers(self.cursor, "redo");
-                    // Document size, symmetric to the undo arm and driven by the
-                    // same host-supplied pair: redo re-applies the AFTER half, and
-                    // both halves must be present for the same reason they must on
-                    // undo.
-                    let (before_size, after_size, token) = match &self.entries[self.cursor].payload
-                    {
-                        EntryPayload::External {
-                            doc_size_before,
-                            doc_size_after,
-                            token,
-                            ..
-                        } => (*doc_size_before, *doc_size_after, Some(token.clone())),
-                        _ => (None, None, None),
-                    };
-                    external_token = token;
-                    if before_size.is_some() && after_size.is_some() && before_size != after_size {
-                        delta_dims = after_size;
-                    }
-                    external_handoff = Some(seq);
-                    handoff_dir = "redo";
-                    changes
                 } else {
                     let e = &self.entries[self.cursor];
                     match &e.payload {
@@ -385,7 +245,7 @@ impl DocumentCore {
                             ..
                         } => {
                             let new_layers =
-                                Self::restore_with_foreign(&self.layers, after, before, true);
+                                Self::restore_with_foreign(&self.layers, after, before);
                             // `new_layers` is the merged end state; `diff_walker`
                             // emits the authoritative full-vector delta (see undo arm).
                             let changes = Self::diff_walker(&self.layers, &new_layers);
@@ -437,50 +297,10 @@ impl DocumentCore {
                             }
                             Vec::new()
                         }
-                        EntryPayload::Snapshot { .. } => {
-                            // See undo branch: snapshot entries are owned by
-                            // undo_snapshot/redo_snapshot, not the walker.
-                            Vec::new()
-                        }
-                        // See undo branch: external entries are handled above
-                        // (captured native order restore + host handoff).
-                        EntryPayload::External { .. } => Vec::new(),
                     }
                 }
             }
         };
-        if let Some(seq) = external_handoff {
-            self.pending_external = Some((seq, handoff_dir.to_string()));
-            // The layer vector was restored natively from the entry's captured
-            // set, so this delta is the ordered restatement the host projection
-            // reconstructs order from. The version still advances only on the
-            // cursor commit; the cursor itself is moved there, not here.
-            //
-            // A host crop's document size rides the SAME early return: the arms
-            // above set `delta_dims` only when the host supplied a differing pair,
-            // so `None` here means "this transition changed no size" and the delta
-            // stays a pure layer restatement the host reads exactly as before.
-            let (width, height) = match delta_dims {
-                Some((w, h)) => (Some(w), Some(h)),
-                None => (None, None),
-            };
-            return Ok(CommandResult {
-                document_version: self.version,
-                delta: RenderDelta {
-                    base_version: base,
-                    version: self.version,
-                    changes,
-                    width,
-                    height,
-                },
-                status: Some("external".to_string()),
-                external_seq: Some(seq),
-                pixel_patches: None,
-                // The token the host minted for this entry, handed back so the
-                // host can re-apply the pre-op rasters it parked under it.
-                external_token,
-            });
-        }
         self.version += 1;
         self.reconcile_replica();
         let (width, height) = match delta_dims {
@@ -496,10 +316,7 @@ impl DocumentCore {
                 width,
                 height,
             },
-            status: None,
-            external_seq: None,
             pixel_patches: None,
-            external_token: None,
         })
     }
 }

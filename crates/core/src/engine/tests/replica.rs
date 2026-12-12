@@ -137,9 +137,7 @@ fn seeded_engine() -> DocumentCore {
 
 #[test]
 fn seeded_selection_inverts_instead_of_selecting_all() {
-    // RED before fix: seed_ptz loaded the selection into the replica
-    // only, so InvertSelection read the empty engine field and selected
-    // the whole canvas. GREEN: the engine selection seeds from the push.
+    // InvertSelection reads the seeded engine selection, not an empty field.
     let mut doc = doc_3();
     doc.width = 64.0;
     doc.height = 64.0;
@@ -525,29 +523,11 @@ fn full_reseed_clears_incomplete_and_tombstones() {
 }
 
 #[test]
-fn noop_and_external_transition_leave_shadow_unchanged() {
+fn noop_leaves_shadow_unchanged() {
     let mut e = seeded_engine();
     let before = e.ptz_content().unwrap().clone();
     e.apply(env(Command::Noop)).unwrap();
     assert_eq!(*e.ptz_content().unwrap(), before, "Noop unchanged");
-    e.register_adapter("a");
-    e.apply(env(Command::RecordExternalTransition {
-        label: "x".to_string(),
-        affected_layer_ids: vec![],
-        adapter_id: "a".to_string(),
-        token: "t".to_string(),
-        memory_cost_bytes: 0,
-        // Size-neutral transition: this test is about canonical-shadow refresh.
-        doc_size_before: None,
-        doc_size_after: None,
-        minted_layer_ids: vec![],
-    }))
-    .unwrap();
-    assert_eq!(
-        *e.ptz_content().unwrap(),
-        before,
-        "RecordExternalTransition unchanged"
-    );
     assert!(!e.replica_incomplete());
 }
 

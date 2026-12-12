@@ -1,7 +1,7 @@
 use super::{reg, tile};
 use crate::document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D};
+use crate::pixel::PixelStoreBytes;
 use crate::pixel::store::PixelStoreRegistry;
-use crate::pixel::{HistoryDepth, PixelStoreBytes};
 
 fn seed_content(doc_id: &str, layer_id: &str, width: f64, height: f64) -> PtzDocumentContent {
     PtzDocumentContent {
@@ -124,7 +124,7 @@ struct SeedSnapshot {
     store_bytes: Option<PixelStoreBytes>,
     cursor: Option<usize>,
     version: Option<u64>,
-    history: Option<HistoryDepth>,
+    history_len: Option<usize>,
     content: Option<PtzDocumentContent>,
 }
 
@@ -147,7 +147,7 @@ fn snapshot(r: &PixelStoreRegistry, layer_ids: &[&str]) -> SeedSnapshot {
         store_bytes: r.get_store_bytes(DOC),
         cursor: r.get_history_cursor(DOC),
         version: r.get_history_version(DOC),
-        history: r.get_history_depth(DOC),
+        history_len: r.docs.get(DOC).map(|d| d.history.entries.len()),
         content: r.document_content(DOC).cloned(),
     }
 }
@@ -162,13 +162,8 @@ fn seeded_nondefault_baseline() -> (PixelStoreRegistry, PtzDocumentContent) {
         .expect("nondefault baseline seed");
     assert_nondefault_metadata(r.document_content(DOC).expect("seeded content"), DOC);
     assert!(
-        r.apply_pixel_patch(
-            DOC,
-            "pixels",
-            vec![tile(0, 0, 2, 1, 0)],
-            vec![tile(0, 0, 2, 1, 9)],
-        )
-        .is_some()
+        r.apply_pixel_patch(DOC, "pixels", vec![tile(0, 0, 2, 1, 9)],)
+            .is_some()
     );
     (r, content)
 }
@@ -197,19 +192,14 @@ fn seed_document_rejects_id_and_dimension_mismatches_without_mutation() {
     let mut r = reg();
     r.add_layer("seed-doc", "pixels", 2, 1, vec![0; 8]).unwrap();
     assert!(
-        r.apply_pixel_patch(
-            "seed-doc",
-            "pixels",
-            vec![tile(0, 0, 2, 1, 0)],
-            vec![tile(0, 0, 2, 1, 7)],
-        )
-        .is_some()
+        r.apply_pixel_patch("seed-doc", "pixels", vec![tile(0, 0, 2, 1, 7)],)
+            .is_some()
     );
 
     let before_pixels = r.get_layer("seed-doc", "pixels").unwrap().pixels.clone();
     let before_cursor = r.get_history_cursor("seed-doc");
     let before_version = r.get_history_version("seed-doc");
-    let before_depth = r.get_history_depth("seed-doc").unwrap().total_depth;
+    let before_entries = r.docs.get("seed-doc").map(|d| d.history.entries.len());
     let before_bytes = r.get_store_bytes("seed-doc").unwrap();
     let mut wrong_layer_id = seed_content("seed-doc", "pixels", 2.0, 1.0);
     wrong_layer_id.layers[0].id = "other-layer".to_string();
@@ -227,8 +217,8 @@ fn seed_document_rejects_id_and_dimension_mismatches_without_mutation() {
         assert_eq!(r.get_history_cursor("seed-doc"), before_cursor);
         assert_eq!(r.get_history_version("seed-doc"), before_version);
         assert_eq!(
-            r.get_history_depth("seed-doc").unwrap().total_depth,
-            before_depth
+            r.docs.get("seed-doc").map(|d| d.history.entries.len()),
+            before_entries
         );
         assert_eq!(r.get_store_bytes("seed-doc"), Some(before_bytes.clone()));
         assert!(r.document_content("seed-doc").is_none());

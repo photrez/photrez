@@ -142,56 +142,6 @@ impl DocumentCore {
                     Ok(Vec::new())
                 }
             }
-            Command::BrushStroke {
-                layer_id,
-                points,
-                settings,
-            } => {
-                if points.is_empty() {
-                    Ok(Vec::new())
-                } else if let Some(pos) = self.layers.position_by_id(&layer_id)
-                    && let Some(mut layer) = self.layers.get(pos).cloned()
-                {
-                    let _e = self.begin_forward("Brush Stroke", std::slice::from_ref(&layer_id));
-                    // dirtyRect must account for brush footprint, not just point bbox
-                    let mut min_x = f64::INFINITY;
-                    let mut max_x = f64::NEG_INFINITY;
-                    let mut min_y = f64::INFINITY;
-                    let mut max_y = f64::NEG_INFINITY;
-                    for p in &points {
-                        if p.x < min_x {
-                            min_x = p.x;
-                        }
-                        if p.x > max_x {
-                            max_x = p.x;
-                        }
-                        if p.y < min_y {
-                            min_y = p.y;
-                        }
-                        if p.y > max_y {
-                            max_y = p.y;
-                        }
-                    }
-                    let radius = (settings.size / 2.0).ceil() as i32;
-                    let x = (min_x.floor() as i32) - radius;
-                    let y = (min_y.floor() as i32) - radius;
-                    let w =
-                        ((max_x - min_x).ceil() as i32 + settings.size.ceil() as i32).max(1) as u32;
-                    let h =
-                        ((max_y - min_y).ceil() as i32 + settings.size.ceil() as i32).max(1) as u32;
-                    layer.dirty_rect = Some(Rect {
-                        x,
-                        y,
-                        width: w,
-                        height: h,
-                    });
-                    self.layers = self.layers.replaced(pos, layer.clone());
-                    self.finish_forward(_e);
-                    Ok(vec![LayerChange::Upsert { layer }])
-                } else {
-                    Ok(Vec::new())
-                }
-            }
             _ => unreachable!("non-selection/transform command reached selection arm"),
         }
     }

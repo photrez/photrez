@@ -173,67 +173,6 @@ fn undo_redo_via_delta() {
 }
 
 #[test]
-fn brush_stroke_is_single_command() {
-    let mut eng = DocumentCore::new();
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: Command::AddLayer {
-            id: "layer-L".into(),
-            name: "L".into(),
-            width: 100.0,
-            height: 100.0,
-            index: 999,
-            x: None,
-            y: None,
-            layer_type: None,
-            shape_params: None,
-            text_data: None,
-        },
-    })
-    .unwrap();
-    let id = eng.snapshot().layers[0].id.clone();
-    let v_before = eng.version();
-    let s = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::BrushStroke {
-                layer_id: id.clone(),
-                points: vec![
-                    StrokePoint {
-                        x: 0.0,
-                        y: 0.0,
-                        pressure: 0.5,
-                    },
-                    StrokePoint {
-                        x: 10.0,
-                        y: 10.0,
-                        pressure: 0.8,
-                    },
-                ],
-                settings: BrushSettings {
-                    size: 20.0,
-                    hardness: 0.5,
-                    opacity: 1.0,
-                    flow: 1.0,
-                },
-            },
-        })
-        .unwrap();
-    assert_eq!(s.delta.base_version, v_before);
-    assert_eq!(eng.version(), v_before + 1);
-    assert_eq!(s.delta.changes.len(), 1);
-    // dirtyRect must include footprint, not just point bbox
-    if let LayerChange::Upsert { layer } = &s.delta.changes[0] {
-        // points 0,0 to 10,10 with size 20 => width/height at least 30
-        assert!(layer.dirty_rect.as_ref().unwrap().width >= 30);
-    } else {
-        panic!("expected upsert");
-    }
-}
-
-#[test]
 fn expected_version_matches_accepted() {
     let mut eng = DocumentCore::new();
     eng.apply(CommandEnvelope {

@@ -33,13 +33,13 @@ application imports.
 ## Module boundaries
 
 - `engine` owns the live document: `DocumentCore`, its history stream, command
-  dispatch, the structural and canvas families, the structural-sharing `LayerSet`,
-  and the snapshot DTO. `document` is only the re-export of `photrez-document`.
+  dispatch, the structural and canvas families, and the structural-sharing
+  `LayerSet`. `document` is only the re-export of `photrez-document`.
 - `raster` holds the pixel buffer, tiles, the copy-on-write state-node seam, the
   compute kernels, and the paint and brush geometry. It uses no `engine`,
   `document`, `pixel`, `wire`, or `protocol` type, and an inherent method of a
   raster type lives in `raster`.
-- `pixel` holds the registry, the document store, and the history-aware byte
+- `pixel` holds the registry, the document store, and the test-only byte
   accounting. It may use `raster`, never the reverse, and it re-exports
   `photrez-format`'s `export` so the host's save path keeps one entry point.
 - `wire` may use `document` and `raster::tile`. It must not use `pixel::store`,
@@ -48,8 +48,8 @@ application imports.
   must not use `pixel::store` or `pixel::document_store`.
 - `pixel::document_store` is the only pixel module allowed to use `engine`.
 - `pixel::store` may use `pixel::document_store`, never the reverse.
-- `pixel::history` re-exports `PayloadKind`, and `pixel::byte_accounting` reads
-  `EntryPayload`. Neither reaches `engine::state` or `engine::snapshot`.
+- `pixel::byte_accounting` is test-only and reads `EntryPayload`; it does not
+  reach `engine::state`.
 - `render` is its own package (`photrez-render`) and composites through
   `render::input::RenderInput`, which `pixel::store::PixelStoreRegistry` implements
   here. Compositing must not gain a registry, store, or history import: that would
@@ -96,8 +96,6 @@ application imports.
   method on a re-exported type.
 - The raw process-global registry is test-only. Do not re-export new functions
   from it.
-- `geometry` and `parallel` are public leaf helpers with no in-repo caller. Do
-  not add behavior there without a consumer.
 - `pixel::store -> raster::paint::raster` is a real composition edge. Do not
   extend it.
 
