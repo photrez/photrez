@@ -341,3 +341,27 @@ fn canonical_layer_carries_every_persisted_field() {
         "PtzLayer key set must equal LayerNode superset"
     );
 }
+
+#[test]
+fn document_view_is_copy_and_round_trips_to_content() {
+    use std::sync::Arc;
+
+    let content = PtzDocumentContent::from_ptz_document_json(
+        r#"{"id":"doc","name":"Doc","width":12,"height":8,"layers":[{"id":"L1","name":"A","type":"raster","visible":true,"opacity":1.0,"locked":false,"blendMode":"normal","transform":{"x":1,"y":2,"scaleX":1,"scaleY":1,"rotation":0,"flipH":false,"flipV":false},"width":12,"height":8}],"selection":null}"#,
+    )
+    .expect("content parses");
+    let arcs: Vec<Arc<PtzLayer>> = content.layers.iter().cloned().map(Arc::new).collect();
+    let selection = content.selection.clone();
+    let view = DocumentView {
+        id: &content.id,
+        name: &content.name,
+        width: content.width,
+        height: content.height,
+        layers: &arcs,
+        selection: selection.as_ref(),
+    };
+    let copied = view;
+    assert_eq!(copied.id, "doc");
+    assert_eq!(copied.layers.len(), 1);
+    assert_eq!(copied.to_ptz_content(), content);
+}

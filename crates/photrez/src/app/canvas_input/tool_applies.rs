@@ -297,7 +297,7 @@ impl App {
             .sessions
             .get(&doc_id)
             .and_then(|session| session.loaded_document().content_snapshot())
-            .and_then(|content| content.selection.clone())
+            .and_then(|content| content.selection)
         else {
             return (false, 0, 0, 0, 0, 0, false);
         };
@@ -426,7 +426,7 @@ impl App {
                 let content = loaded
                     .content_snapshot()
                     .ok_or_else(|| "loaded content is missing".to_string())?;
-                photrez_core::render::compositor::composite_layers_in_region_with_font_data(
+                photrez_core::render::compositor::composite_view_in_region_with_font_data(
                     content,
                     &loaded.registry,
                     Some(crate::INTER),

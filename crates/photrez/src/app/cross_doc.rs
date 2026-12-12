@@ -370,7 +370,7 @@ impl App {
         self.sessions
             .get(doc_id)
             .and_then(|session| session.loaded_document().content_snapshot())
-            .map(|content| content.layers.clone())
+            .map(|content| content.to_ptz_content().layers)
             .ok_or_else(|| "the document is not open".to_string())
     }
 

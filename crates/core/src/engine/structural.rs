@@ -1,7 +1,7 @@
-// Structural arms emit Removes for vanished ids then every surviving layer as an
-// ordered Upsert, so the host must refresh the full snapshot rather than apply in place.
+// Structural arms (duplicate / merge / flatten / rasterize / adjustment bake)
+// mutate the single authoritative layer set in place under one history entry.
 use super::*;
-use crate::document::content::{BlendMode, LayerType};
+use crate::document::content::{BlendMode, LayerType, Transform2D};
 use crate::engine::duplicate_name::next_duplicate_name;
 
 /// Build an E_INVALID-style ProtocolError (mirrors the other arms' reject shape).
@@ -12,14 +12,25 @@ fn e_invalid(msg: &str) -> ProtocolError {
     }
 }
 
-/// Document dims from the canonical shadow, or E_INVALID when none is seeded:
-/// the engine keeps no dims of its own.
+/// Document dims, or E_INVALID when none is seeded.
 fn canonical_dims(engine: &DocumentCore) -> Result<(f64, f64), ProtocolError> {
-    match &engine.replica {
-        Some(sh) => Ok((sh.doc.width, sh.doc.height)),
-        None => Err(e_invalid(
-            "structural merge/flatten requires a seeded canonical document (host must seed before merge/flatten)",
-        )),
+    engine.doc_size.ok_or_else(|| {
+        e_invalid(
+            "structural merge/flatten requires a seeded document (host must seed before merge/flatten)",
+        )
+    })
+}
+
+/// Identity placement shared by the engine-minted raster nodes.
+fn identity_transform() -> Transform2D {
+    Transform2D {
+        x: 0.0,
+        y: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
     }
 }
 
@@ -27,11 +38,7 @@ impl DocumentCore {
     /// Duplicate a layer above its source with a fresh resource id (it owns an
     /// independent bitmap), dropping the background flag and bottom locks. The
     /// name follows the duplicate-name planner.
-    pub(crate) fn apply_duplicate(
-        &mut self,
-        id: &str,
-        new_id: &str,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    pub(crate) fn apply_duplicate(&mut self, id: &str, new_id: &str) -> Result<(), ProtocolError> {
         // Host owns identity: a non-empty, unique new_id is required.
         if new_id.is_empty() {
             return Err(e_invalid("a duplicated layer needs a non-empty id"));
@@ -46,10 +53,10 @@ impl DocumentCore {
         // which throws (documented divergence).
         let pos = match self.layers.position_by_id(id) {
             Some(p) => p,
-            None => return Ok(Vec::new()),
+            None => return Ok(()),
         };
         let Some(src) = self.layers.get(pos).cloned() else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let names: Vec<&str> = self.layers.0.iter().map(|l| l.name.as_str()).collect();
         let name = next_duplicate_name(&names, &src.name);
@@ -58,25 +65,17 @@ impl DocumentCore {
         let mut nl = src;
         nl.id = new_id.to_string();
         nl.name = name;
-        nl.resource_id = rid;
-        nl.locked = Some(false);
+        nl.resource_id = Some(rid);
+        nl.locked = false;
         nl.is_background = None;
         nl.lock_position = None;
         nl.lock_rotation = None;
         nl.lock_transparency = None;
         let _e = self.begin_forward("Duplicate Layer", &[new_id.to_string()]);
         // Insert above the source (at the source index; index 0 = top of stack).
-        self.layers = self.layers.insert_at(nl.clone(), pos);
+        self.layers = self.layers.insert_at(nl, pos);
         self.finish_forward(_e);
-        // Delta: no removes + every layer upserted in final engine order.
-        Ok(self
-            .layers
-            .0
-            .iter()
-            .map(|l| LayerChange::Upsert {
-                layer: l.as_ref().clone(),
-            })
-            .collect())
+        Ok(())
     }
 
     /// Merge a layer down: a raster node named after the bottom layer, with its
@@ -86,7 +85,7 @@ impl DocumentCore {
         &mut self,
         id: &str,
         merged_id: &str,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    ) -> Result<(), ProtocolError> {
         if merged_id.is_empty() {
             return Err(e_invalid("a merged layer needs a non-empty id"));
         }
@@ -98,85 +97,57 @@ impl DocumentCore {
         }
         let pos = match self.layers.position_by_id(id) {
             Some(p) => p,
-            None => return Ok(Vec::new()),
+            None => return Ok(()),
         };
         let bottom_pos = pos + 1;
         if bottom_pos >= self.layers.0.len() {
             // Nothing below: cannot merge (index guard).
-            return Ok(Vec::new());
+            return Ok(());
         }
         let Some(top) = self.layers.get(pos).cloned() else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let Some(bottom) = self.layers.get(bottom_pos).cloned() else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let name = bottom.name.clone();
-        let locked = bottom.locked == Some(true) || top.locked == Some(true);
-        let blend_mode = bottom.blend_mode.clone().unwrap_or(BlendMode::Normal);
+        let locked = bottom.locked || top.locked;
+        let blend_mode = bottom.blend_mode.clone();
         let (w, h) = canonical_dims(self)?;
         let rid = self.next_resource;
         self.next_resource += 1;
-        let merged = LayerMeta {
+        let merged = PtzLayer {
             id: merged_id.to_string(),
             name,
+            layer_type: LayerType::Raster,
             visible: true,
             opacity: 1.0,
-            resource_id: rid,
-            x: 0.0,
-            y: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            rotation: 0.0,
-            dirty_rect: Some(Rect {
-                x: 0,
-                y: 0,
-                width: 1,
-                height: 1,
-            }),
-            layer_type: Some(LayerType::Raster),
-            blend_mode: Some(blend_mode),
-            locked: Some(locked),
+            locked,
+            is_background: None,
             lock_transparency: None,
             lock_position: None,
             lock_rotation: None,
-            is_background: None,
             has_adjustments: None,
-            width: Some(w),
-            height: Some(h),
-            flip_h: None,
-            flip_v: None,
+            basic_adjustment: None,
+            resource_id: Some(rid),
+            blend_mode,
+            transform: identity_transform(),
+            width: w,
+            height: h,
             shape_params: None,
             text_data: None,
-            basic_adjustment: None,
         };
         let affected = vec![top.id.clone(), bottom.id.clone(), merged_id.to_string()];
         let _e = self.begin_forward("Merge Down", &affected);
         // Remove bottom first, then top: the higher removal does not shift `pos`.
         // Insert the merged node back at the pair's original position.
-        let set = self
+        self.layers = self
             .layers
             .removed(bottom_pos)
             .removed(pos)
-            .insert_at(merged.clone(), pos);
-        self.layers = set;
+            .insert_at(merged, pos);
         self.finish_forward(_e);
-        let mut changes = vec![
-            LayerChange::Remove {
-                id: top.id.clone(),
-                resource_id: top.resource_id,
-            },
-            LayerChange::Remove {
-                id: bottom.id.clone(),
-                resource_id: bottom.resource_id,
-            },
-        ];
-        for l in self.layers.0.iter() {
-            changes.push(LayerChange::Upsert {
-                layer: l.as_ref().clone(),
-            });
-        }
-        Ok(changes)
+        Ok(())
     }
 
     /// Merge selected layers into one raster node at their highest position:
@@ -185,7 +156,7 @@ impl DocumentCore {
         &mut self,
         ids: &[String],
         merged_id: &str,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    ) -> Result<(), ProtocolError> {
         if merged_id.is_empty() {
             return Err(e_invalid("mergeSelected mergedId must not be empty"));
         }
@@ -196,55 +167,43 @@ impl DocumentCore {
             )));
         }
         if ids.len() < 2 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         // selected = engine layers with id in ids, IN STACK ORDER (top first).
-        let mut selected: Vec<LayerMeta> = Vec::new();
+        let mut selected: Vec<PtzLayer> = Vec::new();
         for l in self.layers.0.iter() {
             if ids.contains(&l.id) {
                 selected.push(l.as_ref().clone());
             }
         }
         if selected.len() < 2 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let name = selected[0].name.clone();
-        let locked = selected.iter().any(|l| l.locked == Some(true));
+        let locked = selected.iter().any(|l| l.locked);
         let (w, h) = canonical_dims(self)?;
         let rid = self.next_resource;
         self.next_resource += 1;
-        let merged = LayerMeta {
+        let merged = PtzLayer {
             id: merged_id.to_string(),
             name,
+            layer_type: LayerType::Raster,
             visible: true,
             opacity: 1.0,
-            resource_id: rid,
-            x: 0.0,
-            y: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            rotation: 0.0,
-            dirty_rect: Some(Rect {
-                x: 0,
-                y: 0,
-                width: 1,
-                height: 1,
-            }),
-            layer_type: Some(LayerType::Raster),
-            blend_mode: Some(BlendMode::Normal),
-            locked: Some(locked),
+            locked,
+            is_background: None,
             lock_transparency: None,
             lock_position: None,
             lock_rotation: None,
-            is_background: None,
             has_adjustments: None,
-            width: Some(w),
-            height: Some(h),
-            flip_h: None,
-            flip_v: None,
+            basic_adjustment: None,
+            resource_id: Some(rid),
+            blend_mode: BlendMode::Normal,
+            transform: identity_transform(),
+            width: w,
+            height: h,
             shape_params: None,
             text_data: None,
-            basic_adjustment: None,
         };
         // Remove all selected ids in descending index order (keeps indices
         // stable), then insert the merged node at the highest selected position.
@@ -253,7 +212,7 @@ impl DocumentCore {
             .filter_map(|s| self.layers.position_by_id(&s.id))
             .collect();
         let Some(highest_pos) = positions.iter().copied().min() else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         positions.sort_unstable_by(|a, b| b.cmp(a));
         let mut affected: Vec<String> = selected.iter().map(|s| s.id.clone()).collect();
@@ -263,30 +222,15 @@ impl DocumentCore {
         for p in &positions {
             set = set.removed(*p);
         }
-        set = set.insert_at(merged.clone(), highest_pos);
+        set = set.insert_at(merged, highest_pos);
         self.layers = set;
         self.finish_forward(_e);
-        let mut changes = Vec::new();
-        for sel in &selected {
-            changes.push(LayerChange::Remove {
-                id: sel.id.clone(),
-                resource_id: sel.resource_id,
-            });
-        }
-        for l in self.layers.0.iter() {
-            changes.push(LayerChange::Upsert {
-                layer: l.as_ref().clone(),
-            });
-        }
-        Ok(changes)
+        Ok(())
     }
 
     /// Flatten every layer into one Background raster node. A single-layer
     /// document is a silent no-op.
-    pub(crate) fn apply_flatten(
-        &mut self,
-        merged_id: &str,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    pub(crate) fn apply_flatten(&mut self, merged_id: &str) -> Result<(), ProtocolError> {
         if merged_id.is_empty() {
             return Err(e_invalid("flatten mergedId must not be empty"));
         }
@@ -297,70 +241,46 @@ impl DocumentCore {
             )));
         }
         if self.layers.0.len() <= 1 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let (w, h) = canonical_dims(self)?;
         let rid = self.next_resource;
         self.next_resource += 1;
-        let merged = LayerMeta {
+        let merged = PtzLayer {
             id: merged_id.to_string(),
             name: "Background".to_string(),
+            layer_type: LayerType::Raster,
             visible: true,
             opacity: 1.0,
-            resource_id: rid,
-            x: 0.0,
-            y: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            rotation: 0.0,
-            dirty_rect: Some(Rect {
-                x: 0,
-                y: 0,
-                width: 1,
-                height: 1,
-            }),
-            layer_type: Some(LayerType::Raster),
-            blend_mode: Some(BlendMode::Normal),
-            // Flatten rule: locked stays false; the background flags carry the
-            // locks.
-            locked: Some(false),
+            // Flatten rule: the base lock stays false; the background flags
+            // carry the position/rotation locks.
+            locked: false,
+            is_background: Some(true),
             lock_transparency: None,
             lock_position: Some(true),
             lock_rotation: Some(true),
-            is_background: Some(true),
             has_adjustments: None,
-            width: Some(w),
-            height: Some(h),
-            flip_h: None,
-            flip_v: None,
+            basic_adjustment: None,
+            resource_id: Some(rid),
+            blend_mode: BlendMode::Normal,
+            transform: identity_transform(),
+            width: w,
+            height: h,
             shape_params: None,
             text_data: None,
-            basic_adjustment: None,
         };
-        let old_ids: Vec<(String, ResourceId)> = self
+        let affected: Vec<String> = self
             .layers
             .0
             .iter()
-            .map(|l| (l.id.clone(), l.resource_id))
-            .collect();
-        let affected: Vec<String> = old_ids
-            .iter()
-            .map(|(id, _)| id.clone())
+            .map(|l| l.id.clone())
             .chain(std::iter::once(merged_id.to_string()))
             .collect();
         let _e = self.begin_forward("Flatten Image", &affected);
         // Replace the entire layer set with the single merged node.
-        self.layers = LayerSet::from_layers(vec![merged.clone()]);
+        self.layers = LayerSet::from_layers(vec![merged]);
         self.finish_forward(_e);
-        let mut changes: Vec<LayerChange> = Vec::new();
-        for (id, rid2) in &old_ids {
-            changes.push(LayerChange::Remove {
-                id: id.clone(),
-                resource_id: *rid2,
-            });
-        }
-        changes.push(LayerChange::Upsert { layer: merged });
-        Ok(changes)
+        Ok(())
     }
 
     /// Bake a basic adjustment into the pixels: clear it and adopt the bitmap
@@ -370,16 +290,16 @@ impl DocumentCore {
         &mut self,
         id: &str,
         pixels: Option<&crate::wire::command::RasterizePixels>,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    ) -> Result<(), ProtocolError> {
         let pos = match self.layers.position_by_id(id) {
             Some(p) => p,
-            None => return Ok(Vec::new()),
+            None => return Ok(()),
         };
         let Some(layer) = self.layers.get(pos).cloned() else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let Some(adjustment) = layer.basic_adjustment.clone() else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let all_zero = adjustment.brightness == 0.0
             && adjustment.contrast == 0.0
@@ -417,8 +337,8 @@ impl DocumentCore {
         nl.basic_adjustment = None;
         nl.has_adjustments = Some(false);
         if let Some((width, height, rgba)) = &material {
-            nl.width = Some(f64::from(*width));
-            nl.height = Some(f64::from(*height));
+            nl.width = f64::from(*width);
+            nl.height = f64::from(*height);
             self.pending_adjustment_bake =
                 Some(crate::engine::adjustment_bake::ApplyAdjustmentPlan {
                     entry_index: entry,
@@ -428,15 +348,9 @@ impl DocumentCore {
                     rgba: rgba.clone(),
                 });
         }
-        nl.dirty_rect = Some(Rect {
-            x: 0,
-            y: 0,
-            width: 1,
-            height: 1,
-        });
-        self.layers = self.layers.replaced(pos, nl.clone());
+        self.layers = self.layers.replaced(pos, nl);
         self.finish_forward(entry);
-        Ok(vec![LayerChange::Upsert { layer: nl }])
+        Ok(())
     }
 
     /// Rasterize a parametric (shape/text) layer: drop its params, keep bitmap,
@@ -444,25 +358,23 @@ impl DocumentCore {
     /// no-op.
     ///
     /// `pixels` is the host-rendered bitmap that materializes the canonical
-    /// buffer, drained by `DocumentPixelStore` through `pending_rasterize`. With
-    /// it the layer becomes bitmap-sized; without it the change is metadata-only
-    /// and the layer stays un-compositable (the documented rasterize defect).
+    /// buffer, drained by `DocumentPixelStore` through `pending_rasterize`.
     pub(crate) fn apply_rasterize(
         &mut self,
         id: &str,
         pixels: Option<&crate::wire::command::RasterizePixels>,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    ) -> Result<(), ProtocolError> {
         let pos = match self.layers.position_by_id(id) {
             Some(p) => p,
-            None => return Ok(Vec::new()),
+            None => return Ok(()),
         };
         // Capture the original parametric kind before overwriting.
         let Some(layer) = self.layers.get(pos) else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let kind = match &layer.layer_type {
-            Some(kind @ (LayerType::Shape | LayerType::Text)) => kind.clone(),
-            _ => return Ok(Vec::new()),
+            kind @ (LayerType::Shape | LayerType::Text) => kind.clone(),
+            _ => return Ok(()),
         };
         let material = match pixels {
             Some(pixels) => {
@@ -508,10 +420,10 @@ impl DocumentCore {
             None => None,
         };
         let Some(mut nl) = self.layers.get(pos).cloned() else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let _e = self.begin_forward("Rasterize Layer", &[id.to_string()]);
-        nl.layer_type = Some(LayerType::Raster);
+        nl.layer_type = LayerType::Raster;
         match kind {
             LayerType::Shape => nl.shape_params = None,
             LayerType::Text => nl.text_data = None,
@@ -519,8 +431,8 @@ impl DocumentCore {
         }
         if let Some((width, height, rgba)) = &material {
             // The materialized bitmap defines the layer frame.
-            nl.width = Some(f64::from(*width));
-            nl.height = Some(f64::from(*height));
+            nl.width = f64::from(*width);
+            nl.height = f64::from(*height);
             self.pending_rasterize = Some(crate::engine::rasterize_bake::RasterizePlan {
                 layer_id: id.to_string(),
                 width: *width,
@@ -529,14 +441,8 @@ impl DocumentCore {
             });
         }
         // Adjustments, dims (without a materialized bitmap) and transform stay.
-        nl.dirty_rect = Some(Rect {
-            x: 0,
-            y: 0,
-            width: 1,
-            height: 1,
-        });
-        self.layers = self.layers.replaced(pos, nl.clone());
+        self.layers = self.layers.replaced(pos, nl);
         self.finish_forward(_e);
-        Ok(vec![LayerChange::Upsert { layer: nl }])
+        Ok(())
     }
 }

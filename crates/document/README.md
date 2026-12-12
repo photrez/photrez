@@ -6,10 +6,9 @@ The canonical Photrez document model. The package is workspace-internal
 ## Owns
 
 - `content`: the persisted document content model. It carries layers, transforms, blend
-  modes, viewport, and selection state.
+  modes, viewport, and selection state, plus `DocumentView`, the borrowed
+  `Copy` read view of a live document.
 - `layer_params`: the nested per-layer payloads (shape, text, basic adjustment).
-- `layer`: `LayerMeta`, the per-layer metadata value the engine stores in
-  history, its dirty `Rect`, and the `LayerChange` delta one command emits.
 - `identity`: `ResourceId`, the token handle for a layer's pixel resource.
 
 ## Does not own
@@ -18,7 +17,7 @@ The canonical Photrez document model. The package is workspace-internal
   `photrez-core`.
 - The `.ptz` envelope, the JSON writers, and file I/O. Those stay in
   `photrez-core::ptz`.
-- Rendering. The compositor reads `LayerMeta`; it does not define a layer type.
+- Rendering. The compositor reads `PtzLayer`; it does not define a layer type.
 
 Serialized field names here are the `.ptz` on-disk contract. A change must be
 additive and ship a migrator; see [`docs/ptz-migration.md`](../../docs/ptz-migration.md).

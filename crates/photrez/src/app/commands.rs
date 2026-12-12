@@ -683,7 +683,7 @@ impl App {
         let content = loaded
             .content_snapshot()
             .ok_or_else(|| "Export failed: the document content is missing".to_owned())?;
-        let composite = photrez_core::render::compositor::composite_layers_with_font_data(
+        let composite = photrez_core::render::compositor::composite_view_with_font_data(
             content,
             &loaded.registry,
             Some(crate::INTER),
@@ -736,7 +736,7 @@ impl App {
                 "loaded document content is missing".into(),
             ))
         })?;
-        let rendered = photrez_core::render::compositor::composite_layers_with_font_data(
+        let rendered = photrez_core::render::compositor::composite_view_with_font_data(
             content,
             &loaded.registry,
             Some(crate::INTER),

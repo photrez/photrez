@@ -2,10 +2,7 @@ use super::*;
 use crate::document::content::BasicAdjustment;
 
 impl DocumentCore {
-    pub(super) fn apply_metadata_arm(
-        &mut self,
-        command: Command,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    pub(super) fn apply_metadata_arm(&mut self, command: Command) -> Result<(), ProtocolError> {
         match command {
             // Unknown id is ignored: no error, no history entry.
             Command::SetVisible { id, visible } => {
@@ -14,17 +11,8 @@ impl DocumentCore {
                 {
                     let _e = self.begin_forward("Set Visible", std::slice::from_ref(&id));
                     layer.visible = visible;
-                    layer.dirty_rect = Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    });
-                    self.layers = self.layers.replaced(pos, layer.clone());
+                    self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
-                    Ok(vec![LayerChange::Upsert { layer }])
-                } else {
-                    Ok(Vec::new())
                 }
             }
             Command::SetLocked { id, kind, locked } => {
@@ -33,22 +21,13 @@ impl DocumentCore {
                 {
                     let _e = self.begin_forward("Set Lock", std::slice::from_ref(&id));
                     match kind {
-                        LockKind::Base => layer.locked = Some(locked),
+                        LockKind::Base => layer.locked = locked,
                         LockKind::Transparency => layer.lock_transparency = Some(locked),
                         LockKind::Position => layer.lock_position = Some(locked),
                         LockKind::Rotation => layer.lock_rotation = Some(locked),
                     }
-                    layer.dirty_rect = Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    });
-                    self.layers = self.layers.replaced(pos, layer.clone());
+                    self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
-                    Ok(vec![LayerChange::Upsert { layer }])
-                } else {
-                    Ok(Vec::new())
                 }
             }
             Command::Rename { id, name } => {
@@ -56,25 +35,16 @@ impl DocumentCore {
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
                     let _e = self.begin_forward("Rename", std::slice::from_ref(&id));
-                    layer.name = name.clone();
+                    layer.name = name;
                     if layer.is_background == Some(true) {
-                        // Explicit false, not None: the replica merge treats
-                        // None as "no opinion" and keeps the old flags.
+                        // Explicit false, not None: a background that is renamed
+                        // stops being the pinned bottom layer.
                         layer.is_background = Some(false);
                         layer.lock_position = Some(false);
                         layer.lock_rotation = Some(false);
                     }
-                    layer.dirty_rect = Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    });
-                    self.layers = self.layers.replaced(pos, layer.clone());
+                    self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
-                    Ok(vec![LayerChange::Upsert { layer }])
-                } else {
-                    Ok(Vec::new())
                 }
             }
             Command::Reorder { id, to } => {
@@ -99,41 +69,28 @@ impl DocumentCore {
                         .map(|l| l.is_background == Some(true))
                         .unwrap_or(false)
                     {
-                        Ok(Vec::new())
-                    } else {
-                        let Some(layer) = self.layers.get(pos).cloned() else {
-                            return Ok(Vec::new());
-                        };
-                        let _e = self.begin_forward("Reorder", std::slice::from_ref(&id));
-                        let removed = self.layers.removed(pos);
-                        let clamped = to.min(removed.0.len());
-                        self.layers = removed.insert_at(layer.clone(), clamped);
-                        // Re-seat the Background at the bottom if the move pushed it off.
-                        if let Some(bg_pos) = self
-                            .layers
-                            .0
-                            .iter()
-                            .position(|l| l.is_background == Some(true))
-                            && bg_pos != self.layers.0.len() - 1
-                            && let Some(bg) = self.layers.get(bg_pos).cloned()
-                        {
-                            let without = self.layers.removed(bg_pos);
-                            self.layers = without.insert_at(bg.clone(), without.0.len());
-                        }
-                        self.finish_forward(_e);
-                        // Engine order, so the host reconciles the new stacking
-                        // from a single delta.
-                        Ok(self
-                            .layers
-                            .0
-                            .iter()
-                            .map(|l| LayerChange::Upsert {
-                                layer: l.as_ref().clone(),
-                            })
-                            .collect())
+                        return Ok(());
                     }
-                } else {
-                    Ok(Vec::new())
+                    let Some(layer) = self.layers.get(pos).cloned() else {
+                        return Ok(());
+                    };
+                    let _e = self.begin_forward("Reorder", std::slice::from_ref(&id));
+                    let removed = self.layers.removed(pos);
+                    let clamped = to.min(removed.0.len());
+                    self.layers = removed.insert_at(layer, clamped);
+                    // Re-seat the Background at the bottom if the move pushed it off.
+                    if let Some(bg_pos) = self
+                        .layers
+                        .0
+                        .iter()
+                        .position(|l| l.is_background == Some(true))
+                        && bg_pos != self.layers.0.len() - 1
+                        && let Some(bg) = self.layers.get(bg_pos).cloned()
+                    {
+                        let without = self.layers.removed(bg_pos);
+                        self.layers = without.insert_at(bg, without.0.len());
+                    }
+                    self.finish_forward(_e);
                 }
             }
             Command::SetBackgroundFlag { id } => {
@@ -145,17 +102,8 @@ impl DocumentCore {
                     layer.is_background = Some(true);
                     layer.lock_position = Some(true);
                     layer.lock_rotation = Some(true);
-                    layer.dirty_rect = Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    });
-                    self.layers = self.layers.replaced(pos, layer.clone());
+                    self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
-                    Ok(vec![LayerChange::Upsert { layer }])
-                } else {
-                    Ok(Vec::new())
                 }
             }
             Command::SetBlendMode { id, mode } => {
@@ -163,18 +111,9 @@ impl DocumentCore {
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
                     let _e = self.begin_forward("Set Blend Mode", std::slice::from_ref(&id));
-                    layer.blend_mode = Some(mode);
-                    layer.dirty_rect = Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    });
-                    self.layers = self.layers.replaced(pos, layer.clone());
+                    layer.blend_mode = mode;
+                    self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
-                    Ok(vec![LayerChange::Upsert { layer }])
-                } else {
-                    Ok(Vec::new())
                 }
             }
             Command::SetLayerParams {
@@ -206,28 +145,19 @@ impl DocumentCore {
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
                     let _e = self.begin_forward("Set Layer Params", std::slice::from_ref(&id));
-                    if let Some(p) = shape_params.clone() {
+                    if let Some(p) = shape_params {
                         layer.shape_params = Some(p);
                     }
-                    if let Some(t) = text_data.clone() {
+                    if let Some(t) = text_data {
                         layer.text_data = Some(t);
                     }
-                    layer.dirty_rect = Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    });
-                    self.layers = self.layers.replaced(pos, layer.clone());
+                    self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
-                    Ok(vec![LayerChange::Upsert { layer }])
-                } else {
-                    Ok(Vec::new())
                 }
             }
             Command::SetAdjustment { id, adjustment } => {
                 // Some sets the adjustment and derives has_adjustments from the
-                // channels; None clears both. Unknown id is a silent no-op.
+                // channels; None clears it. Unknown id is a silent no-op.
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
@@ -247,24 +177,23 @@ impl DocumentCore {
                             layer.has_adjustments = Some(b != 0.0 || c != 0.0 || s != 0.0);
                         }
                         None => {
+                            // Preserve an absent flag when the layer never had
+                            // an adjustment: a v3 file without the key must not
+                            // gain `hasAdjustments: false` from a clear.
+                            let had_opinion =
+                                layer.basic_adjustment.is_some() || layer.has_adjustments.is_some();
                             layer.basic_adjustment = None;
-                            layer.has_adjustments = Some(false);
+                            if had_opinion {
+                                layer.has_adjustments = Some(false);
+                            }
                         }
                     }
-                    layer.dirty_rect = Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    });
-                    self.layers = self.layers.replaced(pos, layer.clone());
+                    self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
-                    Ok(vec![LayerChange::Upsert { layer }])
-                } else {
-                    Ok(Vec::new())
                 }
             }
             _ => unreachable!("non-metadata command reached metadata arm"),
         }
+        Ok(())
     }
 }

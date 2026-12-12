@@ -132,7 +132,7 @@ fn save_writes_live_content_that_no_longer_matches_the_file() {
     let mut content = loaded
         .content_snapshot()
         .expect("typed content is present")
-        .clone();
+        .to_ptz_content();
     content.layers.push(content.layers[0].clone());
     let document_id = loaded.document_id().to_owned();
     let second_layer_id = "layer-2";
@@ -164,7 +164,7 @@ fn save_writes_live_content_that_no_longer_matches_the_file() {
     );
     assert_eq!(saved_content.layers[1].id, "layer-2");
     assert_eq!(saved_content.layers[1].name, content.layers[1].name);
-    assert_eq!(saved_content.selection, content.selection);
+    assert_eq!(saved_content.selection.cloned(), content.selection);
     assert!(
         saved
             .registry
@@ -370,10 +370,8 @@ fn multi_layer_shape_text_save_reload_preserves_composite_and_params() {
     );
 }
 
-/// RED: the save path replaced a post-publication failure with the temp-removal
-/// error, so a caller was told nothing had landed after the file was live.
-/// GREEN: the real save path keeps `E_PUBLISHED` and the archive stays at the
-/// destination even when the cleanup attempt also fails.
+/// A post-publication failure keeps `E_PUBLISHED`, and the archive stays at
+/// the destination even when the cleanup attempt also fails.
 #[test]
 fn a_published_save_keeps_its_result_when_cleanup_fails() {
     use crate::save_stream::{fail_next_parent_sync, fail_next_temp_removal_on_any_session};
@@ -409,9 +407,8 @@ fn a_published_save_keeps_its_result_when_cleanup_fails() {
         .expect("cancellation released the destination for a later save");
 }
 
-/// RED: a validated 0x0 raster hit the decoder limit before the zero check, so
-/// a document the loader accepted failed to save. GREEN: the empty raster has
-/// no pixels and no archive entry.
+/// A 0x0 empty raster has no pixels and contributes no PNG entry, so a
+/// document the loader accepts also saves.
 #[test]
 fn a_zero_by_zero_empty_raster_saves_without_a_png_entry() {
     // The document keeps a nonzero size; only the raster layer is 0x0, which is
@@ -436,9 +433,8 @@ fn a_zero_by_zero_empty_raster_saves_without_a_png_entry() {
     );
 }
 
-/// RED: a non-finite layer coordinate serialized as `null`, so the save
-/// published a document the loader could not reopen. GREEN: the save path
-/// detects it before any write.
+/// A non-finite layer coordinate serializes as `null`, which the loader
+/// cannot reopen. The save path detects it before any write.
 #[test]
 fn a_non_finite_layer_placement_is_detected_before_publication() {
     let mut layer: photrez_core::document::content::PtzLayer =
@@ -451,8 +447,8 @@ fn a_non_finite_layer_placement_is_detected_before_publication() {
     );
 }
 
-/// RED: a non-Unicode output name was published and then reported lossily, so
-/// the reply named a different file. GREEN: refuse before publication.
+/// A non-Unicode output name is refused before publication. A lossy report
+/// would name a different file than the published one.
 #[cfg(unix)]
 #[test]
 fn a_non_unicode_output_name_is_refused_before_publication() {

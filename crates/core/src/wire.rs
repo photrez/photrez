@@ -5,6 +5,3 @@
 pub(crate) mod command;
 pub(crate) mod history;
 pub(crate) mod projection;
-
-#[cfg(test)]
-mod tests;

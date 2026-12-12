@@ -32,7 +32,7 @@ impl App {
             .sessions
             .get(&doc_id)
             .and_then(|session| session.loaded_document().content_snapshot())
-            .map(|content| content.layers.clone())
+            .map(|content| content.layers.to_vec())
             .unwrap_or_default();
         self.state.update(cx, |state, _| {
             let preserve_empty_selection = selected.is_none()
@@ -319,7 +319,7 @@ impl App {
         if let Some(session) = self.sessions.get(doc_id) {
             let loaded = session.loaded_document();
             if let Some(content) = loaded.content_snapshot() {
-                for layer in &content.layers {
+                for layer in content.layers {
                     let image = if matches!(layer.layer_type, LayerType::Raster) {
                         loaded
                             .registry

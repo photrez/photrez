@@ -44,8 +44,8 @@ pub enum BlendMode {
 
 /// PtzLayer: every persisted layer field, TYPED.
 /// Pixels are NOT stored: a raster layer's two bitmap slots are represented
-/// by `resource_id` (a token handle, mirroring
-/// LayerMeta.resource_id). `bitmapEpoch` is intentionally excluded (transient).
+/// by `resource_id` (a token handle). `bitmapEpoch` is intentionally excluded
+/// (transient).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PtzLayer {
@@ -68,7 +68,7 @@ pub struct PtzLayer {
     pub has_adjustments: Option<bool>,
     #[serde(default)]
     pub basic_adjustment: Option<BasicAdjustment>,
-    /// Token handle to the layer's pixel resource. Mirrors LayerMeta.resource_id.
+    /// Token handle to the layer's pixel resource.
     /// None for non-raster layers. Replaces the two bitmap slots a raster layer
     /// carried. Absent in v3 saved files (which carry no resource tokens);
     /// deserializes to None.

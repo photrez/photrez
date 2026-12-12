@@ -20,7 +20,7 @@ impl App {
                 .sessions
                 .get(&doc_id)
                 .and_then(|session| session.loaded_document().content_snapshot())
-                .and_then(|content| content.selection.clone())
+                .and_then(|content| content.selection)
         {
             overlay.selection = Some(crate::display::canvas_bridge::SelectionOverlay {
                 x: selection.x,

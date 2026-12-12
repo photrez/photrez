@@ -163,7 +163,7 @@ impl App {
             Vec::new()
         };
         let mut boxes: Vec<(u64, (f64, f64, f64, f64))> = Vec::new();
-        for layer in &content.layers {
+        for layer in content.layers {
             if !layer.visible || layer.locked || layer.is_background == Some(true) {
                 continue;
             }

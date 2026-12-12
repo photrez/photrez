@@ -39,8 +39,8 @@ impl LoadedDocument {
         &self.document_id
     }
 
-    /// Typed PTZ content while the candidate's core registry retains it.
-    pub fn content_snapshot(&self) -> Option<&PtzDocumentContent> {
+    /// Borrowed PTZ content view while the candidate's core registry retains it.
+    pub fn content_snapshot(&self) -> Option<photrez_core::document::content::DocumentView<'_>> {
         self.registry.document_content(&self.document_id)
     }
 
@@ -320,7 +320,7 @@ pub fn load_document_candidate_with_progress(
     let content = registry
         .document_content(&document_id)
         .ok_or_else(|| ServiceError::Internal("seeded document content is missing".into()))?;
-    let composite = photrez_core::render::compositor::composite_layers_with_font_data(
+    let composite = photrez_core::render::compositor::composite_view_with_font_data(
         content,
         &registry,
         Some(photrez_core::INTER),

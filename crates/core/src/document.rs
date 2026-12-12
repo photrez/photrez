@@ -3,4 +3,4 @@
 // dispatch that change them live in `engine`. Re-exported so `photrez-core` stays
 // the single entry point the application imports.
 
-pub use photrez_document::{content, identity, layer, layer_params};
+pub use photrez_document::{content, identity, layer_params};

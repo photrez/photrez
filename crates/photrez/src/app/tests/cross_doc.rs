@@ -23,7 +23,7 @@ fn content(app: &Entity<App>, cx: &gpui_kit::App, doc_id: &str) -> PtzDocumentCo
         .loaded_document()
         .content_snapshot()
         .expect("the document has content")
-        .clone()
+        .to_ptz_content()
 }
 
 fn layer_count(app: &Entity<App>, cx: &gpui_kit::App, doc_id: &str) -> usize {

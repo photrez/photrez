@@ -29,7 +29,7 @@ impl App {
         let content = loaded
             .content_snapshot()
             .ok_or_else(|| "loaded content is missing".to_string())?;
-        Ok((doc_id, content.layers.clone()))
+        Ok((doc_id, content.to_ptz_content().layers))
     }
 
     /// Align to the canvas by mode: 0 left, 1 centre-x, 2 right, 3 top,

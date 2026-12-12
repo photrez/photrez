@@ -29,7 +29,7 @@ pub(crate) struct PixelDelta {
 #[derive(Debug)]
 pub(crate) enum EntryPayload {
     // Native metadata transition: before/after layer sets. Stored as
-    // structural-sharing `LayerSet`s (Arc<Vec<Arc<LayerMeta>>>) so unchanged
+    // structural-sharing `LayerSet`s (Arc<Vec<Arc<PtzLayer>>>) so unchanged
     // layers SHARE pointers and undo/redo is an O(1) Arc swap (mirrors the
     // `Pixel` path's `Arc<StateNode>` COW).
     Native {

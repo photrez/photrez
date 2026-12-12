@@ -425,7 +425,7 @@ impl App {
         self.sessions
             .get(doc_id)
             .and_then(|session| session.loaded_document().content_snapshot())
-            .cloned()
+            .map(|content| content.to_ptz_content())
             .ok_or_else(|| "loaded content is missing".to_string())
     }
 
@@ -557,6 +557,7 @@ impl App {
             .iter()
             .find(|layer| layer.id == core_id)
             .ok_or_else(|| "the layer is missing from the document".to_string())?
+            .as_ref()
             .clone();
         Ok((doc_id, layer))
     }

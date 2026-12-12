@@ -70,7 +70,7 @@ pub(super) fn render_bytes(loaded: &crate::services::document::LoadedDocument) -
     if !preview_within_budget(content.width, content.height) {
         return Vec::new();
     }
-    let Ok(rendered) = photrez_core::render::compositor::composite_layers_with_font_data(
+    let Ok(rendered) = photrez_core::render::compositor::composite_view_with_font_data(
         content,
         &loaded.registry,
         Some(crate::INTER),
@@ -722,7 +722,7 @@ impl PhotrezApp {
             version,
             session.is_dirty(),
             layers,
-            content.selection.clone(),
+            content.selection.cloned(),
             (content.width, content.height),
             if include_pixels {
                 render_bytes(loaded)

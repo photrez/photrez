@@ -227,7 +227,7 @@ fn transform_drag_previews_before_commit_and_undo_restores(cx: &mut gpui_kit::Te
             let mut expected_content = loaded
                 .content_snapshot()
                 .expect("canonical document content")
-                .clone();
+                .to_ptz_content();
             let drag = app.transform_drag_for_test().expect("live drag");
             let layer = expected_content
                 .layers
@@ -441,8 +441,7 @@ fn multi_selection_drag_moves_every_selected_layer(cx: &mut gpui_kit::TestAppCon
                 .unwrap()
                 .loaded_document()
                 .content_snapshot()
-                .unwrap()
-                .clone();
+                .unwrap();
             content
                 .layers
                 .iter()
@@ -458,8 +457,7 @@ fn multi_selection_drag_moves_every_selected_layer(cx: &mut gpui_kit::TestAppCon
                 .unwrap()
                 .loaded_document()
                 .content_snapshot()
-                .unwrap()
-                .clone();
+                .unwrap();
             assert_eq!(content.layers.len(), 2);
             for (id, x, y) in before {
                 let layer = content.layers.iter().find(|layer| layer.id == id).unwrap();

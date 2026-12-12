@@ -1,4 +1,4 @@
-// Wire-contract pins for the command envelope + layer delta (single-layer arms).
+// Wire-contract pins for the command envelope + single-layer arms.
 use super::*;
 
 #[test]
@@ -9,12 +9,11 @@ fn contract_and_document_versions_are_distinct() {
         .apply(CommandEnvelope {
             contract_version: CONTRACT_VERSION,
             expected_version: None,
-            command: Command::Noop,
+            command: Command::ClearSelection,
         })
         .unwrap();
     assert_eq!(r.document_version, 1);
-    assert_eq!(r.delta.base_version, 0);
-    assert_eq!(r.delta.version, 1);
+    assert_eq!(eng.version(), r.document_version);
 }
 
 #[test]
@@ -24,24 +23,23 @@ fn rejects_wrong_contract_version() {
         .apply(CommandEnvelope {
             contract_version: 999,
             expected_version: None,
-            command: Command::Noop,
+            command: Command::ClearSelection,
         })
         .unwrap_err();
     assert_eq!(err.code, "E_CONTRACT_VERSION");
 }
 
 #[test]
-fn snapshot_reports_version_after_ping() {
+fn snapshot_reports_version_after_command() {
     let mut eng = DocumentCore::new();
     eng.apply(CommandEnvelope {
         contract_version: CONTRACT_VERSION,
         expected_version: None,
-        command: Command::Ping { echo: "a".into() },
+        command: Command::ClearSelection,
     })
     .unwrap();
-    let snap = eng.snapshot();
-    assert_eq!(snap.version, 1);
-    assert_eq!(snap.layers.len(), 1);
+    assert_eq!(eng.version(), 1);
+    assert_eq!(eng.view().layers.len(), 0);
 }
 
 #[test]
@@ -65,9 +63,9 @@ fn add_delete_transform_opacity_single_owner() {
             },
         })
         .unwrap();
-    assert_eq!(eng.snapshot().layers.len(), 1);
-    let id = eng.snapshot().layers[0].id.clone();
-    let res_id = eng.snapshot().layers[0].resource_id;
+    assert_eq!(eng.view().layers.len(), 1);
+    let id = eng.view().layers[0].id.clone();
+    let res_id = eng.view().layers[0].resource_id;
     let t = eng
         .apply(CommandEnvelope {
             contract_version: CONTRACT_VERSION,
@@ -86,9 +84,9 @@ fn add_delete_transform_opacity_single_owner() {
             },
         })
         .unwrap();
-    assert_eq!(t.delta.base_version, a.delta.version);
-    assert_eq!(eng.snapshot().layers[0].x, 10.0);
-    assert_eq!(eng.snapshot().layers[0].resource_id, res_id); // stable
+    assert_eq!(t.document_version, a.document_version + 1);
+    assert_eq!(eng.view().layers[0].transform.x, 10.0);
+    assert_eq!(eng.view().layers[0].resource_id, res_id); // stable
     let o = eng
         .apply(CommandEnvelope {
             contract_version: CONTRACT_VERSION,
@@ -99,8 +97,8 @@ fn add_delete_transform_opacity_single_owner() {
             },
         })
         .unwrap();
-    assert_eq!(eng.snapshot().layers[0].opacity, 0.5);
-    assert!(o.delta.changes[0].clone().is_upsert());
+    assert_eq!(eng.view().layers[0].opacity, 0.5);
+    assert_eq!(o.document_version, t.document_version + 1);
     let d = eng
         .apply(CommandEnvelope {
             contract_version: CONTRACT_VERSION,
@@ -108,21 +106,12 @@ fn add_delete_transform_opacity_single_owner() {
             command: Command::DeleteLayer { id: id.clone() },
         })
         .unwrap();
-    assert_eq!(eng.snapshot().layers.len(), 0);
-    assert!(matches!(d.delta.changes[0], LayerChange::Remove { .. }));
-}
-
-trait IsUpsert {
-    fn is_upsert(&self) -> bool;
-}
-impl IsUpsert for LayerChange {
-    fn is_upsert(&self) -> bool {
-        matches!(self, LayerChange::Upsert { .. })
-    }
+    assert_eq!(eng.view().layers.len(), 0);
+    assert_eq!(d.document_version, o.document_version + 1);
 }
 
 #[test]
-fn undo_redo_via_delta() {
+fn undo_redo_restores_opacity() {
     let mut eng = DocumentCore::new();
     eng.apply(CommandEnvelope {
         contract_version: CONTRACT_VERSION,
@@ -141,7 +130,7 @@ fn undo_redo_via_delta() {
         },
     })
     .unwrap();
-    let id = eng.snapshot().layers[0].id.clone();
+    let id = eng.view().layers[0].id.clone();
     eng.apply(CommandEnvelope {
         contract_version: CONTRACT_VERSION,
         expected_version: None,
@@ -151,25 +140,21 @@ fn undo_redo_via_delta() {
         },
     })
     .unwrap();
-    assert_eq!(eng.snapshot().layers[0].opacity, 0.3);
-    let u = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::Undo,
-        })
-        .unwrap();
-    assert_eq!(eng.snapshot().layers[0].opacity, 1.0);
-    assert!(u.delta.changes.iter().any(|c| c.is_upsert()));
-    let r = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::Redo,
-        })
-        .unwrap();
-    assert_eq!(eng.snapshot().layers[0].opacity, 0.3);
-    assert!(r.delta.changes.iter().any(|c| c.is_upsert()));
+    assert_eq!(eng.view().layers[0].opacity, 0.3);
+    eng.apply(CommandEnvelope {
+        contract_version: CONTRACT_VERSION,
+        expected_version: None,
+        command: Command::Undo,
+    })
+    .unwrap();
+    assert_eq!(eng.view().layers[0].opacity, 1.0);
+    eng.apply(CommandEnvelope {
+        contract_version: CONTRACT_VERSION,
+        expected_version: None,
+        command: Command::Redo,
+    })
+    .unwrap();
+    assert_eq!(eng.view().layers[0].opacity, 0.3);
 }
 
 #[test]
@@ -211,8 +196,9 @@ fn expected_version_matches_accepted() {
             },
         })
         .unwrap();
-    assert_eq!(r.delta.base_version, v);
-    assert_eq!(eng.snapshot().layers.len(), 2);
+    assert_eq!(r.document_version, v + 1);
+    assert_eq!(eng.version(), v + 1);
+    assert_eq!(eng.view().layers.len(), 2);
 }
 
 #[test]
@@ -236,7 +222,7 @@ fn expected_version_stale_rejected_document_unchanged() {
     })
     .unwrap();
     let v = eng.version();
-    let before_layers = eng.snapshot().layers.clone();
+    let before_layers = eng.view().layers.to_vec();
     let err = eng
         .apply(CommandEnvelope {
             contract_version: CONTRACT_VERSION,
@@ -257,7 +243,7 @@ fn expected_version_stale_rejected_document_unchanged() {
         .unwrap_err();
     assert_eq!(err.code, "E_VERSION_MISMATCH");
     assert_eq!(eng.version(), v);
-    assert_eq!(eng.snapshot().layers, before_layers);
+    assert_eq!(eng.view().layers, before_layers.as_slice());
 }
 
 #[test]
@@ -318,7 +304,7 @@ fn two_concurrent_same_expected_version_exactly_one_accepted() {
     assert!(r2.is_err());
     assert_eq!(r2.unwrap_err().code, "E_VERSION_MISMATCH");
     // only one of B/C added
-    assert_eq!(eng.snapshot().layers.len(), 2);
+    assert_eq!(eng.view().layers.len(), 2);
 }
 
 #[test]
@@ -381,6 +367,6 @@ fn retry_after_snapshot_succeeds_against_new_version() {
             },
         })
         .unwrap();
-    assert_eq!(r.delta.base_version, v0);
-    assert_eq!(eng.snapshot().layers.len(), 2);
+    assert_eq!(r.document_version, v0 + 1);
+    assert_eq!(eng.view().layers.len(), 2);
 }

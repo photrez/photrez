@@ -2,9 +2,9 @@
 // validation is all-or-nothing, and an all-no-op batch creates no entry.
 // Each arm asserts the single-entry rule explicitly so a partial regression
 // cannot hide behind a green redo walk.
+use super::SeedTestLayers;
 use super::commands::{env, layer};
-use crate::document::content::{BasicAdjustment, BlendMode};
-use crate::document::layer::LayerMeta;
+use crate::document::content::{BasicAdjustment, BlendMode, PtzLayer};
 use crate::engine::DocumentCore;
 use crate::wire::command::*;
 
@@ -12,21 +12,22 @@ fn engine_two() -> DocumentCore {
     let mut first = layer();
     first.id = "L1".into();
     first.name = "L1".into();
-    first.resource_id = 1;
+    first.resource_id = Some(1);
     let mut second = layer();
     second.id = "L2".into();
     second.name = "L2".into();
-    second.resource_id = 2;
+    second.resource_id = Some(2);
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![first, second], 0);
+    e.seed_test_layers(vec![first, second], 0);
     e
 }
 
-fn find(e: &DocumentCore, id: &str) -> LayerMeta {
-    e.snapshot()
+fn find(e: &DocumentCore, id: &str) -> PtzLayer {
+    e.view()
         .layers
-        .into_iter()
+        .iter()
         .find(|l| l.id == id)
+        .map(|l| l.as_ref().clone())
         .expect("layer present in snapshot")
 }
 
@@ -63,13 +64,13 @@ fn group_transform_commits_one_entry_and_undo_restores_every_member() {
     }))
     .unwrap();
     assert_eq!(e.cursor(), 1, "both members land in one history entry");
-    assert_eq!(find(&e, "L1").x, 10.0);
-    assert_eq!(find(&e, "L1").scale_x, 2.0);
-    assert_eq!(find(&e, "L2").y, 8.0);
-    assert_eq!(find(&e, "L2").rotation, 90.0);
+    assert_eq!(find(&e, "L1").transform.x, 10.0);
+    assert_eq!(find(&e, "L1").transform.scale_x, 2.0);
+    assert_eq!(find(&e, "L2").transform.y, 8.0);
+    assert_eq!(find(&e, "L2").transform.rotation, 90.0);
     e.apply(env(Command::Undo)).unwrap();
-    assert_eq!(find(&e, "L1").x, 0.0);
-    assert_eq!(find(&e, "L2").y, 0.0);
+    assert_eq!(find(&e, "L1").transform.x, 0.0);
+    assert_eq!(find(&e, "L2").transform.y, 0.0);
     assert_eq!(e.cursor(), 0);
 }
 
@@ -77,19 +78,19 @@ fn group_transform_commits_one_entry_and_undo_restores_every_member() {
 fn group_transform_of_unchanged_values_creates_no_entry() {
     let mut e = engine_two();
     let cursor = e.cursor();
-    let layers = e.snapshot().layers;
+    let layers = e.view().layers.to_vec();
     let identical: Vec<TransformLayerEntry> = layers
         .iter()
         .map(|l| TransformLayerEntry {
             id: l.id.clone(),
             transform: TransformPatch {
-                x: l.x,
-                y: l.y,
-                scale_x: l.scale_x,
-                scale_y: l.scale_y,
-                rotation: l.rotation,
-                flip_h: l.flip_h,
-                flip_v: l.flip_v,
+                x: l.transform.x,
+                y: l.transform.y,
+                scale_x: l.transform.scale_x,
+                scale_y: l.transform.scale_y,
+                rotation: l.transform.rotation,
+                flip_h: Some(l.transform.flip_h),
+                flip_v: Some(l.transform.flip_v),
             },
         })
         .collect();
@@ -103,7 +104,7 @@ fn group_transform_of_unchanged_values_creates_no_entry() {
 #[test]
 fn group_transform_with_an_unknown_id_rejects_before_any_mutation() {
     let mut e = engine_two();
-    let before = e.snapshot().layers;
+    let before = e.view().layers.to_vec();
     let result = e.apply(env(Command::GroupTransformLayers {
         patches: vec![
             TransformLayerEntry {
@@ -134,8 +135,8 @@ fn group_transform_with_an_unknown_id_rejects_before_any_mutation() {
     }));
     assert!(result.is_err(), "an unknown id rejects the whole batch");
     assert_eq!(
-        e.snapshot().layers,
-        before,
+        e.view().layers,
+        before.as_slice(),
         "no member is mutated when any validation step fails"
     );
     assert_eq!(e.cursor(), 0);
@@ -144,7 +145,7 @@ fn group_transform_with_an_unknown_id_rejects_before_any_mutation() {
 #[test]
 fn group_transform_with_a_repeated_id_rejects_before_any_mutation() {
     let mut e = engine_two();
-    let before = e.snapshot().layers;
+    let before = e.view().layers.to_vec();
     let result = e.apply(env(Command::GroupTransformLayers {
         patches: vec![
             TransformLayerEntry {
@@ -174,7 +175,7 @@ fn group_transform_with_a_repeated_id_rejects_before_any_mutation() {
         ],
     }));
     assert!(result.is_err(), "a repeated id rejects the whole batch");
-    assert_eq!(e.snapshot().layers, before);
+    assert_eq!(e.view().layers, before.as_slice());
     assert_eq!(e.cursor(), 0);
 }
 
@@ -239,8 +240,8 @@ fn set_layers_blend_mode_applies_to_all_members() {
     }))
     .unwrap();
     assert_eq!(e.cursor(), 1);
-    assert_eq!(find(&e, "L1").blend_mode, Some(BlendMode::Multiply));
-    assert_eq!(find(&e, "L2").blend_mode, Some(BlendMode::Multiply));
+    assert_eq!(find(&e, "L1").blend_mode, BlendMode::Multiply);
+    assert_eq!(find(&e, "L2").blend_mode, BlendMode::Multiply);
 }
 
 #[test]
@@ -344,13 +345,13 @@ fn apply_basic_adjustment_bakes_into_the_buffer_in_one_entry() {
 fn apply_basic_adjustment_with_unknown_id_is_a_silent_no_op() {
     let mut e = engine_two();
     let cursor = e.cursor();
-    let result = e
-        .apply(env(Command::ApplyBasicAdjustment {
-            id: "nope".into(),
-            pixels: None,
-        }))
-        .unwrap();
-    assert_eq!(result.delta.changes.len(), 0);
+    let before = e.view().layers.to_vec();
+    e.apply(env(Command::ApplyBasicAdjustment {
+        id: "nope".into(),
+        pixels: None,
+    }))
+    .expect("unknown id is a silent no-op");
+    assert_eq!(e.view().layers, before.as_slice());
     assert_eq!(e.cursor(), cursor);
 }
 
@@ -362,20 +363,20 @@ fn delete_layers_removes_all_members_in_one_entry() {
     }))
     .unwrap();
     assert_eq!(e.cursor(), 1);
-    assert_eq!(e.snapshot().layers.len(), 0);
+    assert_eq!(e.view().layers.len(), 0);
     e.apply(env(Command::Undo)).unwrap();
-    assert_eq!(e.snapshot().layers.len(), 2);
+    assert_eq!(e.view().layers.len(), 2);
 }
 
 #[test]
 fn delete_layers_with_an_unknown_id_rejects_before_any_mutation() {
     let mut e = engine_two();
-    let before = e.snapshot().layers;
+    let before = e.view().layers.to_vec();
     let result = e.apply(env(Command::DeleteLayers {
         ids: vec!["L1".into(), "nope".into()],
     }));
     assert!(result.is_err());
-    assert_eq!(e.snapshot().layers, before);
+    assert_eq!(e.view().layers, before.as_slice());
     assert_eq!(e.cursor(), 0);
 }
 
@@ -388,27 +389,27 @@ fn duplicate_layers_clones_sources_and_selects_them_as_one_entry() {
     }))
     .unwrap();
     assert_eq!(e.cursor(), 1);
-    let snapshot = e.snapshot();
+    let snapshot = e.view();
     assert_eq!(snapshot.layers.len(), 4);
     // Clones sit above their sources: full stack top-to-bottom N1, L1, N2, L2.
     let ids: Vec<String> = snapshot.layers.iter().map(|l| l.id.clone()).collect();
     assert_eq!(ids, vec!["N1", "L1", "N2", "L2"]);
-    assert_ne!(find(&e, "N1").resource_id, 1);
-    assert!(!find(&e, "N1").locked.unwrap_or(true));
+    assert_ne!(find(&e, "N1").resource_id, Some(1));
+    assert!(!find(&e, "N1").locked);
     assert!(find(&e, "N1").is_background.is_none());
     e.apply(env(Command::Undo)).unwrap();
-    assert_eq!(e.snapshot().layers.len(), 2);
+    assert_eq!(e.view().layers.len(), 2);
 }
 
 #[test]
 fn duplicate_layers_with_a_present_new_id_rejects_before_any_mutation() {
     let mut e = engine_two();
-    let before = e.snapshot().layers;
+    let before = e.view().layers.to_vec();
     let result = e.apply(env(Command::DuplicateLayers {
         ids: vec!["L1".into(), "L2".into()],
         new_ids: vec!["N1".into(), "L1".into()],
     }));
     assert!(result.is_err());
-    assert_eq!(e.snapshot().layers, before);
+    assert_eq!(e.view().layers, before.as_slice());
     assert_eq!(e.cursor(), 0);
 }

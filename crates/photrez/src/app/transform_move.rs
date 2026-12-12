@@ -758,7 +758,7 @@ impl App {
             crate::app::transform_geometry::layer_aabb(next, dragged_w, dragged_h);
         let mut vertical_targets = vec![0.0, content.width / 2.0, content.width];
         let mut horizontal_targets = vec![0.0, content.height / 2.0, content.height];
-        for layer in &content.layers {
+        for layer in content.layers {
             if layer.id == layer_id || !layer.visible {
                 continue;
             }

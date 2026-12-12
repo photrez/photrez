@@ -3,9 +3,7 @@
 
 use super::tile;
 use crate::pixel::store::{PixelStoreRegistry, registry};
-use crate::protocol::{
-    Command, CommandEnvelope, CommandResult, DocumentCore, HistoryQuery, LayerChange,
-};
+use crate::protocol::{Command, CommandEnvelope, CommandResult, DocumentCore, HistoryQuery};
 
 fn envelope(cmd: Command) -> CommandEnvelope {
     CommandEnvelope {
@@ -46,8 +44,6 @@ fn native_apply_add_layer_records_entry_and_bumps_version_and_snapshot() {
         .expect("apply AddLayer");
 
     assert_eq!(res.document_version, 1, "version advanced on apply");
-    assert_eq!(res.delta.changes.len(), 1, "one layer upsert in delta");
-    assert!(matches!(res.delta.changes[0], LayerChange::Upsert { .. }));
 
     // history_query shows the single applied entry at the tip.
     let q: HistoryQuery = reg.docs.get("doc1").unwrap().history.history_query();
@@ -55,8 +51,7 @@ fn native_apply_add_layer_records_entry_and_bumps_version_and_snapshot() {
     assert_eq!(q.cursor, 1, "cursor at tip");
 
     // snapshot() reflects the applied layer.
-    let snap = reg.docs.get("doc1").unwrap().history.snapshot();
-    assert_eq!(snap.version, 1);
+    let snap = reg.docs.get("doc1").unwrap().history.view();
     assert_eq!(snap.layers.len(), 1);
     assert_eq!(snap.layers[0].name, "bg");
 }
@@ -338,11 +333,11 @@ fn native_engines_are_isolated_per_document() {
     assert_eq!(qa.entries.len(), 1);
     assert_eq!(qb.entries.len(), 1);
     assert_eq!(
-        reg.docs.get("docA").unwrap().history.snapshot().layers[0].name,
+        reg.docs.get("docA").unwrap().history.view().layers[0].name,
         "A"
     );
     assert_eq!(
-        reg.docs.get("docB").unwrap().history.snapshot().layers[0].name,
+        reg.docs.get("docB").unwrap().history.view().layers[0].name,
         "B"
     );
     // Cross-check: docA's engine has no knowledge of docB's layer.
@@ -351,7 +346,7 @@ fn native_engines_are_isolated_per_document() {
             .get("docA")
             .unwrap()
             .history
-            .snapshot()
+            .view()
             .layers
             .iter()
             .all(|l| l.name == "A")

@@ -5,16 +5,15 @@
 // an Upsert of every surviving / new layer in final engine order. The implementation
 // lives in document/structural.rs; this file is the ratchet that pins the
 // current contract so a regression in any arm is caught.
+use super::SeedTestLayers;
 use super::commands::{env, layer, shape_params, text_data};
 use crate::document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D};
-use crate::document::layer::{LayerChange, LayerMeta};
 use crate::engine::DocumentCore;
 use crate::pixel::store::registry as pixel_registry;
 use crate::wire::command::*;
-use crate::wire::projection::RenderSnapshot;
 
-/// Canonical shadow with known dims (10x10, empty layer set) so the merge/flatten
-/// arms can read the canonical shadow for document width/height (they reject
+/// document content with known dims (10x10, empty layer set) so the merge/flatten
+/// arms can read the document content for document width/height (they reject
 /// without it).
 pub(super) fn canonical_dim_doc() -> PtzDocumentContent {
     PtzDocumentContent {
@@ -28,25 +27,26 @@ pub(super) fn canonical_dim_doc() -> PtzDocumentContent {
 }
 
 /// Build a layer from the shared `layer()` helper with explicit id/name/resource id.
-pub(super) fn mk(id: &str, name: &str, rid: u32) -> LayerMeta {
+pub(super) fn mk(id: &str, name: &str, rid: u32) -> PtzLayer {
     let mut l = layer();
     l.id = id.into();
     l.name = name.into();
-    l.resource_id = rid;
+    l.resource_id = Some(rid);
     l
 }
 
 /// Stack order of the current snapshot (top first).
 pub(super) fn ids_of(e: &DocumentCore) -> Vec<String> {
-    e.snapshot().layers.iter().map(|l| l.id.clone()).collect()
+    e.view().layers.iter().map(|l| l.id.clone()).collect()
 }
 
 /// Fetch one layer from the current snapshot by id.
-pub(super) fn layer_by(e: &DocumentCore, id: &str) -> LayerMeta {
-    e.snapshot()
+pub(super) fn layer_by(e: &DocumentCore, id: &str) -> PtzLayer {
+    e.view()
         .layers
-        .into_iter()
+        .iter()
         .find(|l| l.id == id)
+        .map(|l| l.as_ref().clone())
         .expect("layer present")
 }
 
@@ -55,36 +55,27 @@ pub(super) fn layer_by(e: &DocumentCore, id: &str) -> LayerMeta {
 #[test]
 fn duplicate_layer_clones_above_source_and_mints_resource() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", "Layer 1", 10)], 0);
-    let result = e
-        .apply(env(Command::DuplicateLayer {
-            id: "A".into(),
-            new_id: "A2".into(),
-        }))
-        .unwrap();
-    let changes = &result.delta.changes;
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10)], 0);
+    e.apply(env(Command::DuplicateLayer {
+        id: "A".into(),
+        new_id: "A2".into(),
+    }))
+    .unwrap();
     // Clone is inserted directly above the source (index 0 = top of stack).
     assert_eq!(ids_of(&e), vec!["A2", "A"]);
     let clone = layer_by(&e, "A2");
     // resource id is freshly minted from next_resource (10 -> 11 after seeding).
-    assert_eq!(clone.resource_id, 11);
+    assert_eq!(clone.resource_id, Some(11));
     // name follows the copy-suffix rule ("Layer 1" -> "Layer 1 copy").
     assert_eq!(clone.name, "Layer 1 copy");
     // The source keeps its original resource id.
-    assert_eq!(layer_by(&e, "A").resource_id, 10);
-    // No removes; every layer is upserted in final order.
-    assert!(
-        changes
-            .iter()
-            .all(|c| matches!(c, LayerChange::Upsert { .. }))
-    );
-    assert_eq!(changes.len(), 2);
+    assert_eq!(layer_by(&e, "A").resource_id, Some(10));
 }
 
 #[test]
 fn duplicate_layer_derives_copy_sequence() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 1 copy", 20)], 0);
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 1 copy", 20)], 0);
     e.apply(env(Command::DuplicateLayer {
         id: "A".into(),
         new_id: "A3".into(),
@@ -99,11 +90,11 @@ fn duplicate_layer_does_not_inherit_background_or_locks() {
     let mut e = DocumentCore::new();
     let mut src = mk("A", "Layer 1", 10);
     src.is_background = Some(true);
-    src.locked = Some(true);
+    src.locked = true;
     src.lock_position = Some(true);
     src.lock_rotation = Some(true);
     src.lock_transparency = Some(true);
-    e.seed_layers(vec![src], 0);
+    e.seed_test_layers(vec![src], 0);
     e.apply(env(Command::DuplicateLayer {
         id: "A".into(),
         new_id: "A2".into(),
@@ -111,7 +102,7 @@ fn duplicate_layer_does_not_inherit_background_or_locks() {
     .unwrap();
     let clone = layer_by(&e, "A2");
     assert_eq!(clone.is_background, None);
-    assert_eq!(clone.locked, Some(false));
+    assert!(!clone.locked);
     assert_eq!(clone.lock_position, None);
     assert_eq!(clone.lock_rotation, None);
     assert_eq!(clone.lock_transparency, None);
@@ -124,41 +115,41 @@ fn duplicate_layer_clones_full_surface_and_resets_locks() {
     // drops background + all locks.
     let mut e = DocumentCore::new();
     let mut src = mk("A", "Layer 1", 10);
-    src.layer_type = Some(LayerType::Shape);
+    src.layer_type = LayerType::Shape;
     src.shape_params = Some(shape_params());
     src.text_data = Some(text_data());
     src.visible = false;
     src.opacity = 0.5;
     src.is_background = Some(true);
-    src.locked = Some(true);
-    e.seed_layers(vec![src], 0);
+    src.locked = true;
+    e.seed_test_layers(vec![src], 0);
     e.apply(env(Command::DuplicateLayer {
         id: "A".into(),
         new_id: "A2".into(),
     }))
     .unwrap();
     let clone = layer_by(&e, "A2");
-    assert_eq!(clone.resource_id, 11);
-    assert_eq!(clone.layer_type, Some(LayerType::Shape));
+    assert_eq!(clone.resource_id, Some(11));
+    assert_eq!(clone.layer_type, LayerType::Shape);
     assert_eq!(clone.shape_params, Some(shape_params()));
     assert_eq!(clone.text_data, Some(text_data()));
     assert!(!clone.visible);
     assert_eq!(clone.opacity, 0.5);
     // locks / background are reset
     assert_eq!(clone.is_background, None);
-    assert_eq!(clone.locked, Some(false));
+    assert!(!clone.locked);
     assert_eq!(clone.lock_position, None);
     // source is untouched
     let s = layer_by(&e, "A");
-    assert_eq!(s.resource_id, 10);
+    assert_eq!(s.resource_id, Some(10));
     assert_eq!(s.is_background, Some(true));
 }
 
 #[test]
 fn duplicate_layer_rejects_empty_new_id_e_invalid() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", "Layer 1", 10)], 0);
-    let before: RenderSnapshot = e.snapshot();
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10)], 0);
+    let before = e.view().to_ptz_content();
     let r = e.apply(env(Command::DuplicateLayer {
         id: "A".into(),
         new_id: "".into(),
@@ -166,7 +157,7 @@ fn duplicate_layer_rejects_empty_new_id_e_invalid() {
     assert!(r.is_err(), "empty new_id must be rejected");
     assert_eq!(r.unwrap_err().code, "E_INVALID");
     assert_eq!(
-        e.snapshot(),
+        e.view().to_ptz_content(),
         before,
         "rejected command must not mutate engine"
     );
@@ -175,8 +166,8 @@ fn duplicate_layer_rejects_empty_new_id_e_invalid() {
 #[test]
 fn duplicate_layer_rejects_present_new_id_e_invalid() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
-    let before: RenderSnapshot = e.snapshot();
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    let before = e.view().to_ptz_content();
     let r = e.apply(env(Command::DuplicateLayer {
         id: "A".into(),
         new_id: "B".into(),
@@ -184,7 +175,7 @@ fn duplicate_layer_rejects_present_new_id_e_invalid() {
     assert!(r.is_err(), "duplicate of present new_id must be rejected");
     assert_eq!(r.unwrap_err().code, "E_INVALID");
     assert_eq!(
-        e.snapshot(),
+        e.view().to_ptz_content(),
         before,
         "rejected command must not mutate engine"
     );
@@ -195,15 +186,13 @@ fn duplicate_layer_unknown_source_is_noop() {
     // A duplicate of an unknown source id is a no-op: the host owns identity
     // checks, so the engine has nothing to reject here.
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", "Layer 1", 10)], 0);
-    let result = e
-        .apply(env(Command::DuplicateLayer {
-            id: "ZZZ".into(),
-            new_id: "X".into(),
-        }))
-        .unwrap();
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10)], 0);
+    e.apply(env(Command::DuplicateLayer {
+        id: "ZZZ".into(),
+        new_id: "X".into(),
+    }))
+    .unwrap();
     assert_eq!(ids_of(&e), vec!["A"]);
-    assert!(result.delta.changes.is_empty());
 }
 
 // -- MergeDown -------------------------------------------------------------
@@ -212,7 +201,7 @@ fn duplicate_layer_unknown_source_is_noop() {
 fn merge_down_keeps_the_bottom_name_and_inherits_bottom_blend() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
     e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "M".into(),
@@ -222,12 +211,12 @@ fn merge_down_keeps_the_bottom_name_and_inherits_bottom_blend() {
     assert_eq!(ids_of(&e), vec!["M"]);
     let m = layer_by(&e, "M");
     assert_eq!(m.name, "Layer 2");
-    assert_eq!(m.layer_type, Some(LayerType::Raster));
+    assert_eq!(m.layer_type, LayerType::Raster);
     // blend mode inherits the bottom layer's (None -> Normal default).
-    assert_eq!(m.blend_mode, Some(BlendMode::Normal));
-    // rgba dims come from the seeded canonical shadow (10x10).
-    assert_eq!(m.width, Some(10.0));
-    assert_eq!(m.height, Some(10.0));
+    assert_eq!(m.blend_mode, BlendMode::Normal);
+    // rgba dims come from the seeded document content (10x10).
+    assert_eq!(m.width, 10.0);
+    assert_eq!(m.height, 10.0);
 }
 
 #[test]
@@ -236,16 +225,16 @@ fn merge_down_merged_node_mints_fresh_resource_id() {
     // sources (next_resource is minted, not copied).
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
     e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "M".into(),
     }))
     .unwrap();
     let m = layer_by(&e, "M");
-    assert_eq!(m.resource_id, 21);
-    assert_ne!(m.resource_id, 10);
-    assert_ne!(m.resource_id, 20);
+    assert_eq!(m.resource_id, Some(21));
+    assert_ne!(m.resource_id, Some(10));
+    assert_ne!(m.resource_id, Some(20));
 }
 
 #[test]
@@ -253,21 +242,21 @@ fn merge_down_locked_derivation_either_source() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
     let mut a = mk("A", "Layer 1", 10);
-    a.locked = Some(true);
-    e.seed_layers(vec![a, mk("B", "Layer 2", 20)], 0);
+    a.locked = true;
+    e.seed_test_layers(vec![a, mk("B", "Layer 2", 20)], 0);
     e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "M".into(),
     }))
     .unwrap();
-    assert_eq!(layer_by(&e, "M").locked, Some(true));
+    assert!(layer_by(&e, "M").locked);
 }
 
 #[test]
 fn merge_down_unknown_id_is_noop() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
     e.apply(env(Command::MergeDown {
         id: "ZZZ".into(),
         merged_id: "M".into(),
@@ -280,7 +269,7 @@ fn merge_down_unknown_id_is_noop() {
 fn merge_down_bottommost_is_noop() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
     // B is the bottom-most layer; nothing below it to merge into.
     e.apply(env(Command::MergeDown {
         id: "B".into(),
@@ -294,11 +283,10 @@ fn merge_down_bottommost_is_noop() {
 fn merge_down_with_bystanders_places_merged_between_x_and_y() {
     // Bystander-placement ratchet: a pair (A,B) inside a 4-layer stack merges into M at the pair's
     // original position, leaving the bystanders X (above) and Y (below) intact and
-    // in place. The delta is a complete restatement: Remove(top), Remove(bottom),
-    // then Upsert of every survivor in final stack order.
+    // in place.
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(
+    e.seed_test_layers(
         vec![
             mk("X", "Layer X", 10),
             mk("A", "Layer 1", 20),
@@ -307,47 +295,24 @@ fn merge_down_with_bystanders_places_merged_between_x_and_y() {
         ],
         0,
     );
-    let result = e
-        .apply(env(Command::MergeDown {
-            id: "A".into(),
-            merged_id: "M".into(),
-        }))
-        .unwrap();
-    let changes = &result.delta.changes;
+    e.apply(env(Command::MergeDown {
+        id: "A".into(),
+        merged_id: "M".into(),
+    }))
+    .unwrap();
     // Final stack: X, M, Y.
     assert_eq!(ids_of(&e), vec!["X", "M", "Y"]);
     let m = layer_by(&e, "M");
     assert_eq!(m.name, "Layer 2");
-    assert_eq!(m.resource_id, 41);
-    // Delta restatement order: Remove(A), Remove(B), Upsert(X), Upsert(M), Upsert(Y).
-    assert!(matches!(
-        &changes[0],
-        LayerChange::Remove { id, .. } if id == "A"
-    ));
-    assert!(matches!(
-        &changes[1],
-        LayerChange::Remove { id, .. } if id == "B"
-    ));
-    assert!(matches!(
-        &changes[2],
-        LayerChange::Upsert { layer } if layer.id == "X"
-    ));
-    assert!(matches!(
-        &changes[3],
-        LayerChange::Upsert { layer } if layer.id == "M"
-    ));
-    assert!(matches!(
-        &changes[4],
-        LayerChange::Upsert { layer } if layer.id == "Y"
-    ));
+    assert_eq!(m.resource_id, Some(41));
 }
 
 #[test]
 fn merge_down_rejects_empty_and_present_merged_id() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
-    let before: RenderSnapshot = e.snapshot();
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    let before = e.view().to_ptz_content();
     let r1 = e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "".into(),
@@ -355,7 +320,7 @@ fn merge_down_rejects_empty_and_present_merged_id() {
     assert!(r1.is_err(), "empty merged_id must be rejected");
     assert_eq!(r1.unwrap_err().code, "E_INVALID");
     assert_eq!(
-        e.snapshot(),
+        e.view().to_ptz_content(),
         before,
         "rejected merge must not mutate engine"
     );
@@ -366,7 +331,7 @@ fn merge_down_rejects_empty_and_present_merged_id() {
     assert!(r2.is_err(), "present merged_id must be rejected");
     assert_eq!(r2.unwrap_err().code, "E_INVALID");
     assert_eq!(
-        e.snapshot(),
+        e.view().to_ptz_content(),
         before,
         "rejected merge must not mutate engine"
     );
@@ -378,7 +343,7 @@ fn merge_down_rejects_empty_and_present_merged_id() {
 fn merge_selected_keeps_the_topmost_name() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
     e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "B".into()],
         merged_id: "M".into(),
@@ -387,8 +352,8 @@ fn merge_selected_keeps_the_topmost_name() {
     assert_eq!(ids_of(&e), vec!["M"]);
     let m = layer_by(&e, "M");
     assert_eq!(m.name, "Layer 1");
-    assert_eq!(m.layer_type, Some(LayerType::Raster));
-    assert_eq!(m.blend_mode, Some(BlendMode::Normal));
+    assert_eq!(m.layer_type, LayerType::Raster);
+    assert_eq!(m.blend_mode, BlendMode::Normal);
 }
 
 #[test]
@@ -396,7 +361,7 @@ fn merge_selected_merged_node_mints_fresh_resource_id() {
     // Fresh-resource-id ratchet: merge-selected also mints a fresh resource id.
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(
+    e.seed_test_layers(
         vec![
             mk("A", "Layer 1", 10),
             mk("B", "Layer 2", 20),
@@ -410,17 +375,17 @@ fn merge_selected_merged_node_mints_fresh_resource_id() {
     }))
     .unwrap();
     let m = layer_by(&e, "M");
-    assert_eq!(m.resource_id, 31);
-    assert_ne!(m.resource_id, 10);
-    assert_ne!(m.resource_id, 20);
-    assert_ne!(m.resource_id, 30);
+    assert_eq!(m.resource_id, Some(31));
+    assert_ne!(m.resource_id, Some(10));
+    assert_ne!(m.resource_id, Some(20));
+    assert_ne!(m.resource_id, Some(30));
 }
 
 #[test]
 fn merge_selected_three_keeps_the_topmost_name() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(
+    e.seed_test_layers(
         vec![
             mk("A", "Layer 1", 10),
             mk("B", "Layer 2", 20),
@@ -440,7 +405,7 @@ fn merge_selected_three_keeps_the_topmost_name() {
 fn merge_selected_places_merged_at_highest_selected_position() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(
+    e.seed_test_layers(
         vec![
             mk("A", "Layer 1", 10),
             mk("B", "Layer 2", 20),
@@ -463,21 +428,21 @@ fn merge_selected_locked_when_any_selected_locked() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
     let mut b = mk("B", "Layer 2", 20);
-    b.locked = Some(true);
-    e.seed_layers(vec![mk("A", "Layer 1", 10), b], 0);
+    b.locked = true;
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), b], 0);
     e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "B".into()],
         merged_id: "M".into(),
     }))
     .unwrap();
-    assert_eq!(layer_by(&e, "M").locked, Some(true));
+    assert!(layer_by(&e, "M").locked);
 }
 
 #[test]
 fn merge_selected_noop_when_fewer_than_two_ids_or_matched() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
     // Only one matched id -> silent no-op.
     e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "ZZZ".into()],
@@ -491,8 +456,8 @@ fn merge_selected_noop_when_fewer_than_two_ids_or_matched() {
 fn merge_selected_rejects_empty_and_present_merged_id() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
-    let before: RenderSnapshot = e.snapshot();
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    let before = e.view().to_ptz_content();
     let r1 = e.apply(env(Command::MergeSelected {
         ids: vec!["A".into(), "B".into()],
         merged_id: "".into(),
@@ -500,7 +465,7 @@ fn merge_selected_rejects_empty_and_present_merged_id() {
     assert!(r1.is_err(), "empty merged_id must be rejected");
     assert_eq!(r1.unwrap_err().code, "E_INVALID");
     assert_eq!(
-        e.snapshot(),
+        e.view().to_ptz_content(),
         before,
         "rejected merge must not mutate engine"
     );
@@ -511,7 +476,7 @@ fn merge_selected_rejects_empty_and_present_merged_id() {
     assert!(r2.is_err(), "present merged_id must be rejected");
     assert_eq!(r2.unwrap_err().code, "E_INVALID");
     assert_eq!(
-        e.snapshot(),
+        e.view().to_ptz_content(),
         before,
         "rejected merge must not mutate engine"
     );
@@ -525,16 +490,16 @@ fn merge_selected_rejects_empty_and_present_merged_id() {
 fn rasterize_shape_drops_params_and_becomes_raster() {
     let mut e = DocumentCore::new();
     let mut s = mk("A", "Shape", 10);
-    s.layer_type = Some(LayerType::Shape);
+    s.layer_type = LayerType::Shape;
     s.shape_params = Some(shape_params());
-    e.seed_layers(vec![s], 0);
+    e.seed_test_layers(vec![s], 0);
     e.apply(env(Command::RasterizeLayer {
         id: "A".into(),
         pixels: None,
     }))
     .unwrap();
     let r = layer_by(&e, "A");
-    assert_eq!(r.layer_type, Some(LayerType::Raster));
+    assert_eq!(r.layer_type, LayerType::Raster);
     assert_eq!(r.shape_params, None);
 }
 
@@ -542,28 +507,28 @@ fn rasterize_shape_drops_params_and_becomes_raster() {
 fn rasterize_text_drops_text_data() {
     let mut e = DocumentCore::new();
     let mut t = mk("A", "Text", 10);
-    t.layer_type = Some(LayerType::Text);
+    t.layer_type = LayerType::Text;
     t.text_data = Some(text_data());
-    e.seed_layers(vec![t], 0);
+    e.seed_test_layers(vec![t], 0);
     e.apply(env(Command::RasterizeLayer {
         id: "A".into(),
         pixels: None,
     }))
     .unwrap();
     let r = layer_by(&e, "A");
-    assert_eq!(r.layer_type, Some(LayerType::Raster));
+    assert_eq!(r.layer_type, LayerType::Raster);
     assert_eq!(r.text_data, None);
 }
 
 #[test]
 fn rasterize_refuses_a_bitmap_past_the_layer_dimension_limit() {
-    // RED before fix: an oversized bitmap committed as a raster layer the
-    // save path then rejected. GREEN: refused at commit, layer unchanged.
+    // An oversized bitmap is refused with E_INVALID at commit, before the
+    // type flip, and the layer stays unchanged.
     let mut e = DocumentCore::new();
     let mut t = mk("A", "Text", 10);
-    t.layer_type = Some(LayerType::Text);
+    t.layer_type = LayerType::Text;
     t.text_data = Some(text_data());
-    e.seed_layers(vec![t], 0);
+    e.seed_test_layers(vec![t], 0);
     let result = e.apply(env(Command::RasterizeLayer {
         id: "A".into(),
         pixels: Some(RasterizePixels {
@@ -579,7 +544,7 @@ fn rasterize_refuses_a_bitmap_past_the_layer_dimension_limit() {
     );
     assert_eq!(
         layer_by(&e, "A").layer_type,
-        Some(LayerType::Text),
+        LayerType::Text,
         "the layer stays parametric"
     );
 }
@@ -590,17 +555,15 @@ fn rasterize_noop_for_non_parametric_layer() {
     // empty change vector (silent no-op, mirroring the host type guard).
     let mut e = DocumentCore::new();
     let mut s = mk("A", "Raster", 10);
-    s.layer_type = Some(LayerType::Raster);
-    e.seed_layers(vec![s], 0);
-    let result = e
-        .apply(env(Command::RasterizeLayer {
-            id: "A".into(),
-            pixels: None,
-        }))
-        .unwrap();
+    s.layer_type = LayerType::Raster;
+    e.seed_test_layers(vec![s], 0);
+    e.apply(env(Command::RasterizeLayer {
+        id: "A".into(),
+        pixels: None,
+    }))
+    .unwrap();
     assert_eq!(ids_of(&e), vec!["A"]);
-    assert_eq!(layer_by(&e, "A").layer_type, Some(LayerType::Raster));
-    assert!(result.delta.changes.is_empty());
+    assert_eq!(layer_by(&e, "A").layer_type, LayerType::Raster);
 }
 
 // -- Resolving check: rasterize through the production registry path
@@ -747,13 +710,13 @@ fn rasterized_layers_drop_their_payload_in_the_snapshot() {
 /// `MissingPixels`.
 #[test]
 fn rasterized_layers_composite_from_the_store() {
-    use crate::render::compositor::{CompositeError, composite_layers};
+    use crate::render::compositor::{CompositeError, composite_view_with_font_data};
 
     let registry = rasterize_check_registry();
     let content = registry
         .document_content("rasterize-check")
         .expect("document content is seeded");
-    match composite_layers(content, &registry) {
+    match composite_view_with_font_data(content, &registry, None) {
         Ok(_) => {}
         Err(CompositeError::MissingPixels { layer_id }) => {
             panic!("the rasterized layer has no canonical pixels to composite: {layer_id}")
@@ -762,9 +725,9 @@ fn rasterized_layers_composite_from_the_store() {
     }
 }
 
-// Canonical shadow with a single layer "A" so duplicate-reconciliation can be
+// document content with a single layer "A" so duplicate-reconciliation can be
 // checked: after Duplicate{id:"A", new_id:"A2"} the engine mints "A2" (which has
-// no canonical counterpart), flagging the shadow incomplete while A's canonical
+// no canonical counterpart), flagging the document incomplete while A's canonical
 // data must survive the reconcile.
 fn canonical_doc_with_a() -> PtzDocumentContent {
     PtzDocumentContent {
@@ -806,28 +769,22 @@ fn canonical_doc_with_a() -> PtzDocumentContent {
 }
 
 // Duplicate reconciliation: the original layer survives, the engine-minted
-// duplicate id is absent, and the shadow is flagged incomplete.
+// duplicate id is absent, and the document is flagged incomplete.
 #[test]
 fn duplicate_mints_engine_layer_reconciles_into_shadow() {
     let mut e = DocumentCore::new();
-    // seed_layers FIRST: the only-when-empty guard means a later seed_ptz
+    // seed_test_layers FIRST: the only-when-empty guard means a later seed_ptz
     // (which now up-projects the pushed layer vector) must find engine layer A
     // already present so it preserves the seeded resource_id 10 via up-projection.
-    e.seed_layers(vec![mk("A", "Layer 1", 10)], 0);
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10)], 0);
     e.seed_ptz(canonical_doc_with_a());
     e.apply(env(Command::DuplicateLayer {
         id: "A".into(),
         new_id: "A2".into(),
     }))
     .unwrap();
-    // A raster duplicate is fully reconstructible; only opaque engine-minted
-    // types should leave the shadow incomplete.
-    assert!(
-        !e.replica_incomplete(),
-        "a raster duplicate is fully reconstructible"
-    );
-    // Original layer A's canonical data survives the reconcile.
-    let c = e.ptz_content().expect("shadow seeded");
+    // Original layer A's live data survives the reconcile.
+    let c = e.view();
     let a = c
         .layers
         .iter()
@@ -846,7 +803,7 @@ fn duplicate_mints_engine_layer_reconciles_into_shadow() {
 }
 
 // -- Pixel-store registry pin -------------------------------------------------
-// Structural arms mutate only the engine's LayerMeta graph; they never reach
+// Structural arms mutate only the engine's layer graph; they never reach
 // into the pixel store. Removed source-layer buffers must therefore survive a
 // merge/flatten until the host releases them on document close. The host owns
 // pixel lifecycle, so orphan cleanup is a host-side concern, not the arm's.
@@ -873,7 +830,7 @@ fn structural_arms_never_drop_pixel_store_buffers() {
     // MergeDown removes source layers A and B from the engine graph.
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    e.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
     e.apply(env(Command::MergeDown {
         id: "A".into(),
         merged_id: "M".into(),
@@ -883,7 +840,7 @@ fn structural_arms_never_drop_pixel_store_buffers() {
     // Flatten (separate arm) removes source layers A and B from its engine graph.
     let mut e2 = DocumentCore::new();
     e2.seed_ptz(canonical_dim_doc());
-    e2.seed_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
+    e2.seed_test_layers(vec![mk("A", "Layer 1", 10), mk("B", "Layer 2", 20)], 0);
     e2.apply(env(Command::Flatten {
         merged_id: "BG".into(),
     }))

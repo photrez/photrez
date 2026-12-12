@@ -1,37 +1,43 @@
 // Document-owned layer state: the structural-sharing `LayerSet` over the
-// document-owned `LayerMeta` value. The set is the undo/redo substrate:
-// unchanged layers SHARE their `Arc` pointer across a before/after
-// pair, so a history swap is an O(1) `Arc` clone.
+// document-owned `PtzLayer` value. The set is the undo/redo substrate:
+// unchanged layers SHARE their `Arc` pointer across a before/after pair, so a
+// history swap is an O(1) `Arc` clone.
 //
-// `LayerMeta` values are treated as immutable: editing a layer produces a NEW
-// `LayerMeta` via COW, never an in-place mutation of a shared one (this mirrors
-// the `StateNode`/`TileBlock` COW convention).
+// `PtzLayer` values are treated as immutable: editing a layer produces a NEW
+// value via COW, never an in-place mutation of a shared one (this mirrors the
+// `StateNode`/`TileBlock` COW convention).
 
-use crate::document::layer::LayerMeta;
+use crate::document::content::PtzLayer;
 use std::sync::Arc;
-/// Structural-sharing snapshot of the layer metadata set. The backing `Vec` is
+
+/// Structural-sharing snapshot of the layer list. The backing `Vec` is
 /// heap-allocated and only ever replaced wholesale (never mutated in place);
-/// each element is an `Arc<LayerMeta>` so layers that did NOT change between a
-/// before/after transition SHARE the same `Arc<LayerMeta>` pointer. Building a
-/// new `LayerSet` after a change is O(changed) deep work + O(n) cheap pointer
-/// copies; undo/redo swap `self.layers = before.clone()` in O(1) because a
-/// `LayerSet` is itself an `Arc` (clone bumps the refcount only).
+/// each element is an `Arc<PtzLayer>` so layers that did NOT change between a
+/// before/after transition SHARE the same pointer. Building a new `LayerSet`
+/// after a change is O(changed) deep work + O(n) cheap pointer copies; undo/redo
+/// swap `self.layers = before.clone()` in O(1) because a `LayerSet` is itself an
+/// `Arc` (clone bumps the refcount only).
 #[derive(Debug, Clone)]
-pub(crate) struct LayerSet(pub(crate) Arc<Vec<Arc<LayerMeta>>>);
+pub(crate) struct LayerSet(pub(crate) Arc<Vec<Arc<PtzLayer>>>);
 
 impl LayerSet {
     pub(crate) fn empty() -> Self {
         Self(Arc::new(Vec::new()))
     }
 
-    /// Immutable access to the layer at `i` (derefs the shared `Arc<LayerMeta>`).
-    pub(crate) fn get(&self, i: usize) -> Option<&LayerMeta> {
+    /// The shared layer pointers as a plain slice.
+    pub(crate) fn as_slice(&self) -> &[Arc<PtzLayer>] {
+        self.0.as_slice()
+    }
+
+    /// Immutable access to the layer at `i`.
+    pub(crate) fn get(&self, i: usize) -> Option<&PtzLayer> {
         self.0.get(i).map(|a| a.as_ref())
     }
 
-    /// Iterate the shared `Arc<LayerMeta>` pointers (unchanged layers are
+    /// Iterate the shared `Arc<PtzLayer>` pointers (unchanged layers are
     /// identified by pointer identity across two sets).
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, Arc<LayerMeta>> {
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, Arc<PtzLayer>> {
         self.0.iter()
     }
 
@@ -40,16 +46,16 @@ impl LayerSet {
     }
 
     // ── COW builders ─────────────────────────────────────────────
-    // Each returns a NEW set sharing the untouched `Arc<LayerMeta>` pointers;
+    // Each returns a NEW set sharing the untouched `Arc<PtzLayer>` pointers;
     // only the vector of pointers is copied (O(n) refcount bumps, no deep clone
     // of unchanged layer data).
-    pub(crate) fn pushed(&self, layer: LayerMeta) -> Self {
+    pub(crate) fn pushed(&self, layer: PtzLayer) -> Self {
         let mut v = self.0.as_ref().clone();
         v.push(Arc::new(layer));
         Self(Arc::new(v))
     }
 
-    pub(crate) fn replaced(&self, i: usize, layer: LayerMeta) -> Self {
+    pub(crate) fn replaced(&self, i: usize, layer: PtzLayer) -> Self {
         let mut v = self.0.as_ref().clone();
         v[i] = Arc::new(layer);
         Self(Arc::new(v))
@@ -62,23 +68,22 @@ impl LayerSet {
     }
 
     /// Insert at `index` (clamped to `0..=len`), preserving the shared
-    /// `Arc<LayerMeta>` pointers of every untouched layer (only the inserted
-    /// layer is a fresh Arc). Used by the `AddLayer` arm so the host-supplied
-    /// insertion position ("above the active layer") is honored.
-    pub(crate) fn insert_at(&self, layer: LayerMeta, index: usize) -> Self {
+    /// pointers of every untouched layer (only the inserted layer is fresh).
+    pub(crate) fn insert_at(&self, layer: PtzLayer, index: usize) -> Self {
         let mut v = self.0.as_ref().clone();
         let idx = index.min(v.len());
         v.insert(idx, Arc::new(layer));
         Self(Arc::new(v))
     }
 
-    /// Build a `LayerSet` from an EXPLICIT list of layer metadata. Ids are taken
-    /// verbatim from the input — the caller owns id assignment upstream (e.g. the
-    /// host document model that already has canonical layer ids). This is the initial-layer-
-    /// load path and must NOT mint fresh uuids, unlike the `AddLayer` command arm
-    /// which generates ids. Every layer becomes its own `Arc<LayerMeta>` (COW-
-    /// ready): later edits produce new `Arc`s, unchanged layers are shared.
-    pub(crate) fn from_layers(layers: Vec<LayerMeta>) -> Self {
+    /// Build a `LayerSet` from an explicit list of layers. Ids are taken
+    /// verbatim: the caller owns id assignment upstream.
+    pub(crate) fn from_layers(layers: Vec<PtzLayer>) -> Self {
         Self(Arc::new(layers.into_iter().map(Arc::new).collect()))
+    }
+
+    /// Build from already-shared pointers.
+    pub(crate) fn from_arcs(layers: Vec<Arc<PtzLayer>>) -> Self {
+        Self(Arc::new(layers))
     }
 }

@@ -47,7 +47,7 @@ impl App {
             let content = loaded
                 .content_snapshot()
                 .ok_or_else(|| "loaded content is missing".to_string())?;
-            photrez_core::render::compositor::composite_layers_with_font_data(
+            photrez_core::render::compositor::composite_view_with_font_data(
                 content,
                 &loaded.registry,
                 Some(crate::INTER),

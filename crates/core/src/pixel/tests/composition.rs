@@ -16,7 +16,6 @@
 use crate::document::content::{
     BasicAdjustment, BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
 };
-use crate::document::layer::LayerMeta;
 use crate::pixel::*;
 use crate::protocol::{Command, CommandEnvelope, CommandResult, PayloadKind};
 
@@ -42,19 +41,6 @@ fn seeded_adjustment() -> BasicAdjustment {
     }
 }
 
-fn engine_layer() -> LayerMeta {
-    LayerMeta {
-        id: BAKE_LAYER.to_string(),
-        name: "Bake".to_string(),
-        visible: true,
-        opacity: 1.0,
-        resource_id: 1,
-        basic_adjustment: Some(seeded_adjustment()),
-        has_adjustments: Some(true),
-        ..Default::default()
-    }
-}
-
 #[test]
 fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
     let mut g = registry();
@@ -74,7 +60,6 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
     // shadow carrying the same adjustment.
     {
         let doc = reg.docs.get_mut(BAKE_DOC).unwrap();
-        doc.history.seed_layers(vec![engine_layer()], 0);
         doc.history.seed_ptz(PtzDocumentContent {
             id: BAKE_DOC.to_string(),
             name: "n".to_string(),
@@ -150,9 +135,9 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
         .get(BAKE_DOC)
         .unwrap()
         .history
-        .snapshot()
+        .view()
         .layers
-        .into_iter()
+        .iter()
         .find(|l| l.id == BAKE_LAYER)
         .expect("layer present");
     assert!(
@@ -173,17 +158,9 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
         .clone();
     assert_eq!(px, baked, "pixels are the baked region");
 
-    // Canonical shadow contract: the engine's explicit `has_adjustments:
-    // Some(false)` is a real clear, not a missing opinion, so the shadow drops
-    // the adjustment with it. (A `None` flag still preserves the base via the
-    // merge bridge's `or_else`; this arm never leaves one.)
-    let canon = reg
-        .docs
-        .get(BAKE_DOC)
-        .unwrap()
-        .history
-        .ptz_content()
-        .expect("canonical seeded");
+    // The engine layer is the document: the explicit `has_adjustments:
+    // Some(false)` is a real clear, so the adjustment is gone with it.
+    let canon = reg.docs.get(BAKE_DOC).unwrap().history.view();
     let cl = canon
         .layers
         .iter()
@@ -214,9 +191,9 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
         .get(BAKE_DOC)
         .unwrap()
         .history
-        .snapshot()
+        .view()
         .layers
-        .into_iter()
+        .iter()
         .find(|l| l.id == BAKE_LAYER)
         .expect("layer present");
     assert_eq!(
@@ -275,9 +252,9 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
         .get(BAKE_DOC)
         .unwrap()
         .history
-        .snapshot()
+        .view()
         .layers
-        .into_iter()
+        .iter()
         .find(|l| l.id == BAKE_LAYER)
         .expect("layer present");
     assert!(

@@ -29,7 +29,7 @@
 //! and the structural one must still be there, so one undo press reaches the
 //! STRUCTURAL restore rather than a pixel entry the gesture never earned.
 
-use crate::document::layer::LayerMeta;
+use crate::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
 use crate::pixel::*;
 use crate::protocol::{Command, CommandEnvelope, PayloadKind};
 
@@ -50,14 +50,35 @@ fn envelope(cmd: Command) -> CommandEnvelope {
     }
 }
 
-fn engine_layer(id: &str) -> LayerMeta {
-    LayerMeta {
+fn engine_layer(id: &str) -> PtzLayer {
+    PtzLayer {
         id: id.to_string(),
         name: id.to_string(),
+        layer_type: LayerType::Raster,
         visible: true,
         opacity: 1.0,
-        resource_id: 1,
-        ..Default::default()
+        locked: false,
+        is_background: None,
+        lock_transparency: None,
+        lock_position: None,
+        lock_rotation: None,
+        has_adjustments: None,
+        basic_adjustment: None,
+        resource_id: Some(1),
+        blend_mode: BlendMode::Normal,
+        transform: Transform2D {
+            x: 0.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        },
+        width: 0.0,
+        height: 0.0,
+        shape_params: None,
+        text_data: None,
     }
 }
 
@@ -73,8 +94,10 @@ fn seed_document(reg: &mut PixelStoreRegistry, w: usize, h: usize) -> Vec<u8> {
     reg.add_layer(SEED_DOC, SEED_VICTIM, w as u32, h as u32, initial.clone())
         .expect("add_layer victim");
     let doc = reg.docs.get_mut(SEED_DOC).expect("doc present");
-    doc.history
-        .seed_layers(vec![engine_layer(SEED_LAYER), engine_layer(SEED_VICTIM)], 0);
+    doc.history.layers = crate::engine::layer_set::LayerSet::from_layers(vec![
+        engine_layer(SEED_LAYER),
+        engine_layer(SEED_VICTIM),
+    ]);
     initial
 }
 
@@ -296,10 +319,10 @@ fn defeat_without_the_reassertion_the_pixel_entry_shadows_the_structural_one() {
         .get(SEED_DOC)
         .expect("doc present")
         .history
-        .snapshot()
+        .view()
         .layers
-        .into_iter()
-        .map(|l| l.id)
+        .iter()
+        .map(|l| l.id.clone())
         .collect();
     assert!(
         !survivors.contains(&SEED_VICTIM.to_string()),

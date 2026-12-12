@@ -1,7 +1,8 @@
+use super::SeedTestLayers;
 use super::*;
 use crate::document::content::PtzDocumentContent;
 
-/// Minimal `PtzDocumentContent` (no layers) keyed by id, for shadow-copy tests.
+/// Minimal `PtzDocumentContent` (no layers) keyed by id, for seed tests.
 fn empty_doc(id: &str) -> PtzDocumentContent {
     PtzDocumentContent {
         id: id.to_string(),
@@ -16,15 +17,16 @@ fn empty_doc(id: &str) -> PtzDocumentContent {
 #[test]
 fn canonical_default_is_none() {
     let engine = DocumentCore::new();
-    assert!(engine.ptz_content().is_none());
+    assert!(engine.doc_size().is_none());
+    assert!(engine.view().layers.is_empty());
 }
 
 #[test]
-fn seed_ptz_stores_copy() {
+fn seed_ptz_stores_content() {
     let mut engine = DocumentCore::new();
     engine.seed_ptz(empty_doc("doc-A"));
-    let c = engine.ptz_content().expect("canonical shadow stored");
-    assert_eq!(c.id, "doc-A");
+    assert_eq!(engine.view().id, "doc-A");
+    assert_eq!(engine.doc_size(), Some((10.0, 10.0)));
 }
 
 #[test]
@@ -32,14 +34,17 @@ fn seed_ptz_replaces_existing() {
     let mut engine = DocumentCore::new();
     engine.seed_ptz(empty_doc("doc-A"));
     engine.seed_ptz(empty_doc("doc-B"));
-    let c = engine.ptz_content().expect("canonical shadow stored");
-    assert_eq!(c.id, "doc-B", "second seed must replace the first shadow");
+    assert_eq!(
+        engine.view().id,
+        "doc-B",
+        "second seed must replace the first"
+    );
 }
 
 // ---- re-push / undo-redo safety (cutover correctness gate) -----------------
 // These pin the REAL production call pattern: AddLayer / ResizeCanvas -> a
 // canonical re-seed -> Undo / Redo. Under the single-owner rule seed_ptz()
-// refreshes ONLY the shadow and NEVER mutates doc_size or touches the history
+// replaces the layer set but NEVER mutates doc_size or touches the history
 // stream, so undo/redo stays correct regardless of re-push order/dims. doc_size
 // is owned solely by the canvas arms + the undo/redo walker (begin_forward
 // captures the before/after pair); a re-push with divergent dims or divergent
@@ -47,26 +52,8 @@ fn seed_ptz_replaces_existing() {
 
 use super::commands::env;
 use crate::document::content::{BasicAdjustment, BlendMode, LayerType, PtzLayer, Transform2D};
-use crate::document::layer::LayerMeta;
 use crate::engine::DocumentCore;
 use crate::engine::history::EntryPayload;
-
-fn mk_layer(id: &str, name: &str, rid: u32) -> LayerMeta {
-    LayerMeta {
-        id: id.to_string(),
-        name: name.to_string(),
-        visible: true,
-        opacity: 1.0,
-        resource_id: rid,
-        x: 0.0,
-        y: 0.0,
-        scale_x: 1.0,
-        scale_y: 1.0,
-        rotation: 0.0,
-        dirty_rect: None,
-        ..Default::default()
-    }
-}
 
 fn canon_layer(id: &str) -> PtzLayer {
     PtzLayer {
@@ -111,13 +98,8 @@ fn canon_doc(id: &str, w: f64, h: f64, layers: &[&str]) -> PtzDocumentContent {
     }
 }
 
-fn shadow_dims(e: &DocumentCore) -> (f64, f64) {
-    let c = e.ptz_content().expect("shadow present");
-    (c.width, c.height)
-}
-
 fn layer_ids(e: &DocumentCore) -> Vec<String> {
-    e.snapshot().layers.iter().map(|l| l.id.clone()).collect()
+    e.view().layers.iter().map(|l| l.id.clone()).collect()
 }
 
 // t1: AddLayer -> re-seed (any re-push) -> Undo must restore the pre-add state.
@@ -128,7 +110,7 @@ fn layer_ids(e: &DocumentCore) -> Vec<String> {
 fn reseed_after_addlayer_undo_restores_pre_add_state() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canon_doc("doc", 100.0, 100.0, &[]));
-    e.seed_layers(vec![mk_layer("A", "Layer A", 10)], 0);
+    e.seed_test_layers(vec![layer_with("A", "Layer A", 10)], 0);
 
     // AddLayer is a non-canvas arm: it does not mutate doc_size itself.
     e.apply(env(Command::AddLayer {
@@ -177,11 +159,9 @@ fn reseed_after_addlayer_undo_restores_pre_add_state() {
 
     // Layer set + count restored to pre-add ([A]).
     assert_eq!(layer_ids(&e), vec!["A".to_string()]);
-    assert_eq!(e.snapshot().layers.len(), 1);
+    assert_eq!(e.view().layers.len(), 1);
     // doc_size restored to pre-add value.
     assert_eq!(e.doc_size, Some((100.0, 100.0)));
-    // Shadow dims restored to pre-add value by the undo walker.
-    assert_eq!(shadow_dims(&e), (100.0, 100.0));
 }
 
 // t2: ResizeCanvas arm sets doc_size + captured pair; a mid-session re-push with
@@ -191,7 +171,7 @@ fn reseed_after_addlayer_undo_restores_pre_add_state() {
 fn reseed_after_resize_undo_redo_follows_captured_dims() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canon_doc("doc", 100.0, 100.0, &[]));
-    e.seed_layers(vec![mk_layer("A", "Layer A", 10)], 0);
+    e.seed_test_layers(vec![layer_with("A", "Layer A", 10)], 0);
 
     // Resize 1 -> (200,150): canvas arm sets doc_size AND captures the pair.
     e.apply(env(Command::ResizeCanvas {
@@ -220,32 +200,28 @@ fn reseed_after_resize_undo_redo_follows_captured_dims() {
     // Undo both: dims walk back to pre-resize (100x100).
     e.apply(env(Command::Undo)).unwrap(); // undo resize 2
     assert_eq!(e.doc_size, Some((200.0, 150.0)));
-    assert_eq!(shadow_dims(&e), (200.0, 150.0));
 
     e.apply(env(Command::Undo)).unwrap(); // undo resize 1
     assert_eq!(e.doc_size, Some((100.0, 100.0)));
-    assert_eq!(shadow_dims(&e), (100.0, 100.0));
 
     // Redo both: dims walk forward to final (300x250).
     e.apply(env(Command::Redo)).unwrap(); // redo resize 1
     assert_eq!(e.doc_size, Some((200.0, 150.0)));
-    assert_eq!(shadow_dims(&e), (200.0, 150.0));
 
     e.apply(env(Command::Redo)).unwrap(); // redo resize 2
     assert_eq!(e.doc_size, Some((300.0, 250.0)));
-    assert_eq!(shadow_dims(&e), (300.0, 250.0));
 }
 
 // t3: a re-push with DIFFERENT dims (the old "divergent" push) NEVER mutates the
-// native doc_size and NEVER wipes history. seed_ptz refreshes only the
-// shadow; doc_size stays owned by the native resize arm + undo walker. Undo of
+// native doc_size and NEVER wipes history. seed_ptz updates the layer set
+// only; doc_size stays owned by the native resize arm + undo walker. Undo of
 // the resize then restores the CAPTURED pair value, not the re-pushed dims - the
 // baseline stability the single-owner rule guarantees.
 #[test]
 fn repush_never_mutates_native_doc_size() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canon_doc("doc", 100.0, 100.0, &[]));
-    e.seed_layers(vec![mk_layer("A", "Layer A", 10)], 0);
+    e.seed_test_layers(vec![layer_with("A", "Layer A", 10)], 0);
 
     // Native resize arm: captures before=(100,100), after=(200,150).
     e.apply(env(Command::ResizeCanvas {
@@ -256,18 +232,13 @@ fn repush_never_mutates_native_doc_size() {
     assert_eq!(e.doc_size, Some((200.0, 150.0)));
     assert_eq!(e.entries.len(), 1);
 
-    // Re-push with DIFFERENT dims (999x888): shadow updates, but doc_size and
+    // Re-push with DIFFERENT dims (999x888): doc_size and
     // history are UNTOUCHED (no wipe, no cursor reset).
     e.seed_ptz(canon_doc("doc", 999.0, 888.0, &["A"]));
     assert_eq!(
         e.doc_size,
         Some((200.0, 150.0)),
         "re-push must not mutate native doc_size"
-    );
-    assert_eq!(
-        shadow_dims(&e),
-        (999.0, 888.0),
-        "re-push refreshes the shadow dims"
     );
     assert_eq!(e.entries.len(), 1, "re-push must not wipe history");
     assert_eq!(e.cursor, 1, "re-push must not reset the cursor");
@@ -280,7 +251,6 @@ fn repush_never_mutates_native_doc_size() {
         Some((100.0, 100.0)),
         "undo restores the captured before-pair"
     );
-    assert_eq!(shadow_dims(&e), (100.0, 100.0));
 }
 
 // The audit's reachable flipped-config sequence, reproduced natively under the
@@ -293,7 +263,7 @@ fn repush_never_mutates_native_doc_size() {
 fn audit_sequence_repush_preserves_history_and_dims() {
     let mut e = DocumentCore::new();
     e.seed_ptz(canon_doc("doc", 100.0, 100.0, &[]));
-    e.seed_layers(vec![mk_layer("A", "Layer A", 10)], 0);
+    e.seed_test_layers(vec![layer_with("A", "Layer A", 10)], 0);
 
     // Native resize 100x100 -> 300x250.
     e.apply(env(Command::ResizeCanvas {
@@ -317,11 +287,6 @@ fn audit_sequence_repush_preserves_history_and_dims() {
         "divergent dims ignored for doc_size"
     );
     assert_eq!(e.entries.len(), 1, "re-push must not wipe history");
-    assert_eq!(
-        shadow_dims(&e),
-        (500.0, 400.0),
-        "re-push refreshes the shadow"
-    );
 
     // Re-push merely ORDER-divergent (same dims 100x100, different id vector):
     // history and doc_size are untouched; the pushed vector drives engine order
@@ -337,8 +302,6 @@ fn audit_sequence_repush_preserves_history_and_dims() {
         1,
         "order-divergent re-push wipes no history"
     );
-    assert_eq!(shadow_dims(&e), (100.0, 100.0));
-
     // Redo restores the captured resize after-pair (300x250) - the native baseline
     // is stable regardless of host re-push order/dims.
     e.apply(env(Command::Redo)).unwrap();
@@ -349,21 +312,15 @@ fn audit_sequence_repush_preserves_history_and_dims() {
     );
 }
 
-// A canonical push whose id the engine ALREADY knows must up-project the pushed
-// canonical-only metadata (blend mode, locks, adjustment) into the engine's
-// LayerSet, preserving only the engine-owned resource id. This pins the
-// project_known_layer / project_fields invariant at its source: a future
-// edit that drops a field from that projection would silently revert the push's
-// value to the engine's prior metadata-seed value on a host-owned layer. A
-// test-harness fake cannot be the only thing asserting this contract.
+// seed_ptz installs the pushed layer verbatim: its metadata wins over any prior
+// engine seed, and an explicit resource id is preserved.
 #[test]
-fn seed_ptz_known_id_takes_pushed_metadata_over_engine_seed() {
+fn seed_ptz_keeps_pushed_layer_metadata_and_resource_id() {
     let mut e = DocumentCore::new();
-    // Engine already knows "L" from a metadata-only seed: no adjustment, no
-    // blend mode, unlocked, engine-minted resource id 7.
-    e.seed_layers(vec![mk_layer("L", "L", 7)], 0);
+    e.seed_test_layers(vec![layer_with("L", "L", 7)], 0);
 
     let mut pushed = canon_layer("L");
+    pushed.resource_id = Some(9);
     pushed.blend_mode = BlendMode::Multiply;
     pushed.locked = true;
     pushed.has_adjustments = Some(true);
@@ -382,16 +339,15 @@ fn seed_ptz_known_id_takes_pushed_metadata_over_engine_seed() {
         selection: None,
     });
 
-    // Assert on the ENGINE LayerSet (via snapshot), never the canonical shadow.
     let l = e
-        .snapshot()
+        .view()
         .layers
-        .into_iter()
+        .iter()
         .find(|l| l.id == "L")
         .expect("engine holds the pushed id");
-    assert_eq!(l.resource_id, 7, "engine-owned resource id preserved");
-    assert_eq!(l.blend_mode, Some(BlendMode::Multiply));
-    assert_eq!(l.locked, Some(true));
+    assert_eq!(l.resource_id, Some(9), "explicit resource id preserved");
+    assert_eq!(l.blend_mode, BlendMode::Multiply);
+    assert!(l.locked);
     assert_eq!(l.has_adjustments, Some(true));
     assert_eq!(
         l.basic_adjustment,

@@ -4,7 +4,6 @@
 use crate::document::content::{
     BasicAdjustment, BlendMode, LayerType, SelectionState, ShapeParams, TextData, Transform2D,
 };
-use crate::wire::projection::RenderDelta;
 use serde::{Deserialize, Serialize};
 /// Schema/protocol version. Bump on breaking envelope change.
 pub const CONTRACT_VERSION: u32 = 2;
@@ -48,7 +47,7 @@ pub struct RasterizePixels {
     pub rgba: Vec<u8>,
 }
 /// The four layer-lock kinds on the wire: `base`, `transparency`, `position`
-/// and `rotation`. `base` maps to `LayerMeta.locked`; the other three map to
+/// and `rotation`. `base` maps to `PtzLayer.locked`; the other three map to
 /// their named lock fields (`lock_transparency` / `lock_position` /
 /// `lock_rotation`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -63,10 +62,6 @@ pub enum LockKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum Command {
-    Noop,
-    Ping {
-        echo: String,
-    },
     // Host owns identity + placement: active-layer is UI state the engine must
     // not assume, so the id (host-minted) and insertion index (clamped to the
     // current layer count) travel with the command. `width`/`height` seed the
@@ -216,7 +211,7 @@ pub enum Command {
         adjustment: Option<BasicAdjustment>,
     },
     // Duplicate a layer verbatim, inserting the clone directly above the source.
-    // The happy path clones the source LayerMeta, derives a numeric-suffix name
+    // The happy path clones the source PtzLayer, derives a numeric-suffix name
     // from the engine layer set, mints a fresh resource id (the clone owns an
     // independent bitmap), and clears the background / bottom flags. Unknown id is
     // a silent no-op (engine no-ops like DeleteLayer); the host-side duplicate op
@@ -239,8 +234,9 @@ pub enum Command {
         new_ids: Vec<String>,
     },
     // Merge a layer down into the one below it. The merged node inherits the bottom
-    // layer's blend mode and name, is locked when either source is locked. Document dims come from the seeded canonical shadow (absent ->
-    // E_INVALID). Unknown id or a bottom-most layer is a silent no-op.
+    // layer's blend mode and name, is locked when either source is locked.
+    // Document dims come from the seeded document size (absent -> E_INVALID).
+    // Unknown id or a bottom-most layer is a silent no-op.
     MergeDown {
         id: String,
         merged_id: String,
@@ -253,7 +249,7 @@ pub enum Command {
         merged_id: String,
     },
     // Flatten every layer into a single Background node (bottom flag + position/
-    // rotation locks). Document dims come from the seeded canonical shadow (absent
+    // rotation locks). Document dims come from the seeded document size (absent
     // -> E_INVALID). A single-layer document is a silent no-op.
     Flatten {
         merged_id: String,
@@ -391,7 +387,6 @@ pub struct CommandEnvelope {
 #[serde(rename_all = "camelCase")]
 pub struct CommandResult {
     pub document_version: DocumentVersion,
-    pub delta: RenderDelta,
     // Present iff this step stepped a `Pixel` history entry. The cursor has
     // ALREADY moved when the host sees this, so the host must project these
     // tiles and must NOT run a pixel step of its own. `epoch`/`version` name
