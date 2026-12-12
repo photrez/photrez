@@ -277,13 +277,13 @@ impl App {
         }
     }
 
-    pub(crate) fn move_selected_layer(&mut self, up: bool, cx: &mut Context<Self>) {
+    pub(crate) fn move_layer(&mut self, core_id: &str, up: bool, cx: &mut Context<Self>) {
         let (from_row, to_row) = {
             let state = self.state.read(cx);
             let Some(index) = state
                 .layers
                 .iter()
-                .position(|row| row.id == state.selected_layer)
+                .position(|row| row.core_id.as_deref() == Some(core_id))
             else {
                 return;
             };
@@ -514,7 +514,10 @@ impl App {
     /// the rows are not projected (demo/seed state); a projected selection names one
     /// concrete core layer.
     pub(crate) fn selected_layer(&self, cx: &Context<Self>) -> Result<(String, PtzLayer), String> {
-        let (doc_id, content) = self.active_content()?;
+        let (doc_id, loaded) = self.active_loaded()?;
+        let content = loaded
+            .content_snapshot()
+            .ok_or_else(|| "loaded content is missing".to_string())?;
         let state = self.state.read(cx);
         if state.selected_layers.is_empty() && state.layers.iter().any(|row| row.core_id.is_some())
         {
@@ -670,7 +673,10 @@ impl App {
         allow_locked: bool,
         cx: &Context<Self>,
     ) -> Result<(String, PtzLayer), String> {
-        let (doc_id, content) = self.active_content()?;
+        let (doc_id, loaded) = self.active_loaded()?;
+        let content = loaded
+            .content_snapshot()
+            .ok_or_else(|| "loaded content is missing".to_string())?;
         let state = self.state.read(cx);
         let primary_core = state
             .layers

@@ -238,7 +238,10 @@ impl App {
     }
 
     fn selection_state(&self) -> Result<(String, SelectionState), String> {
-        let (doc_id, content) = self.active_content()?;
+        let (doc_id, loaded) = self.active_loaded()?;
+        let content = loaded
+            .content_snapshot()
+            .ok_or_else(|| "loaded content is missing".to_string())?;
         let selection = content
             .selection
             .clone()

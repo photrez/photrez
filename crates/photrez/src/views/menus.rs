@@ -863,7 +863,10 @@ pub fn render_layer_context(
                 "ctx-layer-move-up",
                 index.is_some_and(|i| i > 0 && !background),
                 cx,
-                |app, cx| app.move_selected_layer(true, cx),
+                {
+                    let core_id = core_id.clone();
+                    move |app, cx| app.move_layer(&core_id, true, cx)
+                },
             ));
             rows.push(command_row_enabled(
                 state,
@@ -872,7 +875,10 @@ pub fn render_layer_context(
                 "ctx-layer-move-down",
                 index.is_some_and(|i| i < layers.len().saturating_sub(1) && !next_background),
                 cx,
-                |app, cx| app.move_selected_layer(false, cx),
+                {
+                    let core_id = core_id.clone();
+                    move |app, cx| app.move_layer(&core_id, false, cx)
+                },
             ));
             rows.push(command_row_enabled(
                 state,
