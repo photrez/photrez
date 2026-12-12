@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 // --- Unions used by the nested payloads ---
 
 /// The shape `kind` union (10 values).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShapeKind {
     Rect,
@@ -37,7 +37,7 @@ pub enum ShapeKind {
 }
 
 /// ShapeFill.kind union ("none" | "solid" | "gradient").
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShapeFillKind {
     None,
@@ -108,7 +108,7 @@ pub enum TextFontStyle {
 }
 
 /// TextData.align union.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextAlign {
     Left,

@@ -243,8 +243,8 @@ pub(super) fn export_body(
         let (bounds, capture, focus) = {
             let s = state.read(cx);
             (
-                s.export_quality_slider_bounds.clone(),
-                s.slider_capture.clone(),
+                s.bounds.export_quality_slider.clone(),
+                s.bounds.slider_capture.clone(),
                 s.slider_focus_for(SliderTarget::ExportQuality),
             )
         };

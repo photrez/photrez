@@ -67,8 +67,8 @@ pub(super) fn section(
             s.num_field.clone(),
             s.constrain_ratio,
             s.layer_opacity,
-            s.opacity_slider_bounds.clone(),
-            s.slider_capture.clone(),
+            s.bounds.opacity_slider.clone(),
+            s.bounds.slider_capture.clone(),
             s.slider_focus_for(crate::state::SliderTarget::LayerOpacity),
         )
     };

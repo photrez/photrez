@@ -178,7 +178,7 @@ pub(super) fn gradient_items(
                 &["Linear", "Radial"], // i18n-exempt: not in catalog
                 type_active,
                 open == Some("opt-gradient-type"),
-                state.read(cx).select_panel_bounds.clone(),
+                state.read(cx).bounds.select_panel.clone(),
                 cx,
             ))
             .child(divider())
@@ -194,7 +194,7 @@ pub(super) fn gradient_items(
                 &["FG to BG", "FG to transparent"], // i18n-exempt: not in catalog
                 preset_active,
                 open == Some("opt-gradient-preset"),
-                state.read(cx).select_panel_bounds.clone(),
+                state.read(cx).bounds.select_panel.clone(),
                 cx,
             ))
             .child(divider())

@@ -62,22 +62,22 @@ pub(super) fn crop_items(
     ) = {
         let s = state.read(cx);
         (
-            s.crop_delete_pixels,
-            s.crop_fill_background,
-            s.crop_guides,
-            s.crop_interaction,
+            s.crop.delete_pixels,
+            s.crop.fill_background,
+            s.crop.guides,
+            s.crop.interaction,
             s.more_open,
-            s.crop_mode,
-            s.crop_aspect,
-            s.recent_crop_ratios.clone(),
-            s.crop_ratio_open,
-            s.crop_size_w.clone(),
-            s.crop_size_h.clone(),
-            s.crop_size_unit,
-            s.crop_unit_open,
-            s.crop_edit.clone(),
-            s.crop_edit_field == crate::crop_geometry::CropField::Custom,
-            s.crop_size_field,
+            s.crop.mode,
+            s.crop.aspect,
+            s.crop.recent_ratios.clone(),
+            s.crop.ratio_open,
+            s.crop.size_w.clone(),
+            s.crop.size_h.clone(),
+            s.crop.size_unit,
+            s.crop.unit_open,
+            s.crop.edit.clone(),
+            s.crop.edit_field == crate::crop_geometry::CropField::Custom,
+            s.crop.size_field,
         )
     };
     let custom_active = mode == crate::crop_aspect::CropMode::Ratio
@@ -88,7 +88,7 @@ pub(super) fn crop_items(
         });
     let (ratio_bounds, unit_bounds) = {
         let s = state.read(cx);
-        (s.crop_ratio_bounds.clone(), s.crop_unit_bounds.clone())
+        (s.bounds.crop_ratio.clone(), s.bounds.crop_unit.clone())
     };
     let p = crop_params();
     let row = row
@@ -224,7 +224,7 @@ fn crop_guide_control(
                             .checked(guide == selected)
                             .on_click(move |_, _, cx| {
                                 state.update(cx, |state, cx| {
-                                    state.crop_guides = guide;
+                                    state.crop.guides = guide;
                                     cx.notify();
                                 });
                             }),
@@ -272,9 +272,9 @@ fn crop_straighten_control(
     let (rotation, bounds, capture, focus) = {
         let s = state.read(cx);
         (
-            s.crop_rotation,
-            s.crop_straighten_slider_bounds.clone(),
-            s.slider_capture.clone(),
+            s.crop.rotation,
+            s.bounds.crop_straighten_slider.clone(),
+            s.bounds.slider_capture.clone(),
             s.slider_focus_for(crate::state::SliderTarget::CropStraighten),
         )
     };
@@ -372,7 +372,7 @@ fn crop_angle_field(
     let (rotation, editing, focus) = {
         let s = state.read(cx);
         (
-            s.crop_rotation,
+            s.crop.rotation,
             s.num_field
                 .as_ref()
                 .filter(|field| field.id == "opt-crop-angle")

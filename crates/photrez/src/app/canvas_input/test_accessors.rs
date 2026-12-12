@@ -63,12 +63,10 @@ impl App {
             .get(&doc_id)?
             .loaded_document()
             .content_snapshot()?;
-        content.layers.iter().find_map(|layer| {
-            layer
-                .shape_params
-                .as_ref()
-                .map(|params| params.kind.clone())
-        })
+        content
+            .layers
+            .iter()
+            .find_map(|layer| layer.shape_params.as_ref().map(|params| params.kind))
     }
 
     #[cfg(test)]

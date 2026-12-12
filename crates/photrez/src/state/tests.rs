@@ -27,16 +27,13 @@ fn default_state_has_document_and_dock_open() {
 #[test]
 fn brush_defaults_match_the_pinned_values() {
     let state = AppState::default();
-    assert_eq!(state.brush_size, 20.0);
-    assert_eq!(state.brush_hardness, 0.8);
-    assert_eq!(state.brush_opacity, 1.0);
-    assert_eq!(state.brush_flow, 1.0);
+    assert_eq!(state.brush.size, 20.0);
+    assert_eq!(state.brush.hardness, 0.8);
+    assert_eq!(state.brush.opacity, 1.0);
+    assert_eq!(state.brush.flow, 1.0);
 }
 
 /// Moving a row onto a later row lands it at that row's old index.
-///
-/// RED proof: insert at `to_idx - 1` (a common off-by-one) and `[0, 1, 2]`
-/// becomes `[1, 0, 2]`, so this fails.
 #[test]
 fn move_layer_reorders() {
     let mut state = AppState {
@@ -76,9 +73,6 @@ fn move_layer_reorders() {
 }
 
 /// Unknown ids are a no-op, not a panic and not a partial reorder.
-///
-/// RED proof: dropping either `position` lookup (e.g. `unwrap_or(0)`) makes
-/// one of these assertions fail.
 #[test]
 fn move_layer_unknown_id_is_noop() {
     let mut state = AppState {

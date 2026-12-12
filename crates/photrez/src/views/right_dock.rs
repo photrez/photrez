@@ -534,7 +534,10 @@ fn navigator(
         .unwrap_or_else(|| "100%".to_string());
     let (zoom_bounds, zoom_capture) = {
         let s = state.read(cx);
-        (s.nav_zoom_track_bounds.clone(), s.nav_zoom_capture.clone())
+        (
+            s.bounds.nav_zoom_track.clone(),
+            s.bounds.nav_zoom_capture.clone(),
+        )
     };
     let track_visual = h_flex()
         .id("navigator-zoom-track")

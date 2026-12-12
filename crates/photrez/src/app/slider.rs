@@ -746,28 +746,11 @@ impl App {
                 let eraser = self.state.read(cx).active_tool == ToolId::Eraser;
                 let current = {
                     let state = self.state.read(cx);
+                    let settings = if eraser { state.eraser } else { state.brush };
                     match target {
-                        SliderTarget::BrushMenuSize => paint_size_to_slider(if eraser {
-                            state.eraser_size
-                        } else {
-                            state.brush_size
-                        }),
-                        SliderTarget::BrushMenuHardness => {
-                            100.0
-                                * if eraser {
-                                    state.eraser_hardness
-                                } else {
-                                    state.brush_hardness
-                                }
-                        }
-                        _ => {
-                            100.0
-                                * if eraser {
-                                    state.eraser_opacity
-                                } else {
-                                    state.brush_opacity
-                                }
-                        }
+                        SliderTarget::BrushMenuSize => paint_size_to_slider(settings.size),
+                        SliderTarget::BrushMenuHardness => 100.0 * settings.hardness,
+                        _ => 100.0 * settings.opacity,
                     }
                 };
                 let Some(position) = Self::stepped(current, key, 0.0, 100.0) else {
@@ -807,7 +790,7 @@ impl App {
                 self.report_slider_write("Adjust", result, cx);
             }
             SliderTarget::PrintScale => {
-                let current = self.state.read(cx).print_scale_percent as f64;
+                let current = self.state.read(cx).print.scale_percent as f64;
                 let Some(value) = Self::stepped(current, key, 10.0, 400.0) else {
                     return false;
                 };
@@ -860,12 +843,12 @@ impl App {
 
     fn set_print_scale_percent(&mut self, percent: u32, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        if state.print_scale_percent == percent && !state.print_scale_to_fit {
+        if state.print.scale_percent == percent && !state.print.scale_to_fit {
             return;
         }
         self.state.update(cx, |state, _| {
-            state.print_scale_percent = percent;
-            state.print_scale_to_fit = false;
+            state.print.scale_percent = percent;
+            state.print.scale_to_fit = false;
         });
         cx.notify();
     }
@@ -880,18 +863,18 @@ impl App {
         let bounds = {
             let state = self.state.read(cx);
             match target {
-                SliderTarget::Tolerance => state.tolerance_slider_bounds.get(),
-                SliderTarget::TextStrokeWidth => state.text_stroke_slider_bounds.get(),
-                SliderTarget::BrushMenuSize => state.brush_menu_size_bounds.get(),
-                SliderTarget::BrushMenuHardness => state.brush_menu_hardness_bounds.get(),
-                SliderTarget::BrushMenuStrength => state.brush_menu_strength_bounds.get(),
-                SliderTarget::ExportQuality => state.export_quality_slider_bounds.get(),
-                SliderTarget::AdjustmentBrightness => state.adjustment_slider_bounds[0].get(),
-                SliderTarget::AdjustmentContrast => state.adjustment_slider_bounds[1].get(),
-                SliderTarget::AdjustmentSaturation => state.adjustment_slider_bounds[2].get(),
-                SliderTarget::PrintScale => state.print_scale_slider_bounds.get(),
-                SliderTarget::LayerOpacity => state.opacity_slider_bounds.get(),
-                SliderTarget::CropStraighten => state.crop_straighten_slider_bounds.get(),
+                SliderTarget::Tolerance => state.bounds.tolerance_slider.get(),
+                SliderTarget::TextStrokeWidth => state.bounds.text_stroke_slider.get(),
+                SliderTarget::BrushMenuSize => state.bounds.brush_menu_size.get(),
+                SliderTarget::BrushMenuHardness => state.bounds.brush_menu_hardness.get(),
+                SliderTarget::BrushMenuStrength => state.bounds.brush_menu_strength.get(),
+                SliderTarget::ExportQuality => state.bounds.export_quality_slider.get(),
+                SliderTarget::AdjustmentBrightness => state.bounds.adjustment_sliders[0].get(),
+                SliderTarget::AdjustmentContrast => state.bounds.adjustment_sliders[1].get(),
+                SliderTarget::AdjustmentSaturation => state.bounds.adjustment_sliders[2].get(),
+                SliderTarget::PrintScale => state.bounds.print_scale_slider.get(),
+                SliderTarget::LayerOpacity => state.bounds.opacity_slider.get(),
+                SliderTarget::CropStraighten => state.bounds.crop_straighten_slider.get(),
             }
         };
         let Some(bounds) = bounds else {

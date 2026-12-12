@@ -22,7 +22,8 @@ fn adjustment_sliders_brighten_the_composite_and_undo(cx: &mut gpui_kit::TestApp
             .read(cx)
             .state_for_test()
             .read(cx)
-            .adjustment_slider_bounds[0]
+            .bounds
+            .adjustment_sliders[0]
             .get()
             .expect("the Bright track is laid out");
         let mut press = |fraction: f32, cx: &mut gpui_kit::App| {
@@ -568,7 +569,10 @@ fn text_option_bar_edits_the_selected_layer_and_syncs_defaults(cx: &mut gpui_kit
             let state = content.read(cx).state_for_test().read(cx);
             assert_eq!(state.text_font_weight, 700.0);
             assert!(state.text_italic);
-            assert_eq!(state.text_align, crate::state::TextAlignTool::Center);
+            assert_eq!(
+                state.text_align,
+                photrez_core::document::layer_params::TextAlign::Center
+            );
             assert!(state.text_underline);
             assert!(state.text_strikethrough);
             assert!(state.text_uppercase);

@@ -56,7 +56,7 @@ fn shape_bar_kind_select_is_live(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).shape_kind,
-            ShapeTool::Ellipse,
+            photrez_core::document::layer_params::ShapeKind::Ellipse,
             "choosing Ellipse sets the shape kind"
         );
         assert_eq!(content.read(cx).state_for_test().read(cx).open_select, None);
@@ -71,7 +71,7 @@ fn shape_bar_kind_select_is_live(cx: &mut gpui_kit::TestAppContext) {
         );
         assert_eq!(
             content.read(cx).state_for_test().read(cx).shape_kind,
-            ShapeTool::Ellipse
+            photrez_core::document::layer_params::ShapeKind::Ellipse
         );
     })
     .expect("test window remains open");
@@ -223,7 +223,7 @@ fn shape_fill_stroke_radius_and_arrow_are_live(cx: &mut gpui_kit::TestAppContext
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).shape_kind,
-            ShapeTool::Line
+            photrez_core::document::layer_params::ShapeKind::Line
         );
         window.click("opt-shape-arrow", cx);
         window.render_frame(cx);
@@ -340,7 +340,7 @@ fn shape_bar_edits_the_selected_shape_layer(cx: &mut gpui_kit::TestAppContext) {
                     .read(cx)
                     .selected_shape
                     .as_ref()
-                    .map(|params| params.fill.kind.clone()),
+                    .map(|params| params.fill.kind),
                 Some(ShapeFillKind::Solid),
                 "undo restores the layer's fill"
             );

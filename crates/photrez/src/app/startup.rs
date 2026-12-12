@@ -311,15 +311,15 @@ impl App {
         let mut app = Self {
             state: cx.new(|_| {
                 let mut state = state;
-                state.num_field_foci = num_field_foci;
-                state.slider_foci = slider_foci;
-                state.move_snap_focus = Some(move_snap_focus);
-                state.move_auto_select_focus = Some(move_auto_select_focus);
-                state.move_transform_focus = Some(move_transform_focus);
-                state.new_document_field_foci = new_document_field_foci;
-                state.resize_field_foci = resize_field_foci;
-                state.rename_field_focus = Some(rename_field_focus);
-                state.dialog_trap_focus = Some(dialog_trap_focus);
+                state.focus.num_fields = num_field_foci;
+                state.focus.sliders = slider_foci;
+                state.focus.move_snap = Some(move_snap_focus);
+                state.focus.move_auto_select = Some(move_auto_select_focus);
+                state.focus.move_transform = Some(move_transform_focus);
+                state.focus.new_document_fields = new_document_field_foci;
+                state.focus.resize_fields = resize_field_foci;
+                state.focus.rename_field = Some(rename_field_focus);
+                state.focus.dialog_trap = Some(dialog_trap_focus);
                 state
             }),
             canvas_focus_handle: cx.focus_handle().tab_stop(true),

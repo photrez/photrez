@@ -98,9 +98,6 @@ fn open_app_sized(
 /// The active tab's underline must not move the label: active and inactive
 /// labels sit on one baseline, the way the reference draws its underline as an
 /// absolute overlay.
-///
-/// RED proof: against the underline-as-last-child tab this fails on a one
-/// pixel rise in the active label's centre.
 #[gpui_kit::test]
 fn active_tab_label_sits_on_the_inactive_baseline(cx: &mut TestAppContext) {
     let (handle, content) = open_app(cx);
@@ -128,9 +125,6 @@ fn active_tab_label_sits_on_the_inactive_baseline(cx: &mut TestAppContext) {
 ///
 /// The starting tool and the document flag are written through the state
 /// entity so the test starts from a known state.
-///
-/// RED proof: re-attach the handlers unconditionally in `views/tool_rail.rs`
-/// and the first assert fails on the tool the inert click switched to.
 #[gpui_kit::test]
 fn tool_rail_click_updates_active_tool(cx: &mut TestAppContext) {
     let (handle, content) = open_app(cx);
@@ -175,9 +169,6 @@ fn tool_rail_click_updates_active_tool(cx: &mut TestAppContext) {
 /// (`Properties` / `Layers`), then every tab id is clicked. The click order is
 /// chosen so each click actually changes the selection; otherwise a click on
 /// the already-selected tab would pass even with the handler removed.
-///
-/// RED proof: before the dock's click handlers exist, the selection never
-/// moves off the seed.
 #[gpui_kit::test]
 fn dock_tabs_click_update_selected_tab(cx: &mut TestAppContext) {
     let (handle, content) = open_app(cx);
@@ -224,11 +215,8 @@ fn dock_tabs_click_update_selected_tab(cx: &mut TestAppContext) {
 /// dragged row.
 ///
 /// The rows are seeded through the real state entity, and both endpoints are
-/// addressed by the production ids (`layer-row-0`, `layer-row-2`).
-///
-/// RED proof: with the row's drop handler removed, the order stays `[0, 1, 2]`
-/// and the selection stays `2`, so both assertions fail. This is UI-state
-/// wiring only; no undo/history is asserted because none exists yet.
+/// addressed by the production ids (`layer-row-0`, `layer-row-2`). This is
+/// UI-state wiring only; no undo/history is asserted because none exists yet.
 #[gpui_kit::test]
 fn layer_drag_reorders_and_selects(cx: &mut TestAppContext) {
     let (handle, content) = open_app(cx);
@@ -443,9 +431,6 @@ fn layer_drag_above_and_below_the_midline_inserts_on_that_side(cx: &mut TestAppC
 }
 
 /// Clicking a layer row must move the real selection.
-///
-/// RED proof: remove the row's click handler and the selection stays on the
-/// seeded row, so the assertion fails.
 #[gpui_kit::test]
 fn layer_row_click_selects_the_layer(cx: &mut TestAppContext) {
     let (handle, content) = open_app(cx);
@@ -1222,9 +1207,6 @@ fn startup_open_keeps_active_bundle_until_candidate_is_presentable(cx: &mut Test
 /// The Navigator's no-document body: the dashed no-image state replaces the
 /// canvas and its pan hitbox, and the zoom row loses its handlers, so a stray
 /// click leaves no error behind.
-///
-/// RED proof: mount the canvas body regardless of the canvas and the second
-/// assert fails on the hitbox the empty branch must not install.
 #[gpui_kit::test]
 fn navigator_shows_the_no_image_state_without_a_document(cx: &mut TestAppContext) {
     let (handle, content) = open_app(cx);
@@ -1261,9 +1243,6 @@ fn navigator_shows_the_no_image_state_without_a_document(cx: &mut TestAppContext
 
 /// The collapse chevron folds the section to its header and back, and the fit
 /// button plus the zoom +/- steps drive the real camera.
-///
-/// RED proof: wire the buttons to no-ops and the zoom asserts fail on the
-/// unchanged camera.
 #[gpui_kit::test]
 fn navigator_collapse_and_zoom_drive_the_camera(cx: &mut TestAppContext) {
     let paths = StartupTestFiles::new();
@@ -1342,7 +1321,8 @@ fn opening_a_modal_during_navigator_zoom_drag_stops_later_camera_updates(cx: &mu
             .read(cx)
             .state_for_test()
             .read(cx)
-            .nav_zoom_track_bounds
+            .bounds
+            .nav_zoom_track
             .get()
             .expect("the zoom track has laid-out bounds");
         let y = bounds.origin.y + bounds.size.height / 2.0;

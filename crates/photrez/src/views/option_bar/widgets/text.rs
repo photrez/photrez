@@ -201,7 +201,7 @@ pub(in super::super) fn box_mode_control(
     if open {
         wrapper = wrapper.child(gpui_kit::deferred(SelectPanelSurface::new(
             box_mode_list(area_active, state, cx),
-            state.read(cx).select_panel_bounds.clone(),
+            state.read(cx).bounds.select_panel.clone(),
         )));
     }
     wrapper

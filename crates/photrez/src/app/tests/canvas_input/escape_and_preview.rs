@@ -485,7 +485,7 @@ fn hovering_the_crop_frame_paints_the_direction_resize_cursors(cx: &mut gpui_kit
             app.create_document(200, 150, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_rect = Some([40.0, 30.0, 120.0, 90.0]);
+                state.crop.rect = Some([40.0, 30.0, 120.0, 90.0]);
             });
         });
         window.render_frame(cx);

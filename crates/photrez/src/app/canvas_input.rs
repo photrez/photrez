@@ -8,7 +8,7 @@ use photrez_core::document::content::{
     LayerType, PtzDocumentContent, PtzLayer, SelectionShape as CoreSelectionShape, SelectionState,
 };
 use photrez_core::document::layer_params::{
-    ShapeFill, ShapeFillKind, ShapeKind, ShapeParams, ShapeStroke, TextData,
+    ShapeFill, ShapeKind, ShapeParams, ShapeStroke, TextData,
 };
 use photrez_core::protocol::{Command, TransformPatch};
 use photrez_core::raster::paint::raster::RasterTip;
@@ -125,15 +125,15 @@ impl App {
         self.state.update(cx, |state, _| {
             state.hud = None;
             state.gradient_badge = None;
-            state.crop_hidden_preview = None;
+            state.crop.hidden_preview = None;
             if let Some(drag) = crop_drag {
                 crate::app::crop::restore_crop_snapshot(state, drag.start_snapshot);
             } else if let Some(snapshot) = pending_crop_start {
                 crate::app::crop::restore_crop_snapshot(state, snapshot);
             } else {
-                state.crop_rect = None;
-                state.crop_offset = (0.0, 0.0);
-                state.crop_rotation = 0.0;
+                state.crop.rect = None;
+                state.crop.offset = (0.0, 0.0);
+                state.crop.rotation = 0.0;
             }
         });
         cx.notify();
@@ -164,12 +164,12 @@ impl App {
                 state.selection_drag = None;
                 state.gradient_badge = None;
                 if tool == ToolId::Crop {
-                    state.crop_rect = None;
-                    state.crop_hidden_preview = None;
-                    state.crop_history.clear();
-                    state.crop_redo.clear();
-                    state.crop_offset = (0.0, 0.0);
-                    state.crop_rotation = 0.0;
+                    state.crop.rect = None;
+                    state.crop.hidden_preview = None;
+                    state.crop.history.clear();
+                    state.crop.redo.clear();
+                    state.crop.offset = (0.0, 0.0);
+                    state.crop.rotation = 0.0;
                 }
             });
             if had_brush {
@@ -193,7 +193,7 @@ impl App {
                 self.apply_selection(rect, cx)
             }
             ToolId::Crop => {
-                let classic = self.state.read(cx).crop_interaction
+                let classic = self.state.read(cx).crop.interaction
                     == crate::crop_geometry::CropInteraction::Classic;
                 let canvas_click = crop_canvas_click_within_restore_tolerance(&pending);
                 if pending.crop_modern_create {
@@ -215,9 +215,9 @@ impl App {
                     } else {
                         self.state.update(cx, |state, _| {
                             if let Some(snapshot) = pending.crop_start {
-                                state.crop_hidden_preview = Some(snapshot);
-                                state.crop_rect = None;
-                                state.crop_rotation = 0.0;
+                                state.crop.hidden_preview = Some(snapshot);
+                                state.crop.rect = None;
+                                state.crop.rotation = 0.0;
                             }
                         });
                         cx.notify();
@@ -240,12 +240,12 @@ impl App {
                         self.set_camera(camera, cx);
                     }
                     self.state.update(cx, |state, _| {
-                        if let Some(snapshot) = state.crop_hidden_preview.take() {
+                        if let Some(snapshot) = state.crop.hidden_preview.take() {
                             crate::app::crop::restore_crop_snapshot(state, snapshot);
                         } else {
-                            state.crop_rect = Some([0.0, 0.0, doc_w, doc_h]);
-                            state.crop_offset = (0.0, 0.0);
-                            state.crop_rotation = 0.0;
+                            state.crop.rect = Some([0.0, 0.0, doc_w, doc_h]);
+                            state.crop.offset = (0.0, 0.0);
+                            state.crop.rotation = 0.0;
                         }
                     });
                     cx.notify();
@@ -255,10 +255,10 @@ impl App {
                     let frame =
                         crate::crop_geometry::drag_create(pending.start, pending.last, ratio);
                     self.state.update(cx, |state, _| {
-                        state.crop_rect = Some(frame);
-                        state.crop_hidden_preview = None;
-                        state.crop_offset = (0.0, 0.0);
-                        state.crop_rotation = 0.0;
+                        state.crop.rect = Some(frame);
+                        state.crop.hidden_preview = None;
+                        state.crop.offset = (0.0, 0.0);
+                        state.crop.rotation = 0.0;
                     });
                     cx.notify();
                     Ok(())
@@ -577,7 +577,7 @@ impl App {
             if self.crop_drag.as_ref().is_some_and(|drag| drag.rotate) {
                 return CursorPolicy::Rotate;
             }
-            if let (Some(rect), Some(position)) = (self.state.read(cx).crop_rect, self.hover_pos) {
+            if let (Some(rect), Some(position)) = (self.state.read(cx).crop.rect, self.hover_pos) {
                 let (doc_w, doc_h) = self
                     .active_document
                     .as_ref()
@@ -598,14 +598,14 @@ impl App {
                         (x, y),
                         rect,
                         zoom,
-                        state.crop_interaction,
-                        state.crop_rotation,
+                        state.crop.interaction,
+                        state.crop.rotation,
                     ) {
                         Some(crate::app::crop::CropPointerTarget::Resize(handle)) => {
                             crop_cursor_for_handle(
                                 handle,
-                                state.crop_interaction,
-                                state.crop_rotation,
+                                state.crop.interaction,
+                                state.crop.rotation,
                             )
                         }
                         Some(crate::app::crop::CropPointerTarget::Move) | None => {
@@ -1024,22 +1024,6 @@ fn gesture_rect(pending: &PendingGesture) -> (f64, f64, f64, f64) {
 
 fn hex_color(color: [u8; 4]) -> String {
     format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
-}
-
-fn shape_tool_kind(kind: crate::state::ShapeTool) -> ShapeKind {
-    use crate::state::ShapeTool;
-    match kind {
-        ShapeTool::Rect => ShapeKind::Rect,
-        ShapeTool::Ellipse => ShapeKind::Ellipse,
-        ShapeTool::Line => ShapeKind::Line,
-        ShapeTool::Triangle => ShapeKind::Triangle,
-        ShapeTool::Star => ShapeKind::Star,
-        ShapeTool::BlockArrow => ShapeKind::BlockArrow,
-        ShapeTool::Heart => ShapeKind::Heart,
-        ShapeTool::Diamond => ShapeKind::Diamond,
-        ShapeTool::SpeechBubble => ShapeKind::SpeechBubble,
-        ShapeTool::Hexagon => ShapeKind::Hexagon,
-    }
 }
 
 pub(crate) fn next_layer_id() -> String {

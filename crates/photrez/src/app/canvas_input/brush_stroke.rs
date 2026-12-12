@@ -85,30 +85,20 @@ impl App {
         let paint_background = eraser && target.is_background;
         let (size, hardness, color, opacity, flow, smoothing) = {
             let state = self.state.read(cx);
-            if eraser {
-                let color = if paint_background {
-                    state.bg_color
-                } else {
-                    state.fg_color
-                };
-                (
-                    state.eraser_size,
-                    state.eraser_hardness,
-                    color,
-                    state.eraser_opacity,
-                    state.eraser_flow,
-                    state.eraser_smoothing,
-                )
+            let settings = if eraser { state.eraser } else { state.brush };
+            let color = if paint_background {
+                state.bg_color
             } else {
-                (
-                    state.brush_size,
-                    state.brush_hardness,
-                    state.fg_color,
-                    state.brush_opacity,
-                    state.brush_flow,
-                    state.brush_smoothing,
-                )
-            }
+                state.fg_color
+            };
+            (
+                settings.size,
+                settings.hardness,
+                color,
+                settings.opacity,
+                settings.flow,
+                settings.smoothing,
+            )
         };
         let tip = self.brush_tips.get(size, hardness, color);
         self.paint_smoother.set_strength(smoothing);

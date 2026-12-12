@@ -116,7 +116,7 @@ fn tab_reaches_the_brush_size_field_and_types_into_the_focused_one(
             "the digit opens the field Tab focused",
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).brush_size,
+            content.read(cx).state_for_test().read(cx).brush.size,
             9.0,
             "the field the user left keeps its committed size"
         );
@@ -155,7 +155,7 @@ fn tab_reaches_the_print_copies_field_and_types_into_the_focused_one(
             "the digit opens the field Tab focused through the click's own unit basis",
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).print_copies,
+            content.read(cx).state_for_test().read(cx).print.copies,
             3,
             "the field the user left keeps its committed copy count"
         );

@@ -36,7 +36,8 @@ impl App {
             let inside = self
                 .state
                 .read(cx)
-                .select_panel_bounds
+                .bounds
+                .select_panel
                 .get()
                 .map(|bounds| bounds.contains(&event.position))
                 .unwrap_or(false);
@@ -49,7 +50,8 @@ impl App {
             let inside = self
                 .state
                 .read(cx)
-                .stroke_panel_bounds
+                .bounds
+                .stroke_panel
                 .get()
                 .map(|bounds| bounds.contains(&event.position))
                 .unwrap_or(false);
@@ -62,7 +64,8 @@ impl App {
             let inside = self
                 .state
                 .read(cx)
-                .text_stroke_panel_bounds
+                .bounds
+                .text_stroke_panel
                 .get()
                 .map(|bounds| bounds.contains(&event.position))
                 .unwrap_or(false);
@@ -74,7 +77,7 @@ impl App {
         if self.state.read(cx).more_open {
             // The panel publishes its own rect: a press outside dismisses it and
             // stops, a press inside belongs to its rows; with no rect, fall through.
-            let published = self.state.read(cx).more_panel_bounds.get();
+            let published = self.state.read(cx).bounds.more_panel.get();
             if let Some(bounds) = published {
                 if !bounds.contains(&event.position) {
                     self.state.update(cx, |state, _| state.more_open = false);
@@ -104,9 +107,9 @@ impl App {
             let (eraser, size, hardness) = {
                 let state = self.state.read(cx);
                 if state.active_tool == ToolId::Eraser {
-                    (true, state.eraser_size, state.eraser_hardness)
+                    (true, state.eraser.size, state.eraser.hardness)
                 } else {
-                    (false, state.brush_size, state.brush_hardness)
+                    (false, state.brush.size, state.brush.hardness)
                 }
             };
             self.brush_adjust = Some(BrushAdjust {
@@ -146,14 +149,14 @@ impl App {
                 .map(|camera| f64::from(camera.zoom))
                 .unwrap_or(1.0);
             let state = self.state.read(cx);
-            state.crop_rect.and_then(|rect| {
+            state.crop.rect.and_then(|rect| {
                 free_mapped.filter(|&(x, y)| {
                     App::crop_pointer_target_at(
                         (x, y),
                         rect,
                         zoom,
-                        state.crop_interaction,
-                        state.crop_rotation,
+                        state.crop.interaction,
+                        state.crop.rotation,
                     )
                     .is_some()
                 })
@@ -176,7 +179,7 @@ impl App {
             let (interaction, snapshot) = {
                 let state = self.state.read(cx);
                 (
-                    state.crop_interaction,
+                    state.crop.interaction,
                     crate::app::crop::crop_snapshot(state),
                 )
             };
@@ -277,7 +280,7 @@ impl App {
             }
         }
         if tool == ToolId::Crop
-            && let Some(rect) = self.state.read(cx).crop_rect
+            && let Some(rect) = self.state.read(cx).crop.rect
         {
             let zoom = self
                 .effective_camera()
@@ -290,15 +293,15 @@ impl App {
                         (x, y),
                         rect,
                         zoom,
-                        state.crop_interaction,
-                        state.crop_rotation,
+                        state.crop.interaction,
+                        state.crop.rotation,
                     ),
                     crate::crop_geometry::CropSnapshot {
                         frame: rect,
-                        offset: state.crop_offset,
-                        rotation: state.crop_rotation,
+                        offset: state.crop.offset,
+                        rotation: state.crop.rotation,
                     },
-                    state.crop_interaction,
+                    state.crop.interaction,
                 )
             };
             if event.click_count >= 2
@@ -389,7 +392,7 @@ impl App {
                     let state = self.state.read(cx);
                     (
                         crate::app::crop::crop_snapshot(state),
-                        state.crop_interaction == crate::crop_geometry::CropInteraction::Modern,
+                        state.crop.interaction == crate::crop_geometry::CropInteraction::Modern,
                     )
                 } else {
                     (None, false)
@@ -458,11 +461,11 @@ impl App {
             let hardness = (adjust.start_hardness + f64::from(dy) * 0.004).clamp(0.0, 1.0);
             self.state.update(cx, |state, _| {
                 if adjust.eraser {
-                    state.eraser_size = size;
-                    state.eraser_hardness = hardness;
+                    state.eraser.size = size;
+                    state.eraser.hardness = hardness;
                 } else {
-                    state.brush_size = size;
-                    state.brush_hardness = hardness;
+                    state.brush.size = size;
+                    state.brush.hardness = hardness;
                 }
                 state.hud = Some(crate::state::HudInfo {
                     mode: crate::state::HudMode::Brush,
@@ -506,7 +509,7 @@ impl App {
             let (mode, ratio, snap_enabled) = {
                 let state = self.state.read(cx);
                 (
-                    state.crop_mode,
+                    state.crop.mode,
                     crate::app::crop::crop_resize_ratio(state),
                     state.snap_enabled,
                 )
@@ -696,10 +699,10 @@ impl App {
                         pending.crop_pasteboard && !pending.crop_modern_create;
                     if !pending.crop_modern_create {
                         self.state.update(cx, |state, _| {
-                            state.crop_rect = Some(preview);
+                            state.crop.rect = Some(preview);
                             if classic_crop_pasteboard {
-                                state.crop_hidden_preview = None;
-                                state.crop_rotation = 0.0;
+                                state.crop.hidden_preview = None;
+                                state.crop.rotation = 0.0;
                             }
                         });
                     }
@@ -764,7 +767,7 @@ impl App {
                 self.native_ring_active = false;
             }
         }
-        if (tool == ToolId::Crop && self.state.read(cx).crop_rect.is_some()) || tool == ToolId::Move
+        if (tool == ToolId::Crop && self.state.read(cx).crop.rect.is_some()) || tool == ToolId::Move
         {
             let rotate =
                 matches!(tool, ToolId::Crop | ToolId::Move) && policy == CursorPolicy::Rotate;
@@ -795,7 +798,7 @@ impl App {
             self.active_camera(),
         )?;
         if self.state.read(cx).active_tool == ToolId::Crop {
-            let rect = self.state.read(cx).crop_rect?;
+            let rect = self.state.read(cx).crop.rect?;
             let center = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
             return Some(crate::app::cursor::direction_bucket(center, (x, y)));
         }
@@ -973,8 +976,8 @@ impl App {
                 .is_some_and(|snapshot| snapshot != drag.start_snapshot);
             if changed {
                 self.state.update(cx, |state, _| {
-                    state.crop_history.push(drag.start_snapshot);
-                    state.crop_redo.clear();
+                    state.crop.history.push(drag.start_snapshot);
+                    state.crop.redo.clear();
                 });
             }
             cx.notify();

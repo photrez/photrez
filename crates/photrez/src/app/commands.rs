@@ -784,9 +784,9 @@ impl App {
         let (printers, print_error) = printer_list_result(printers);
         self.state.update(cx, |state, _| {
             state.clear_dialog_transient_selectors();
-            state.printers = printers;
-            state.print_error = print_error;
-            state.print_printer = 0;
+            state.print.printers = printers;
+            state.print.error = print_error;
+            state.print.printer = 0;
             state.active_dialog = Some(DialogId::Print);
         });
         self.refresh_print_papers(cx);
@@ -797,9 +797,9 @@ impl App {
         let result = crate::services::print::PrintService::default().list_printers();
         let (printers, print_error) = printer_list_result(result);
         self.state.update(cx, |state, _| {
-            state.printers = printers;
-            state.print_error = print_error;
-            state.print_printer = 0;
+            state.print.printers = printers;
+            state.print.error = print_error;
+            state.print.printer = 0;
         });
         self.refresh_print_papers(cx);
     }
@@ -813,8 +813,9 @@ impl App {
             let printer = self
                 .state
                 .read(cx)
+                .print
                 .printers
-                .get(self.state.read(cx).print_printer)
+                .get(self.state.read(cx).print.printer)
                 .cloned();
             match printer {
                 Some(printer) => {
@@ -837,8 +838,8 @@ impl App {
         #[cfg(not(windows))]
         let (papers, reason) = (None, None);
         self.state.update(cx, |state, _| {
-            state.print_papers = papers;
-            state.print_papers_error = reason;
+            state.print.papers = papers;
+            state.print.papers_error = reason;
         });
         cx.notify();
     }
@@ -853,10 +854,10 @@ impl App {
         let (copies, landscape, paper_index, printer) = {
             let state = self.state.read(cx);
             (
-                state.print_copies,
-                state.print_landscape,
-                state.print_paper.min(PRINT_PAPERS.len() - 1),
-                state.printers.get(state.print_printer).cloned(),
+                state.print.copies,
+                state.print.landscape,
+                state.print.paper.min(PRINT_PAPERS.len() - 1),
+                state.print.printers.get(state.print.printer).cloned(),
             )
         };
         let (name, index, width_mm, height_mm) = PRINT_PAPERS[paper_index];

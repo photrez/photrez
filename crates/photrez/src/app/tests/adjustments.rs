@@ -9,7 +9,8 @@ fn slider_bounds(
     app.read(cx)
         .state_for_test()
         .read(cx)
-        .adjustment_slider_bounds[index]
+        .bounds
+        .adjustment_sliders[index]
         .get()
         .expect("the adjusted track is laid out")
 }

@@ -3,7 +3,7 @@ use super::canvas_input::{
     window_point,
 };
 use super::*;
-use crate::state::{ShapeTool, ToolId};
+use crate::state::ToolId;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
 use photrez_core::document::content::{LayerType, SelectionShape, SelectionState};
@@ -111,8 +111,8 @@ fn brush_cursor_ring_follows_size_hardness_and_tool(cx: &mut gpui_kit::TestAppCo
         });
         set_tool(&content, cx, ToolId::Brush, 1.0);
         set_state(&content, cx, |state| {
-            state.brush_size = 20.0;
-            state.brush_hardness = 1.0;
+            state.brush.size = 20.0;
+            state.brush.hardness = 1.0;
         });
         window.render_frame(cx);
         let (bounds, placement) = page(window, (400, 200));
@@ -142,7 +142,7 @@ fn brush_cursor_ring_follows_size_hardness_and_tool(cx: &mut gpui_kit::TestAppCo
         assert!(ring.crosshair, "the brush keeps the centre crosshair");
 
         // Soft edges map the ring to the 20% alpha contour, not the nominal radius.
-        set_state(&content, cx, |state| state.brush_hardness = 0.5);
+        set_state(&content, cx, |state| state.brush.hardness = 0.5);
         window.render_frame(cx);
         let soft = content
             .update(cx, |app, cx| app.brush_cursor_for_test(cx))
@@ -157,8 +157,8 @@ fn brush_cursor_ring_follows_size_hardness_and_tool(cx: &mut gpui_kit::TestAppCo
         // The eraser owns its own size and drops the crosshair.
         set_tool(&content, cx, ToolId::Eraser, 1.0);
         set_state(&content, cx, |state| {
-            state.eraser_size = 32.0;
-            state.eraser_hardness = 0.0;
+            state.eraser.size = 32.0;
+            state.eraser.hardness = 0.0;
         });
         window.render_frame(cx);
         let eraser = content
@@ -327,7 +327,7 @@ fn brush_opacity_scales_the_stroke_alpha(cx: &mut gpui_kit::TestAppContext) {
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Brush, 1.0);
-        set_state(&content, cx, |state| state.brush_opacity = 0.5);
+        set_state(&content, cx, |state| state.brush.opacity = 0.5);
         window.render_frame(cx);
         let (w, h, before) = pixels(&content, cx);
         drag_doc(window, (w, h), (0.5, 0.5), (1.5, 0.5), cx);
@@ -423,7 +423,7 @@ fn shape_kind_option_creates_an_ellipse_layer(cx: &mut gpui_kit::TestAppContext)
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Shape, 1.0);
-        set_state(&content, cx, |state| state.shape_kind = ShapeTool::Ellipse);
+        set_state(&content, cx, |state| state.shape_kind = ShapeKind::Ellipse);
         window.render_frame(cx);
         let (w, h, _) = pixels(&content, cx);
         drag_doc(window, (w, h), (0.1, 0.1), (0.9, 0.9), cx);
@@ -687,19 +687,19 @@ fn brush_bar_numeric_fields_are_live(cx: &mut gpui_kit::TestAppContext) {
         window.press("8", cx);
         window.press("0", cx);
         window.press("enter", cx);
-        assert_eq!(content.read(cx).state_for_test().read(cx).brush_size, 80.0);
+        assert_eq!(content.read(cx).state_for_test().read(cx).brush.size, 80.0);
         window.click("opt-brush-hardness", cx);
         window.press("2", cx);
         window.press("5", cx);
         window.press("enter", cx);
-        assert!((content.read(cx).state_for_test().read(cx).brush_hardness - 0.25).abs() < 1e-6);
+        assert!((content.read(cx).state_for_test().read(cx).brush.hardness - 0.25).abs() < 1e-6);
         window.click("opt-more", cx);
         window.render_frame(cx);
         window.click("opt-brush-flow", cx);
         window.press("5", cx);
         window.press("0", cx);
         window.press("enter", cx);
-        assert!((content.read(cx).state_for_test().read(cx).brush_flow - 0.5).abs() < 1e-6);
+        assert!((content.read(cx).state_for_test().read(cx).brush.flow - 0.5).abs() < 1e-6);
         assert_eq!(
             content
                 .read(cx)
@@ -718,7 +718,7 @@ fn brush_bar_numeric_fields_are_live(cx: &mut gpui_kit::TestAppContext) {
         window.press("0", cx);
         window.press("enter", cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).eraser_smoothing,
+            content.read(cx).state_for_test().read(cx).eraser.smoothing,
             30.0
         );
     })
@@ -750,7 +750,7 @@ fn select_supports_arrow_navigation_and_click_away(cx: &mut gpui_kit::TestAppCon
         window.render_frame(cx);
         assert_eq!(content.read(cx).state_for_test().read(cx).open_select, None);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).brush_size,
+            content.read(cx).state_for_test().read(cx).brush.size,
             40.0,
             "Enter commits the highlighted preset"
         );

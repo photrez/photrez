@@ -21,7 +21,7 @@ pub(super) fn set_tool(content: &Entity<App>, cx: &mut gpui_kit::App, tool: Tool
     content.update(cx, |app, cx| {
         app.state_for_test().update(cx, |state, _| {
             state.active_tool = tool;
-            state.brush_size = size;
+            state.brush.size = size;
             state.fg_color = [0, 0, 0, 255];
             state.selection_shape = SelectionShape::Rect;
         });
@@ -190,7 +190,7 @@ fn assert_pending_escape_left_core_unchanged(
     assert_eq!(history_version(content, cx), before_history);
     assert!(content.read(cx).active_core_selection_for_test().is_none());
     content.update(cx, |app, cx| {
-        assert!(app.state_for_test().read(cx).crop_rect.is_none());
+        assert!(app.state_for_test().read(cx).crop.rect.is_none());
     });
 }
 
@@ -443,7 +443,7 @@ fn crop_drag_sets_the_pending_crop_rect(cx: &mut gpui_kit::TestAppContext) {
         let before = content.read(cx).active_core_layer_count_for_test().unwrap();
         drag_doc(window, (w, h), (0.5, 0.5), (2.5, 2.5), cx);
         content.update(cx, |app, cx| {
-            let rect = app.state_for_test().read(cx).crop_rect;
+            let rect = app.state_for_test().read(cx).crop.rect;
             assert!(rect.is_some_and(|r| r[2] >= 1.0 && r[3] >= 1.0));
         });
         assert_eq!(
@@ -509,7 +509,8 @@ fn zero_size_selection_and_crop_normalize_to_one_pixel(cx: &mut gpui_kit::TestAp
             let rect = app
                 .state_for_test()
                 .read(cx)
-                .crop_rect
+                .crop
+                .rect
                 .expect("a zero-size click still sets a crop rect");
             assert!(
                 rect[2] >= 1.0 && rect[3] >= 1.0,

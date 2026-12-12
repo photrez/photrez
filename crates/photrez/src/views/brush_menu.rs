@@ -55,17 +55,17 @@ pub(crate) fn render(
         if eraser {
             (
                 true,
-                s.eraser_size,
-                s.eraser_hardness,
-                s.eraser_opacity,
+                s.eraser.size,
+                s.eraser.hardness,
+                s.eraser.opacity,
                 s.brush_preset_index,
             )
         } else {
             (
                 false,
-                s.brush_size,
-                s.brush_hardness,
-                s.brush_opacity,
+                s.brush.size,
+                s.brush.hardness,
+                s.brush.opacity,
                 s.brush_preset_index,
             )
         }
@@ -84,10 +84,10 @@ pub(crate) fn render(
     let (size_bounds, hardness_bounds, strength_bounds, capture) = {
         let s = state.read(cx);
         (
-            s.brush_menu_size_bounds.clone(),
-            s.brush_menu_hardness_bounds.clone(),
-            s.brush_menu_strength_bounds.clone(),
-            s.brush_menu_capture.clone(),
+            s.bounds.brush_menu_size.clone(),
+            s.bounds.brush_menu_hardness.clone(),
+            s.bounds.brush_menu_strength.clone(),
+            s.bounds.brush_menu_capture.clone(),
         )
     };
 

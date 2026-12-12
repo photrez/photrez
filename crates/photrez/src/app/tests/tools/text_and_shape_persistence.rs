@@ -667,7 +667,7 @@ fn mounted_shape_renders_into_the_exported_png(cx: &mut gpui_kit::TestAppContext
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Shape;
                 state.fg_color = [0, 0, 0, 255];
-                state.shape_kind = crate::state::ShapeTool::Rect;
+                state.shape_kind = photrez_core::document::layer_params::ShapeKind::Rect;
             });
         });
         window.render_frame(cx);

@@ -38,7 +38,7 @@ fn option_bar_steppers_change_the_live_tool_settings(cx: &mut gpui_kit::TestAppC
         window.press("0", cx);
         window.press("enter", cx);
         window.render_frame(cx);
-        let opacity = content.read(cx).state_for_test().read(cx).brush_opacity;
+        let opacity = content.read(cx).state_for_test().read(cx).brush.opacity;
         assert!((opacity - 0.9).abs() < 1e-6, "opacity={opacity}");
         window.click("opt-more", cx);
         window.render_frame(cx);
@@ -47,7 +47,7 @@ fn option_bar_steppers_change_the_live_tool_settings(cx: &mut gpui_kit::TestAppC
         window.press("enter", cx);
         window.render_frame(cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).brush_smoothing,
+            content.read(cx).state_for_test().read(cx).brush.smoothing,
             5.0
         );
 
@@ -121,18 +121,18 @@ fn brush_overflow_folds_into_the_more_dropdown_below_880(cx: &mut gpui_kit::Test
             "the eraser overflow carries Hard 100"
         );
         super::tools::set_state(&content, cx, |state| {
-            state.eraser_hardness = 0.2;
-            state.eraser_opacity = 0.3;
-            state.eraser_flow = 0.4;
+            state.eraser.hardness = 0.2;
+            state.eraser.opacity = 0.3;
+            state.eraser.flow = 0.4;
             state.brush_preset_index = 2;
         });
         window.render_frame(cx);
         window.click("opt-more-hard100", cx);
         window.render_frame(cx);
         let state = content.read(cx).state_for_test().read(cx);
-        assert_eq!(state.eraser_hardness, 1.0, "Hard 100 sets full hardness");
-        assert_eq!(state.eraser_opacity, 1.0, "Hard 100 sets full strength");
-        assert_eq!(state.eraser_flow, 1.0, "Hard 100 sets full flow");
+        assert_eq!(state.eraser.hardness, 1.0, "Hard 100 sets full hardness");
+        assert_eq!(state.eraser.opacity, 1.0, "Hard 100 sets full strength");
+        assert_eq!(state.eraser.flow, 1.0, "Hard 100 sets full flow");
         assert_eq!(
             state.brush_preset_index,
             usize::MAX,
@@ -344,10 +344,6 @@ fn option_bar_controls_show_hover_tooltips(cx: &mut gpui_kit::TestAppContext) {
 /// and the eraser's full-strength helper mount inline and the overflow trigger
 /// is absent; below the breakpoint the same controls stay folded and the
 /// trigger is mounted.
-///
-/// RED proof: force the wide gate off and the overflow gate on in the bar's
-/// breakpoint helpers and the wide half of this test fails while the narrow
-/// half still passes.
 #[gpui_kit::test]
 fn option_bar_at_or_above_880_mounts_the_folded_controls_inline(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -418,9 +414,9 @@ fn inline_full_strength_helper_sets_the_eraser_to_full(cx: &mut gpui_kit::TestAp
             "the helper is inline at or above the breakpoint"
         );
         super::tools::set_state(&content, cx, |state| {
-            state.eraser_hardness = 0.2;
-            state.eraser_opacity = 0.3;
-            state.eraser_flow = 0.4;
+            state.eraser.hardness = 0.2;
+            state.eraser.opacity = 0.3;
+            state.eraser.flow = 0.4;
             state.brush_preset_index = 2;
         });
         window.render_frame(cx);
@@ -428,14 +424,14 @@ fn inline_full_strength_helper_sets_the_eraser_to_full(cx: &mut gpui_kit::TestAp
         window.render_frame(cx);
         let state = content.read(cx).state_for_test().read(cx);
         assert_eq!(
-            state.eraser_hardness, 1.0,
+            state.eraser.hardness, 1.0,
             "the inline helper sets full hardness"
         );
         assert_eq!(
-            state.eraser_opacity, 1.0,
+            state.eraser.opacity, 1.0,
             "the inline helper sets full strength"
         );
-        assert_eq!(state.eraser_flow, 1.0, "the inline helper sets full flow");
+        assert_eq!(state.eraser.flow, 1.0, "the inline helper sets full flow");
         assert_eq!(
             state.brush_preset_index,
             usize::MAX,

@@ -152,10 +152,10 @@ fn eraser_on_the_background_paints_the_background_color(cx: &mut gpui_kit::TestA
             app.create_document(100, 100, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Eraser;
-                state.eraser_size = 8.0;
-                state.eraser_hardness = 1.0;
-                state.eraser_opacity = 1.0;
-                state.eraser_flow = 1.0;
+                state.eraser.size = 8.0;
+                state.eraser.hardness = 1.0;
+                state.eraser.opacity = 1.0;
+                state.eraser.flow = 1.0;
                 state.bg_color = [0, 255, 0, 255];
             });
         });
@@ -180,7 +180,7 @@ fn alt_right_drag_adjusts_the_brush_size_and_hardness(cx: &mut gpui_kit::TestApp
         set_tool(&content, cx, ToolId::Brush, 10.0);
         content.update(cx, |app, cx| {
             app.state_for_test()
-                .update(cx, |state, _| state.brush_hardness = 0.5);
+                .update(cx, |state, _| state.brush.hardness = 0.5);
         });
         window.render_frame(cx);
         let (w, h, before) = pixels(&content, cx);
@@ -233,9 +233,9 @@ fn alt_right_drag_adjusts_the_brush_size_and_hardness(cx: &mut gpui_kit::TestApp
         {
             let state = content.read(cx).state_for_test().read(cx);
             assert!(state.hud.is_none(), "release clears the brush HUD");
-            assert_eq!(state.brush_size, 20.0, "200px right doubles the size");
+            assert_eq!(state.brush.size, 20.0, "200px right doubles the size");
             assert!(
-                (state.brush_hardness - 1.0).abs() < 1e-6,
+                (state.brush.hardness - 1.0).abs() < 1e-6,
                 "125px up adds 0.5 hardness"
             );
             assert!(

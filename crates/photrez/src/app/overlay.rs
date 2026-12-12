@@ -183,7 +183,7 @@ impl App {
             }
         }
         if state.active_tool == crate::state::ToolId::Crop
-            && state.crop_rect.is_some()
+            && state.crop.rect.is_some()
             && self.canvas_cursor_policy(cx) == crate::input_policy::CursorPolicy::Rotate
             && self.pan.is_none()
             && !self.space_pressed
@@ -194,7 +194,7 @@ impl App {
                 self.active_document
                     .as_ref()
                     .map(|document| document.canvas.dimensions()),
-                state.crop_rect,
+                state.crop.rect,
             )
             && let Some((x, y)) = crate::app::canvas_input::canvas_doc_coords_free(
                 position,
@@ -246,18 +246,18 @@ impl App {
             ));
         }
         if modern_crop_creation.is_none()
-            && let Some(crop) = state.crop_rect
+            && let Some(crop) = state.crop.rect
         {
             overlay.crop = Some((crop[0], crop[1], crop[2], crop[3]));
         }
         overlay.crop_rotation =
-            if state.crop_interaction == crate::crop_geometry::CropInteraction::Classic {
-                state.crop_rotation
+            if state.crop.interaction == crate::crop_geometry::CropInteraction::Classic {
+                state.crop.rotation
             } else {
                 0.0
             };
-        overlay.crop_delete_pixels = state.crop_delete_pixels;
-        overlay.crop_guides = state.crop_guides;
+        overlay.crop_delete_pixels = state.crop.delete_pixels;
+        overlay.crop_guides = state.crop.guides;
         overlay.crop_preview_active = self.crop_preview_active_for_overlay(cx);
         overlay.guides = self.snap_guides.clone();
         if let Some(pending) = self
@@ -428,8 +428,8 @@ impl App {
                 return None;
             }
             match state.active_tool {
-                crate::state::ToolId::Eraser => (true, state.eraser_size, state.eraser_hardness),
-                crate::state::ToolId::Brush => (false, state.brush_size, state.brush_hardness),
+                crate::state::ToolId::Eraser => (true, state.eraser.size, state.eraser.hardness),
+                crate::state::ToolId::Brush => (false, state.brush.size, state.brush.hardness),
                 _ => return None,
             }
         };

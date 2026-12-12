@@ -2,7 +2,7 @@
 //! closes the panel. Escape closes without changing the value.
 
 use gpui_kit::{Context, Window};
-use photrez_core::document::layer_params::{ShapeFill, ShapeFillKind};
+use photrez_core::document::layer_params::{ShapeFill, ShapeFillKind, ShapeKind};
 
 use super::App;
 
@@ -152,9 +152,9 @@ impl App {
         // The setter owns both fill fields, so keep the requested mode local
         // until its last-paint guard accepts the change.
         let fill_mode = (id == "opt-fill-mode").then_some(match index {
-            1 => crate::state::ShapeFillMode::Gradient,
-            2 => crate::state::ShapeFillMode::None,
-            _ => crate::state::ShapeFillMode::Solid,
+            1 => ShapeFillKind::Gradient,
+            2 => ShapeFillKind::None,
+            _ => ShapeFillKind::Solid,
         });
         self.state.update(cx, |state, _| {
             match id {
@@ -172,16 +172,16 @@ impl App {
                 }
                 "opt-shape-kind" => {
                     state.shape_kind = match index {
-                        1 => crate::state::ShapeTool::Ellipse,
-                        2 => crate::state::ShapeTool::Line,
-                        3 => crate::state::ShapeTool::Triangle,
-                        4 => crate::state::ShapeTool::Star,
-                        5 => crate::state::ShapeTool::BlockArrow,
-                        6 => crate::state::ShapeTool::Heart,
-                        7 => crate::state::ShapeTool::Diamond,
-                        8 => crate::state::ShapeTool::SpeechBubble,
-                        9 => crate::state::ShapeTool::Hexagon,
-                        _ => crate::state::ShapeTool::Rect,
+                        1 => ShapeKind::Ellipse,
+                        2 => ShapeKind::Line,
+                        3 => ShapeKind::Triangle,
+                        4 => ShapeKind::Star,
+                        5 => ShapeKind::BlockArrow,
+                        6 => ShapeKind::Heart,
+                        7 => ShapeKind::Diamond,
+                        8 => ShapeKind::SpeechBubble,
+                        9 => ShapeKind::Hexagon,
+                        _ => ShapeKind::Rect,
                     };
                     // Choosing a kind clears the arrow head for every
                     // preset except the dedicated Arrow entry.
@@ -201,11 +201,10 @@ impl App {
             }
         }
         if id == "opt-shape-kind" && self.state.read(cx).selected_shape.is_some() {
-            let kind =
-                crate::app::tool_settings::shape_kind_for_tool(self.state.read(cx).shape_kind);
+            let kind = self.state.read(cx).shape_kind;
             let line = kind == photrez_core::document::layer_params::ShapeKind::Line;
             if let Err(error) = self.edit_selected_shape(cx, |params| {
-                params.kind = kind.clone();
+                params.kind = kind;
                 params.arrow_head = false;
                 if line {
                     // A Line renders its stroke, never a gradient fill. Keep
@@ -352,10 +351,8 @@ mod gradient_target_tests {
         assert_eq!(gradient.gradient, None);
     }
 
-    /// RED before fix: a reversed foreground-to-transparent gradient
-    /// stores its zero-alpha first stop in `fill.color`, so the Solid
-    /// fallback stroked invisibly. GREEN: the opaque second stop wins,
-    /// while a reversed opaque gradient keeps its first stop.
+    /// An opaque second stop survives when a reversed transparent gradient
+    /// put its zero-alpha first stop in `fill.color`.
     #[test]
     fn line_fallback_skips_a_transparent_first_stop() {
         use photrez_core::document::layer_params::{

@@ -136,20 +136,20 @@ fn bracket_keys_step_size_and_hardness_only_for_paint_tools(cx: &mut gpui_kit::T
         set_tool(&content, cx, ToolId::Brush, 10.0);
         content.update(cx, |app, cx| {
             app.state_for_test()
-                .update(cx, |state, _| state.brush_hardness = 0.5);
+                .update(cx, |state, _| state.brush.hardness = 0.5);
         });
         window.render_frame(cx);
 
         // Canvas-scoped: without canvas focus nothing changes.
         window.press("]", cx);
         content.update(cx, |app, cx| {
-            assert_eq!(app.state_for_test().read(cx).brush_size, 10.0);
+            assert_eq!(app.state_for_test().read(cx).brush.size, 10.0);
         });
 
         tab_to_canvas(window, cx);
         let brush = |content: &Entity<App>, cx: &mut gpui_kit::App| {
             let state = content.read(cx).state_for_test().read(cx);
-            (state.brush_size, state.brush_hardness)
+            (state.brush.size, state.brush.hardness)
         };
         window.press("]", cx);
         assert_eq!(brush(&content, cx).0, 11.0, "one step is ~10% (min 1)");
@@ -162,14 +162,14 @@ fn bracket_keys_step_size_and_hardness_only_for_paint_tools(cx: &mut gpui_kit::T
 
         content.update(cx, |app, cx| {
             app.state_for_test()
-                .update(cx, |state, _| state.brush_size = 1.0);
+                .update(cx, |state, _| state.brush.size = 1.0);
         });
         window.press("[", cx);
         assert_eq!(brush(&content, cx).0, 1.0, "size clamps at 1");
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.brush_size = 2000.0;
-                state.brush_hardness = 1.0;
+                state.brush.size = 2000.0;
+                state.brush.hardness = 1.0;
             });
         });
         window.press("]", cx);
@@ -183,18 +183,18 @@ fn bracket_keys_step_size_and_hardness_only_for_paint_tools(cx: &mut gpui_kit::T
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Eraser;
-                state.brush_size = 10.0;
-                state.eraser_size = 10.0;
+                state.brush.size = 10.0;
+                state.eraser.size = 10.0;
             });
         });
         window.press("]", cx);
         let eraser_state = content.read(cx).state_for_test().read(cx);
         assert_eq!(
-            eraser_state.eraser_size, 11.0,
+            eraser_state.eraser.size, 11.0,
             "the eraser has its own size"
         );
         assert_eq!(
-            eraser_state.brush_size, 10.0,
+            eraser_state.brush.size, 10.0,
             "the eraser step leaves the brush size alone"
         );
         let _ = eraser_state;
@@ -202,7 +202,7 @@ fn bracket_keys_step_size_and_hardness_only_for_paint_tools(cx: &mut gpui_kit::T
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Selection;
-                state.brush_size = 10.0;
+                state.brush.size = 10.0;
             });
         });
         window.press("]", cx);

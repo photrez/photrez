@@ -165,8 +165,8 @@ fn modern_crop_creation_snaps_the_preview_and_commits_its_geometry(
             app.set_camera(camera, cx);
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Free;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Free;
                 state.snap_enabled = true;
             });
         });
@@ -255,7 +255,7 @@ fn modern_crop_creation_snaps_the_preview_and_commits_its_geometry(
             cx,
         );
         let state = content.read(cx).state_for_test();
-        let actual = state.read(cx).crop_rect.expect("created crop frame");
+        let actual = state.read(cx).crop.rect.expect("created crop frame");
         assert!(
             actual
                 .into_iter()
@@ -264,7 +264,7 @@ fn modern_crop_creation_snaps_the_preview_and_commits_its_geometry(
             "actual={actual:?}, expected={:?}",
             expected.frame
         );
-        let actual_offset = state.read(cx).crop_offset;
+        let actual_offset = state.read(cx).crop.offset;
         assert!(
             (actual_offset.0 - expected.offset.0).abs() < 0.001
                 && (actual_offset.1 - expected.offset.1).abs() < 0.001,
@@ -291,8 +291,8 @@ fn modern_crop_creation_snaps_before_removing_camera_pan_at_fractional_zoom(
             app.set_camera(camera, cx);
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Free;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Free;
                 state.snap_enabled = true;
             });
         });
@@ -361,9 +361,9 @@ fn modern_crop_creation_snaps_before_removing_camera_pan_at_fractional_zoom(
             100.0,
             100.0,
         ];
-        assert_eq!(state.crop_rect, Some(expected_frame));
+        assert_eq!(state.crop.rect, Some(expected_frame));
         assert_eq!(
-            state.crop_offset,
+            state.crop.offset,
             (viewport_width / 2.0 - 500.0, viewport_height / 2.0 - 375.0)
         );
     })
@@ -381,8 +381,8 @@ fn classic_crop_move_snaps_to_document_targets(cx: &mut gpui_kit::TestAppContext
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some([130.0, 100.0, 100.0, 80.0]);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some([130.0, 100.0, 100.0, 80.0]);
                 state.snap_enabled = true;
             });
         });
@@ -471,7 +471,7 @@ fn crop_snap_targets_use_shape_bitmap_bounds(cx: &mut gpui_kit::TestAppContext) 
         set_tool(&content, cx, ToolId::Shape, 1.0);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.shape_kind = crate::state::ShapeTool::Line;
+                state.shape_kind = photrez_core::document::layer_params::ShapeKind::Line;
                 state.shape_stroke = true;
                 state.shape_stroke_width = 3.25;
                 state.shape_arrow_head = true;
@@ -584,8 +584,8 @@ fn classic_crop_resize_snaps_the_dragged_edges(cx: &mut gpui_kit::TestAppContext
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some([130.0, 100.0, 68.0, 50.0]);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some([130.0, 100.0, 68.0, 50.0]);
                 state.snap_enabled = true;
             });
         });
@@ -654,8 +654,8 @@ fn classic_crop_move_bypasses_snapping_for_alt_and_disabled_setting(
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some([130.0, 100.0, 100.0, 80.0]);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some([130.0, 100.0, 100.0, 80.0]);
             });
         });
         window.render_frame(cx);
@@ -663,7 +663,7 @@ fn classic_crop_move_bypasses_snapping_for_alt_and_disabled_setting(
         for (alt, snap_enabled) in [(true, true), (false, false)] {
             content.update(cx, |app, cx| {
                 app.state_for_test().update(cx, |state, _| {
-                    state.crop_rect = Some([130.0, 100.0, 100.0, 80.0]);
+                    state.crop.rect = Some([130.0, 100.0, 100.0, 80.0]);
                     state.snap_enabled = snap_enabled;
                 });
             });
@@ -725,8 +725,8 @@ fn classic_crop_snapping_tracks_alt_and_setting_changes_during_drag(
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some([130.0, 100.0, 100.0, 80.0]);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some([130.0, 100.0, 100.0, 80.0]);
                 state.snap_enabled = true;
             });
         });
@@ -862,7 +862,7 @@ fn classic_crop_resize_bypasses_snapping_for_alt_and_disabled_setting(
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
             });
         });
         window.render_frame(cx);
@@ -870,7 +870,7 @@ fn classic_crop_resize_bypasses_snapping_for_alt_and_disabled_setting(
         for (alt, snap_enabled) in [(true, true), (false, false)] {
             content.update(cx, |app, cx| {
                 app.state_for_test().update(cx, |state, _| {
-                    state.crop_rect = Some([130.0, 100.0, 68.0, 50.0]);
+                    state.crop.rect = Some([130.0, 100.0, 68.0, 50.0]);
                     state.snap_enabled = snap_enabled;
                 });
             });
@@ -932,8 +932,8 @@ fn escape_cancels_a_snapped_classic_crop_drag_and_clears_guides(cx: &mut gpui_ki
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some(start_frame);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some(start_frame);
                 state.snap_enabled = true;
             });
         });
@@ -983,9 +983,9 @@ fn classic_crop_idle_escape_discards_the_hidden_preview(cx: &mut gpui_kit::TestA
             app.create_document(400, 100, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_hidden_preview = Some(hidden);
-                state.crop_rotation = 12.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.hidden_preview = Some(hidden);
+                state.crop.rotation = 12.0;
             });
         });
         window.render_frame(cx);
@@ -995,9 +995,9 @@ fn classic_crop_idle_escape_discards_the_hidden_preview(cx: &mut gpui_kit::TestA
 
         let state = content.read(cx).state_for_test();
         assert_eq!(state.read(cx).active_tool, ToolId::Crop);
-        assert_eq!(state.read(cx).crop_rect, None);
-        assert_eq!(state.read(cx).crop_hidden_preview, None);
-        assert_eq!(state.read(cx).crop_rotation, 0.0);
+        assert_eq!(state.read(cx).crop.rect, None);
+        assert_eq!(state.read(cx).crop.hidden_preview, None);
+        assert_eq!(state.read(cx).crop.rotation, 0.0);
     })
     .expect("test window remains open");
 }
@@ -1016,13 +1016,13 @@ fn modern_crop_idle_escape_resets_preview_transform_and_history(cx: &mut gpui_ki
             app.create_document(400, 100, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = Some([20.0, 10.0, 80.0, 40.0]);
-                state.crop_hidden_preview = Some(entry);
-                state.crop_offset = (7.0, -3.0);
-                state.crop_rotation = 12.0;
-                state.crop_history = vec![entry];
-                state.crop_redo = vec![entry];
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some([20.0, 10.0, 80.0, 40.0]);
+                state.crop.hidden_preview = Some(entry);
+                state.crop.offset = (7.0, -3.0);
+                state.crop.rotation = 12.0;
+                state.crop.history = vec![entry];
+                state.crop.redo = vec![entry];
             });
         });
         window.render_frame(cx);
@@ -1032,12 +1032,12 @@ fn modern_crop_idle_escape_resets_preview_transform_and_history(cx: &mut gpui_ki
 
         let state = content.read(cx).state_for_test();
         assert_eq!(state.read(cx).active_tool, ToolId::Crop);
-        assert_eq!(state.read(cx).crop_rect, None);
-        assert_eq!(state.read(cx).crop_hidden_preview, None);
-        assert_eq!(state.read(cx).crop_offset, (0.0, 0.0));
-        assert_eq!(state.read(cx).crop_rotation, 0.0);
-        assert!(state.read(cx).crop_history.is_empty());
-        assert!(state.read(cx).crop_redo.is_empty());
+        assert_eq!(state.read(cx).crop.rect, None);
+        assert_eq!(state.read(cx).crop.hidden_preview, None);
+        assert_eq!(state.read(cx).crop.offset, (0.0, 0.0));
+        assert_eq!(state.read(cx).crop.rotation, 0.0);
+        assert!(state.read(cx).crop.history.is_empty());
+        assert!(state.read(cx).crop.redo.is_empty());
     })
     .expect("test window remains open");
 }
@@ -1110,7 +1110,7 @@ fn crop_handle_drag_is_cancelled_by_tool_shortcut(cx: &mut gpui_kit::TestAppCont
         );
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
-            assert!(app.state_for_test().read(cx).crop_history.is_empty());
+            assert!(app.state_for_test().read(cx).crop.history.is_empty());
         });
     })
     .expect("test window remains open");
@@ -1130,8 +1130,8 @@ fn classic_crop_handle_drag_ignores_the_stale_release_after_tool_switch(
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some(start_frame);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some(start_frame);
                 state.snap_enabled = false;
             });
         });
@@ -1190,7 +1190,7 @@ fn classic_crop_handle_drag_ignores_the_stale_release_after_tool_switch(
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
             assert!(app.pending_gesture.is_none());
-            assert!(app.state_for_test().read(cx).crop_history.is_empty());
+            assert!(app.state_for_test().read(cx).crop.history.is_empty());
         });
     })
     .expect("test window remains open");
@@ -1214,10 +1214,10 @@ fn classic_crop_handle_drag_ignores_the_stale_release_after_same_document_reload
         ];
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some(start_frame);
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some(start_frame);
+                state.crop.history.clear();
+                state.crop.redo.clear();
                 state.snap_enabled = false;
             });
         });
@@ -1299,7 +1299,7 @@ fn classic_crop_handle_drag_ignores_the_stale_release_after_same_document_reload
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
             assert!(app.pending_gesture.is_none());
-            assert!(app.state_for_test().read(cx).crop_history.is_empty());
+            assert!(app.state_for_test().read(cx).crop.history.is_empty());
         });
     })
     .expect("test window remains open");
@@ -1326,10 +1326,10 @@ fn escape_cancels_an_active_crop_handle_drag(cx: &mut gpui_kit::TestAppContext) 
         };
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_offset = (7.0, 11.0);
-                state.crop_rotation = 12.0;
-                state.crop_history = vec![history_entry];
-                state.crop_redo = vec![history_entry];
+                state.crop.offset = (7.0, 11.0);
+                state.crop.rotation = 12.0;
+                state.crop.history = vec![history_entry];
+                state.crop.redo = vec![history_entry];
             });
         });
         window.render_frame(cx);
@@ -1364,11 +1364,11 @@ fn escape_cancels_an_active_crop_handle_drag(cx: &mut gpui_kit::TestAppContext) 
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
             let state = app.state_for_test();
-            assert_eq!(state.read(cx).crop_rect, Some(start_crop));
-            assert_eq!(state.read(cx).crop_offset, (7.0, 11.0));
-            assert_eq!(state.read(cx).crop_rotation, 12.0);
-            assert_eq!(state.read(cx).crop_history, vec![history_entry]);
-            assert_eq!(state.read(cx).crop_redo, vec![history_entry]);
+            assert_eq!(state.read(cx).crop.rect, Some(start_crop));
+            assert_eq!(state.read(cx).crop.offset, (7.0, 11.0));
+            assert_eq!(state.read(cx).crop.rotation, 12.0);
+            assert_eq!(state.read(cx).crop.history, vec![history_entry]);
+            assert_eq!(state.read(cx).crop.redo, vec![history_entry]);
         });
 
         dispatch(
@@ -1383,11 +1383,11 @@ fn escape_cancels_an_active_crop_handle_drag(cx: &mut gpui_kit::TestAppContext) 
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
             let state = app.state_for_test();
-            assert_eq!(state.read(cx).crop_rect, Some(start_crop));
-            assert_eq!(state.read(cx).crop_offset, (7.0, 11.0));
-            assert_eq!(state.read(cx).crop_rotation, 12.0);
-            assert_eq!(state.read(cx).crop_history, vec![history_entry]);
-            assert_eq!(state.read(cx).crop_redo, vec![history_entry]);
+            assert_eq!(state.read(cx).crop.rect, Some(start_crop));
+            assert_eq!(state.read(cx).crop.offset, (7.0, 11.0));
+            assert_eq!(state.read(cx).crop.rotation, 12.0);
+            assert_eq!(state.read(cx).crop.history, vec![history_entry]);
+            assert_eq!(state.read(cx).crop.redo, vec![history_entry]);
         });
     })
     .expect("test window remains open");
@@ -1409,9 +1409,9 @@ fn modern_crop_creation_bypasses_snapping_for_alt_and_disabled_setting(
             app.set_camera(camera, cx);
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Free;
-                state.crop_rect = None;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Free;
+                state.crop.rect = None;
             });
         });
         window.render_frame(cx);
@@ -1424,12 +1424,12 @@ fn modern_crop_creation_bypasses_snapping_for_alt_and_disabled_setting(
         for (alt, snap_enabled) in [(true, true), (false, false)] {
             content.update(cx, |app, cx| {
                 app.state_for_test().update(cx, |state, _| {
-                    state.crop_rect = None;
-                    state.crop_hidden_preview = None;
-                    state.crop_offset = (0.0, 0.0);
-                    state.crop_rotation = 0.0;
-                    state.crop_history.clear();
-                    state.crop_redo.clear();
+                    state.crop.rect = None;
+                    state.crop.hidden_preview = None;
+                    state.crop.offset = (0.0, 0.0);
+                    state.crop.rotation = 0.0;
+                    state.crop.history.clear();
+                    state.crop.redo.clear();
                     state.snap_enabled = snap_enabled;
                 });
             });
@@ -1542,9 +1542,9 @@ fn escape_cancels_a_snapped_modern_crop_creation_and_clears_guides(
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Free;
-                state.crop_rect = None;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Free;
+                state.crop.rect = None;
                 state.snap_enabled = true;
             });
         });
@@ -1603,8 +1603,8 @@ fn modern_crop_creation_ignores_stale_release_after_tool_switch(cx: &mut gpui_ki
             app.create_document(800, 600, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = None;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = None;
                 state.snap_enabled = false;
             });
         });
@@ -1649,7 +1649,7 @@ fn modern_crop_creation_ignores_stale_release_after_tool_switch(cx: &mut gpui_ki
         content.update(cx, |app, cx| {
             assert!(app.pending_gesture.is_none());
             assert!(app.crop_rect_for_test(cx).is_none());
-            assert!(app.state_for_test().read(cx).crop_history.is_empty());
+            assert!(app.state_for_test().read(cx).crop.history.is_empty());
             assert!(!app.canvas_overlay(cx).crop_preview_active);
         });
 
@@ -1675,7 +1675,7 @@ fn modern_crop_creation_ignores_stale_release_after_tool_switch(cx: &mut gpui_ki
         content.update(cx, |app, cx| {
             assert!(app.pending_gesture.is_none());
             assert!(app.crop_rect_for_test(cx).is_none());
-            assert!(app.state_for_test().read(cx).crop_history.is_empty());
+            assert!(app.state_for_test().read(cx).crop.history.is_empty());
         });
     })
     .expect("test window remains open");
@@ -1700,11 +1700,11 @@ fn escape_restores_the_crop_frame_after_a_new_crop_drag(cx: &mut gpui_kit::TestA
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_rect = Some(start.frame);
-                state.crop_offset = start.offset;
-                state.crop_rotation = start.rotation;
-                state.crop_history = vec![history_entry];
-                state.crop_redo = vec![history_entry];
+                state.crop.rect = Some(start.frame);
+                state.crop.offset = start.offset;
+                state.crop.rotation = start.rotation;
+                state.crop.history = vec![history_entry];
+                state.crop.redo = vec![history_entry];
             });
         });
         window.render_frame(cx);
@@ -1734,7 +1734,7 @@ fn escape_restores_the_crop_frame_after_a_new_crop_drag(cx: &mut gpui_kit::TestA
         );
         content.update(cx, |app, cx| {
             assert!(app.pending_gesture.is_some());
-            assert_eq!(app.state_for_test().read(cx).crop_rect, Some(start.frame));
+            assert_eq!(app.state_for_test().read(cx).crop.rect, Some(start.frame));
             assert!(app.canvas_overlay(cx).crop_create_preview.is_some());
         });
 
@@ -1743,11 +1743,11 @@ fn escape_restores_the_crop_frame_after_a_new_crop_drag(cx: &mut gpui_kit::TestA
         content.update(cx, |app, cx| {
             assert!(app.pending_gesture.is_none());
             let state = app.state_for_test();
-            assert_eq!(state.read(cx).crop_rect, Some(start.frame));
-            assert_eq!(state.read(cx).crop_offset, start.offset);
-            assert_eq!(state.read(cx).crop_rotation, start.rotation);
-            assert_eq!(state.read(cx).crop_history, vec![history_entry]);
-            assert_eq!(state.read(cx).crop_redo, vec![history_entry]);
+            assert_eq!(state.read(cx).crop.rect, Some(start.frame));
+            assert_eq!(state.read(cx).crop.offset, start.offset);
+            assert_eq!(state.read(cx).crop.rotation, start.rotation);
+            assert_eq!(state.read(cx).crop.history, vec![history_entry]);
+            assert_eq!(state.read(cx).crop.redo, vec![history_entry]);
         });
 
         dispatch(
@@ -1761,7 +1761,7 @@ fn escape_restores_the_crop_frame_after_a_new_crop_drag(cx: &mut gpui_kit::TestA
         );
         content.update(cx, |app, cx| {
             assert!(app.pending_gesture.is_none());
-            assert_eq!(app.state_for_test().read(cx).crop_rect, Some(start.frame));
+            assert_eq!(app.state_for_test().read(cx).crop.rect, Some(start.frame));
         });
     })
     .expect("test window remains open");
@@ -1836,8 +1836,8 @@ fn canvas_focus_loss_cancels_an_active_crop_handle_drag(cx: &mut gpui_kit::TestA
                 app.crop_drag.is_none(),
                 "canvas focus loss must cancel the active gesture"
             );
-            assert_eq!(app.state_for_test().read(cx).crop_rect, Some(start_frame));
-            assert!(app.state_for_test().read(cx).crop_history.is_empty());
+            assert_eq!(app.state_for_test().read(cx).crop.rect, Some(start_frame));
+            assert!(app.state_for_test().read(cx).crop.history.is_empty());
         });
         assert!(
             window.captured_hitbox().is_none(),
@@ -1855,8 +1855,8 @@ fn canvas_focus_loss_cancels_an_active_crop_handle_drag(cx: &mut gpui_kit::TestA
         );
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
-            assert_eq!(app.state_for_test().read(cx).crop_rect, Some(start_frame));
-            assert!(app.state_for_test().read(cx).crop_history.is_empty());
+            assert_eq!(app.state_for_test().read(cx).crop.rect, Some(start_frame));
+            assert!(app.state_for_test().read(cx).crop.history.is_empty());
         });
     })
     .expect("test window remains open");
@@ -1888,8 +1888,8 @@ fn canvas_focus_loss_cancels_a_snapped_crop_drag_and_clears_guides(
         ];
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some(frame);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some(frame);
                 state.snap_enabled = true;
             });
         });
@@ -1929,8 +1929,8 @@ fn canvas_focus_loss_cancels_a_snapped_crop_drag_and_clears_guides(
         window.render_frame(cx);
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
-            assert_eq!(app.state_for_test().read(cx).crop_rect, Some(frame));
-            assert!(app.state_for_test().read(cx).crop_history.is_empty());
+            assert_eq!(app.state_for_test().read(cx).crop.rect, Some(frame));
+            assert!(app.state_for_test().read(cx).crop.history.is_empty());
             assert!(app.snap_guides.is_empty());
         });
         assert!(window.captured_hitbox().is_none());
@@ -1946,7 +1946,7 @@ fn canvas_focus_loss_cancels_a_snapped_crop_drag_and_clears_guides(
         );
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
-            assert_eq!(app.state_for_test().read(cx).crop_rect, Some(frame));
+            assert_eq!(app.state_for_test().read(cx).crop.rect, Some(frame));
             assert!(app.snap_guides.is_empty());
         });
     })
@@ -2009,8 +2009,8 @@ fn opening_a_modal_during_crop_handle_drag_cancels_before_pointer_up(
         );
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
-            assert!(app.state_for_test().read(cx).crop_rect.is_none());
-            assert!(app.state_for_test().read(cx).crop_history.is_empty());
+            assert!(app.state_for_test().read(cx).crop.rect.is_none());
+            assert!(app.state_for_test().read(cx).crop.history.is_empty());
         });
     })
     .expect("test window remains open");
@@ -2126,18 +2126,19 @@ fn enter_during_modern_crop_creation_does_not_apply_the_existing_frame(
             app.set_camera(camera, cx);
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Free;
-                state.crop_rect = Some([200.0, 150.0, 200.0, 150.0]);
-                state.crop_offset = (0.0, 0.0);
-                state.crop_rotation = 0.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Free;
+                state.crop.rect = Some([200.0, 150.0, 200.0, 150.0]);
+                state.crop.offset = (0.0, 0.0);
+                state.crop.rotation = 0.0;
             });
         });
         let crop_history_before = content
             .read(cx)
             .state_for_test()
             .read(cx)
-            .crop_history
+            .crop
+            .history
             .len();
         window.render_frame(cx);
         tab_to_canvas(window, cx);
@@ -2172,8 +2173,8 @@ fn enter_during_modern_crop_creation_does_not_apply_the_existing_frame(
         content.update(cx, |app, cx| {
             let state = app.state_for_test();
             let state = state.read(cx);
-            assert_eq!(state.crop_rect, Some([200.0, 150.0, 200.0, 150.0]));
-            assert_eq!(state.crop_history.len(), crop_history_before);
+            assert_eq!(state.crop.rect, Some([200.0, 150.0, 200.0, 150.0]));
+            assert_eq!(state.crop.history.len(), crop_history_before);
             assert!(app.pending_gesture.as_ref().is_some_and(|pending| {
                 pending.crop_modern_create
                     && pending.crop_modern_drag_started
@@ -2195,8 +2196,8 @@ fn enter_during_modern_crop_creation_does_not_apply_the_existing_frame(
         content.update(cx, |app, cx| {
             let state = app.state_for_test();
             let state = state.read(cx);
-            assert_eq!(state.crop_rect, Some([200.0, 150.0, 200.0, 150.0]));
-            assert_eq!(state.crop_history.len(), crop_history_before);
+            assert_eq!(state.crop.rect, Some([200.0, 150.0, 200.0, 150.0]));
+            assert_eq!(state.crop.history.len(), crop_history_before);
             assert!(app.pending_gesture.as_ref().is_some_and(|pending| {
                 pending.crop_modern_create
                     && pending.crop_modern_drag_started
@@ -2237,16 +2238,17 @@ fn enter_during_modern_crop_creation_without_a_frame_does_not_report_an_error(
             app.set_camera(camera, cx);
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Free;
-                state.crop_rect = None;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Free;
+                state.crop.rect = None;
             });
         });
         let crop_history_before = content
             .read(cx)
             .state_for_test()
             .read(cx)
-            .crop_history
+            .crop
+            .history
             .len();
         window.render_frame(cx);
         tab_to_canvas(window, cx);
@@ -2281,7 +2283,7 @@ fn enter_during_modern_crop_creation_without_a_frame_does_not_report_an_error(
         assert!(content.read(cx).crop_rect_for_test(cx).is_none());
         content.update(cx, |app, cx| {
             assert_eq!(
-                app.state_for_test().read(cx).crop_history.len(),
+                app.state_for_test().read(cx).crop.history.len(),
                 crop_history_before
             );
             assert!(app.pending_gesture.as_ref().is_some_and(|pending| {
@@ -2324,9 +2326,9 @@ fn enter_before_modern_crop_creation_threshold_applies_the_existing_frame(
             app.set_camera(camera, cx);
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Free;
-                state.crop_rect = Some([200.0, 150.0, 200.0, 150.0]);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Free;
+                state.crop.rect = Some([200.0, 150.0, 200.0, 150.0]);
             });
         });
         window.render_frame(cx);
@@ -2585,7 +2587,7 @@ fn crop_frame_moves_from_inside_and_resizes_from_a_corner(cx: &mut gpui_kit::Tes
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
                 state.snap_enabled = false;
             });
         });
@@ -2635,8 +2637,8 @@ fn classic_crop_frame_can_move_beyond_document_bounds(cx: &mut gpui_kit::TestApp
             app.create_document(100, 100, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some([20.0, 20.0, 40.0, 40.0]);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some([20.0, 20.0, 40.0, 40.0]);
             });
         });
         window.render_frame(cx);
@@ -2665,10 +2667,10 @@ fn classic_crop_pasteboard_click_hides_and_preserves_the_preview(
             app.create_document(400, 100, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some(original.frame);
-                state.crop_offset = original.offset;
-                state.crop_rotation = original.rotation;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some(original.frame);
+                state.crop.offset = original.offset;
+                state.crop.rotation = original.rotation;
             });
         });
         window.render_frame(cx);
@@ -2703,9 +2705,9 @@ fn classic_crop_pasteboard_click_hides_and_preserves_the_preview(
         );
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rect, None);
-        assert_eq!(state.read(cx).crop_hidden_preview, Some(original));
-        assert_eq!(state.read(cx).crop_rotation, 0.0);
+        assert_eq!(state.read(cx).crop.rect, None);
+        assert_eq!(state.read(cx).crop.hidden_preview, Some(original));
+        assert_eq!(state.read(cx).crop.rotation, 0.0);
         assert_eq!(state.read(cx).active_tool, ToolId::Crop);
     })
     .expect("test window remains open");
@@ -2728,10 +2730,10 @@ fn classic_crop_pasteboard_drag_replaces_the_frame_after_three_pixels(
             app.create_document(400, 100, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some(original);
-                state.crop_hidden_preview = Some(hidden);
-                state.crop_rotation = -12.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some(original);
+                state.crop.hidden_preview = Some(hidden);
+                state.crop.rotation = -12.0;
             });
         });
         window.render_frame(cx);
@@ -2756,10 +2758,10 @@ fn classic_crop_pasteboard_drag_replaces_the_frame_after_three_pixels(
             cx,
         );
         let state = content.read(cx).state_for_test();
-        assert_ne!(state.read(cx).crop_rect, Some(original));
-        assert_eq!(state.read(cx).crop_hidden_preview, None);
-        assert_eq!(state.read(cx).crop_rotation, 0.0);
-        let replacement = state.read(cx).crop_rect.expect("valid replacement preview");
+        assert_ne!(state.read(cx).crop.rect, Some(original));
+        assert_eq!(state.read(cx).crop.hidden_preview, None);
+        assert_eq!(state.read(cx).crop.rotation, 0.0);
+        let replacement = state.read(cx).crop.rect.expect("valid replacement preview");
         let below_threshold = start + gpui_kit::point(gpui_kit::px(2.0), gpui_kit::px(2.0));
         dispatch(
             window,
@@ -2823,10 +2825,10 @@ fn classic_crop_pasteboard_drag_rejects_zero_area_replacements(cx: &mut gpui_kit
             app.create_document(400, 100, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some(original);
-                state.crop_hidden_preview = Some(hidden);
-                state.crop_rotation = -12.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some(original);
+                state.crop.hidden_preview = Some(hidden);
+                state.crop.rotation = -12.0;
             });
         });
         window.render_frame(cx);
@@ -2861,9 +2863,9 @@ fn classic_crop_pasteboard_drag_rejects_zero_area_replacements(cx: &mut gpui_kit
         );
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rect, Some(original));
-        assert_eq!(state.read(cx).crop_hidden_preview, Some(hidden));
-        assert_eq!(state.read(cx).crop_rotation, -12.0);
+        assert_eq!(state.read(cx).crop.rect, Some(original));
+        assert_eq!(state.read(cx).crop.hidden_preview, Some(hidden));
+        assert_eq!(state.read(cx).crop.rotation, -12.0);
     })
     .expect("test window remains open");
 }
@@ -2882,8 +2884,8 @@ fn classic_crop_canvas_click_restores_the_hidden_preview(cx: &mut gpui_kit::Test
             app.create_document(400, 100, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_hidden_preview = Some(hidden);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.hidden_preview = Some(hidden);
             });
         });
         window.render_frame(cx);
@@ -2909,10 +2911,10 @@ fn classic_crop_canvas_click_restores_the_hidden_preview(cx: &mut gpui_kit::Test
         );
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rect, Some(hidden.frame));
-        assert_eq!(state.read(cx).crop_offset, hidden.offset);
-        assert_eq!(state.read(cx).crop_rotation, hidden.rotation);
-        assert_eq!(state.read(cx).crop_hidden_preview, None);
+        assert_eq!(state.read(cx).crop.rect, Some(hidden.frame));
+        assert_eq!(state.read(cx).crop.offset, hidden.offset);
+        assert_eq!(state.read(cx).crop.rotation, hidden.rotation);
+        assert_eq!(state.read(cx).crop.hidden_preview, None);
     })
     .expect("test window remains open");
 }
@@ -2933,8 +2935,8 @@ fn classic_crop_canvas_click_uses_document_delta_for_restore_threshold(
             app.create_document(400, 100, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_hidden_preview = Some(hidden);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.hidden_preview = Some(hidden);
             });
         });
         window.render_frame(cx);
@@ -2974,9 +2976,9 @@ fn classic_crop_canvas_click_uses_document_delta_for_restore_threshold(
         );
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rect, Some(hidden.frame));
-        assert_eq!(state.read(cx).crop_rotation, hidden.rotation);
-        assert_eq!(state.read(cx).crop_hidden_preview, None);
+        assert_eq!(state.read(cx).crop.rect, Some(hidden.frame));
+        assert_eq!(state.read(cx).crop.rotation, hidden.rotation);
+        assert_eq!(state.read(cx).crop.hidden_preview, None);
     })
     .expect("test window remains open");
 }
@@ -2992,7 +2994,7 @@ fn classic_crop_canvas_click_without_hidden_preview_uses_the_full_document(
             app.create_document(400, 100, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
             });
         });
         window.render_frame(cx);
@@ -3021,8 +3023,8 @@ fn classic_crop_canvas_click_without_hidden_preview_uses_the_full_document(
         );
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rect, Some([0.0, 0.0, 400.0, 100.0]));
-        assert_eq!(state.read(cx).crop_hidden_preview, None);
+        assert_eq!(state.read(cx).crop.rect, Some([0.0, 0.0, 400.0, 100.0]));
+        assert_eq!(state.read(cx).crop.hidden_preview, None);
         let camera = content.update(cx, |app, _| app.effective_camera().expect("centred camera"));
         assert_eq!(camera.zoom, start_zoom);
         let viewport_width: f32 = bounds.size.width.into();
@@ -3042,16 +3044,16 @@ fn modern_crop_drag_moves_the_image_without_moving_the_frame(cx: &mut gpui_kit::
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = Some([50.0, 50.0, 200.0, 150.0]);
-                state.crop_offset = (0.0, 0.0);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some([50.0, 50.0, 200.0, 150.0]);
+                state.crop.offset = (0.0, 0.0);
             });
         });
         window.render_frame(cx);
         drag_doc(window, (400, 300), (150.0, 125.0), (200.0, 155.0), cx);
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rect, Some([50.0, 50.0, 200.0, 150.0]));
-        assert_ne!(state.read(cx).crop_offset, (0.0, 0.0));
+        assert_eq!(state.read(cx).crop.rect, Some([50.0, 50.0, 200.0, 150.0]));
+        assert_ne!(state.read(cx).crop.offset, (0.0, 0.0));
     })
     .expect("test window remains open");
 }
@@ -3067,9 +3069,9 @@ fn modern_crop_pointer_up_keeps_the_last_pointer_move(cx: &mut gpui_kit::TestApp
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Free;
-                state.crop_rect = Some([50.0, 50.0, 200.0, 150.0]);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Free;
+                state.crop.rect = Some([50.0, 50.0, 200.0, 150.0]);
             });
         });
         window.render_frame(cx);
@@ -3098,7 +3100,7 @@ fn modern_crop_pointer_up_keeps_the_last_pointer_move(cx: &mut gpui_kit::TestApp
         let after_move = content.update(cx, |app, cx| {
             let state = app.state_for_test();
             let state = state.read(cx);
-            (state.crop_rect, state.crop_offset, state.crop_rotation)
+            (state.crop.rect, state.crop.offset, state.crop.rotation)
         });
         assert_eq!(after_move.0, Some([50.0, 50.0, 200.0, 150.0]));
         assert_ne!(after_move.1, (0.0, 0.0));
@@ -3115,7 +3117,7 @@ fn modern_crop_pointer_up_keeps_the_last_pointer_move(cx: &mut gpui_kit::TestApp
         let after_release = content.update(cx, |app, cx| {
             let state = app.state_for_test();
             let state = state.read(cx);
-            (state.crop_rect, state.crop_offset, state.crop_rotation)
+            (state.crop.rect, state.crop.offset, state.crop.rotation)
         });
         assert_eq!(
             after_release, after_move,
@@ -3124,11 +3126,11 @@ fn modern_crop_pointer_up_keeps_the_last_pointer_move(cx: &mut gpui_kit::TestApp
 
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rect = Some([50.0, 50.0, 200.0, 150.0]);
-                state.crop_offset = (0.0, 0.0);
-                state.crop_rotation = 0.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rect = Some([50.0, 50.0, 200.0, 150.0]);
+                state.crop.offset = (0.0, 0.0);
+                state.crop.rotation = 0.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
@@ -3162,7 +3164,7 @@ fn modern_crop_pointer_up_keeps_the_last_pointer_move(cx: &mut gpui_kit::TestApp
         let after_resize_move = content.update(cx, |app, cx| {
             let state = app.state_for_test();
             let state = state.read(cx);
-            (state.crop_rect, state.crop_offset, state.crop_rotation)
+            (state.crop.rect, state.crop.offset, state.crop.rotation)
         });
         assert_ne!(after_resize_move.0, Some([50.0, 50.0, 200.0, 150.0]));
         dispatch(
@@ -3177,7 +3179,7 @@ fn modern_crop_pointer_up_keeps_the_last_pointer_move(cx: &mut gpui_kit::TestApp
         let after_resize_release = content.update(cx, |app, cx| {
             let state = app.state_for_test();
             let state = state.read(cx);
-            (state.crop_rect, state.crop_offset, state.crop_rotation)
+            (state.crop.rect, state.crop.offset, state.crop.rotation)
         });
         assert_eq!(
             after_resize_release, after_resize_move,
@@ -3199,8 +3201,8 @@ fn classic_crop_pointer_up_keeps_the_last_handle_move(cx: &mut gpui_kit::TestApp
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some(start_frame);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some(start_frame);
                 state.snap_enabled = false;
             });
         });
@@ -3246,7 +3248,7 @@ fn classic_crop_pointer_up_keeps_the_last_handle_move(cx: &mut gpui_kit::TestApp
         );
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
-            assert_eq!(app.state_for_test().read(cx).crop_history.len(), 1);
+            assert_eq!(app.state_for_test().read(cx).crop.history.len(), 1);
         });
     })
     .expect("test window remains open");
@@ -3266,12 +3268,12 @@ fn modern_crop_pasteboard_drag_centers_size_frame_and_compensates_selection(
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Size;
-                state.crop_size_target = Some((target.0 as u32, target.1 as u32));
-                state.crop_rect = Some([300.0, 220.0, 80.0, 60.0]);
-                state.crop_offset = (11.0, -9.0);
-                state.crop_rotation = 17.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Size;
+                state.crop.size_target = Some((target.0 as u32, target.1 as u32));
+                state.crop.rect = Some([300.0, 220.0, 80.0, 60.0]);
+                state.crop.offset = (11.0, -9.0);
+                state.crop.rotation = 17.0;
             });
         });
         window.render_frame(cx);
@@ -3309,11 +3311,11 @@ fn modern_crop_pasteboard_drag_centers_size_frame_and_compensates_selection(
         crop_pointer_drag(window, start, end, cx);
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rect, Some(expected_frame));
-        assert!((state.read(cx).crop_offset.0 - expected_offset.0).abs() < 0.01);
-        assert!((state.read(cx).crop_offset.1 - expected_offset.1).abs() < 0.01);
-        assert_eq!(state.read(cx).crop_rotation, 17.0);
-        assert_eq!(state.read(cx).crop_hidden_preview, None);
+        assert_eq!(state.read(cx).crop.rect, Some(expected_frame));
+        assert!((state.read(cx).crop.offset.0 - expected_offset.0).abs() < 0.01);
+        assert!((state.read(cx).crop.offset.1 - expected_offset.1).abs() < 0.01);
+        assert_eq!(state.read(cx).crop.rotation, 17.0);
+        assert_eq!(state.read(cx).crop.hidden_preview, None);
     })
     .expect("test window remains open");
 }
@@ -3333,10 +3335,10 @@ fn modern_crop_ratio_drag_uses_selection_area_and_one_hundred_pixel_minimum(
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Ratio;
-                state.crop_aspect = Some((3, 2));
-                state.crop_rect = Some([300.0, 220.0, 80.0, 60.0]);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Ratio;
+                state.crop.aspect = Some((3, 2));
+                state.crop.rect = Some([300.0, 220.0, 80.0, 60.0]);
             });
         });
         window.render_frame(cx);
@@ -3353,7 +3355,7 @@ fn modern_crop_ratio_drag_uses_selection_area_and_one_hundred_pixel_minimum(
             (f64::from(viewport_width) / 2.0 - f64::from(camera.x)) / f64::from(camera.zoom),
             (f64::from(viewport_height) / 2.0 - f64::from(camera.y)) / f64::from(camera.zoom),
         );
-        let frame = content.read(cx).state_for_test().read(cx).crop_rect;
+        let frame = content.read(cx).state_for_test().read(cx).crop.rect;
         let [x, y, width, height] = frame.expect("created frame");
         assert!((width - expected_width).abs() < 0.001);
         assert!((height - expected_height).abs() < 0.001);
@@ -3374,11 +3376,11 @@ fn modern_crop_shift_drag_creates_a_square_frame(cx: &mut gpui_kit::TestAppConte
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_mode = crate::crop_aspect::CropMode::Free;
-                state.crop_rect = Some([600.0, 400.0, 80.0, 60.0]);
-                state.crop_offset = (12.0, -4.0);
-                state.crop_rotation = 19.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.mode = crate::crop_aspect::CropMode::Free;
+                state.crop.rect = Some([600.0, 400.0, 80.0, 60.0]);
+                state.crop.offset = (12.0, -4.0);
+                state.crop.rotation = 19.0;
             });
         });
         window.render_frame(cx);
@@ -3426,13 +3428,13 @@ fn modern_crop_shift_drag_creates_a_square_frame(cx: &mut gpui_kit::TestAppConte
             (f64::from(viewport_height) / 2.0 - f64::from(camera.y)) / f64::from(camera.zoom),
         );
         let state = content.read(cx).state_for_test();
-        let [x, y, width, height] = state.read(cx).crop_rect.expect("created frame");
+        let [x, y, width, height] = state.read(cx).crop.rect.expect("created frame");
         assert_eq!(x, (center_doc.0 - 75.0 + 0.5).floor());
         assert_eq!(y, (center_doc.1 - 75.0 + 0.5).floor());
         assert!((width - 150.0).abs() < 0.001);
         assert!((height - 150.0).abs() < 0.001);
         assert!((width - height).abs() < 0.001);
-        assert_eq!(state.read(cx).crop_rotation, 19.0);
+        assert_eq!(state.read(cx).crop.rotation, 19.0);
     })
     .expect("test window remains open");
 }
@@ -3447,10 +3449,10 @@ fn modern_crop_short_drag_keeps_the_existing_frame(cx: &mut gpui_kit::TestAppCon
             app.create_document(800, 600, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = Some(original);
-                state.crop_offset = (13.0, -7.0);
-                state.crop_rotation = 10.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some(original);
+                state.crop.offset = (13.0, -7.0);
+                state.crop.rotation = 10.0;
             });
         });
         window.render_frame(cx);
@@ -3460,9 +3462,9 @@ fn modern_crop_short_drag_keeps_the_existing_frame(cx: &mut gpui_kit::TestAppCon
         crop_pointer_drag(window, start, end, cx);
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rect, Some(original));
-        assert_eq!(state.read(cx).crop_offset, (13.0, -7.0));
-        assert_eq!(state.read(cx).crop_rotation, 10.0);
+        assert_eq!(state.read(cx).crop.rect, Some(original));
+        assert_eq!(state.read(cx).crop.offset, (13.0, -7.0));
+        assert_eq!(state.read(cx).crop.rotation, 10.0);
     })
     .expect("test window remains open");
 }
@@ -3480,9 +3482,9 @@ fn modern_crop_pasteboard_click_creates_a_centered_default_frame(
                 .expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_offset = (8.0, -6.0);
-                state.crop_rotation = 22.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.offset = (8.0, -6.0);
+                state.crop.rotation = 22.0;
             });
         });
         window.render_frame(cx);
@@ -3526,9 +3528,9 @@ fn modern_crop_pasteboard_click_creates_a_centered_default_frame(
         );
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rect, Some(expected_frame));
-        assert_eq!(state.read(cx).crop_offset, (0.0, 0.0));
-        assert_eq!(state.read(cx).crop_rotation, 0.0);
+        assert_eq!(state.read(cx).crop.rect, Some(expected_frame));
+        assert_eq!(state.read(cx).crop.offset, (0.0, 0.0));
+        assert_eq!(state.read(cx).crop.rotation, 0.0);
         let actual_camera = content.update(cx, |app, _| app.effective_camera().expect("camera"));
         assert_eq!(actual_camera.x, camera.x);
         assert_eq!(actual_camera.y, camera.y);
@@ -3547,10 +3549,10 @@ fn modern_crop_rotate_band_changes_rotation_without_moving_the_crop(
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = Some([50.0, 50.0, 200.0, 150.0]);
-                state.crop_offset = (11.0, -9.0);
-                state.crop_rotation = 0.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some([50.0, 50.0, 200.0, 150.0]);
+                state.crop.offset = (11.0, -9.0);
+                state.crop.rotation = 0.0;
             });
         });
         window.render_frame(cx);
@@ -3558,13 +3560,13 @@ fn modern_crop_rotate_band_changes_rotation_without_moving_the_crop(
 
         let state = content.read(cx).state_for_test();
         assert!(
-            state.read(cx).crop_rotation.abs() > 90.0,
+            state.read(cx).crop.rotation.abs() > 90.0,
             "rotation={}",
-            state.read(cx).crop_rotation
+            state.read(cx).crop.rotation
         );
-        assert_eq!(state.read(cx).crop_rect, Some([50.0, 50.0, 200.0, 150.0]));
-        assert_eq!(state.read(cx).crop_offset, (11.0, -9.0));
-        assert_eq!(state.read(cx).crop_history.len(), 1);
+        assert_eq!(state.read(cx).crop.rect, Some([50.0, 50.0, 200.0, 150.0]));
+        assert_eq!(state.read(cx).crop.offset, (11.0, -9.0));
+        assert_eq!(state.read(cx).crop.history.len(), 1);
     })
     .expect("test window remains open");
 }
@@ -3578,11 +3580,11 @@ fn classic_crop_rotate_band_follows_the_rotated_frame(cx: &mut gpui_kit::TestApp
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some([50.0, 50.0, 200.0, 150.0]);
-                state.crop_offset = (11.0, -9.0);
-                state.crop_rotation = 90.0;
-                state.crop_delete_pixels = true;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some([50.0, 50.0, 200.0, 150.0]);
+                state.crop.offset = (11.0, -9.0);
+                state.crop.rotation = 90.0;
+                state.crop.delete_pixels = true;
             });
         });
         window.render_frame(cx);
@@ -3606,10 +3608,10 @@ fn classic_crop_rotate_band_follows_the_rotated_frame(cx: &mut gpui_kit::TestApp
         drag_doc(window, (400, 300), (250.0, 75.0), (200.0, 225.0), cx);
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rotation, 180.0);
-        assert_eq!(state.read(cx).crop_rect, Some([50.0, 50.0, 200.0, 150.0]));
-        assert_eq!(state.read(cx).crop_offset, (11.0, -9.0));
-        assert_eq!(state.read(cx).crop_history.len(), 1);
+        assert_eq!(state.read(cx).crop.rotation, 180.0);
+        assert_eq!(state.read(cx).crop.rect, Some([50.0, 50.0, 200.0, 150.0]));
+        assert_eq!(state.read(cx).crop.offset, (11.0, -9.0));
+        assert_eq!(state.read(cx).crop.history.len(), 1);
     })
     .expect("test window remains open");
 }
@@ -3623,9 +3625,9 @@ fn crop_shield_clip_is_limited_to_the_canvas_viewport(cx: &mut gpui_kit::TestApp
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some([-5000.0, -5000.0, 10000.0, 10000.0]);
-                state.crop_rotation = 23.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some([-5000.0, -5000.0, 10000.0, 10000.0]);
+                state.crop.rotation = 23.0;
             });
         });
         let viewport = content.update(cx, |app, _| {
@@ -3635,7 +3637,7 @@ fn crop_shield_clip_is_limited_to_the_canvas_viewport(cx: &mut gpui_kit::TestApp
         for (delete_pixels, color, alpha) in [(false, 0x000000, 0.5_f32), (true, 0x161618, 0.98)] {
             content.update(cx, |app, cx| {
                 app.state_for_test()
-                    .update(cx, |state, _| state.crop_delete_pixels = delete_pixels);
+                    .update(cx, |state, _| state.crop.delete_pixels = delete_pixels);
             });
             window.render_frame(cx);
             let expected_color: gpui_kit::Background = gpui_kit::rgb(color).alpha(alpha).into();
@@ -3683,10 +3685,10 @@ fn crop_rotation_keeps_the_shift_snapped_pointer_move_at_release(
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = Some([50.0, 50.0, 200.0, 150.0]);
-                state.crop_offset = (11.0, -9.0);
-                state.crop_rotation = 0.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some([50.0, 50.0, 200.0, 150.0]);
+                state.crop.offset = (11.0, -9.0);
+                state.crop.rotation = 0.0;
             });
         });
         window.render_frame(cx);
@@ -3720,7 +3722,7 @@ fn crop_rotation_keeps_the_shift_snapped_pointer_move_at_release(
             cx,
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             105.0
         );
         dispatch(
@@ -3734,10 +3736,10 @@ fn crop_rotation_keeps_the_shift_snapped_pointer_move_at_release(
         );
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rotation, 105.0);
-        assert_eq!(state.read(cx).crop_rect, Some([50.0, 50.0, 200.0, 150.0]));
-        assert_eq!(state.read(cx).crop_offset, (11.0, -9.0));
-        assert_eq!(state.read(cx).crop_history.len(), 1);
+        assert_eq!(state.read(cx).crop.rotation, 105.0);
+        assert_eq!(state.read(cx).crop.rect, Some([50.0, 50.0, 200.0, 150.0]));
+        assert_eq!(state.read(cx).crop.offset, (11.0, -9.0));
+        assert_eq!(state.read(cx).crop.history.len(), 1);
     })
     .expect("test window remains open");
 }
@@ -3761,12 +3763,12 @@ fn escape_restores_a_crop_rotation_drag_snapshot(cx: &mut gpui_kit::TestAppConte
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = Some(original.frame);
-                state.crop_offset = original.offset;
-                state.crop_rotation = original.rotation;
-                state.crop_history = vec![history_entry];
-                state.crop_redo = vec![history_entry];
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some(original.frame);
+                state.crop.offset = original.offset;
+                state.crop.rotation = original.rotation;
+                state.crop.history = vec![history_entry];
+                state.crop.redo = vec![history_entry];
             });
         });
         window.render_frame(cx);
@@ -3794,7 +3796,7 @@ fn escape_restores_a_crop_rotation_drag_snapshot(cx: &mut gpui_kit::TestAppConte
         );
         content.update(cx, |app, cx| {
             assert_ne!(
-                app.state_for_test().read(cx).crop_rotation,
+                app.state_for_test().read(cx).crop.rotation,
                 original.rotation
             );
         });
@@ -3804,11 +3806,11 @@ fn escape_restores_a_crop_rotation_drag_snapshot(cx: &mut gpui_kit::TestAppConte
         content.update(cx, |app, cx| {
             assert!(app.crop_drag.is_none());
             let state = app.state_for_test();
-            assert_eq!(state.read(cx).crop_rect, Some(original.frame));
-            assert_eq!(state.read(cx).crop_offset, original.offset);
-            assert_eq!(state.read(cx).crop_rotation, original.rotation);
-            assert_eq!(state.read(cx).crop_history, vec![history_entry]);
-            assert_eq!(state.read(cx).crop_redo, vec![history_entry]);
+            assert_eq!(state.read(cx).crop.rect, Some(original.frame));
+            assert_eq!(state.read(cx).crop.offset, original.offset);
+            assert_eq!(state.read(cx).crop.rotation, original.rotation);
+            assert_eq!(state.read(cx).crop.history, vec![history_entry]);
+            assert_eq!(state.read(cx).crop.redo, vec![history_entry]);
         });
         dispatch(
             window,
@@ -3821,11 +3823,11 @@ fn escape_restores_a_crop_rotation_drag_snapshot(cx: &mut gpui_kit::TestAppConte
         );
         content.update(cx, |app, cx| {
             let state = app.state_for_test();
-            assert_eq!(state.read(cx).crop_rect, Some(original.frame));
-            assert_eq!(state.read(cx).crop_offset, original.offset);
-            assert_eq!(state.read(cx).crop_rotation, original.rotation);
-            assert_eq!(state.read(cx).crop_history, vec![history_entry]);
-            assert_eq!(state.read(cx).crop_redo, vec![history_entry]);
+            assert_eq!(state.read(cx).crop.rect, Some(original.frame));
+            assert_eq!(state.read(cx).crop.offset, original.offset);
+            assert_eq!(state.read(cx).crop.rotation, original.rotation);
+            assert_eq!(state.read(cx).crop.history, vec![history_entry]);
+            assert_eq!(state.read(cx).crop.redo, vec![history_entry]);
         });
     })
     .expect("test window remains open");
@@ -3903,10 +3905,10 @@ fn modern_crop_offset_and_rotation_render_a_derived_preview(cx: &mut gpui_kit::T
             app.create_document(4, 4, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = Some([0.0, 0.0, 4.0, 4.0]);
-                state.crop_offset = (5.0, -3.0);
-                state.crop_rotation = 17.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some([0.0, 0.0, 4.0, 4.0]);
+                state.crop.offset = (5.0, -3.0);
+                state.crop.rotation = 17.0;
             });
         });
         window.render_frame(cx);
@@ -3992,10 +3994,10 @@ fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
             app.create_document(4, 4, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = Some([0.0, 0.0, 4.0, 4.0]);
-                state.crop_offset = (5.0, -3.0);
-                state.crop_rotation = 17.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some([0.0, 0.0, 4.0, 4.0]);
+                state.crop.offset = (5.0, -3.0);
+                state.crop.rotation = 17.0;
             });
         });
         window.render_frame(cx);
@@ -4126,8 +4128,8 @@ fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
     });
     content.update(cx, |app, cx| {
         app.state_for_test().update(cx, |state, _| {
-            state.crop_offset = (0.0, 0.0);
-            state.crop_rotation = 0.0;
+            state.crop.offset = (0.0, 0.0);
+            state.crop.rotation = 0.0;
         });
         cx.notify();
     });
@@ -4162,10 +4164,10 @@ fn modern_crop_without_a_frame_keeps_its_offset_preview_during_creation(
             app.set_camera(camera, cx);
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = None;
-                state.crop_offset = (5.0, -3.0);
-                state.crop_rotation = 17.0;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = None;
+                state.crop.offset = (5.0, -3.0);
+                state.crop.rotation = 17.0;
             });
         });
         window.render_frame(cx);
@@ -4213,9 +4215,9 @@ fn modern_crop_without_a_frame_keeps_its_offset_preview_during_creation(
         content.update(cx, |app, cx| {
             let state = app.state_for_test();
             let state = state.read(cx);
-            assert!(state.crop_rect.is_none());
-            assert_eq!(state.crop_offset, (5.0, -3.0));
-            assert_eq!(state.crop_rotation, 17.0);
+            assert!(state.crop.rect.is_none());
+            assert_eq!(state.crop.offset, (5.0, -3.0));
+            assert_eq!(state.crop.rotation, 17.0);
             assert!(app.pending_gesture.as_ref().is_some_and(|pending| {
                 pending.crop_modern_create && pending.crop_modern_drag_started
             }));
@@ -4248,16 +4250,16 @@ fn switching_away_from_modern_crop_clears_state_and_hides_the_preview(
             app.create_document(4, 4, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Modern;
-                state.crop_rect = Some([0.0, 0.0, 4.0, 4.0]);
-                state.crop_offset = (5.0, -3.0);
-                state.crop_rotation = 17.0;
-                state.crop_history = vec![crate::crop_geometry::CropSnapshot {
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some([0.0, 0.0, 4.0, 4.0]);
+                state.crop.offset = (5.0, -3.0);
+                state.crop.rotation = 17.0;
+                state.crop.history = vec![crate::crop_geometry::CropSnapshot {
                     frame: [1.0, 1.0, 2.0, 2.0],
                     offset: (2.0, 3.0),
                     rotation: 10.0,
                 }];
-                state.crop_redo = vec![crate::crop_geometry::CropSnapshot {
+                state.crop.redo = vec![crate::crop_geometry::CropSnapshot {
                     frame: [0.0, 0.0, 1.0, 1.0],
                     offset: (-1.0, 1.0),
                     rotation: -5.0,
@@ -4281,10 +4283,10 @@ fn switching_away_from_modern_crop_clears_state_and_hides_the_preview(
         window.render_frame(cx);
         let state = content.read(cx).state_for_test().read(cx);
         assert_eq!(state.active_tool, ToolId::Move);
-        assert!(state.crop_rect.is_none());
-        assert_eq!(state.crop_offset, (0.0, 0.0));
-        assert_eq!(state.crop_rotation, 0.0);
-        assert!(state.crop_history.is_empty() && state.crop_redo.is_empty());
+        assert!(state.crop.rect.is_none());
+        assert_eq!(state.crop.offset, (0.0, 0.0));
+        assert_eq!(state.crop.rotation, 0.0);
+        assert!(state.crop.history.is_empty() && state.crop.redo.is_empty());
         assert!(
             !content.update(cx, |app, cx| app.canvas_overlay(cx).crop_preview_active),
             "the cached crop raster is hidden outside Crop"
@@ -4306,8 +4308,8 @@ fn crop_bar_checkboxes_toggle_real_state(cx: &mut gpui_kit::TestAppContext) {
         set_tool(&content, cx, ToolId::Crop, 1.0);
         window.render_frame(cx);
         let state = content.read(cx).state_for_test();
-        assert!(state.read(cx).crop_delete_pixels, "Delete ships checked");
-        assert!(state.read(cx).crop_fill_background, "Fill BG ships checked");
+        assert!(state.read(cx).crop.delete_pixels, "Delete ships checked");
+        assert!(state.read(cx).crop.fill_background, "Fill BG ships checked");
 
         window.click("opt-crop-delete", cx);
         window.render_frame(cx);
@@ -4316,7 +4318,8 @@ fn crop_bar_checkboxes_toggle_real_state(cx: &mut gpui_kit::TestAppContext) {
                 .read(cx)
                 .state_for_test()
                 .read(cx)
-                .crop_delete_pixels,
+                .crop
+                .delete_pixels,
             "clicking Delete clears the flag"
         );
         window.click("opt-crop-fill", cx);
@@ -4326,7 +4329,8 @@ fn crop_bar_checkboxes_toggle_real_state(cx: &mut gpui_kit::TestAppContext) {
                 .read(cx)
                 .state_for_test()
                 .read(cx)
-                .crop_fill_background,
+                .crop
+                .fill_background,
             "clicking Fill BG clears the flag"
         );
     })
@@ -4345,12 +4349,12 @@ fn apply_crop_passes_the_checkbox_flags_to_core(cx: &mut gpui_kit::TestAppContex
         // Background colour.
         content.update(cx, |app, cx| {
             app.state
-                .update(cx, |state, _| state.crop_rect = Some([0.0, 0.0, 2.0, 1.0]));
+                .update(cx, |state, _| state.crop.rect = Some([0.0, 0.0, 2.0, 1.0]));
             app.apply_crop(cx).expect("crop applies");
         });
         let bg = content.read(cx).state_for_test().read(cx).bg_color;
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).last_crop_flags,
+            content.read(cx).state_for_test().read(cx).crop.last_flags,
             Some((true, Some(bg))),
             "checked boxes send delete + fill"
         );
@@ -4361,14 +4365,14 @@ fn apply_crop_passes_the_checkbox_flags_to_core(cx: &mut gpui_kit::TestAppContex
         window.render_frame(cx);
         content.update(cx, |app, cx| {
             app.state.update(cx, |state, _| {
-                state.crop_delete_pixels = false;
-                state.crop_fill_background = false;
-                state.crop_rect = Some([0.0, 0.0, 2.0, 1.0]);
+                state.crop.delete_pixels = false;
+                state.crop.fill_background = false;
+                state.crop.rect = Some([0.0, 0.0, 2.0, 1.0]);
             });
             app.apply_crop(cx).expect("crop applies");
         });
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).last_crop_flags,
+            content.read(cx).state_for_test().read(cx).crop.last_flags,
             Some((false, None)),
             "unchecked boxes send non-destructive, no fill"
         );
@@ -4390,12 +4394,12 @@ fn crop_classic_checkbox_switches_interaction_mode(cx: &mut gpui_kit::TestAppCon
         );
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_offset = (7.0, 11.0);
-                state.crop_rotation = 12.0;
+                state.crop.offset = (7.0, 11.0);
+                state.crop.rotation = 12.0;
             });
         });
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_interaction,
+            content.read(cx).state_for_test().read(cx).crop.interaction,
             crate::crop_geometry::CropInteraction::Modern
         );
         assert!(window.try_find("opt-more").is_some());
@@ -4407,15 +4411,15 @@ fn crop_classic_checkbox_switches_interaction_mode(cx: &mut gpui_kit::TestAppCon
         window.click("crop-classic", cx);
         window.render_frame(cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_interaction,
+            content.read(cx).state_for_test().read(cx).crop.interaction,
             crate::crop_geometry::CropInteraction::Classic
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_offset,
+            content.read(cx).state_for_test().read(cx).crop.offset,
             (7.0, 11.0)
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             12.0
         );
     })
@@ -4431,8 +4435,8 @@ fn crop_more_and_classic_toggle_are_keyboard_reachable(cx: &mut gpui_kit::TestAp
         window.render_frame(cx);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_offset = (7.0, 11.0);
-                state.crop_rotation = 12.0;
+                state.crop.offset = (7.0, 11.0);
+                state.crop.rotation = 12.0;
             });
         });
         window.focus_next(cx);
@@ -4467,7 +4471,7 @@ fn crop_more_and_classic_toggle_are_keyboard_reachable(cx: &mut gpui_kit::TestAp
         assert!(rotate_focused, "Tab reaches the clockwise rotation button");
         window.press("space", cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             102.0,
             "Space activates the focused rotation button"
         );
@@ -4490,15 +4494,15 @@ fn crop_more_and_classic_toggle_are_keyboard_reachable(cx: &mut gpui_kit::TestAp
 
         window.press("space", cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_interaction,
+            content.read(cx).state_for_test().read(cx).crop.interaction,
             crate::crop_geometry::CropInteraction::Classic
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_offset,
+            content.read(cx).state_for_test().read(cx).crop.offset,
             (7.0, 11.0)
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             102.0
         );
     })
@@ -4569,12 +4573,12 @@ fn size_mode_applies_the_requested_output_dimensions(cx: &mut gpui_kit::TestAppC
         window.render_frame(cx);
         content.update(cx, |app, cx| {
             app.state.update(cx, |state, _| {
-                state.crop_delete_pixels = false;
-                state.crop_fill_background = false;
-                state.crop_rect = Some([0.0, 0.0, 2.0, 1.0]);
+                state.crop.delete_pixels = false;
+                state.crop.fill_background = false;
+                state.crop.rect = Some([0.0, 0.0, 2.0, 1.0]);
             });
             assert_eq!(
-                app.state.read(cx).crop_size_target,
+                app.state.read(cx).crop.size_target,
                 Some((3, 2)),
                 "the Size controls set the pixel target"
             );
@@ -4582,8 +4586,8 @@ fn size_mode_applies_the_requested_output_dimensions(cx: &mut gpui_kit::TestAppC
         content.update(cx, |app, cx| {
             assert!(app.pending_gesture.is_none());
             let state = app.state.read(cx);
-            assert_eq!(state.crop_mode, crate::crop_aspect::CropMode::Size);
-            assert_eq!(state.crop_rect, Some([0.0, 0.0, 2.0, 1.0]));
+            assert_eq!(state.crop.mode, crate::crop_aspect::CropMode::Size);
+            assert_eq!(state.crop.rect, Some([0.0, 0.0, 2.0, 1.0]));
         });
         window.press("enter", cx);
         window.render_frame(cx);
@@ -4639,11 +4643,11 @@ fn other_crop_modes_ignore_the_stored_size_target(cx: &mut gpui_kit::TestAppCont
         window.render_frame(cx);
         content.update(cx, |app, cx| {
             app.state.update(cx, |state, _| {
-                state.crop_mode = crate::crop_aspect::CropMode::Free;
-                state.crop_size_target = Some((3, 2));
-                state.crop_delete_pixels = false;
-                state.crop_fill_background = false;
-                state.crop_rect = Some([0.0, 0.0, 2.0, 1.0]);
+                state.crop.mode = crate::crop_aspect::CropMode::Free;
+                state.crop.size_target = Some((3, 2));
+                state.crop.delete_pixels = false;
+                state.crop.fill_background = false;
+                state.crop.rect = Some([0.0, 0.0, 2.0, 1.0]);
             });
             app.apply_crop(cx).expect("crop applies");
         });
@@ -4664,11 +4668,11 @@ fn size_mode_requires_a_target_without_mutating_the_document(cx: &mut gpui_kit::
         window.render_frame(cx);
         content.update(cx, |app, cx| {
             app.state.update(cx, |state, _| {
-                state.crop_mode = crate::crop_aspect::CropMode::Size;
-                state.crop_size_target = None;
-                state.crop_delete_pixels = false;
-                state.crop_fill_background = false;
-                state.crop_rect = Some([0.0, 0.0, 2.0, 1.0]);
+                state.crop.mode = crate::crop_aspect::CropMode::Size;
+                state.crop.size_target = None;
+                state.crop.delete_pixels = false;
+                state.crop.fill_background = false;
+                state.crop.rect = Some([0.0, 0.0, 2.0, 1.0]);
             });
             assert_eq!(
                 app.apply_crop(cx)
@@ -4702,11 +4706,11 @@ fn crop_ratio_dropdown_refits_the_pending_frame(cx: &mut gpui_kit::TestAppContex
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(
-            content.read(cx).state_for_test().read(cx).crop_ratio_open,
+            content.read(cx).state_for_test().read(cx).crop.ratio_open,
             "the ratio list expands"
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_mode,
+            content.read(cx).state_for_test().read(cx).crop.mode,
             crate::crop_aspect::CropMode::Free
         );
         let _active_row = window.find("crop-ratio-free");
@@ -4715,13 +4719,13 @@ fn crop_ratio_dropdown_refits_the_pending_frame(cx: &mut gpui_kit::TestAppContex
         let (w, h, _) = pixels(&content, cx);
         let state = content.read(cx).state_for_test().read(cx);
         assert_eq!(
-            state.crop_mode,
+            state.crop.mode,
             crate::crop_aspect::CropMode::Ratio,
             "picking a preset switches to Ratio"
         );
-        assert_eq!(state.crop_aspect, Some((1, 1)));
-        assert_eq!(state.recent_crop_ratios, vec![(1, 1)]);
-        let rect = state.crop_rect.expect("the preset refits the frame");
+        assert_eq!(state.crop.aspect, Some((1, 1)));
+        assert_eq!(state.crop.recent_ratios, vec![(1, 1)]);
+        let rect = state.crop.rect.expect("the preset refits the frame");
         let expected =
             crate::crop_aspect::fit_crop_rect_to_aspect((1, 1), f64::from(w), f64::from(h), 0.0);
         assert_eq!(rect, expected, "1:1 fits the document height");
@@ -4744,7 +4748,7 @@ fn crop_lock_shape_is_inert_outside_free_mode(cx: &mut gpui_kit::TestAppContext)
         window.click("crop-ratio-size", cx);
         window.render_frame(cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_mode,
+            content.read(cx).state_for_test().read(cx).crop.mode,
             crate::crop_aspect::CropMode::Size,
             "the Size row switches the mode"
         );
@@ -4755,12 +4759,12 @@ fn crop_lock_shape_is_inert_outside_free_mode(cx: &mut gpui_kit::TestAppContext)
         window.render_frame(cx);
         let state = content.read(cx).state_for_test().read(cx);
         assert_eq!(
-            state.crop_mode,
+            state.crop.mode,
             crate::crop_aspect::CropMode::Size,
             "a disabled Lock Current Shape row must not switch the mode"
         );
         assert!(
-            state.crop_ratio_open,
+            state.crop.ratio_open,
             "an inert row must not dismiss the list either"
         );
     })
@@ -4780,7 +4784,7 @@ fn crop_size_mode_converts_at_300_ppi_and_swaps(cx: &mut gpui_kit::TestAppContex
         window.render_frame(cx);
         window.render_frame(cx);
         assert!(
-            content.read(cx).state_for_test().read(cx).crop_ratio_open,
+            content.read(cx).state_for_test().read(cx).crop.ratio_open,
             "the ratio list opens before choosing Size"
         );
         window.click("crop-ratio-size", cx);
@@ -4788,14 +4792,14 @@ fn crop_size_mode_converts_at_300_ppi_and_swaps(cx: &mut gpui_kit::TestAppContex
         {
             let state = content.read(cx).state_for_test().read(cx);
             assert_eq!(
-                state.crop_mode,
+                state.crop.mode,
                 crate::crop_aspect::CropMode::Size,
                 "the Size row switches the mode; open={}",
-                state.crop_ratio_open
+                state.crop.ratio_open
             );
-            assert_eq!(state.crop_size_target, Some((800, 600)));
+            assert_eq!(state.crop.size_target, Some((800, 600)));
             assert_eq!(
-                (state.crop_size_w.as_str(), state.crop_size_h.as_str()),
+                (state.crop.size_w.as_str(), state.crop.size_h.as_str()),
                 ("800", "600")
             );
         }
@@ -4814,10 +4818,10 @@ fn crop_size_mode_converts_at_300_ppi_and_swaps(cx: &mut gpui_kit::TestAppContex
         });
         {
             let state = content.read(cx).state_for_test().read(cx);
-            assert_eq!(state.crop_size_unit, crate::crop_aspect::CropSizeUnit::In);
-            assert_eq!(state.crop_size_target, Some((800, 600)));
+            assert_eq!(state.crop.size_unit, crate::crop_aspect::CropSizeUnit::In);
+            assert_eq!(state.crop.size_target, Some((800, 600)));
             assert_eq!(
-                (state.crop_size_w.as_str(), state.crop_size_h.as_str()),
+                (state.crop.size_w.as_str(), state.crop.size_h.as_str()),
                 ("2.67", "2.00"),
                 "800 px is 2.67 in at 300 PPI"
             );
@@ -4832,17 +4836,17 @@ fn crop_size_mode_converts_at_300_ppi_and_swaps(cx: &mut gpui_kit::TestAppContex
         window.render_frame(cx);
         {
             let state = content.read(cx).state_for_test().read(cx);
-            assert_eq!(state.crop_size_target, Some((1200, 600)), "4 in at 300 PPI");
-            assert_eq!(state.crop_size_w, "4");
+            assert_eq!(state.crop.size_target, Some((1200, 600)), "4 in at 300 PPI");
+            assert_eq!(state.crop.size_w, "4");
         }
 
         // Swap: 1200x600 becomes 600x1200, and the buffers swap with it.
         window.click("crop-size-swap", cx);
         window.render_frame(cx);
         let state = content.read(cx).state_for_test().read(cx);
-        assert_eq!(state.crop_size_target, Some((600, 1200)));
+        assert_eq!(state.crop.size_target, Some((600, 1200)));
         assert_eq!(
-            (state.crop_size_w.as_str(), state.crop_size_h.as_str()),
+            (state.crop.size_w.as_str(), state.crop.size_h.as_str()),
             ("2.00", "4")
         );
     })
@@ -4912,7 +4916,7 @@ fn double_clicking_the_crop_interior_applies_the_crop(cx: &mut gpui_kit::TestApp
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_rect = Some([50.0, 50.0, 300.0, 200.0]);
+                state.crop.rect = Some([50.0, 50.0, 300.0, 200.0]);
             });
         });
         window.render_frame(cx);
@@ -4994,8 +4998,8 @@ fn double_clicking_the_classic_crop_interior_applies_the_crop(cx: &mut gpui_kit:
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some([50.0, 50.0, 300.0, 200.0]);
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some([50.0, 50.0, 300.0, 200.0]);
             });
         });
         window.render_frame(cx);
@@ -5028,7 +5032,7 @@ fn double_clicking_a_crop_handle_does_not_apply_the_crop(cx: &mut gpui_kit::Test
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_rect = Some([50.0, 50.0, 300.0, 200.0]);
+                state.crop.rect = Some([50.0, 50.0, 300.0, 200.0]);
             });
         });
         window.render_frame(cx);
@@ -5067,7 +5071,7 @@ fn double_clicking_while_a_crop_drag_is_active_does_not_apply_the_crop(
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_rect = Some([50.0, 50.0, 300.0, 200.0]);
+                state.crop.rect = Some([50.0, 50.0, 300.0, 200.0]);
             });
         });
         window.render_frame(cx);
@@ -5139,7 +5143,7 @@ fn double_clicking_outside_the_crop_frame_does_not_apply_the_crop(
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_rect = Some([50.0, 50.0, 300.0, 200.0]);
+                state.crop.rect = Some([50.0, 50.0, 300.0, 200.0]);
             });
         });
         window.render_frame(cx);
@@ -5174,7 +5178,7 @@ fn double_clicking_during_space_navigation_does_not_apply_the_crop(
             app.create_document(400, 300, cx).expect("blank document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_rect = Some([50.0, 50.0, 300.0, 200.0]);
+                state.crop.rect = Some([50.0, 50.0, 300.0, 200.0]);
             });
         });
         window.render_frame(cx);
@@ -5336,7 +5340,7 @@ fn crop_guide_menu_is_keyboard_operable_and_updates_the_canvas_overlay(
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(
-                content.read(cx).state_for_test().read(cx).crop_guides,
+                content.read(cx).state_for_test().read(cx).crop.guides,
                 guide
             );
             assert_eq!(
@@ -5366,7 +5370,7 @@ fn crop_guide_menu_accepts_pointer_selection(cx: &mut gpui_kit::TestAppContext) 
         window.render_frame(cx);
 
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_guides,
+            content.read(cx).state_for_test().read(cx).crop.guides,
             crate::crop_geometry::CropGuides::Golden
         );
         assert_eq!(
@@ -5388,11 +5392,11 @@ fn crop_quarter_turn_buttons_update_both_modes_and_mini_history(cx: &mut gpui_ki
         let modern_offset = (7.0, -5.0);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rect = Some(modern_frame);
-                state.crop_offset = modern_offset;
-                state.crop_rotation = 15.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rect = Some(modern_frame);
+                state.crop.offset = modern_offset;
+                state.crop.rotation = 15.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
@@ -5407,37 +5411,37 @@ fn crop_quarter_turn_buttons_update_both_modes_and_mini_history(cx: &mut gpui_ki
         );
         window.click("opt-crop-rotate-cw", cx);
         let state = content.read(cx).state_for_test().clone();
-        assert_eq!(state.read(cx).crop_rect, Some(modern_frame));
-        assert_eq!(state.read(cx).crop_offset, modern_offset);
-        assert_eq!(state.read(cx).crop_rotation, 105.0);
-        assert_eq!(state.read(cx).crop_history.len(), 1);
+        assert_eq!(state.read(cx).crop.rect, Some(modern_frame));
+        assert_eq!(state.read(cx).crop.offset, modern_offset);
+        assert_eq!(state.read(cx).crop.rotation, 105.0);
+        assert_eq!(state.read(cx).crop.history.len(), 1);
         assert!(content.update(cx, |app, cx| app.crop_undo(cx)));
-        assert_eq!(state.read(cx).crop_rotation, 15.0);
+        assert_eq!(state.read(cx).crop.rotation, 15.0);
         assert!(content.update(cx, |app, cx| app.crop_redo(cx)));
-        assert_eq!(state.read(cx).crop_rotation, 105.0);
+        assert_eq!(state.read(cx).crop.rotation, 105.0);
 
         let classic_frame = [50.0, 40.0, 120.0, 80.0];
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_interaction = crate::crop_geometry::CropInteraction::Classic;
-                state.crop_rect = Some(classic_frame);
-                state.crop_offset = (0.0, 0.0);
-                state.crop_rotation = -10.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some(classic_frame);
+                state.crop.offset = (0.0, 0.0);
+                state.crop.rotation = -10.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
         window.click("opt-crop-rotate-ccw", cx);
         let state = content.read(cx).state_for_test().clone();
-        assert_eq!(state.read(cx).crop_rect, Some([70.0, 20.0, 80.0, 120.0]));
-        assert_eq!(state.read(cx).crop_rotation, -100.0);
+        assert_eq!(state.read(cx).crop.rect, Some([70.0, 20.0, 80.0, 120.0]));
+        assert_eq!(state.read(cx).crop.rotation, -100.0);
         assert!(content.update(cx, |app, cx| app.crop_undo(cx)));
-        assert_eq!(state.read(cx).crop_rect, Some(classic_frame));
-        assert_eq!(state.read(cx).crop_rotation, -10.0);
+        assert_eq!(state.read(cx).crop.rect, Some(classic_frame));
+        assert_eq!(state.read(cx).crop.rotation, -10.0);
         assert!(content.update(cx, |app, cx| app.crop_redo(cx)));
-        assert_eq!(state.read(cx).crop_rect, Some([70.0, 20.0, 80.0, 120.0]));
-        assert_eq!(state.read(cx).crop_rotation, -100.0);
+        assert_eq!(state.read(cx).crop.rect, Some([70.0, 20.0, 80.0, 120.0]));
+        assert_eq!(state.read(cx).crop.rotation, -100.0);
     })
     .expect("test window remains open");
 }
@@ -5489,11 +5493,11 @@ fn crop_straighten_slider_is_keyboard_operable_and_has_one_undo_per_key(
         set_tool(&content, cx, ToolId::Crop, 1.0);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rect = Some(frame);
-                state.crop_offset = offset;
-                state.crop_rotation = 0.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rect = Some(frame);
+                state.crop.offset = offset;
+                state.crop.rotation = 0.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
@@ -5521,23 +5525,23 @@ fn crop_straighten_slider_is_keyboard_operable_and_has_one_undo_per_key(
 
         window.press("right", cx);
         let state = content.read(cx).state_for_test().clone();
-        assert_eq!(state.read(cx).crop_rotation, 0.1);
-        assert_eq!(state.read(cx).crop_history.len(), 1);
-        assert_eq!(state.read(cx).crop_history[0].rotation, 0.0);
+        assert_eq!(state.read(cx).crop.rotation, 0.1);
+        assert_eq!(state.read(cx).crop.history.len(), 1);
+        assert_eq!(state.read(cx).crop.history[0].rotation, 0.0);
 
         window.press("home", cx);
-        assert_eq!(state.read(cx).crop_rotation, -45.0);
-        assert_eq!(state.read(cx).crop_history.len(), 2);
+        assert_eq!(state.read(cx).crop.rotation, -45.0);
+        assert_eq!(state.read(cx).crop.history.len(), 2);
         window.press("end", cx);
-        assert_eq!(state.read(cx).crop_rotation, 45.0);
-        assert_eq!(state.read(cx).crop_history.len(), 3);
+        assert_eq!(state.read(cx).crop.rotation, 45.0);
+        assert_eq!(state.read(cx).crop.history.len(), 3);
 
         assert!(content.update(cx, |app, cx| app.crop_undo(cx)));
-        assert_eq!(state.read(cx).crop_rotation, -45.0);
+        assert_eq!(state.read(cx).crop.rotation, -45.0);
         assert!(content.update(cx, |app, cx| app.crop_redo(cx)));
-        assert_eq!(state.read(cx).crop_rotation, 45.0);
-        assert_eq!(state.read(cx).crop_rect, Some(frame));
-        assert_eq!(state.read(cx).crop_offset, offset);
+        assert_eq!(state.read(cx).crop.rotation, 45.0);
+        assert_eq!(state.read(cx).crop.rect, Some(frame));
+        assert_eq!(state.read(cx).crop.offset, offset);
     })
     .expect("test window remains open");
 }
@@ -5552,10 +5556,10 @@ fn crop_straighten_pointer_changes_and_double_click_reset_are_undoable(
         set_tool(&content, cx, ToolId::Crop, 1.0);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rect = Some([20.0, 30.0, 100.0, 60.0]);
-                state.crop_rotation = 0.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rect = Some([20.0, 30.0, 100.0, 60.0]);
+                state.crop.rotation = 0.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
@@ -5606,12 +5610,13 @@ fn crop_straighten_pointer_changes_and_double_click_reset_are_undoable(
         );
 
         let state = content.read(cx).state_for_test().clone();
-        assert_eq!(state.read(cx).crop_rotation, 45.0);
-        assert_eq!(state.read(cx).crop_history.len(), 3);
+        assert_eq!(state.read(cx).crop.rotation, 45.0);
+        assert_eq!(state.read(cx).crop.history.len(), 3);
         assert_eq!(
             state
                 .read(cx)
-                .crop_history
+                .crop
+                .history
                 .iter()
                 .map(|snapshot| snapshot.rotation)
                 .collect::<Vec<_>>(),
@@ -5642,10 +5647,10 @@ fn crop_straighten_pointer_changes_and_double_click_reset_are_undoable(
                 cx,
             );
         }
-        assert_eq!(state.read(cx).crop_rotation, 0.0);
-        assert_eq!(state.read(cx).crop_history.len(), 4);
+        assert_eq!(state.read(cx).crop.rotation, 0.0);
+        assert_eq!(state.read(cx).crop.history.len(), 4);
         assert!(content.update(cx, |app, cx| app.crop_undo(cx)));
-        assert_eq!(state.read(cx).crop_rotation, 45.0);
+        assert_eq!(state.read(cx).crop.rotation, 45.0);
     })
     .expect("test window remains open");
 }
@@ -5660,10 +5665,10 @@ fn crop_straighten_capture_cleanup_waits_for_another_capture_and_handles_mouse_u
         set_tool(&content, cx, ToolId::Crop, 1.0);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rect = Some([20.0, 30.0, 100.0, 60.0]);
-                state.crop_rotation = 0.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rect = Some([20.0, 30.0, 100.0, 60.0]);
+                state.crop.rotation = 0.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
@@ -5694,7 +5699,7 @@ fn crop_straighten_capture_cleanup_waits_for_another_capture_and_handles_mouse_u
             cx,
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             13.5
         );
 
@@ -5722,6 +5727,7 @@ fn crop_straighten_capture_cleanup_waits_for_another_capture_and_handles_mouse_u
                 .read(cx)
                 .state_for_test()
                 .read(cx)
+                .bounds
                 .slider_capture
                 .get()
                 .is_some(),
@@ -5736,7 +5742,7 @@ fn crop_straighten_capture_cleanup_waits_for_another_capture_and_handles_mouse_u
             cx,
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             13.5,
             "another active capture must not end the straighten drag"
         );
@@ -5759,9 +5765,9 @@ fn crop_straighten_capture_cleanup_waits_for_another_capture_and_handles_mouse_u
             cx,
         );
         let state = content.read(cx).state_for_test().clone();
-        assert_eq!(state.read(cx).crop_rotation, 13.5);
+        assert_eq!(state.read(cx).crop.rotation, 13.5);
         assert!(
-            state.read(cx).slider_capture.get().is_none(),
+            state.read(cx).bounds.slider_capture.get().is_none(),
             "lost capture clears the slider's stored hitbox"
         );
         let app = content.read(cx);
@@ -5770,9 +5776,9 @@ fn crop_straighten_capture_cleanup_waits_for_another_capture_and_handles_mouse_u
 
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rotation = 0.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rotation = 0.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
@@ -5802,7 +5808,7 @@ fn crop_straighten_capture_cleanup_waits_for_another_capture_and_handles_mouse_u
             cx,
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             13.5
         );
         window.release_pointer();
@@ -5816,7 +5822,7 @@ fn crop_straighten_capture_cleanup_waits_for_another_capture_and_handles_mouse_u
             cx,
         );
         let state = content.read(cx).state_for_test().clone();
-        assert!(state.read(cx).slider_capture.get().is_none());
+        assert!(state.read(cx).bounds.slider_capture.get().is_none());
         let app = content.read(cx);
         assert!(!app.slider_dragging);
         assert!(app.crop_straighten_document_id.is_none());
@@ -5832,10 +5838,10 @@ fn crop_straighten_drag_stops_after_same_document_reload(cx: &mut gpui_kit::Test
         set_tool(&content, cx, ToolId::Crop, 1.0);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rect = Some([20.0, 30.0, 100.0, 60.0]);
-                state.crop_rotation = 0.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rect = Some([20.0, 30.0, 100.0, 60.0]);
+                state.crop.rotation = 0.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
@@ -5866,7 +5872,7 @@ fn crop_straighten_drag_stops_after_same_document_reload(cx: &mut gpui_kit::Test
             cx,
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             13.5
         );
 
@@ -5891,7 +5897,7 @@ fn crop_straighten_drag_stops_after_same_document_reload(cx: &mut gpui_kit::Test
         );
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rotation, 0.0);
+        assert_eq!(state.read(cx).crop.rotation, 0.0);
         let app = content.read(cx);
         assert!(!app.slider_dragging);
         assert!(app.crop_straighten_document_id.is_none());
@@ -5907,10 +5913,10 @@ fn opening_a_modal_stops_crop_straighten_drag_before_pointer_up(cx: &mut gpui_ki
         set_tool(&content, cx, ToolId::Crop, 1.0);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rect = Some([20.0, 30.0, 100.0, 60.0]);
-                state.crop_rotation = 0.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rect = Some([20.0, 30.0, 100.0, 60.0]);
+                state.crop.rotation = 0.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
@@ -5941,7 +5947,7 @@ fn opening_a_modal_stops_crop_straighten_drag_before_pointer_up(cx: &mut gpui_ki
             cx,
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             13.5
         );
 
@@ -5961,7 +5967,7 @@ fn opening_a_modal_stops_crop_straighten_drag_before_pointer_up(cx: &mut gpui_ki
         );
 
         let state = content.read(cx).state_for_test();
-        assert_eq!(state.read(cx).crop_rotation, 13.5);
+        assert_eq!(state.read(cx).crop.rotation, 13.5);
         assert_eq!(
             state.read(cx).active_dialog,
             Some(crate::state::DialogId::NewDocument)
@@ -5986,10 +5992,10 @@ fn crop_straighten_drag_does_not_resume_after_switching_documents(
             let second_id = app.active_doc_id().expect("second document id");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_rect = Some([20.0, 30.0, 100.0, 60.0]);
-                state.crop_rotation = 0.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rect = Some([20.0, 30.0, 100.0, 60.0]);
+                state.crop.rotation = 0.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
             (first_id, second_id)
         });
@@ -6021,7 +6027,7 @@ fn crop_straighten_drag_does_not_resume_after_switching_documents(
             cx,
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             13.5
         );
 
@@ -6045,8 +6051,8 @@ fn crop_straighten_drag_does_not_resume_after_switching_documents(
             content.read(cx).active_doc_id().as_deref(),
             Ok(second_id.as_str())
         );
-        assert_eq!(state.read(cx).crop_rotation, 0.0);
-        assert!(state.read(cx).crop_history.is_empty());
+        assert_eq!(state.read(cx).crop.rotation, 0.0);
+        assert!(state.read(cx).crop.history.is_empty());
     })
     .expect("test window remains open");
 }
@@ -6059,10 +6065,10 @@ fn crop_straighten_drag_does_not_resume_after_tool_switch(cx: &mut gpui_kit::Tes
         set_tool(&content, cx, ToolId::Crop, 1.0);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rect = Some([20.0, 30.0, 100.0, 60.0]);
-                state.crop_rotation = 0.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rect = Some([20.0, 30.0, 100.0, 60.0]);
+                state.crop.rotation = 0.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
@@ -6093,7 +6099,7 @@ fn crop_straighten_drag_does_not_resume_after_tool_switch(cx: &mut gpui_kit::Tes
             cx,
         );
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop_rotation,
+            content.read(cx).state_for_test().read(cx).crop.rotation,
             13.5
         );
 
@@ -6112,8 +6118,8 @@ fn crop_straighten_drag_does_not_resume_after_tool_switch(cx: &mut gpui_kit::Tes
         );
         let state = content.read(cx).state_for_test();
         assert_eq!(state.read(cx).active_tool, ToolId::Crop);
-        assert_eq!(state.read(cx).crop_rotation, 0.0);
-        assert!(state.read(cx).crop_history.is_empty());
+        assert_eq!(state.read(cx).crop.rotation, 0.0);
+        assert!(state.read(cx).crop.history.is_empty());
     })
     .expect("test window remains open");
 }
@@ -6128,10 +6134,10 @@ fn crop_angle_field_commits_on_enter_and_escape_discards_the_draft(
         set_tool(&content, cx, ToolId::Crop, 1.0);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rect = Some([20.0, 30.0, 100.0, 60.0]);
-                state.crop_rotation = 12.0;
-                state.crop_history.clear();
-                state.crop_redo.clear();
+                state.crop.rect = Some([20.0, 30.0, 100.0, 60.0]);
+                state.crop.rotation = 12.0;
+                state.crop.history.clear();
+                state.crop.redo.clear();
             });
         });
         window.render_frame(cx);
@@ -6161,7 +6167,7 @@ fn crop_angle_field_commits_on_enter_and_escape_discards_the_draft(
         window.press("5", cx);
         let state = content.read(cx).state_for_test().clone();
         assert_eq!(
-            state.read(cx).crop_rotation,
+            state.read(cx).crop.rotation,
             12.0,
             "typing edits only the angle draft"
         );
@@ -6175,33 +6181,33 @@ fn crop_angle_field_commits_on_enter_and_escape_discards_the_draft(
         );
 
         window.press("enter", cx);
-        assert_eq!(state.read(cx).crop_rotation, 8.5);
-        assert_eq!(state.read(cx).crop_history.len(), 1);
-        assert_eq!(state.read(cx).crop_history[0].rotation, 12.0);
+        assert_eq!(state.read(cx).crop.rotation, 8.5);
+        assert_eq!(state.read(cx).crop.history.len(), 1);
+        assert_eq!(state.read(cx).crop.history[0].rotation, 12.0);
         assert!(content.update(cx, |app, cx| app.crop_undo(cx)));
-        assert_eq!(state.read(cx).crop_rotation, 12.0);
+        assert_eq!(state.read(cx).crop.rotation, 12.0);
         assert!(content.update(cx, |app, cx| app.crop_redo(cx)));
-        assert_eq!(state.read(cx).crop_rotation, 8.5);
+        assert_eq!(state.read(cx).crop.rotation, 8.5);
 
         window.click("opt-crop-angle", cx);
         window.press("9", cx);
-        assert_eq!(state.read(cx).crop_rotation, 8.5);
+        assert_eq!(state.read(cx).crop.rotation, 8.5);
         window.press("escape", cx);
-        assert_eq!(state.read(cx).crop_rotation, 8.5);
-        assert_eq!(state.read(cx).crop_history.len(), 1);
+        assert_eq!(state.read(cx).crop.rotation, 8.5);
+        assert_eq!(state.read(cx).crop.history.len(), 1);
 
         window.click("opt-crop-angle", cx);
         window.press("-", cx);
         window.press("enter", cx);
-        assert_eq!(state.read(cx).crop_rotation, 8.5);
-        assert_eq!(state.read(cx).crop_history.len(), 1);
+        assert_eq!(state.read(cx).crop.rotation, 8.5);
+        assert_eq!(state.read(cx).crop.history.len(), 1);
 
         content.update(cx, |app, cx| app.set_crop_rotation(f64::NAN, cx));
-        assert_eq!(state.read(cx).crop_rotation, 8.5);
-        assert_eq!(state.read(cx).crop_history.len(), 1);
+        assert_eq!(state.read(cx).crop.rotation, 8.5);
+        assert_eq!(state.read(cx).crop.history.len(), 1);
         content.update(cx, |app, cx| app.set_crop_rotation(f64::INFINITY, cx));
-        assert_eq!(state.read(cx).crop_rotation, 8.5);
-        assert_eq!(state.read(cx).crop_history.len(), 1);
+        assert_eq!(state.read(cx).crop.rotation, 8.5);
+        assert_eq!(state.read(cx).crop.history.len(), 1);
     })
     .expect("test window remains open");
 }
@@ -6217,13 +6223,13 @@ fn switching_documents_resets_the_crop_frame_and_history(cx: &mut gpui_kit::Test
             app.create_document(400, 300, cx).expect("first document");
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Crop;
-                state.crop_rect = Some([20.0, 20.0, 200.0, 150.0]);
-                state.crop_history = vec![crate::crop_geometry::CropSnapshot {
+                state.crop.rect = Some([20.0, 20.0, 200.0, 150.0]);
+                state.crop.history = vec![crate::crop_geometry::CropSnapshot {
                     frame: [10.0, 10.0, 100.0, 100.0],
                     offset: (0.0, 0.0),
                     rotation: 0.0,
                 }];
-                state.crop_redo = vec![crate::crop_geometry::CropSnapshot {
+                state.crop.redo = vec![crate::crop_geometry::CropSnapshot {
                     frame: [5.0, 5.0, 50.0, 50.0],
                     offset: (0.0, 0.0),
                     rotation: 0.0,
@@ -6246,15 +6252,15 @@ fn switching_documents_resets_the_crop_frame_and_history(cx: &mut gpui_kit::Test
         {
             let state = content.read(cx).state_for_test().read(cx);
             assert!(
-                state.crop_history.is_empty() && state.crop_redo.is_empty(),
+                state.crop.history.is_empty() && state.crop.redo.is_empty(),
                 "the previous document's crop stacks do not survive"
             );
         }
 
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.crop_rect = Some([15.0, 15.0, 90.0, 80.0]);
-                state.crop_history = vec![crate::crop_geometry::CropSnapshot {
+                state.crop.rect = Some([15.0, 15.0, 90.0, 80.0]);
+                state.crop.history = vec![crate::crop_geometry::CropSnapshot {
                     frame: [1.0, 1.0, 2.0, 2.0],
                     offset: (0.0, 0.0),
                     rotation: 0.0,
@@ -6273,7 +6279,7 @@ fn switching_documents_resets_the_crop_frame_and_history(cx: &mut gpui_kit::Test
         );
         let state = content.read(cx).state_for_test().read(cx);
         assert!(
-            state.crop_history.is_empty() && state.crop_redo.is_empty(),
+            state.crop.history.is_empty() && state.crop.redo.is_empty(),
             "switching tabs clears the crop stacks"
         );
     })
@@ -6298,7 +6304,7 @@ fn apply_crop_clears_layer_selection(cx: &mut gpui_kit::TestAppContext) {
 
         content.update(cx, |app, cx| {
             app.state
-                .update(cx, |state, _| state.crop_rect = Some([0.0, 0.0, 2.0, 1.0]));
+                .update(cx, |state, _| state.crop.rect = Some([0.0, 0.0, 2.0, 1.0]));
             app.apply_crop(cx).expect("crop applies");
         });
         window.render_frame(cx);
@@ -6332,7 +6338,7 @@ fn crop_cancels_a_pending_move_drag(cx: &mut gpui_kit::TestAppContext) {
             app.state
                 .update(cx, |state, _| state.active_tool = ToolId::Crop);
             app.state
-                .update(cx, |state, _| state.crop_rect = Some([1.0, 0.0, 1.0, 1.0]));
+                .update(cx, |state, _| state.crop.rect = Some([1.0, 0.0, 1.0, 1.0]));
             app.apply_crop(cx).expect("crop applies");
             assert!(
                 app.transform_drag_for_test().is_none(),

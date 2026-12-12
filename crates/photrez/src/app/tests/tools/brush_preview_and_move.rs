@@ -19,14 +19,14 @@ fn brush_preset_button_cycles_the_pinned_presets(cx: &mut gpui_kit::TestAppConte
         window.render_frame(cx);
         {
             let state = content.read(cx).state_for_test().read(cx);
-            assert_eq!(state.brush_size, 40.0);
-            assert!((state.brush_hardness - 0.15).abs() < 1e-6);
+            assert_eq!(state.brush.size, 40.0);
+            assert!((state.brush.hardness - 0.15).abs() < 1e-6);
         }
         window.click("opt-brush-preset", cx);
         window.render_frame(cx);
         window.click("opt-brush-preset-option-2", cx);
         window.render_frame(cx);
-        assert_eq!(content.read(cx).state_for_test().read(cx).brush_size, 5.0);
+        assert_eq!(content.read(cx).state_for_test().read(cx).brush.size, 5.0);
 
         set_tool(&content, cx, ToolId::Eraser, 1.0);
         window.render_frame(cx);
@@ -34,7 +34,7 @@ fn brush_preset_button_cycles_the_pinned_presets(cx: &mut gpui_kit::TestAppConte
         window.render_frame(cx);
         window.click("opt-brush-preset-option-4", cx);
         window.render_frame(cx);
-        assert_eq!(content.read(cx).state_for_test().read(cx).eraser_size, 30.0);
+        assert_eq!(content.read(cx).state_for_test().read(cx).eraser.size, 30.0);
     })
     .expect("test window remains open");
 }

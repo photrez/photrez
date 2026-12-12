@@ -46,28 +46,28 @@ pub(super) fn render(
     use crate::state::SliderTarget;
 
     let s = state.read(cx);
-    let paper = s.print_paper.min(PRINT_PAPERS.len() - 1);
-    let copies = s.print_copies;
-    let landscape = s.print_landscape;
-    let printers = s.printers.clone();
-    let print_error = s.print_error.clone();
-    let printer = s.print_printer.min(printers.len().saturating_sub(1));
-    let margins = s.print_margins_mm;
-    let center = s.print_center_on_page;
-    let scale_to_fit = s.print_scale_to_fit;
-    let scale = s.print_scale_percent.clamp(10, 400);
-    let unit = s.print_unit.clone();
-    let unit_open = s.print_unit_open;
-    let paper_open = s.print_paper_open;
-    let printer_open = s.print_printer_open;
-    let show_paper_white = s.print_show_paper_white;
-    let position_open = s.print_position_open;
-    let color_open = s.print_color_open;
-    let scale_bounds = s.print_scale_slider_bounds.clone();
-    let capture = s.slider_capture.clone();
+    let paper = s.print.paper.min(PRINT_PAPERS.len() - 1);
+    let copies = s.print.copies;
+    let landscape = s.print.landscape;
+    let printers = s.print.printers.clone();
+    let print_error = s.print.error.clone();
+    let printer = s.print.printer.min(printers.len().saturating_sub(1));
+    let margins = s.print.margins_mm;
+    let center = s.print.center_on_page;
+    let scale_to_fit = s.print.scale_to_fit;
+    let scale = s.print.scale_percent.clamp(10, 400);
+    let unit = s.print.unit.clone();
+    let unit_open = s.print.unit_open;
+    let paper_open = s.print.paper_open;
+    let printer_open = s.print.printer_open;
+    let show_paper_white = s.print.show_paper_white;
+    let position_open = s.print.position_open;
+    let color_open = s.print.color_open;
+    let scale_bounds = s.bounds.print_scale_slider.clone();
+    let capture = s.bounds.slider_capture.clone();
     let scale_focus = s.slider_focus_for(SliderTarget::PrintScale);
     let num_field = s.num_field.clone();
-    let sizes = paper_sizes_reported(s.print_papers.as_ref(), s.print_papers_error.as_deref());
+    let sizes = paper_sizes_reported(s.print.papers.as_ref(), s.print.papers_error.as_deref());
 
     let (doc_w, doc_h) = document_size.unwrap_or((800, 600));
     let paper_name = PRINT_PAPERS[paper].0;
@@ -131,7 +131,7 @@ pub(super) fn render(
         cx.listener(move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
             cx.stop_propagation();
             color_state.update(cx, |state, _| {
-                state.print_color_open = !state.print_color_open
+                state.print.color_open = !state.print.color_open
             });
             cx.notify();
         }),
@@ -228,7 +228,7 @@ pub(super) fn render(
             move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
                 paper_white_state.update(cx, |state, _| {
-                    state.print_show_paper_white = !state.print_show_paper_white
+                    state.print.show_paper_white = !state.print.show_paper_white
                 });
                 cx.notify();
             },
