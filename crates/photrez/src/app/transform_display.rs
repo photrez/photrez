@@ -1,5 +1,4 @@
-//! Live transform preview: the damaged document region a drag paints over,
-//! recomposited with the dragged transform(s) and pushed onto the canvas.
+//! Live transform preview pushed onto the canvas.
 //! Nothing here writes canonical content or history.
 
 use std::sync::Arc;
@@ -73,8 +72,8 @@ fn damage_region(bounds: LayerBounds) -> Option<photrez_core::render::compositor
 }
 
 impl App {
-    /// Show the single-layer preview at display scale when possible, falling
-    /// back to a full-resolution local composite otherwise.
+    /// Show the single-layer preview at display scale, falling back to a
+    /// full-resolution composite.
     pub(super) fn preview_transform_single(
         &mut self,
         layer_id: &str,
@@ -97,8 +96,8 @@ impl App {
         self.install_preview_composite(composite, cx)
     }
 
-    /// Show the multi-layer preview at display scale when possible, falling
-    /// back to a full-resolution local composite otherwise.
+    /// Show the multi-layer preview at display scale, falling back to a
+    /// full-resolution composite.
     pub(super) fn preview_transform_group(
         &mut self,
         starts: &[GroupMember],
@@ -143,16 +142,7 @@ impl App {
         base_transform: &Transform2D,
         transform: &Transform2D,
     ) -> Result<(String, PtzDocumentContent, Option<CompositeRegion>), String> {
-        let doc_id = self.active_doc_id()?;
-        let loaded = self
-            .sessions
-            .get(&doc_id)
-            .ok_or_else(|| "active session is missing".to_string())?
-            .loaded_document();
-        let mut content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?
-            .clone();
+        let (doc_id, mut content) = self.active_content()?;
         let layer = content
             .layers
             .iter_mut()
@@ -171,16 +161,7 @@ impl App {
         starts: &[GroupMember],
         previews: &[(String, Transform2D)],
     ) -> Result<(String, PtzDocumentContent, Option<CompositeRegion>), String> {
-        let doc_id = self.active_doc_id()?;
-        let loaded = self
-            .sessions
-            .get(&doc_id)
-            .ok_or_else(|| "active session is missing".to_string())?
-            .loaded_document();
-        let mut content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?
-            .clone();
+        let (doc_id, mut content) = self.active_content()?;
         let mut damage = None;
         let mut can_update_region = starts.len() == previews.len();
         for (index, (id, transform)) in previews.iter().enumerate() {
@@ -216,11 +197,9 @@ impl App {
         Ok((doc_id, content, region))
     }
 
-    /// Build (once per drag) the screen-resolution raster buffers so each
-    /// per-move composite runs at display resolution instead of full document
-    /// resolution and keeps up with the pointer. Returns false when the
-    /// document has a non-raster layer (the caller then uses the synchronous
-    /// path, which renders shapes and text from their parameters).
+    /// Build the per-drag display-resolution cache so each move composites at
+    /// viewport scale; returns false when a non-raster layer forces the
+    /// synchronous path.
     fn ensure_transform_preview_cache(&mut self, doc_id: &str) -> bool {
         if let Some((cached_id, _, _)) = &self.transform_preview_cache
             && cached_id == doc_id
@@ -300,13 +279,9 @@ impl App {
         true
     }
 
-    /// Paint the preview for one drag frame at display scale. `content` and
-    /// `region` are document-space; the cached display scale shrinks both, so
-    /// the composite cost follows the viewport instead of the document. The
-    /// result is painted into the same document-space rectangle, so the frame
-    /// the user sees and the pixels always come from the same pointer sample.
-    /// Returns false when the screen-resolution stack cannot be built and the
-    /// caller must composite at full resolution.
+    /// Paint one drag frame at display scale: `content` and `region` are
+    /// document-space and the result fills the same document-space rectangle.
+    /// Returns false when the display stack cannot be built.
     pub(super) fn install_transform_preview(
         &mut self,
         doc_id: &str,
@@ -360,10 +335,8 @@ impl App {
         self.display_scaled_preview_patch(dest, &composite, cx)
     }
 
-    /// Drop the cached preview buffers and any patches already pushed to
-    /// the canvas. The drag lifecycle calls this so the next drag
-    /// re-reads pixels and display scale from the current document, and a
-    /// cancelled drag leaves no preview painted over the document.
+    /// Drop cached preview buffers and pushed patches so the next drag re-reads
+    /// the document and a cancelled drag leaves no overlay.
     pub(super) fn invalidate_transform_preview(&mut self) {
         self.transform_preview_cache = None;
         if let Some(active) = self.active_document.as_mut() {
@@ -417,9 +390,8 @@ impl App {
         true
     }
 
-    /// Push a screen-resolution preview image into its document-space
-    /// destination rectangle, replacing earlier preview overlays. The canvas
-    /// itself is never resized here: the display maps document rectangles to
+    /// Push a display-scale preview into its document-space rectangle. The
+    /// canvas is never resized here: the display maps document rectangles to
     /// the page, so a resized canvas would move every layer.
     fn display_scaled_preview_patch(
         &mut self,
@@ -484,9 +456,8 @@ impl App {
     }
 }
 
-/// Composite the override-applied content: the damaged region when one is
-/// known, otherwise the whole document. Pure, so the caller can reuse it for
-/// the exact fallback composite.
+/// Pure composite of the override-applied content: the damaged region when
+/// known, otherwise the whole document.
 fn composite_preview(
     content: &PtzDocumentContent,
     input: &dyn photrez_core::render::RenderInput,
@@ -510,9 +481,8 @@ fn composite_preview(
     Ok(TransformPreviewComposite::Full(composite))
 }
 
-/// Scale the document geometry into the preview coordinate space: document
-/// size and layer origins scale, while per-layer scale factors stay put
-/// because layer `width`/`height` already carry the scaled pixel size.
+/// Scale document size and layer origins into preview space; per-layer scale
+/// factors stay put because `width`/`height` already carry the scaled pixel size.
 fn scale_content(content: &mut PtzDocumentContent, scale: f64) {
     if (scale - 1.0).abs() < f64::EPSILON {
         return;

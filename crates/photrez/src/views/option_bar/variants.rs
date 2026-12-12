@@ -4,7 +4,6 @@ use crate::state::ShapeTool;
 use gpui_kit::TestSupportExt;
 use rust_i18n::t;
 
-/// One centred row with a 6px gap — one variant renders inside.
 mod brush;
 mod crop;
 mod paint_tools;
@@ -19,6 +18,15 @@ use paint_tools::*;
 use shape::*;
 use text::*;
 
+pub(crate) fn editing_value(
+    session: Option<&crate::state::NumFieldSession>,
+    id: &'static str,
+) -> Option<String> {
+    session
+        .filter(|field| field.id == id)
+        .map(|field| field.buffer.clone())
+}
+
 pub(super) fn fade_in_row(
     state: &gpui_kit::Entity<AppState>,
     active_tool: &ToolId,
@@ -26,9 +34,7 @@ pub(super) fn fade_in_row(
     readout: Option<crate::state::LayerTransformReadout>,
     cx: &Context<crate::app::App>,
 ) -> (impl IntoElement, Option<Div>) {
-    // The row fills the space the bar leaves and clips its own overflow, so
-    // a trailing control mounted as a flex sibling after it stays reachable
-    // at every width.
+    // The row clips its own overflow so a trailing sibling control stays reachable at every width.
     let mut more: Option<Div> = None;
     let row = h_flex()
         .items_center()
@@ -65,14 +71,7 @@ pub(super) fn fade_in_row(
         more,
     )
 }
-// ── Move ──────────────────────────────────────────────────────────────────────
-
-/// The `Move` variant.
-///
-/// The transform cells read the layer the canvas is holding, so the numbers
-/// describe the same layer the frame, the align group and Reset act on.
-/// State assumptions for the rest of the bar: nothing is hovered, and
-/// move-auto-select is on.
+/// The transform cells read the layer the canvas holds, the same one the frame, align and Reset act on.
 fn move_items(
     state: &gpui_kit::Entity<AppState>,
     row: Div,
@@ -89,14 +88,7 @@ fn move_items(
             s.more_open,
         )
     };
-    let editing = |id: &'static str| {
-        state
-            .read(cx)
-            .num_field
-            .as_ref()
-            .filter(|field| field.id == id)
-            .map(|field| field.buffer.clone())
-    };
+    let editing = |id: &'static str| editing_value(state.read(cx).num_field.as_ref(), id);
     let num_focus = |id: &'static str| state.read(cx).num_field_focus_for(id);
     let locked = readout.is_some_and(|readout| readout.locked);
     let row = row
@@ -174,9 +166,7 @@ fn move_items(
     row
 }
 
-/// The Move bar's overflow body: the Align and Flip groups and
-/// Reset Transform, the controls this bar folds below 880 px. A locked
-/// selection keeps the design's inert look: dimmed sections, clickable nothing.
+/// Move overflow body: Align, Flip and Reset Transform, folded below 880 px; a locked selection dims to inert.
 fn move_more_dropdown(
     state: &gpui_kit::Entity<AppState>,
     open: bool,
@@ -266,8 +256,6 @@ fn move_more_dropdown(
     more_dropdown_overflow(open, state, cx, body)
 }
 
-/// One labelled overflow group: a caption above a row,
-/// dimmed as a whole while the selection is locked.
 fn overflow_section(caption: Div, body: impl IntoElement, locked: bool) -> Div {
     let section = gpui_kit::base::v_flex()
         .gap(px(ITEM_GAP))
@@ -280,21 +268,13 @@ fn overflow_section(caption: Div, body: impl IntoElement, locked: bool) -> Div {
     }
 }
 
-// ── Selection ────────────────────────────────────────────────────────────────
-
-/// The rounded display for a selection numeric field: two decimals
-/// at most, trailing zeros trimmed.
 pub(super) fn selection_field_value(value: f64) -> String {
     let rounded = format!("{value:.2}");
     let trimmed = rounded.trim_end_matches('0').trim_end_matches('.');
     trimmed.to_string()
 }
 
-/// The `Selection` variant.
-///
-/// Without a committed selection every numeric field is in its disabled
-/// state (opacity 40 %, inert, reading "0"). With one, the fields read the
-/// selection and their commits rewrite that dimension through core history.
+/// Without a committed selection every field is disabled (40% opacity, inert, "0").
 fn selection_items(
     state: &gpui_kit::Entity<AppState>,
     row: Div,
@@ -312,14 +292,7 @@ fn selection_items(
         )
     };
     let elliptical = shape == crate::state::SelectionShape::Ellipse;
-    let editing = |id: &'static str| {
-        state
-            .read(cx)
-            .num_field
-            .as_ref()
-            .filter(|field| field.id == id)
-            .map(|field| field.buffer.clone())
-    };
+    let editing = |id: &'static str| editing_value(state.read(cx).num_field.as_ref(), id);
     let focus = |id: &'static str| state.read(cx).num_field_focus_for(id);
     let field =
         |id: &'static str, label: &'static str, width: f32, value: f64, suffix: &'static str| {
@@ -433,12 +406,8 @@ fn selection_items(
     row
 }
 
-/// The Selection bar's overflow body: the clipboard grid, folded away at
-/// narrow widths. Without a committed selection every row ignores pointer
-/// events. Its first row, the Transform toggle, is absent here: the native
-/// edit mode is only reachable through `ToggleSelectionEditModeAction`, whose
-/// type stays inside the private `app::selection` module, so a bar click
-/// has no entry point yet.
+/// Clipboard grid, folded at narrow widths, inert without a selection.
+/// The Transform toggle is absent: its action type is private to `app::selection`.
 fn selection_more_dropdown(
     state: &gpui_kit::Entity<AppState>,
     open: bool,
@@ -506,9 +475,7 @@ fn selection_more_dropdown(
                     true,
                     cx,
                     |app, cx| {
-                        // Same body as `App::delete_selection_action`, whose
-                        // action type is not reachable from the views tree.
-                        // `set_status_error` notifies like the action wrapper.
+                        // Same as `App::delete_selection_action`, whose action type the views tree cannot reach.
                         match app.delete_selection(cx) {
                             Ok(()) => app.set_status_error(None, cx),
                             Err(error) => app.set_status_error(Some(error), cx),
@@ -533,11 +500,3 @@ fn selection_more_dropdown(
         .child(grid);
     more_dropdown_overflow(open, state, cx, body)
 }
-
-// ── Brush / Eraser ────────────────────────────────────────────────────────────
-
-// ── Eyedropper ─────────────────────────────────────────────────────────────────
-
-// ── Shape ──────────────────────────────────────────────────────────────────────
-
-// ── Text ───────────────────────────────────────────────────────────────────────

@@ -1,14 +1,8 @@
-//! The Properties panel's Transform section: the live rows for the selected
-//! layer and the ratio link that decides whether a size edit moves one axis or
-//! both.
 use rust_i18n::t;
 
 use super::*;
 
-/// Whole pixels and whole degrees: the rows carry no fractional measure.
-/// With no layer to read, these are the resting numbers: a full-canvas base
-/// layer at 0,0 in an 800x600 page, unscaled. A live document answers through
-/// `App::transform_readout`, which is what the mounted tests drive.
+/// With no layer, a full-canvas 800x600 base at 0,0, unscaled; live values come from `App::transform_readout`.
 pub(super) const REST_X: &str = "0";
 pub(super) const REST_Y: &str = "0";
 pub(super) const REST_W: &str = "800";
@@ -16,18 +10,14 @@ pub(super) const REST_H: &str = "600";
 pub(super) const REST_R: &str = "0";
 pub(super) const REST_SCALE: &str = "100";
 
-/// The opacity readout: whole percent, printed with a space before the `%`.
 pub(super) fn opacity_text(opacity: f64) -> String {
     format!("{} %", (opacity * 100.).round())
 }
 
-/// The same measure as the track's `0..=100` fill.
 pub(super) fn opacity_percent(opacity: f64) -> f32 {
     (opacity.clamp(0., 1.) * 100.).round() as f32
 }
 
-/// One row's text: the layer's own measure, or the resting number when there
-/// is no layer to read.
 pub(super) fn row_text(value: Option<f64>, rest: &str) -> String {
     match value {
         Some(value) => format!("{}", value.round()),
@@ -40,7 +30,6 @@ pub(super) fn section(
     readout: Option<crate::state::LayerTransformReadout>,
     cx: &Context<crate::app::App>,
 ) -> Div {
-    // The layer's lock flags decide which hint, if any, sits above the rows.
     let status = {
         let s = state.read(cx);
         s.layer_flags
@@ -83,16 +72,10 @@ pub(super) fn section(
             s.slider_focus_for(crate::state::SliderTarget::LayerOpacity),
         )
     };
-    let editing = |id: &'static str| {
-        session
-            .as_ref()
-            .filter(|field| field.id == id)
-            .map(|field| field.buffer.clone())
-    };
+    let editing = |id: &'static str| crate::views::option_bar::editing_value(session.as_ref(), id);
     let open = crate::app::App::begin_transform_field;
     let focus_for = |id: &'static str| state.read(cx).num_field_focus_for(id);
-    // The track is a slider host like the option bar's: the shared capture
-    // surface maps a pointer across it, and the arrow keys step one percent.
+    // Same slider host as the option bar: shared pointer capture, arrow keys step one percent.
     let track = h_flex()
         .id("prop-opacity-track")
         .test_support()
@@ -137,7 +120,6 @@ pub(super) fn section(
         })
         .child(
             v_flex().mt(px(HEADER_GAP)).gap(px(8.0)).w_full().children([
-                // Position — X / Y, each taking half the slot.
                 ui::prop_row(
                     &String::from(t!("properties.position")),
                     h_flex()
@@ -165,9 +147,7 @@ pub(super) fn section(
                         )),
                 )
                 .into_any_element(),
-                // Size — W / H plus the constrain-proportions toggle. The two
-                // fields commit a scale, and the link decides whether the other
-                // axis follows them.
+                // Size fields commit a scale; the link decides whether the other axis follows.
                 ui::prop_row(
                     &String::from(t!("tools.options.size")),
                     h_flex()
@@ -196,7 +176,6 @@ pub(super) fn section(
                         .child(constrain_toggle(constrain, cx)),
                 )
                 .into_any_element(),
-                // Rotation — one field, "deg" rather than "px".
                 ui::prop_row(
                     &String::from(t!("properties.rotation")),
                     ui::live_num_field(
@@ -211,7 +190,6 @@ pub(super) fn section(
                     ),
                 )
                 .into_any_element(),
-                // Scale — read-only `NumField`s, percent.
                 ui::prop_row(
                     &String::from(t!("properties.scale")),
                     h_flex()
@@ -231,16 +209,13 @@ pub(super) fn section(
                         )),
                 )
                 .into_any_element(),
-                // Opacity — the slider plus a right-aligned 44px readout, both
-                // driven by the selected layer's own opacity.
                 ui::prop_row(
                     &String::from(t!("tools.options.opacity")),
                     h_flex()
                         .flex_1()
                         .items_center()
                         .gap(px(10.0))
-                        // `h_flex` + `items_center`, not a bare block box: the
-                        // wrapper is what centres the 4px track in its 24px row.
+                        // `h_flex` + `items_center` centres the 4px track in its 24px row.
                         .child(opacity_surface)
                         .child(
                             div()
@@ -256,11 +231,6 @@ pub(super) fn section(
                         ),
                 )
                 .into_any_element(),
-                // Actions — three labelled buttons, wired to the transform
-                // handlers (the additive strip that used to carry them is
-                // gone; the inspector puts these here). Labels are catalog
-                // keys, resolved from the `properties.*` entries: properties.flipH /
-                // properties.flipV / common.reset.
                 ui::prop_row(
                     &String::from(t!("properties.actions")),
                     h_flex().flex_1().gap(px(6.0)).children(
@@ -273,11 +243,6 @@ pub(super) fn section(
                     ),
                 )
                 .into_any_element(),
-                // Quick — wired icon-only buttons: center on the canvas'
-                // axes, fit the canvas, rotate 90°. Hover publishes the
-                // tooltip key through the shared live-tooltip state; a
-                // locked / position-locked / rotation-locked selection
-                // takes the dimmed look with no click affordance.
                 ui::prop_row(
                     "Quick", // i18n-exempt: not in catalog (the 0.1.0 release's label read "Quick Actions", so this is not byte-identical to it)
                     h_flex().flex_1().gap(px(4.0)).children({
@@ -297,10 +262,6 @@ pub(super) fn section(
                         ];
                         QUICK_ACTIONS.iter().enumerate().zip(handlers).map(
                             move |((index, &(id, svg, key)), handler)| {
-                                // The last two buttons rotate; the first
-                                // three position. Rotation buttons gate on
-                                // `lock_rotation`; the rest on
-                                // `lock_position`.
                                 let enabled = if index >= QUICK_ACTIONS.len() - 2 {
                                     rotation_enabled
                                 } else {
@@ -324,17 +285,7 @@ pub(super) fn section(
         )
 }
 
-/// 26px tall, stretches with its row: 4px corners, 1px border, 8px inset, 11px text.
-///
-/// Three of these share a 186px slot, 58px each. The chrome is therefore kept
-/// at 28px (12px icon, 4px gap, 6px padding) so the widest label, "Flip H" at
-/// 10.5px, still has ~2px of slack: the toolkit measures a label's min-content
-/// as its whole string, so a heavier chrome makes the buttons sit at their
-/// intrinsic widths and pushes the last one past the row's edge ("Reset" used
-/// to clip to "Res").
-/// The constrain-proportions link: a 26px square, accent with the `link` glyph
-/// while the axes are held together and dim with `unlink` while they are free.
-/// It writes the same state the Move bar's ratio button uses.
+/// Accent link while axes are held together, dim unlink while free; writes the same state as the Move bar's ratio button.
 fn constrain_toggle(on: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
     div()
         .id("prop-constrain-ratio")

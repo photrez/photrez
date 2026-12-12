@@ -1,6 +1,3 @@
-//! Pointer routing for the canvas: what a press, a move, a hover and a release
-//! do, and how the context menu gets closed.
-
 use super::*;
 
 fn crop_pointer_screen_point(screen: (f64, f64)) -> Point<Pixels> {
@@ -8,6 +5,24 @@ fn crop_pointer_screen_point(screen: (f64, f64)) -> Point<Pixels> {
 }
 
 impl App {
+    fn pointer_doc_coords(
+        &self,
+        position: Point<Pixels>,
+        bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
+        doc_size: (u32, u32),
+    ) -> Option<(f64, f64)> {
+        let camera = self.active_camera();
+        let pending_crop_free_coordinates = self
+            .pending_gesture
+            .as_ref()
+            .is_some_and(|pending| pending.crop_pasteboard || pending.crop_modern_create);
+        if pending_crop_free_coordinates {
+            canvas_doc_coords_free(position, bounds, doc_size, camera)
+        } else {
+            canvas_doc_coords(position, bounds, doc_size, camera)
+        }
+    }
+
     pub(crate) fn canvas_pointer_down(
         &mut self,
         event: &MouseDownEvent,
@@ -57,11 +72,8 @@ impl App {
             return;
         }
         if self.state.read(cx).more_open {
-            // The panel publishes its own rect. A press outside it dismisses the
-            // panel and stops there, exactly as an open dropdown behaves; a press
-            // inside belongs to the panel's own rows, so the canvas must not also
-            // act on it. With no rect published there is nothing to judge, and the
-            // press is handled as it was before this panel existed.
+            // The panel publishes its own rect: a press outside dismisses it and
+            // stops, a press inside belongs to its rows; with no rect, fall through.
             let published = self.state.read(cx).more_panel_bounds.get();
             if let Some(bounds) = published {
                 if !bounds.contains(&event.position) {
@@ -106,8 +118,7 @@ impl App {
             return;
         }
         if event.button == gpui_kit::MouseButton::Right {
-            // The brush menu owns the paint tools' right-click;
-            // the canvas context menu skips brush and eraser.
+            // The brush menu owns right-click for paint tools; the canvas menu skips them.
             if matches!(
                 self.state.read(cx).active_tool,
                 ToolId::Brush | ToolId::Eraser
@@ -327,8 +338,7 @@ impl App {
         }
         match tool {
             ToolId::Brush | ToolId::Eraser => {
-                // The brush and eraser sample the composite under a held Alt
-                // instead of painting; the stroke never starts.
+                // A held Alt samples the composite instead of painting; the stroke never starts.
                 if event.modifiers.alt {
                     self.alt_sampling = true;
                     self.sample_eyedropper(x, y, cx);
@@ -563,15 +573,7 @@ impl App {
             return;
         }
         let camera = self.active_camera();
-        let pending_crop_free_coordinates = self
-            .pending_gesture
-            .as_ref()
-            .is_some_and(|pending| pending.crop_pasteboard || pending.crop_modern_create);
-        let mapped = if pending_crop_free_coordinates {
-            canvas_doc_coords_free(event.position, bounds, doc_size, camera)
-        } else {
-            canvas_doc_coords(event.position, bounds, doc_size, camera)
-        };
+        let mapped = self.pointer_doc_coords(event.position, bounds, doc_size);
         let Some((x, y)) = mapped else {
             return;
         };
@@ -922,10 +924,9 @@ impl App {
     ) {
         self.stop_edge_scroll();
         if self.selection_rotation_drag.is_some() {
-            // Apply the mouse-up coordinate before the commit (the same
-            // latest-sample rule the transform drag follows): a fast rotation
-            // that releases between two move samples must not lose its final
-            // movement.
+            // Apply the mouse-up coordinate before the commit, like the transform
+            // drag: a fast rotation released between two move samples must not
+            // lose its final movement.
             let camera = self.active_camera();
             if let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
                 self.selection_rotate_update((x, y), event.modifiers.shift, cx);
@@ -985,15 +986,7 @@ impl App {
             return;
         }
         let camera = self.active_camera();
-        let pending_crop_free_coordinates = self
-            .pending_gesture
-            .as_ref()
-            .is_some_and(|pending| pending.crop_pasteboard || pending.crop_modern_create);
-        let mapped = if pending_crop_free_coordinates {
-            canvas_doc_coords_free(event.position, bounds, doc_size, camera)
-        } else {
-            canvas_doc_coords(event.position, bounds, doc_size, camera)
-        };
+        let mapped = self.pointer_doc_coords(event.position, bounds, doc_size);
         let inside_surface = bounds
             .get()
             .map(|surface| surface.contains(&event.position))

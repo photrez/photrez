@@ -57,8 +57,7 @@ fn layer_thumb() -> Div {
         .flex_shrink_0()
 }
 
-/// The Selected Layer section.
-pub(super) fn selected_layer_section(name: &str, layer_type: &str, width: u32, height: u32) -> Div {
+fn section_shell() -> Div {
     v_flex()
         .w_full()
         .flex_shrink_0()
@@ -66,6 +65,11 @@ pub(super) fn selected_layer_section(name: &str, layer_type: &str, width: u32, h
         .py(px(PAD_Y))
         .border_b(px(1.0))
         .border_color(color::BORDER)
+}
+
+/// The Selected Layer section.
+pub(super) fn selected_layer_section(name: &str, layer_type: &str, width: u32, height: u32) -> Div {
+    section_shell()
         .child(section_header(
             icons::with_stroke(icons::LAYERS, 1.75),
             &String::from(t!("adjustments.selectedLayer")),
@@ -151,13 +155,7 @@ pub(super) fn basic_section(
             }),
         )
         .into_any_element();
-    v_flex()
-        .w_full()
-        .flex_shrink_0()
-        .px(px(PAD_X))
-        .py(px(PAD_Y))
-        .border_b(px(1.0))
-        .border_color(color::BORDER)
+    section_shell()
         .child(section_header(
             icons::with_stroke(icons::SUN, 1.75),
             &String::from(t!("adjustments.basic")),

@@ -1,95 +1,3 @@
-//! The Layers panel and its rows: their appearance.
-//!
-//! # Geometry: 260 wide, x 1106..1366, y 84..610 (527 tall)
-//!
-//! `manifest.json` anchors `shell-navigator` at 260x185 at (1106,611) and
-//! `hover-layer-item` at 254x50 at (1106,165). The 260px LayerDock column's
-//! fixed 185px Navigator leaves 527, not 712: 611 - 84 = 527.
-//!
-//! * A layer row is **50px** tall.
-//! * A row is **254px**, not 260 — the 6px is the scroll gutter reserving room
-//!   for a scrollbar that never appears
-//!   over the scrollable list. GPUI has no
-//!   scrollbars so nothing reserves it; transcribed as `.pr(px(6.))`.
-//!
-//! Header: 84 (panel top) + 12 (top padding) + 26 (select height) + 12
-//!   (vertical padding)
-//!   plus 16 (lock buttons) + 12 = 182; the list's top and bottom borders make
-//!   183. The
-//!   baseline row starts at **165 + 46 - 46 = 165**, 81px below top 84.
-//!
-//! # What fills the space below the row: nothing — and a 38px footer
-//!
-//! The scrollable list, bordered top and bottom, holds one row per layer.
-//! One captured layer
-//! ends after 50px; y 215..571 is **357px** of `#1e1e1e`, with no content before
-//! the footer.
-//!
-//! ```text
-//!   y 572        #333333   the list's own bottom border
-//!   y 573        #333333   the Layer Actions footer's top border
-//!   y 574..610   (37px)    the footer, five 17px icons on #1e1e1e
-//!   y 611        #333333   the Navigator's top border (right_dock.rs)
-//! ```
-//!
-//! The dividers are a touching 1px pair. Footer:
-//! 10px + 17px + 10px = 37px; icons at
-//! x 1122, 1159, 1196, 1233 (16px inset, 20px gap, so 17 + 20 apart); Delete at
-//! 1333..1349 (`1366 - 16 - 17`, pushed to the trailing edge).
-//! Peak ink `#868686` is the icon colour.
-//! Every border here resolves to `#333333`, not the `#2e2e2e` divider value
-//! (`tokens::color::BORDER`).
-//!
-//! The drag ghost, context menu, and opacity popover only mount while active;
-//! the footer
-//! is the only content below the list in the resting capture.
-//!
-//! # The column stretches
-//!
-//! The dock gives this column a flexible minimum-height cell; the column is
-//! `flex_1().min_h(0())`, not a pinned height. Pinning left a bare band below
-//! the Navigator on taller windows; the list absorbs the difference.
-//!
-//! # The list reads live state
-//!
-//! One row per [`AppState::layers`] entry; the baseline's single row leaves
-//! resting geometry unchanged. The row whose `id` equals
-//! [`AppState::selected_layer`] gets the active-row fill and a 40%-alpha accent
-//! ring drawn as a 1px inset border.
-//!
-//! # Interactions
-//!
-//! `.on_click` selects; `.on_drag` starts a reorder with `rows::LayerDragGhost`
-//! visible only during drag; `.on_drop::<u64>` moves the row to the target index
-//! and selects it. Drops and the row's up/down chevrons both go through
-//! `App::reorder_layer_rows`, which records the move in core history.
-//!
-//! The reorder chevrons are hidden at rest and revealed by hovering the row —
-//! invisible but occupying their row slots,
-//! carrying the `layers.moveLayerUp/Down`
-//! tooltips and dimmed to 20% at the two ends of the stack.
-//!
-//! With no document open the blend row, the lock row and the actions footer
-//! paint at 50% and lose their clicks; the list shows the empty state.
-//!
-//! # Gaps
-//!
-//! * The layer thumbnail is canvas-drawn;
-//!   pixels are unreproducible, but its 34x34 frame, border, and checkerboard
-//!   are. `properties_panel.rs` uses the same flat-colour `checkerboard()`.
-//! * Native blend-mode dropdown: resting chrome drawn, popup not captured open.
-//! * The header's four lock toggles carry their tooltips, accent tint
-//!   and disabled states; only the colour transition and the hover
-//!   text tint are left out. The row eye toggle carries its Hide/Show Layer
-//!   tooltip; the row lock exposes an accessible name instead of a
-//!   tooltip, and there is no row rename button at all (renaming starts
-//!   from the name), so the native pen is an addition.
-//! * The 50% / 30% / 35% disabled opacities are indistinguishable
-//!   from enabled resting pixels.
-//! * The adjustments indicator draws from
-//!   `PtzLayer::has_adjustments`; the projection reads the serialized flag and
-//!   does not derive it from adjustment values itself.
-
 use crate::app::{BLEND_MODES, blend_label};
 use crate::components::ui;
 use crate::i18n::t;
@@ -105,55 +13,35 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, Entity, FontWeight, Hsla, Point, TestSupportExt, Window, div, px};
 
-/// LayerDock's column width: `shell-navigator` is 260 wide at x=1106 and the
-/// dock runs to the window edge.
-/// The drag ghost keeps the pre-fill width; the panel itself fills its dock
-/// column (298 px at the wide breakpoint) instead of pinning this value.
+/// Baseline dock column width; the drag ghost sizes its 254px row from this value.
 const PANEL_W: f32 = 260.0;
 
-/// Height above the Navigator at the baseline window: 611 - 84.
-///
-/// Kept as the measured figure rather than as a layout input — the root is
-/// `flex_1` now (module docs, "The column stretches"), so this is what the
-/// column works out to at 1366x820 and what a capture at any other height
-/// grows or shrinks from.
+/// Measured baseline height above the Navigator at 1366x820: 527px.
 #[expect(
     dead_code,
     reason = "documents baseline geometry; root is flex_1 and absorbs window height"
 )]
 const PANEL_H: f32 = 527.0;
 
-/// 14px — both header rows' horizontal inset.
 const PAD_X: f32 = 14.0;
 
-/// 12px top / 12px vertical inset.
 const PAD_T: f32 = 12.0;
 
-/// 8px on the first header row, 16px on the second, 10px on a row.
 const GAP_2: f32 = 8.0;
 const GAP_4: f32 = 16.0;
 const ROW_GAP: f32 = 10.0;
 
-/// 26px × 120px — the blend-mode select.
 const SELECT_H: f32 = 26.0;
 const SELECT_W: f32 = 120.0;
 
-/// 16px — the lock buttons' box, holding a 15px icon.
 const LOCK_BOX: f32 = 16.0;
 const LOCK_ICON: f32 = 15.0;
 
-/// 50px — a layer row.
 const ROW_H: f32 = 50.0;
 
-/// 34px — a row's `LayerThumb`.
 const THUMB: f32 = 34.0;
 
-/// The mean of `LayerThumb`'s two checkerboard tones, as one flat colour.
-///
-/// The checkerboard alternates `rgba(255,255,255,0.05)` and
-/// `rgba(255,255,255,0.1)` in 6px cells; GPUI's `checkerboard()` is not a
-/// `Styled` method, and would take one colour anyway. See
-/// `properties_panel.rs` for the full derivation of this value.
+/// Mean of the 6px cells' rgba(255,255,255,0.05) and rgba(255,255,255,0.1) tones; GPUI's checkerboard accepts only one colour.
 const CHECKER_MEAN: Hsla = Hsla {
     h: 0.0,
     s: 0.0,
@@ -161,41 +49,28 @@ const CHECKER_MEAN: Hsla = Hsla {
     a: 1.0,
 };
 
-/// 4px / 3px corner radii.
 const R4: f32 = 4.0;
 const R3: f32 = 3.0;
 
-/// 11px semibold — the select's label.
 const SELECT_TEXT: f32 = 11.0;
 
-/// 12px — "Lock:", the opacity readout.
 const TEXT_12: f32 = 12.0;
 
-/// 12.5px — a layer row's name.
 const ROW_TEXT: f32 = 12.5;
 
-/// 20px — between the Layer Actions footer's icons.
 const FOOT_GAP: f32 = 20.0;
 
-/// 16px — the footer's horizontal inset.
 const FOOT_PAD_X: f32 = 16.0;
 
-/// 10px — the footer's vertical inset, which is what makes it 10 + 17 + 10
-/// = 37px plus its 1px top border.
+/// A 10px vertical inset and 17px icon make the footer's 37px content height.
 const FOOT_PAD_Y: f32 = 10.0;
 
-/// 17px — each of the footer's five icons.
 const FOOT_ICON: f32 = 17.0;
 
-/// Stroke width 1.75 — explicit on all five footer icons; the `icons::`
-/// constants are baked at 1.5, 1.6, 1.75 or 2 depending on where they were
-/// first used, so the footer asks for this one by name.
+/// Footer SVGs need a 1.75px stroke because icon constants use different defaults.
 const STROKE: f32 = 1.75;
 
-// `trailing` marks Delete, the only button pushed to the right edge:
-// measured at x 1333..1349 = 1366 - 16
-// (the footer's inset) - 17, with the four on the left at 1122, 1159, 1196, 1233
-// (20px between each).
+// Delete sits at 1333..1349; the other icons start at 1122, 1159, 1196, and 1233.
 pub struct FooterIcon {
     pub svg: &'static [u8],
     pub trailing: bool,
@@ -224,16 +99,12 @@ pub const FOOTER_ICONS: &[FooterIcon] = &[
     },
 ];
 
-/// The panel root: a flexible, minimum-height, clipped column on the panel
-/// fill, carrying the `right-dock-layers-panel` id - trace-exempt: a local
-/// test id, not a class.
 pub fn render(
     state: &Entity<AppState>,
     layer_thumbs: &[Option<std::sync::Arc<gpui_kit::RenderImage>>],
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    // One read per frame; the row list is cloned so the handlers below can
-    // mutate the same entity while this tree is built.
+    // Clone this frame's state so its event handlers can update the entity.
     let (layers, selected, selected_layers, flags) = {
         let s = state.read(cx);
         (
@@ -243,7 +114,6 @@ pub fn render(
             s.layer_flags.clone(),
         )
     };
-    // The Lock header acts on the selected row's core layer, if it has one.
     let active = layers
         .iter()
         .zip(flags.iter())
@@ -269,20 +139,11 @@ pub fn render(
         .child(actions_footer(state, cx))
 }
 
-/// 50% — what the panel's control rows paint at while no document is open.
-/// The whole row grays at once instead of dimming each control twice: the
-/// state disables everything the row holds, and one row-level step keeps the
-/// label, value and glyphs on a single tier. Kept as a function so the tier
-/// is assertable without a window; the Navigator's zoom row shares it.
+/// Shared 50% disabled opacity for the Layers and Navigator controls.
 pub(crate) fn disabled_row_opacity() -> f32 {
     0.5
 }
 
-/// Centred on one row with an 8px gap, 14px side inset and 12px top inset —
-/// the blend select and the opacity readout, pushed to the right by `.ml_auto()`.
-///
-/// With no document open the row paints at [`disabled_row_opacity`] and its
-/// controls lose their clicks.
 fn blend_header(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     let (blend, opacity, active_document) = {
         let s = state.read(cx);
@@ -375,12 +236,7 @@ fn opacity_button(
     button.child(label)
 }
 
-/// The native select control's resting chrome: 26px tall and 120px wide, a
-/// 4px radius, a 1px FIELD_BORDER edge on a FIELD fill, 8px side inset and
-/// 11px semibold text, with a chevron standing in for the control's own arrow.
-/// A disabled select keeps the chrome and loses the pointer and the click.
-/// Enabled, it opens the shared floating dropdown over the twelve blend
-/// modes; the pick applies through core history.
+/// Enabled controls open the shared dropdown; disabled controls keep their chrome but do not accept clicks.
 fn blend_select(
     label: String,
     enabled: bool,
@@ -454,25 +310,19 @@ fn blend_select(
     wrapper
 }
 
-/// One header lock toggle: which flag it flips, its glyph, and whether the
-/// panel disables it.
 struct LockToggle {
     id: &'static str,
     svg: &'static [u8],
     kind: LockKind,
     locked: bool,
-    /// The disabled flag: the base toggle is off for a missing
-    /// or background layer; the three partial locks also need an unlocked base.
+    /// Missing and Background layers disable all toggles; partial locks also need an unlocked base.
     disabled: bool,
-    /// The 30% disabled opacity — only the three partial toggles carry it.
+    /// Partial locks use a 30% disabled opacity.
     dimmed: bool,
     text: String,
 }
 
-/// The four toggles in source order: base, transparency, position, rotation.
-///
-/// `None` means no active layer, which disables every toggle just as a missing
-/// active layer does.
+/// Missing and Background layers disable all toggles; partial locks require an unlocked base.
 fn lock_toggles(flags: Option<crate::state::LayerFlags>) -> Vec<LockToggle> {
     let background = flags.is_some_and(|flags| flags.is_background);
     let base_locked = flags.is_some_and(|flags| flags.locked);
@@ -548,22 +398,7 @@ fn lock_toggles(flags: Option<crate::state::LayerFlags>) -> Vec<LockToggle> {
     ]
 }
 
-/// Centred on one row with a 16px gap, 14px side and 12px vertical inset —
-/// the "Lock:" label and four 16px icon buttons.
-///
-/// Each button carries its `Tooltip`; the locked variants tint ACCENT and the
-/// three partial locks dim while the base lock is on. The background layer
-/// cannot be locked at all — its tooltips say to rename it first. With no
-/// document open the whole row paints at [`disabled_row_opacity`], so the
-/// base toggle and the label gray with the partials' existing 30% tier.
-/// Centred on one row with a 16px gap, 14px side and 12px vertical inset —
-/// the "Lock:" label and four 16px icon buttons.
-///
-/// Each button carries its `Tooltip`; the locked variants tint ACCENT and the
-/// three partial locks dim while the base lock is on. The background layer
-/// cannot be locked at all — its tooltips say to rename it first. With no
-/// document open the whole row paints at [`disabled_row_opacity`], so the
-/// base toggle and the label gray with the partials' existing 30% tier.
+/// Background layers cannot be locked; without a document, the row uses the shared disabled opacity.
 fn lock_header(
     active: Option<&(String, crate::state::LayerFlags)>,
     state: &Entity<AppState>,
@@ -650,18 +485,7 @@ fn lock_button(
     )
 }
 
-/// The Layer Actions footer: a top-bordered, non-growing row on the panel fill,
-/// 16px inset, 20px between icons, 10px vertical padding, in the icon colour.
-///
-/// Each button carries its tooltip and a 30% disabled
-/// gate: duplicate and merge-down need an active layer, merge-down also needs
-/// one beneath it, flatten needs more than one layer, and delete refuses the
-/// last layer and the Background. New Layer needs a document at all; with none
-/// open the whole footer paints at [`disabled_row_opacity`] and every click
-/// goes away, so the row dim covers New Layer instead of a second tier.
-/// Resting captures show all five glyphs at measured `#868686`.
-///
-/// [`footer_button_states`] holds the per-button rules.
+/// Stack actions need an active layer; merge-down needs a lower row, and delete refuses the last or Background layer.
 fn actions_footer(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     let (layers, selected, selected_layers, flags) = {
         let s = state.read(cx);
@@ -762,13 +586,7 @@ fn actions_footer(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Di
     }))
 }
 
-/// Per footer button, in source order: (clickable, dimmed to 30%).
-///
-/// New Layer needs a document at all; the other four need an active layer,
-/// and merge-down, flatten and delete add their stack rules on top. While no
-/// document is open the footer's row dim covers the whole strip, so New Layer
-/// only loses its click where the others also take the 30% tier. Kept as a
-/// function so the rules are assertable without a window.
+/// New Layer needs a document; stack actions also have per-layer availability rules.
 fn footer_button_states(
     active_document: bool,
     has_active: bool,
@@ -785,13 +603,7 @@ fn footer_button_states(
     ]
 }
 
-/// One footer glyph: the recorded footer button had no size attribute (trace-exempt: that
-/// shape is why), it is exactly the 17px of the icon inside it.
-///
-/// A 1.75 stroke width is explicit on all five,
-/// and the `icons::` constants are baked at whatever width they were first
-/// introduced with, so this asks [`icons::with_stroke`] rather than
-/// assuming the constant already agrees — the same call `history` makes.
+/// Footer SVGs use 17px glyphs and an explicit 1.75px stroke because icon defaults vary.
 fn footer_icon(icon: &'static [u8]) -> Div {
     div()
         .w(px(FOOT_ICON))
@@ -827,13 +639,7 @@ mod tests {
         assert!(FOOTER_ICONS[4].trailing);
     }
 
-    /// Each row closes with a 1px rule, and the rule is the colour that
-    /// actually paints rather than a nominal divider: the app-wide border
-    /// override wins, so this is rgb(51,51,51) over the rgb(30,30,30) panel,
-    /// not DIVIDER at 10%.
-    /// RED proof by mutation: point [`rows::row_hairline_colour`] at
-    /// `color::DIVIDER` and this fails by name; the surface capture is what
-    /// shows the row closing without any rule at all.
+    /// Row rules use the global border color (rgb(51,51,51)), not the 10% divider.
     #[test]
     fn layer_row_hairline_is_the_global_border_colour() {
         assert_eq!(
@@ -843,12 +649,7 @@ mod tests {
         );
     }
 
-    /// The row fill has three branches and the middle one is a tier, not a
-    /// second colour: a row selected without being active takes the same
-    /// `ROW_ACTIVE` at 70%, and an unselected row takes no fill at all so its
-    /// hover can. RED proof by mutation: drop the `else if selected` branch and
-    /// the alpha, and this fails at its named middle assertion while the active
-    /// and resting assertions stay green.
+    /// A selected but inactive row uses the active fill at 70%; an unselected row has no fill.
     #[test]
     fn layer_row_fill_follows_the_three_pinned_branches() {
         assert_eq!(
@@ -873,10 +674,7 @@ mod tests {
         );
     }
 
-    /// The hover tier is white at 3%, and it is colourless - a hue would show
-    /// through on the panel, so the fill names plain white.
-    /// RED proof by mutation: raise the alpha or give it a saturation and this
-    /// fails at the named assertion.
+    /// The hover fill is colorless white at 3%.
     #[test]
     fn layer_row_hover_is_three_percent_white() {
         let hover = rows::row_hover_fill();
@@ -957,16 +755,11 @@ mod tests {
         assert_eq!(absent[0].text, t("layers.lockLayer"));
     }
 
-    /// RED proof by mutation: return 1.0 from [`disabled_row_opacity`] and
-    /// this fails at the assert, with the resting capture left unchanged.
     #[test]
     fn the_disabled_row_tier_is_fifty_percent() {
         assert_eq!(disabled_row_opacity(), 0.5);
     }
 
-    /// RED proof by mutation: make New Layer's clickability `true` in
-    /// [`footer_button_states`] and this fails on the first assert, which is
-    /// the rejected-command error the mounted run leaves behind.
     #[test]
     fn footer_buttons_lose_their_clicks_while_no_document_is_open() {
         let states = footer_button_states(false, false, false, true, false);

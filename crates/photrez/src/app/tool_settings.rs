@@ -1,10 +1,3 @@
-//! Live tool settings behind the option bar's compact controls.
-//!
-//! The option bars expose these as sliders, number fields and
-//! checkboxes; the native bar keeps the existing chrome and adds a compact
-//! stepper strip so every setting below is user-reachable. The values and
-//! clamps match the tool defaults the bars are built on.
-
 use gpui_kit::Context;
 use photrez_core::document::layer_params::{
     BasicAdjustment, ShapeFillKind, ShapeGradient, ShapeGradientKind, ShapeGradientStop, ShapeKind,
@@ -13,9 +6,9 @@ use photrez_core::document::layer_params::{
 use photrez_core::protocol::{Command, TransformPatch};
 
 use super::App;
+use super::slider::adjustment_channel_mut;
 use crate::state::{ShapeFillMode, ToolId};
 
-/// The weight dropdown's values, ordered smallest to largest.
 pub(crate) const TEXT_WEIGHTS: [f64; 7] = [100.0, 300.0, 400.0, 500.0, 600.0, 700.0, 900.0];
 
 /// View → Snap (`Shift+Ctrl+;`), the shortcut the View menu advertises.
@@ -32,8 +25,29 @@ pub(crate) enum BrushField {
     Smoothing,
 }
 
-/// `(size, hardness, opacity, flow, smoothing, eraser_only?)`, the
-/// six built-in brush presets.
+#[derive(Clone, Copy)]
+pub(crate) enum Popover {
+    Stroke,
+    TextStroke,
+}
+
+impl Popover {
+    fn is_open(self, state: &crate::state::AppState) -> bool {
+        match self {
+            Popover::Stroke => state.stroke_popover_open,
+            Popover::TextStroke => state.text_stroke_popover_open,
+        }
+    }
+
+    fn set_open(self, state: &mut crate::state::AppState, open: bool) {
+        match self {
+            Popover::Stroke => state.stroke_popover_open = open,
+            Popover::TextStroke => state.text_stroke_popover_open = open,
+        }
+    }
+}
+
+/// `(size, hardness, opacity, flow, smoothing, eraser_only?)` per preset.
 pub(crate) const BRUSH_PRESETS: [(f64, f64, f64, f64, f64, bool); 6] = [
     (20.0, 1.0, 1.0, 1.0, 0.0, false),
     (40.0, 0.15, 1.0, 1.0, 0.0, false),
@@ -108,9 +122,8 @@ pub(crate) fn shape_gradient_from_paint(
     let mut first = state.fg_color;
     let mut second = state.bg_color;
     if state.gradient_fg_transparent {
-        // Fade the foreground into itself; the ordinary preset keeps the
-        // foreground/background pair. Set the transparent stop before Reverse
-        // swaps the two ends.
+        // Fade the foreground into itself, and set the transparent stop before
+        // Reverse swaps the two ends; the ordinary preset keeps the foreground/background pair.
         second = first;
         second[3] = 0;
     }
@@ -166,10 +179,9 @@ enum GradientEdit {
     SelectMode,
 }
 
-/// The renderer rejects a radial gradient whose radius is not positive. A
-/// linear gradient may keep radius 0, so a type switch to Radial must supply a
-/// radius. Derive it from the stored start/end span; when those coincide, use a
-/// small positive radius so the commit is still drawable.
+/// A linear gradient may keep radius 0, but the renderer rejects a radial one, so a
+/// type switch to Radial derives a radius from the stored start/end span (1.0 if the
+/// two points coincide).
 fn ensure_usable_gradient_radius(gradient: &mut ShapeGradient) {
     if gradient.kind == ShapeGradientKind::Radial && gradient.radius <= 0.0 {
         let reach =
@@ -178,9 +190,8 @@ fn ensure_usable_gradient_radius(gradient: &mut ShapeGradient) {
     }
 }
 
-/// Pick the gradient a control edit writes to the selected shape. A preset
-/// rebuilds stops from paint; all other edits with a stored gradient keep its
-/// kind. Only a new gradient takes the kind from the paint flags.
+/// Pick the gradient a control edit writes: a preset rebuilds stops from paint, and
+/// every other edit with a stored gradient keeps its kind.
 fn shape_gradient_for_edit(
     state: &crate::state::AppState,
     width: f64,
@@ -206,11 +217,8 @@ fn shape_gradient_for_edit(
     gradient
 }
 
-/// Refresh an existing gradient's controls without discarding its stops.
-/// `Reverse` mirrors each position around the gradient and reverses the list,
-/// so a three-stop red/green/blue gradient becomes blue/green/red.
-/// Only a type change takes the kind from the radial flag; other edits keep
-/// the kind the stored gradient already has.
+/// Reverse mirrors each stop position and reverses the list; only a type change
+/// takes the kind from the radial flag.
 fn shape_gradient_from_stored(
     state: &crate::state::AppState,
     stored: &ShapeGradient,
@@ -260,22 +268,16 @@ impl App {
         if let Some(value) = arrow {
             self.apply_shape_edit(cx, |params| params.arrow_head = value);
         }
-        // Red: the shape gradient was reversed even with a non-Shape tool active.
-        // Green: the shared flag still flips for every tool, but the core shape
-        // edit runs only while Shape is the active tool.
         if flag == ToolFlag::GradientReverse && self.state.read(cx).active_tool == ToolId::Shape {
             self.apply_shape_gradient(cx, GradientEdit::Reverse);
         }
         cx.notify();
     }
 
-    /// Rewrite the selected shape's gradient controls. Draw mode only changes
-    /// the next-shape defaults, so there is no core edit.
+    /// Draw mode only changes the next-shape defaults, so there is no core edit.
     fn apply_shape_gradient(&mut self, cx: &mut Context<Self>, edit: GradientEdit) {
-        // Derive the gradient from the layer the edit actually lands on.
-        // The selected_shape projection can still describe the previously
-        // selected layer, so reading it here once copied another layer's
-        // gradient onto this one.
+        // Read the gradient from the layer the edit lands on; the
+        // selected_shape projection can lag behind the selection.
         let paint_state = self.state.read(cx).clone();
         self.apply_shape_edit(cx, |params| {
             // Line geometry has no gradient stroke; keep its foreground fill.
@@ -289,9 +291,8 @@ impl App {
                 params.fill.gradient.as_ref(),
                 edit,
             );
-            // Keep the solid fallback color in sync with the first stop:
-            // the Line conversion reads fill.color, so a reversed or
-            // newly selected gradient must move it along.
+            // The Line conversion reads fill.color, so keep the solid
+            // fallback on the first stop.
             if let Some(first) = gradient.stops.first() {
                 params.fill.color = first.color.clone();
             }
@@ -313,16 +314,14 @@ impl App {
         Ok(())
     }
 
-    /// The shape bar's edit mode: a shape layer is selected, so the
-    /// controls read and write that layer instead of the next-shape defaults.
+    /// A shape layer is selected, so the controls read and write that layer
+    /// instead of the next-shape defaults.
     fn is_shape_layer_selected(&self, cx: &Context<Self>) -> bool {
         self.state.read(cx).selected_shape.is_some()
     }
 
-    /// Edits the selected shape layer after syncing the next-shape defaults,
-    /// which is the shape bar's edit-mode contract. Repeating an edit at its
-    /// current value is a no-op so pointer ticks never stack history entries
-    /// (the bar compares the params before writing).
+    /// Repeating an edit at its current value is a no-op so pointer ticks
+    /// never stack history entries.
     pub(crate) fn edit_selected_shape(
         &mut self,
         cx: &mut Context<Self>,
@@ -351,8 +350,7 @@ impl App {
         )
     }
 
-    /// Routes a bar edit to the selected shape layer when one is selected; in
-    /// draw mode the caller has already updated the next-shape defaults.
+    /// Draw mode callers update the next-shape defaults before this call.
     fn apply_shape_edit(&mut self, cx: &mut Context<Self>, mutate: impl FnOnce(&mut ShapeParams)) {
         if !self.is_shape_layer_selected(cx) {
             return;
@@ -385,8 +383,7 @@ impl App {
         });
     }
 
-    /// Tri-state fill mode from the Shape option bar. The last-paint guard is
-    /// the same one the old fill toggle used: fill cannot leave with stroke.
+    /// Fill cannot leave with stroke: the last paint stays.
     pub(crate) fn set_shape_fill_mode(&mut self, mode: ShapeFillMode, cx: &mut Context<Self>) {
         let (_, stroke) = self.effective_shape_paint(cx);
         if mode == ShapeFillMode::None && !stroke {
@@ -396,10 +393,8 @@ impl App {
             state.shape_fill_mode = mode;
             state.shape_fill = mode != ShapeFillMode::None;
         });
-        // Derive from the target layer's own params inside the mutation:
-        // the selected_shape projection can still describe the previous
-        // selection. Re-selecting Gradient on an existing shape keeps its
-        // stops; only a newly created gradient is built from paint flags.
+        // Read params from the target layer inside the mutation, not the lagging
+        // selected_shape projection; re-selecting Gradient keeps its stored stops.
         let paint_state = self.state.read(cx).clone();
         self.apply_shape_edit(cx, |params| match mode {
             ShapeFillMode::Solid => {
@@ -434,9 +429,7 @@ impl App {
         cx.notify();
     }
 
-    /// Gradient type and preset controls write through to a selected gradient
-    /// shape; in draw mode they only update the next-shape defaults. Changing
-    /// type keeps the stored stops, while a preset rebuilds them from paint.
+    /// Type changes keep the stored stops; a preset rebuilds them from paint.
     pub(crate) fn set_shape_gradient_type(&mut self, radial: bool, cx: &mut Context<Self>) {
         self.state
             .update(cx, |state, _| state.gradient_radial = radial);
@@ -463,8 +456,8 @@ impl App {
         cx.notify();
     }
 
-    /// `(fill, stroke)` as the bar shows them: the selected layer's values in
-    /// edit mode, the next-shape defaults otherwise.
+    /// `(fill, stroke)` as the bar shows them: the layer's values in edit
+    /// mode, the next-shape defaults otherwise.
     fn effective_shape_paint(&self, cx: &Context<Self>) -> (bool, bool) {
         let state = self.state.read(cx);
         match state.selected_shape.as_ref() {
@@ -489,7 +482,7 @@ impl App {
         Ok(())
     }
 
-    /// Outline width from the stroke popover, whose input is `min 1`,
+    /// Outline width from the stroke popover, whose input is `min 1` and
     /// `max 200`.
     pub(crate) fn set_shape_stroke_width(
         &mut self,
@@ -504,8 +497,7 @@ impl App {
         Ok(())
     }
 
-    /// A stroke-colour pick in edit mode writes the layer as well and keeps
-    /// the outline on when the colour is chosen.
+    /// A stroke-colour pick in edit mode also keeps the outline on.
     pub(crate) fn set_shape_stroke_color(&mut self, color: [u8; 4], cx: &mut Context<Self>) {
         let hex = crate::palette::to_hex(color);
         self.state.update(cx, |state, _| {
@@ -519,8 +511,7 @@ impl App {
         cx.notify();
     }
 
-    /// The shape bar's fill swatch in edit mode:
-    /// the paint foreground follows and the chosen colour forces a solid fill.
+    /// The paint foreground follows, and the chosen colour forces a solid fill.
     pub(crate) fn set_shape_fill_color(&mut self, color: [u8; 4], cx: &mut Context<Self>) {
         let hex = crate::palette::to_hex(color);
         self.state.update(cx, |state, _| {
@@ -535,14 +526,15 @@ impl App {
     }
 
     /// The stroke pill toggles the popover, not the outline.
-    pub(crate) fn toggle_stroke_popover(
+    pub(crate) fn toggle_popover(
         &mut self,
+        which: Popover,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        let open = self.state.read(cx).stroke_popover_open;
+        let open = which.is_open(self.state.read(cx));
         self.state
-            .update(cx, |state, _| state.stroke_popover_open = !open);
+            .update(cx, |state, _| which.set_open(state, !open));
         if !open {
             // Escape is bound in the Canvas context, so keep it active.
             window.focus(&self.canvas_focus_handle, cx);
@@ -550,19 +542,28 @@ impl App {
         cx.notify();
     }
 
-    pub(crate) fn close_stroke_popover(&mut self, cx: &mut Context<Self>) {
-        if !self.state.read(cx).stroke_popover_open {
+    pub(crate) fn close_popover(&mut self, which: Popover, cx: &mut Context<Self>) {
+        if !which.is_open(self.state.read(cx)) {
             return;
         }
         self.state
-            .update(cx, |state, _| state.stroke_popover_open = false);
+            .update(cx, |state, _| which.set_open(state, false));
         cx.notify();
     }
 
-    /// Cycle the built-in brush presets. Applies one brush preset by its
-    /// global index. Presets marked
-    /// eraser-only are ignored while the brush is active, matching the
-    /// filtered preset list the bar shows.
+    pub(crate) fn toggle_stroke_popover(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_popover(Popover::Stroke, window, cx);
+    }
+
+    pub(crate) fn close_stroke_popover(&mut self, cx: &mut Context<Self>) {
+        self.close_popover(Popover::Stroke, cx);
+    }
+
+    /// Preset entries marked eraser-only are skipped while the brush is active.
     pub(crate) fn apply_brush_preset(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(&(size, hardness, opacity, flow, smoothing, eraser_only)) =
             BRUSH_PRESETS.get(index)
@@ -592,10 +593,7 @@ impl App {
         cx.notify();
     }
 
-    /// Flip the selected layer horizontally/vertically (option bar).
-    /// Set one basic-adjustment channel to an absolute value (the
-    /// Adjustments panel's sliders), clamped to the -100..=100 range those
-    /// inputs use.
+    /// Adjustments panel sliders write one channel, clamped to -100..=100.
     pub(crate) fn set_selected_adjustment(
         &mut self,
         channel: u8,
@@ -605,19 +603,11 @@ impl App {
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
         let mut adjustment = layer.basic_adjustment.clone().unwrap_or_default();
         let value = value.clamp(-100.0, 100.0);
-        let current = match channel {
-            0 => adjustment.brightness,
-            1 => adjustment.contrast,
-            _ => adjustment.saturation,
-        };
-        if current == value {
+        let channel_value = adjustment_channel_mut(&mut adjustment, channel);
+        if *channel_value == value {
             return Ok(());
         }
-        match channel {
-            0 => adjustment.brightness = value,
-            1 => adjustment.contrast = value,
-            _ => adjustment.saturation = value,
-        }
+        *channel_value = value;
         self.apply_core_command(
             &doc_id,
             Command::SetAdjustment {
@@ -673,8 +663,7 @@ impl App {
         cx.notify();
     }
 
-    /// Hold the two size axes at one ratio. The Move bar's ratio button and the
-    /// Properties panel's link share this state.
+    /// Shared by the Move bar's ratio button and the Properties panel's link.
     pub(crate) fn toggle_constrain_ratio(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             state.constrain_ratio = !state.constrain_ratio
@@ -682,8 +671,7 @@ impl App {
         cx.notify();
     }
 
-    /// Opens or closes one not-yet-built adjustment group. Groups are
-    /// independent, so opening Curves leaves HSL as it was.
+    /// Groups are independent, so opening one leaves the others as they were.
     pub(crate) fn toggle_adjustment_section(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             let index = state
@@ -739,8 +727,7 @@ impl App {
         self.state.read(cx).selected_layer_type.as_deref() == Some("text")
     }
 
-    /// Edits the selected text layer and syncs the next-text defaults, which
-    /// is the text bar's edit-mode contract.
+    /// Edits the selected text layer and syncs the next-text defaults.
     pub(crate) fn edit_selected_text(
         &mut self,
         cx: &mut Context<Self>,
@@ -806,8 +793,7 @@ impl App {
         });
     }
 
-    /// The eraser bar's `Hard 100` helper: hardness, strength and flow to
-    /// 100 %, preset cleared to Custom, as the brush bar's own helper does.
+    /// Hardness, strength and flow to 100 %, preset cleared to Custom.
     pub(crate) fn eraser_full_strength(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             state.eraser_hardness = 1.0;
@@ -818,9 +804,7 @@ impl App {
         cx.notify();
     }
 
-    /// Absolute edits from the brush bar's number fields. Percent fields
-    /// arrive as 0..100 and are stored as 0..1, the same convention the bar
-    /// uses.
+    /// Percent fields arrive as 0..100 and are stored as 0..1.
     pub(crate) fn set_brush_value(
         &mut self,
         field: BrushField,
@@ -867,30 +851,9 @@ impl App {
             cx.notify();
             return Ok(());
         }
-        let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
-        let mut data = layer
-            .text_data
-            .clone()
-            .ok_or_else(|| "the selected layer is not text".to_string())?;
-        if data.font_size == value {
-            self.state
-                .update(cx, |state, _| state.text_font_size = value);
-            cx.notify();
-            return Ok(());
-        }
-        data.font_size = value;
-        self.state
-            .update(cx, |state, _| state.text_font_size = value);
-        self.apply_core_command(
-            &doc_id,
-            Command::SetLayerParams {
-                id: layer.id,
-                shape_params: None,
-                text_data: Some(data),
-            },
-            true,
-            cx,
-        )
+        self.edit_selected_text(cx, |data| data.font_size = value)?;
+        cx.notify();
+        Ok(())
     }
 
     pub(crate) fn set_text_font_weight(
@@ -915,31 +878,16 @@ impl App {
             cx.notify();
             return Ok(());
         }
-        let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
-        let mut data = layer
-            .text_data
-            .clone()
-            .ok_or_else(|| "the selected layer is not text".to_string())?;
-        data.font_style = match data.font_style {
-            photrez_core::document::layer_params::TextFontStyle::Italic => {
-                photrez_core::document::layer_params::TextFontStyle::Normal
-            }
-            _ => photrez_core::document::layer_params::TextFontStyle::Italic,
-        };
-        self.state.update(cx, |state, _| {
-            state.text_italic =
-                data.font_style == photrez_core::document::layer_params::TextFontStyle::Italic;
-        });
-        self.apply_core_command(
-            &doc_id,
-            Command::SetLayerParams {
-                id: layer.id,
-                shape_params: None,
-                text_data: Some(data),
-            },
-            true,
-            cx,
-        )
+        self.edit_selected_text(cx, |data| {
+            data.font_style = match data.font_style {
+                photrez_core::document::layer_params::TextFontStyle::Italic => {
+                    photrez_core::document::layer_params::TextFontStyle::Normal
+                }
+                _ => photrez_core::document::layer_params::TextFontStyle::Italic,
+            };
+        })?;
+        cx.notify();
+        Ok(())
     }
 
     pub(crate) fn set_text_align(
@@ -1007,8 +955,7 @@ impl App {
         })
     }
 
-    /// The stroke width the bar shows: the selected text layer's value in edit
-    /// mode, the next-text default otherwise.
+    /// The layer's value in edit mode, the next-text default otherwise.
     pub(crate) fn effective_text_stroke_width(&self, cx: &Context<Self>) -> f64 {
         let state = self.state.read(cx);
         if self.is_text_layer_selected(cx) {
@@ -1034,8 +981,7 @@ impl App {
         self.edit_selected_text(cx, |data| data.stroke.width = value)
     }
 
-    /// The number input clamps 1..100: clearing the box must not disable the
-    /// stroke, and the switch is the explicit off control.
+    /// The input clamps 1..100: clearing the box must not disable the stroke.
     pub(crate) fn set_text_stroke_width_field(
         &mut self,
         value: f64,
@@ -1096,22 +1042,11 @@ impl App {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        let open = self.state.read(cx).text_stroke_popover_open;
-        self.state
-            .update(cx, |state, _| state.text_stroke_popover_open = !open);
-        if !open {
-            window.focus(&self.canvas_focus_handle, cx);
-        }
-        cx.notify();
+        self.toggle_popover(Popover::TextStroke, window, cx);
     }
 
     pub(crate) fn close_text_stroke_popover(&mut self, cx: &mut Context<Self>) {
-        if !self.state.read(cx).text_stroke_popover_open {
-            return;
-        }
-        self.state
-            .update(cx, |state, _| state.text_stroke_popover_open = false);
-        cx.notify();
+        self.close_popover(Popover::TextStroke, cx);
     }
 }
 
@@ -1148,8 +1083,7 @@ mod tests {
         }
     }
 
-    /// RED: a color change made a gradient Solid but kept its old stops.
-    /// GREEN: the Solid fill keeps the new color and clears the gradient.
+    /// A solid fill colour clears any stored gradient.
     #[test]
     fn solid_fill_color_clears_stored_gradient() {
         let mut params = ShapeParams::default();
@@ -1164,9 +1098,6 @@ mod tests {
         assert!(params.fill.gradient.is_none());
     }
 
-    /// RED: the old type-change path rebuilt stops from paint defaults, so a
-    /// stored three-stop red/green/blue gradient became two default stops.
-    /// GREEN: every stored stop and position survives; only the kind updates.
     #[test]
     fn type_change_keeps_every_stored_stop_and_position() {
         let state = crate::state::AppState {
@@ -1182,10 +1113,7 @@ mod tests {
         assert_eq!(result.radius, 20.0);
     }
 
-    /// RED: switching a Linear gradient with radius 0 to Radial committed a
-    /// gradient the renderer rejects because radial radius must be positive.
-    /// GREEN: the editor derives a positive radius from the stored span before
-    /// the SetLayerParams commit.
+    /// A committed radial gradient must have a positive radius.
     #[test]
     fn radial_type_switch_from_zero_radius_gets_a_positive_radius() {
         let mut stored = stored_gradient();
@@ -1207,9 +1135,6 @@ mod tests {
         );
     }
 
-    /// RED: the old Reverse path swapped only the paint fg/bg colors and
-    /// discarded stored stops. GREEN: Reverse mirrors positions and reverses
-    /// the stop list, including off-center positions.
     #[test]
     fn reverse_mirrors_stored_stops_and_positions() {
         let state = crate::state::AppState::default();
@@ -1235,9 +1160,6 @@ mod tests {
         assert_eq!(result.end, [40.0, 40.0]);
     }
 
-    /// RED: Reverse used the radial flag for `kind`, so toggling Reverse on a
-    /// linear gradient overwrote its stored kind when radial was selected.
-    /// GREEN: Reverse keeps the stored kind and only mirrors the stops.
     #[test]
     fn reverse_keeps_stored_kind() {
         let state = crate::state::AppState {
@@ -1248,9 +1170,6 @@ mod tests {
         assert_eq!(result.kind, ShapeGradientKind::Linear);
     }
 
-    /// RED: re-selecting Gradient used the radial flag for `kind`, so the
-    /// stored kind changed without an explicit type edit.
-    /// GREEN: selecting an existing gradient keeps both its stops and its kind.
     #[test]
     fn selecting_existing_gradient_keeps_stored_kind() {
         let state = crate::state::AppState {
@@ -1263,7 +1182,6 @@ mod tests {
         assert_eq!(result.stops, stored_gradient().stops);
     }
 
-    /// New gradients and presets still build their two stops from paint.
     #[test]
     fn paint_constructor_still_builds_two_stops_for_a_new_gradient() {
         let state = crate::state::AppState {
@@ -1279,10 +1197,6 @@ mod tests {
         assert_eq!(gradient.radius, 20.0);
     }
 
-    /// RED: the transparent preset zeroed the first stop, so it replaced the
-    /// opaque foreground with transparency. GREEN: it keeps the opaque
-    /// foreground first and puts the transparent foreground second, before
-    /// Reverse swaps the two ends.
     #[test]
     fn fg_transparent_keeps_the_foreground_first_and_fades_the_second() {
         let state = crate::state::AppState {
@@ -1296,7 +1210,6 @@ mod tests {
         assert_eq!(gradient.stops[1].color, "#0a141e00");
     }
 
-    /// The ordinary preset still runs foreground to background.
     #[test]
     fn ordinary_gradient_keeps_the_fg_bg_pair() {
         let state = crate::state::AppState {
@@ -1309,9 +1222,6 @@ mod tests {
         assert_eq!(gradient.stops[1].color, "#C8D2DC");
     }
 
-    /// RED: a preset took the kind from the radial flag, so a stored radial
-    /// gradient with the flag off became linear. GREEN: Paint rebuilds stops
-    /// from paint and keeps the stored kind.
     #[test]
     fn preset_keeps_the_stored_gradient_kind() {
         let mut existing = stored_gradient();
@@ -1324,7 +1234,6 @@ mod tests {
         assert_eq!(result.start, existing.start);
     }
 
-    /// With no stored gradient, Paint still takes the kind from the paint flags.
     #[test]
     fn preset_without_stored_gradient_uses_paint_flags() {
         let state = crate::state::AppState {

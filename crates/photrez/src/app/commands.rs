@@ -1,7 +1,5 @@
-//! Document commands: open, save, save as, export, and print.
-//!
-//! The handlers live here so `app.rs` keeps construction and rendering; every
-//! filesystem and platform operation still goes through the services.
+//! Document commands: open, save, save as, export, print. Filesystem and
+//! platform work goes through the services.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -19,9 +17,8 @@ use crate::services::error::ServiceError;
 use crate::services::image_files::{self, ImageFormat};
 use crate::services::print::{PrintCancellation, PrintError, PrintRequest, PrintSettings};
 
-/// Paper presets shown by the Print dialog: (name, driver index, width mm,
-/// height mm). The driver index matches the Windows DMPAPER values for the
-/// common sizes; selecting a printer's own list is still open.
+/// Paper presets: (name, driver index, width mm, height mm). The index matches
+/// Windows DMPAPER values; selecting a printer's own list is still open.
 pub(crate) const PRINT_PAPERS: &[(&str, i16, f64, f64)] = &[
     ("A4", 9, 210.0, 297.0),
     ("Letter", 1, 215.9, 279.4),
@@ -40,6 +37,13 @@ pub(super) fn bridge_consent_is_displaced(current: Option<&DialogId>) -> bool {
 }
 
 impl App {
+    #[cfg(feature = "agent-bridge")]
+    pub(super) fn record_displaced_consent(&mut self, cx: &Context<Self>) {
+        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
+            self.pending_bridge_consent = true;
+        }
+    }
+
     fn save_active_document(&mut self) -> Result<(), ServiceError> {
         let doc_id = self
             .active_document
@@ -83,9 +87,7 @@ impl App {
         }
         self.pending_close = Some(super::CloseIntent::Window { doc_id });
         #[cfg(feature = "agent-bridge")]
-        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
-            self.pending_bridge_consent = true;
-        }
+        self.record_displaced_consent(cx);
         self.state.update(cx, |state, _| {
             state.active_dialog = Some(DialogId::DirtyClose);
         });
@@ -103,14 +105,12 @@ impl App {
         }
     }
 
-    /// File > New: open the New Document dialog and close any
-    /// open menu surface first.
+    /// File > New: open the New Document dialog and close any open menu first.
     pub(crate) fn new_document_action(&mut self, _: &NewDocumentAction, cx: &mut Context<Self>) {
         self.open_new_document(cx);
     }
 
-    /// View > Toggle Side Panels: hide or show the right dock. The menu
-    /// row label flips between Hide/Show; the value drives `dock_open`.
+    /// View > Toggle Side Panels: flips `dock_open`; the menu label follows it.
     pub(crate) fn toggle_side_panels_action(
         &mut self,
         _: &ToggleSidePanelsAction,
@@ -121,9 +121,8 @@ impl App {
         cx.notify();
     }
 
-    /// The dock-layout toggle in the tab bar's utility cluster: flip the
-    /// right dock between side-by-side and stacked. The value drives
-    /// `right_dock_layout`; the View menu's own toggle stays on Hide/Show.
+    /// Tab-bar dock toggle: flip the right dock between side-by-side and stacked;
+    /// the View menu's toggle stays on Hide/Show.
     pub(crate) fn toggle_dock_layout(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             state.right_dock_layout = match state.right_dock_layout {
@@ -134,9 +133,8 @@ impl App {
         cx.notify();
     }
 
-    /// The status bar's History trigger: show the dock's History panel.
-    /// This opens the dock as well, since a closed dock would show a panel
-    /// the user cannot see.
+    /// Status-bar History trigger: show the History panel and open the dock,
+    /// since a closed dock would hide the panel.
     pub(crate) fn show_history_panel(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             state.layer_tab = crate::state::LayerTab::History;
@@ -165,9 +163,7 @@ impl App {
         if dirty {
             self.pending_close = Some(super::CloseIntent::Document { doc_id });
             #[cfg(feature = "agent-bridge")]
-            if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
-                self.pending_bridge_consent = true;
-            }
+            self.record_displaced_consent(cx);
             self.state.update(cx, |state, _| {
                 state.active_dialog = Some(DialogId::DirtyClose);
             });
@@ -177,9 +173,7 @@ impl App {
         // A clean close also replaces the consent prompt. Record it before
         // the document state clears the dialog.
         #[cfg(feature = "agent-bridge")]
-        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
-            self.pending_bridge_consent = true;
-        }
+        self.record_displaced_consent(cx);
         self.close_active_document(cx);
     }
 
@@ -243,7 +237,6 @@ impl App {
         cx.notify();
     }
 
-    /// Discard the document or tab without saving.
     pub(crate) fn dirty_close_discard(&mut self, cx: &mut Context<Self>) {
         self.finish_pending_close(cx);
     }
@@ -388,33 +381,21 @@ impl App {
             .filter(|intent| intent.doc_id() == doc_id);
         let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
         cx.spawn(async move |this, cx| {
-            let selected = match receiver.await {
-                Ok(Ok(Some(path))) => path,
-                Ok(Ok(None)) => {
-                    this.update(cx, |app, cx| {
-                        app.clear_close_intent(close_intent.as_ref(), cx)
-                    })
-                    .ok();
-                    return;
-                }
-                Ok(Err(error)) => {
-                    let status = format!("Save As failed: {error:?}");
-                    this.update(cx, |app, cx| {
-                        app.clear_close_intent(close_intent.as_ref(), cx);
+            let (selected, status) = match receiver.await {
+                Ok(Ok(Some(path))) => (Some(path), None),
+                Ok(Ok(None)) => (None, None),
+                Ok(Err(error)) => (None, Some(format!("Save As failed: {error:?}"))),
+                Err(error) => (None, Some(format!("Save As dialog failed: {error:?}"))),
+            };
+            let Some(selected) = selected else {
+                this.update(cx, |app, cx| {
+                    app.clear_close_intent(close_intent.as_ref(), cx);
+                    if let Some(status) = status {
                         app.set_status_error(Some(status), cx);
-                    })
-                    .ok();
-                    return;
-                }
-                Err(error) => {
-                    let status = format!("Save As dialog failed: {error:?}");
-                    this.update(cx, |app, cx| {
-                        app.clear_close_intent(close_intent.as_ref(), cx);
-                        app.set_status_error(Some(status), cx);
-                    })
-                    .ok();
-                    return;
-                }
+                    }
+                })
+                .ok();
+                return;
             };
             let result = this.update(cx, |app, cx| {
                 app.save_document_to(&doc_id, &selected, close_intent.as_ref(), cx)
@@ -514,8 +495,8 @@ impl App {
         .detach();
     }
 
-    /// Open one project or import one raster synchronously. Used by the OS
-    /// file-drop path; the picker path keeps its async decode.
+    /// Open one project or import one raster synchronously; the OS file-drop
+    /// path uses this, the picker path keeps its async decode.
     pub(crate) fn open_path_file(
         &mut self,
         path: &Path,
@@ -574,17 +555,14 @@ impl App {
             return;
         }
         #[cfg(feature = "agent-bridge")]
-        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
-            self.pending_bridge_consent = true;
-        }
+        self.record_displaced_consent(cx);
         self.state.update(cx, |state, _| {
             state.active_dialog = Some(DialogId::Export);
         });
         cx.notify();
     }
 
-    /// The dialog's Export button: pick a path and encode with the chosen
-    /// format/quality.
+    /// The dialog's Export button: pick a path and encode with the chosen format and quality.
     pub(crate) fn export_now(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             state.active_dialog = None;
@@ -722,8 +700,7 @@ impl App {
     ) -> Result<(), String> {
         image_files::write_export(path, bytes).map_err(|error| match error {
             // The file is already published; only its directory entry is not
-            // durable. Saying "Export failed" would deny bytes that are on
-            // disk.
+            // durable. Saying "Export failed" would deny bytes that are on disk.
             ServiceError::Published(message) => format!(
                 "Export written to {} but its directory sync failed, so durability is not confirmed: {message}",
                 path.display()
@@ -739,8 +716,7 @@ impl App {
         Ok(())
     }
 
-    /// Print the active document's validated canonical raster snapshot with
-    /// the settings chosen in the Print dialog.
+    /// Print the active document's validated canonical raster snapshot with the dialog's settings.
     fn print_active_document(&self, settings: &PrintSettings) -> Result<(), PrintError> {
         let doc_id = self
             .active_document
@@ -804,9 +780,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         #[cfg(feature = "agent-bridge")]
-        if bridge_consent_is_displaced(self.state.read(cx).active_dialog.as_ref()) {
-            self.pending_bridge_consent = true;
-        }
+        self.record_displaced_consent(cx);
         let (printers, print_error) = printer_list_result(printers);
         self.state.update(cx, |state, _| {
             state.clear_dialog_transient_selectors();
@@ -830,12 +804,9 @@ impl App {
         self.refresh_print_papers(cx);
     }
 
-    /// Ask the selected printer's driver which paper sizes it offers, and store
-    /// the answer for the dialog's Paper Size row.
-    ///
-    /// Only Windows can answer. On another target the sizes stay unknown and no
-    /// failure is recorded, so the row says it has no list instead of claiming
-    /// the chosen paper is missing.
+    /// Ask the selected printer's driver for its paper sizes and store them for
+    /// the Paper Size row. Only Windows can answer; elsewhere the sizes stay
+    /// unknown without a failure, so the row says it has no list.
     pub(crate) fn refresh_print_papers(&mut self, cx: &mut Context<Self>) {
         #[cfg(windows)]
         let (papers, reason) = {
@@ -986,9 +957,8 @@ impl App {
         cx.notify();
     }
 
-    /// Escape on a dialog that has no field-specific key handler. The dialog
-    /// chrome routes Escape to this dismiss action. The alert prompts
-    /// (dirty close) keep their explicit decision buttons.
+    /// Escape on a dialog without a field-specific handler; the chrome routes it
+    /// here. Alert prompts (dirty close) keep their explicit decision buttons.
     pub(crate) fn dismiss_chrome_dialog(&mut self, cx: &mut Context<Self>) {
         match self.state.read(cx).active_dialog {
             Some(DialogId::Settings) => self.close_settings(cx),

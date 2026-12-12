@@ -10,12 +10,54 @@ pub(super) use stroke::*;
 pub(super) use text::*;
 pub(super) use text_stroke::*;
 
-// ── Move-variant parts ────────────────────────────────────────────────────────
+fn toolbar_field(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(CTRL_H))
+        .flex_shrink_0()
+        .h_flex()
+        .items_center()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::FIELD)
+        .px(px(FIELD_PX))
+}
 
-/// One Move-bar transform cell. With a live layer it shows the layer's own
-/// number: editable for X/Y/R, read-only for the size pair. A locked layer
-/// keeps the disabled look, and no layer at all falls back to the inert
-/// placeholder.
+#[derive(Clone, Copy)]
+enum BarActionTone {
+    Primary,
+    Secondary,
+}
+
+fn bar_action_button(id: &'static str, label: String, tone: BarActionTone) -> Stateful<Div> {
+    let (weight, text) = match tone {
+        BarActionTone::Primary => (FontWeight(700.), color::WHITE),
+        BarActionTone::Secondary => (FontWeight(600.), ZINC),
+    };
+    let button = div()
+        .id(id)
+        .h(px(CTRL_H))
+        .flex_shrink_0()
+        .h_flex()
+        .items_center()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(color::BORDER)
+        .px(px(ACTION_PX))
+        .text_size(px(TEXT_SM))
+        .font_weight(weight)
+        .text_color(text);
+    let button = match tone {
+        BarActionTone::Primary => button.bg(color::ACCENT_15).shadow(vec![
+            BoxShadow::new(px(0.), px(1.), SHADOW_XS).blur_radius(px(2.)),
+        ]),
+        BarActionTone::Secondary => button,
+    };
+    button.child(label)
+}
+
+/// One Move-bar transform cell: editable for X/Y/R, read-only for the size pair.
 #[allow(clippy::too_many_arguments)] // one cell: its box, value and edit session stay positional
 pub(super) fn transform_cell(
     id: &'static str,
@@ -52,8 +94,6 @@ pub(super) fn transform_cell(
     }
 }
 
-/// A non-shrinking, centred row (the shared inner gap) around the live X and Y
-/// fields.
 pub(super) fn position_group(
     readout: Option<crate::state::LayerTransformReadout>,
     editing: impl Fn(&'static str) -> Option<String>,
@@ -89,9 +129,7 @@ pub(super) fn position_group(
         ))
 }
 
-/// A non-shrinking, centred row (the shared inner gap) around the W and H
-/// fields. This cell takes no typed size, so a typed size belongs to the
-/// Properties rows.
+/// Read-only W/H cells; a typed size belongs to the Properties rows.
 pub(super) fn size_group(readout: Option<crate::state::LayerTransformReadout>) -> impl IntoElement {
     let size = |value: Option<f64>| {
         value.map_or_else(|| "0".to_string(), |value| format!("{}", value.round()))
@@ -125,9 +163,6 @@ pub(super) fn brush_size_slider(percent: f32) -> Div {
         .child(ui::slider(percent, None, ui::SliderKind::BrushSize, true))
 }
 
-// ── Eyedropper ─────────────────────────────────────────────────────────────────
-
-/// The eyedropper's foreground colour square.
 pub(super) fn fg_swatch_square() -> Div {
     let mut shadows = vec![ring_white_20()];
     shadows.extend(shadow_sm_layers());
@@ -143,18 +178,9 @@ pub(super) fn fg_swatch_square() -> Div {
 
 /// The "click to copy HEX" badge.
 pub(super) fn hex_badge() -> impl IntoElement {
-    div()
-        .id("opt-copy-hex")
+    toolbar_field("opt-copy-hex")
         .test_support()
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .h_flex()
-        .items_center()
         .gap(px(GAP))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::FIELD)
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(600.))
@@ -168,7 +194,6 @@ pub(super) fn hex_badge() -> impl IntoElement {
         )
 }
 
-/// One of the five tolerance preset chips.
 pub(super) fn tolerance_preset(
     id: &'static str,
     value: &'static str,
@@ -176,17 +201,8 @@ pub(super) fn tolerance_preset(
     cx: &gpui_kit::Context<crate::app::App>,
     on_click: impl Fn(&mut crate::app::App, &mut gpui_kit::Context<crate::app::App>) + 'static,
 ) -> impl IntoElement {
-    let chip = div()
-        .id(id)
+    let chip = toolbar_field(id)
         .test_support()
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .h_flex()
-        .items_center()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .px(px(FIELD_PX))
         .font_family(ui::FONT_MONO)
         .text_size(px(TEXT_XS))
         .bg(if active { ACCENT_20 } else { FIELD_40 })
@@ -208,7 +224,6 @@ pub(super) fn tolerance_preset(
     .child(value)
 }
 
-/// The live tolerance field: click to edit, keystrokes commit live.
 pub(super) fn tolerance_num_field(
     value: u32,
     editing: Option<String>,
@@ -221,21 +236,11 @@ pub(super) fn tolerance_num_field(
         Some(buffer) => format!("{buffer}|"),
         None => value.to_string(),
     };
-    let mut field = div()
-        .id("opt-tolerance")
+    let mut field = toolbar_field("opt-tolerance")
         .test_support()
-        .h(px(CTRL_H))
         .w(px(TOLERANCE_FIELD_W))
-        .flex_shrink_0()
-        .h_flex()
-        .items_center()
         .justify_end()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
         .shadow(ui::outline_cue(active))
-        .bg(color::FIELD)
-        .px(px(FIELD_PX))
         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
             app.begin_fill_tolerance_field(window, cx);
         }))
@@ -265,8 +270,6 @@ pub(super) fn tolerance_num_field(
     field
 }
 
-/// The tolerance slider wrapper: a live track —
-/// click or drag maps the pointer's x position over the laid-out track.
 pub(super) fn tolerance_slider(
     state: &gpui_kit::Entity<AppState>,
     cx: &Context<crate::app::App>,
@@ -304,12 +307,7 @@ pub(super) fn tolerance_slider(
     )
 }
 
-// ── Gradient ───────────────────────────────────────────────────────────────────
-
-/// The two endpoints the preview strip must paint, taken from the live swatch
-/// colours rather than any constant. The order matches the fill path in
-/// `app/input.rs`: the FG-to-transparent preset wins, then `reverse` swaps the
-/// pair; otherwise the strip runs foreground to background.
+/// The endpoint order matches the fill path in `app/input.rs`.
 pub(super) fn gradient_preview(
     fg: [u8; 4],
     bg: [u8; 4],
@@ -327,9 +325,6 @@ pub(super) fn gradient_preview(
     }
 }
 
-/// The gradient preview strip, painted between the two endpoints the tool will
-/// actually fill with. Callers derive `from`/`to` from live state with
-/// [`gradient_preview`].
 pub(super) fn gradient_strip(from: Hsla, to: Hsla) -> Div {
     let mut shadows = vec![
         crate::components::ui::inset_well(),
@@ -360,7 +355,6 @@ pub(super) fn gradient_strip(from: Hsla, to: Hsla) -> Div {
         )))
 }
 
-/// A round gradient-end swatch.
 pub(super) fn round_swatch(fill: Hsla) -> Div {
     let mut shadows = vec![ring_white_20()];
     shadows.extend(shadow_sm_layers());
@@ -374,7 +368,6 @@ pub(super) fn round_swatch(fill: Hsla) -> Div {
         .shadow(shadows)
 }
 
-/// The gradient bar's Reverse button.
 pub(super) fn reverse_button(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
     div()
         .id("opt-reverse")
@@ -399,11 +392,6 @@ pub(super) fn reverse_button(cx: &gpui_kit::Context<crate::app::App>) -> impl In
         .child(div().child(String::from(t!("tools.options.reverse"))))
 }
 
-// ── Shape ──────────────────────────────────────────────────────────────────────
-
-/// The shape bar's 22px fill colour swatch: the selected shape's fill in edit
-/// mode, the paint foreground while drawing the next shape. Clicking opens the
-/// picker on [`crate::state::ColorTarget::ShapeFill`].
 pub(super) fn fill_swatch(color_value: [u8; 4], cx: &Context<crate::app::App>) -> impl IntoElement {
     div()
         .id("opt-fill-color")
@@ -420,7 +408,6 @@ pub(super) fn fill_swatch(color_value: [u8; 4], cx: &Context<crate::app::App>) -
         }))
 }
 
-/// The line shape's arrow-head toggle.
 pub(super) fn shape_arrow_toggle(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
     div()
         .id("opt-shape-arrow")
@@ -447,8 +434,7 @@ pub(super) fn shape_arrow_toggle(enabled: bool, cx: &Context<crate::app::App>) -
         .child(String::from(t!("tools.options.shapes.arrow")))
 }
 
-/// The shape bar's corner-radius field. Clicking starts an inline edit; valid
-/// keystrokes commit live, Enter ends, Escape restores the value.
+/// Inline corner-radius edit: valid keystrokes commit live, Enter ends, Escape restores.
 pub(super) fn radius_field(
     radius: f64,
     editing: Option<String>,
@@ -508,12 +494,8 @@ pub(super) fn radius_field(
     field
 }
 
-/// The selection bar's X/Y/W/H/R field. Enabled
-/// only while a pixel selection is committed; clicking starts an inline edit
-/// whose commit rewrites that one dimension through core history.
-// Display and edit inputs stay explicit to preserve per-field selection behavior.
+/// Enabled only while a pixel selection is committed; a commit rewrites one dimension through core history.
 #[allow(clippy::too_many_arguments)]
-/// Opens one of the selection bar's five fields on click.
 pub(super) fn selection_field(
     id: &'static str,
     label: &str,
@@ -537,7 +519,6 @@ pub(super) fn selection_field(
     )
 }
 
-/// One of the Move bar's editable transform fields (X, Y, R).
 #[allow(clippy::too_many_arguments)] // the field box, its value and its edit session stay positional
 pub(super) fn transform_field(
     id: &'static str,
@@ -562,9 +543,6 @@ pub(super) fn transform_field(
     )
 }
 
-/// The shared live numeric field: click opens the edit session `open` seeds,
-/// the ring cue marks the active one, and the caret run stands in for the
-/// buffer while typing.
 #[allow(clippy::too_many_arguments)] // geometry, value, session and opener of one box
 pub(super) fn numeric_field(
     id: &'static str,
@@ -588,20 +566,11 @@ pub(super) fn numeric_field(
         Some(buffer) => format!("{buffer}|"),
         None => value,
     };
-    let mut field = h_flex()
-        .id(id)
+    let mut field = toolbar_field(id)
         .test_support()
-        .h(px(CTRL_H))
         .w(px(width))
-        .flex_shrink_0()
-        .items_center()
         .gap(px(ITEM_GAP))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
         .shadow(ui::ring_cue(active))
-        .bg(color::FIELD)
-        .px(px(FIELD_PX))
         .overflow_hidden()
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
@@ -640,9 +609,6 @@ pub(super) fn numeric_field(
     field
 }
 
-// ── Group labels ───────────────────────────────────────────────────────────────
-
-/// The selection bar's caps captions ("Position", "Size", "Rotation").
 pub(super) fn caps_label(text: &str) -> Div {
     div()
         .mr(px(MR_LABEL))
@@ -652,28 +618,12 @@ pub(super) fn caps_label(text: &str) -> Div {
         .child(text.to_string())
 }
 
-// ── Crop ───────────────────────────────────────────────────────────────────────
-
-/// The crop fill controls: the white colour swatch + "Use BG"
-/// button, shown when `fill_enabled` is true. At the capture's rest state the
-/// fill source resolves to the white background default (the crop's
-/// resolved fill colour), so the swatch paints [`color::WHITE`].
-///
-/// The swatch is a 22x18 rect with a 2px corner radius, not
-/// the circular `round_swatch` - it is flat (no ring) to match the baseline.
-pub(super) fn crop_fill_swatch_group() -> Stateful<Div> {
-    div()
-        .id("opt-crop-use-bg")
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .h_flex()
-        .items_center()
+/// 22x18 flat swatch with a 2px radius, not the circular [`round_swatch`], to match the baseline.
+pub(super) fn crop_fill_swatch_group() -> impl IntoElement {
+    toolbar_field("opt-crop-use-bg")
+        .test_support()
         .gap(px(ITEM_GAP))
         .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::FIELD)
-        .px(px(FIELD_PX))
         .child(
             div()
                 .h(px(18.0))
@@ -694,65 +644,32 @@ pub(super) fn crop_fill_swatch_group() -> Stateful<Div> {
         )
 }
 
-/// `String::from(t!("common.apply", "Apply"))` — accent action:
-/// 24px tall, 10px padding, 4px radius, bold white text and a subtle shadow, with the fill at
-/// 15%. Live via the Crop bar, so [`ACTION_PX`] is consumed (the dead-code
-/// allow on it was dropped in mod.rs).
-///
-/// The fill: the resting Crop bar blends the button interior to
-/// `#3a2b20` (58, 43, 32) over the `#1b1b1b` bar - [`color::ACCENT_15`], not
-/// the solid accent fill. No measurement covers the transform bar's Apply, so
-/// the measured Crop value is what paints here.
+/// ACCENT_15 is the measured Crop-bar blend, `#3a2b20` over `#1b1b1b`; no measurement covers the transform bar.
 pub(super) fn apply_button(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
-    div()
-        .id("opt-apply")
-        .test_support()
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .h_flex()
-        .items_center()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::ACCENT_15)
-        .px(px(ACTION_PX))
-        .text_size(px(TEXT_SM))
-        .font_weight(FontWeight(700.))
-        .text_color(color::WHITE)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(1.), SHADOW_XS).blur_radius(px(2.)),
-        ])
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-            let result = app.apply_crop(cx);
-            match result {
-                Ok(()) => app.set_status_error(None, cx),
-                Err(error) => app.set_status_error(Some(format!("Crop: {error}")), cx),
-            }
-        }))
-        .child(String::from(t!("common.apply")))
+    bar_action_button(
+        "opt-apply",
+        String::from(t!("common.apply")),
+        BarActionTone::Primary,
+    )
+    .test_support()
+    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+        let result = app.apply_crop(cx);
+        match result {
+            Ok(()) => app.set_status_error(None, cx),
+            Err(error) => app.set_status_error(Some(format!("Crop: {error}")), cx),
+        }
+    }))
 }
 
-/// `String::from(t!("common.cancel", "Cancel"))` — secondary
-/// action. The resting `option-crop` baseline paints the border-only ghost:
-/// the interior stays the bar's `#1b1b1b` (27) where the field background
-/// would read 37. The border and the `#A1A1AA` label paint; the fill does not.
+/// Border-only ghost: the interior stays the bar's `#1b1b1b` (27), not the field's 37; only the border and `#A1A1AA` label paint.
 pub(super) fn cancel_button(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
-    div()
-        .id("opt-cancel")
-        .test_support()
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .h_flex()
-        .items_center()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .px(px(ACTION_PX))
-        .text_size(px(TEXT_SM))
-        .font_weight(FontWeight(600.))
-        .text_color(ZINC)
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-            app.cancel_crop(cx);
-        }))
-        .child(String::from(t!("common.cancel")))
+    bar_action_button(
+        "opt-cancel",
+        String::from(t!("common.cancel")),
+        BarActionTone::Secondary,
+    )
+    .test_support()
+    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+        app.cancel_crop(cx);
+    }))
 }
