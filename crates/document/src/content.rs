@@ -27,7 +27,7 @@
 //   - The two bitmap slots holding live pixel
 //     references. Pixels are NEVER stored in the model.
 //     Replaced by `resource_id: Option<ResourceId>` (a token handle mirroring
-//     LayerMeta.resource_id in layer.rs).
+//     PtzLayer.resource_id in content/layers.rs).
 //   - DocumentModel.activeLayerId: editor session state, not
 //     document CONTENT. It IS persisted -- `PtzDocument` in `ptz/file.rs`
 //     carries it on the file envelope, and the loader restores it.
@@ -39,6 +39,7 @@
 // which is why the exclusion list and the `.ptz` payload are not the same set.
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 // The nested per-layer payloads (basic adjustment, shape params, text data) and
 // the unions they use live in `ptz/layer_params.rs`, published again here so the
@@ -99,6 +100,37 @@ pub struct PtzDocumentContent {
     pub layers: Vec<PtzLayer>,
     #[serde(default)]
     pub selection: Option<SelectionState>,
+}
+
+/// A borrowed, `Copy` view of the live document: the engine's layer list is
+/// shared by `Arc`, so reading it costs no clone. `to_ptz_content` materializes
+/// the owned form only where a callee still needs one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DocumentView<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub width: f64,
+    pub height: f64,
+    pub layers: &'a [Arc<PtzLayer>],
+    pub selection: Option<&'a SelectionState>,
+}
+
+impl DocumentView<'_> {
+    /// Clone the view into the owned persisted-content model.
+    pub fn to_ptz_content(&self) -> PtzDocumentContent {
+        PtzDocumentContent {
+            id: self.id.to_string(),
+            name: self.name.to_string(),
+            width: self.width,
+            height: self.height,
+            layers: self
+                .layers
+                .iter()
+                .map(|layer| layer.as_ref().clone())
+                .collect(),
+            selection: self.selection.cloned(),
+        }
+    }
 }
 
 impl PtzDocumentContent {

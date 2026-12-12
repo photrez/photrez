@@ -265,16 +265,16 @@ impl Agent {
                 .layers
                 .iter()
                 .any(|layer| layer.is_background == Some(true));
-        validate_crop_layer_count(&content.layers, adds_background, OP)?;
+        validate_crop_layer_count(content.layers, adds_background, OP)?;
         validate_crop_decoded_bytes(
-            &content.layers,
+            content.layers,
             fill.is_some(),
             target_width.unwrap_or(width),
             target_height.unwrap_or(height),
             OP,
         )?;
         reject_destructive_parametric_crossings(
-            &content.layers,
+            content.layers,
             destructive,
             x,
             y,
@@ -324,7 +324,7 @@ impl Agent {
                     next_action: next_action("invalid_input"),
                 });
             }
-            if background.opacity != 1.0 || background.has_adjustments == Some(true) {
+            if background.opacity != 1.0 || background.is_adjusted() {
                 return Err(OperationError {
                     code: "invalid_input",
                     message: format!(
@@ -443,9 +443,9 @@ mod tests {
 
     #[test]
     fn apply_crop_output_limit_uses_the_effective_target_size() {
-        // RED before fix: a 16385x2 target passed the finite/positive guards,
-        // core refused the oversized output and mutate_loaded returned internal.
-        // GREEN: the effective target is checked against the limit before load.
+        // The effective target is checked against the layer limit before load.
+        // A 16385x2 target is refused, and an explicit 16384x2 target overrides
+        // an oversized crop rectangle.
         let err =
             validate_crop_output_size(100.0, 100.0, Some(16_385.0), Some(2.0), "test").unwrap_err();
         assert_eq!(err.code, "invalid_input");
@@ -464,9 +464,8 @@ mod tests {
         );
     }
 
-    // Red/green proof: the old `!extra && bounds match` branch returned
-    // changed:false and saved the outside layer untouched. Green: the request
-    // reaches core, which reports the destructive crop as a change.
+    // A layer outside the crop still reaches core, which reports the
+    // destructive crop as a change instead of saving it untouched.
     // Temp dir proof: exclusive create skips a stale id; Drop cleans up on panic.
     #[test]
     fn full_canvas_apply_crop_reaches_core_when_layer_is_outside() {
@@ -506,9 +505,9 @@ mod tests {
 
     #[test]
     fn fill_with_kept_pixels_refuses_an_existing_background() {
-        // RED before fix: the fill pass replaced the Background bitmap even
-        // with delete_cropped_pixels=false, discarding its kept pixels.
-        // GREEN: the combination is refused before anything is saved.
+        // A fill replaces the Background bitmap even with
+        // delete_cropped_pixels=false. That combination, and a hidden
+        // Background, are refused before anything is saved.
         let root = temp_root();
         let input = root.0.join("input.ptz");
         let marked = root.0.join("marked.ptz");
@@ -581,10 +580,10 @@ mod tests {
         assert!(!output.exists(), "no crop output is published");
     }
 
-    /// RED: `render_document` published a PNG under a name that
-    /// `display_path` rewrote with a replacement character, so the caller could
-    /// not open the reported path. GREEN: a non-Unicode output path is refused
-    /// before the PNG is written, matching the PTZ save path.
+    /// `render_document` names the saved PNG in its reply, so a non-Unicode
+    /// output path is refused before the PNG is written, matching the PTZ save
+    /// path. `display_path` would otherwise rewrite the name with a replacement
+    /// character and the caller could not open the reported path.
     #[cfg(unix)]
     #[test]
     fn render_refuses_a_non_unicode_output_path_before_writing() {
@@ -609,10 +608,9 @@ mod tests {
         );
     }
 
-    /// RED: `create_dir_all` joined a stale directory from an earlier run, and
-    /// an assertion panic skipped the manual cleanup.
-    /// GREEN: `TempRoot::new` skips stale ids; the acquired path is refused on a
-    /// deliberate collision and Drop removes it even during unwinding.
+    /// `TempRoot::new` skips stale ids from an earlier run. A deliberately
+    /// taken path is refused, and Drop removes the directory even during
+    /// unwinding.
     #[test]
     fn temp_root_refuses_taken_path_and_removes_directory_on_drop() {
         let root = temp_root();
@@ -625,9 +623,8 @@ mod tests {
         assert!(!path.exists());
     }
 
-    // Red/green proof: before the layer-limit guard an oversized crop passed
-    // validation and reached document load (a filesystem error). With the guard
-    // the method returns invalid_input before any document access.
+    // An oversized crop is refused as invalid_input before any document
+    // load, rather than after reaching the filesystem.
     #[test]
     fn crop_canvas_rejects_oversized_size_without_document() {
         let agent = Agent::new(&[], &[]).expect("empty roots are valid");
@@ -650,9 +647,8 @@ mod tests {
 
     #[test]
     fn apply_crop_rejects_a_half_target_pair_before_load() {
-        // RED before fix: a lone target_width reached core, which answered
-        // E_INVALID only after the document had been loaded.
-        // GREEN: the pair is refused as invalid_input before any document read.
+        // A lone target_width is refused as invalid_input before any document
+        // read. Core would answer E_INVALID only after the load.
         let agent = Agent::new(&[], &[]).expect("empty roots are valid");
         let error = agent
             .apply_crop(
@@ -675,8 +671,8 @@ mod tests {
 
     #[test]
     fn crop_layer_count_counts_the_fill_background() {
-        // RED before fix: a full 200-layer stack plus a fill saved 201 layers.
-        // GREEN: the minted Background is counted, and an at-limit stack stays
+        // The minted fill Background counts toward the 200-layer limit, so a
+        // full stack plus a fill is resource_limit. An at-limit stack stays
         // valid when no layer is added.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
@@ -686,7 +682,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let base = document.content_snapshot().unwrap().layers[0].clone();
+        let base = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         let at_limit: Vec<PtzLayer> = (0..200).map(|_| base.clone()).collect();
         assert!(validate_crop_layer_count(&at_limit, false, "test").is_ok());
         assert_eq!(
@@ -701,12 +699,9 @@ mod tests {
 
     #[test]
     fn crop_replaces_a_baked_background_with_the_output_size() {
-        // RED before fix: a fill only added a new raster when no Background
-        // existed. An existing Background was counted at its old size, so a
-        // 1x1 Background plus three 8192x8192 rasters passed a 8192x8193
-        // target, while core bakes the Background at the output size.
-        // GREEN: a fill replaces the Background byte count with the output
-        // size; a projection exactly on the limit stays valid.
+        // A fill replaces the Background byte count with the output size, as
+        // core bakes it. A 8192x8192 projection sits exactly on the limit and
+        // stays valid; one extra row (8192x8193) is resource_limit.
         const LIMIT: u64 = photrez_storage::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
@@ -716,7 +711,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let background = document.content_snapshot().unwrap().layers[0].clone();
+        let background = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         let mut raster = background.clone();
         raster.is_background = Some(false);
         raster.width = 8_192.0;
@@ -752,11 +749,9 @@ mod tests {
 
     #[test]
     fn crop_budgets_only_the_first_background_replaced_by_the_fill() {
-        // RED before fix: every Background was budgeted at the fill size, but
-        // core replaces only the first one. A second Background kept its own
-        // bytes, so a projection that fit the budget still ran out of memory in
-        // the writer, and a projection that fit was rejected in the other
-        // direction when the fill was larger than the Background it replaced.
+        // The budget replaces only the first Background with the fill size,
+        // because core does. A second Background keeps its own bytes, so an
+        // undersized projection is refused and a fitting one is accepted.
         const LIMIT: u64 = photrez_storage::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
@@ -766,7 +761,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let first = document.content_snapshot().unwrap().layers[0].clone();
+        let first = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         assert_eq!(first.is_background, Some(true));
         let mut second = first.clone();
         second.width = 8_192.0;
@@ -813,9 +810,8 @@ mod tests {
 
     #[test]
     fn destructive_crop_refuses_crossing_parametric_layers() {
-        // RED before fix: a crossing shape kept its parameters, so its artwork
-        // returned when the canvas grew again.
-        // GREEN: destructive crossings are refused; raster layers and the
+        // A destructive crop refuses a crossing shape, whose parameters would
+        // return its artwork when the canvas grows again. Raster layers and the
         // non-destructive path remain available.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
@@ -825,7 +821,13 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut layers = document.content_snapshot().unwrap().layers.clone();
+        let mut layers: Vec<PtzLayer> = document
+            .content_snapshot()
+            .unwrap()
+            .layers
+            .iter()
+            .map(|layer| layer.as_ref().clone())
+            .collect();
         let mut shape = layers[0].clone();
         shape.layer_type = LayerType::Shape;
         shape.width = 2.0;
@@ -855,10 +857,9 @@ mod tests {
 
     #[test]
     fn locked_crossing_uses_the_unchanged_position() {
-        // RED before fix: every parametric layer was mapped through the crop,
-        // so a locked shape left outside the smaller canvas was accepted.
-        // GREEN: locked corners are checked where core leaves them. An unlocked
-        // rectangle still uses its transformed position and stays acceptable.
+        // Locked corners are checked where core leaves them, so a locked shape
+        // outside the smaller canvas is refused. An unlocked rectangle uses its
+        // transformed position and stays acceptable.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -867,7 +868,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        let mut shape = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 2.0,
@@ -936,10 +939,9 @@ mod tests {
 
     #[test]
     fn locked_crop_bounds_use_the_compositor_angle_conversion() {
-        // RED before fix: the guard reduced the locked layer's huge angle
-        // modulo 360 (to zero), while the compositor converts the raw
-        // angle to radians, so the placement disagreed and a crossing
-        // corner passed. GREEN: locked layers use the raw conversion.
+        // Locked layers use the compositor's raw angle-to-radians conversion.
+        // A huge angle is not reduced modulo 360 first, so a crossing corner is
+        // still refused.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -948,7 +950,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        let mut shape = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 16.0,
@@ -998,9 +1002,9 @@ mod tests {
 
     #[test]
     fn unlocked_crop_bounds_normalize_the_layer_rotation_first() {
-        // RED before fix: subtracting the crop rotation from 2^60 rounded
-        // to an 8-degree placement that fit; core normalizes first and
-        // places the rectangle at 16 degrees, crossing the output.
+        // The layer rotation is normalized before the crop rotation is
+        // subtracted. Subtracting first rounds 2^60 to an 8-degree placement,
+        // while core places the rectangle at 16 degrees, crossing the output.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -1009,7 +1013,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        let mut shape = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 16.0,
@@ -1041,8 +1047,9 @@ mod tests {
 
     #[test]
     fn destructive_crop_refuses_pixels_left_in_a_locked_raster() {
-        // RED before fix: the bake skips locked rasters, so a destructive
-        // crop reported success while keeping pixels it was asked to cut.
+        // A destructive crop refuses a locked raster that crosses the output,
+        // because the bake skips locked rasters and would keep pixels it was
+        // asked to cut. A fully inside locked raster still passes.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -1051,7 +1058,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut raster = document.content_snapshot().unwrap().layers[0].clone();
+        let mut raster = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         raster.width = 64.0;
         raster.height = 64.0;
         raster.locked = true;
@@ -1091,10 +1100,8 @@ mod tests {
 
     #[test]
     fn full_canvas_crop_clears_a_persisted_selection() {
-        // RED before fix: a full-canvas crop returned unchanged and left the
-        // selection in the saved document.
-        // GREEN: a selection keeps the request on the CropCanvas path, which
-        // clears it and reports the change.
+        // A selection keeps a full-canvas crop on the CropCanvas path, which
+        // clears it and reports the change instead of returning unchanged.
         let root = temp_root();
         let input = root.0.join("input.ptz");
         let selected = root.0.join("selected.ptz");
@@ -1121,9 +1128,9 @@ mod tests {
 
     #[test]
     fn crossing_check_uses_the_rendered_shape_bitmap() {
-        // RED before fix: the crossing check used the metadata box, so a
-        // stroked shape whose painted bitmap extended past the crop was kept.
-        // GREEN: the compositor's rasterized bitmap size is used instead.
+        // The crossing check uses the compositor's rasterized bitmap size, not
+        // the metadata box. A stroked shape whose painted bitmap extends past
+        // the crop is refused.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -1132,7 +1139,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        let mut shape = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         shape.layer_type = LayerType::Shape;
         let params = ShapeParams {
             width: 1.0,
@@ -1167,11 +1176,10 @@ mod tests {
 
     #[test]
     fn destructive_crop_checks_corners_after_crop_rotation() {
-        // RED before fix: the guard ignored crop rotation, so a wide shape that
-        // fits a short canvas was accepted even though core rotates it upright
-        // and paints it outside the canvas.
-        // GREEN: corners are mapped with the core crop rotation; at zero
-        // rotation the same shape stays inside and is allowed.
+        // Corners are mapped with the core crop rotation, so a wide shape that
+        // fits a short canvas is refused at 90 degrees, where core rotates it
+        // upright and paints it outside. At zero rotation the same shape stays
+        // inside and is allowed.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -1180,7 +1188,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        let mut shape = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         shape.layer_type = LayerType::Shape;
         let params = ShapeParams {
             width: 8.0,
@@ -1227,9 +1237,9 @@ mod tests {
 
     #[test]
     fn whole_turn_crop_rotation_does_not_hide_a_layer_rotation() {
-        // RED before fix: the layer-angle subtraction used the raw crop
-        // rotation, so a crop of `360 * 2^50` degrees rounded a 15 degree
-        // layer rotation away while core kept it.
+        // The layer-angle subtraction normalizes the crop rotation first. A
+        // crop of `360 * 2^50` degrees must not round a 15 degree layer
+        // rotation away, because core keeps it.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -1238,7 +1248,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        let mut shape = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         shape.layer_type = LayerType::Shape;
         shape.width = 16.0;
         shape.height = 8.0;
@@ -1293,11 +1305,10 @@ mod tests {
 
     #[test]
     fn rotated_crossing_uses_the_rendered_bitmap_center() {
-        // RED before fix: the old extent used the metadata box, so a stroked
-        // shape whose painted corners left the crop after its own rotation was
-        // accepted and its parameters survived the destructive bake.
-        // GREEN: the centre and corners come from the same rendered bitmap the
-        // compositor places, for any layer rotation.
+        // The centre and corners come from the same rendered bitmap the
+        // compositor places, for any layer rotation. A stroked shape whose
+        // painted corners leave the crop after its own rotation is refused, so
+        // its parameters do not survive the destructive bake.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -1306,7 +1317,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        let mut shape = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 1.0,
@@ -1343,12 +1356,9 @@ mod tests {
 
     #[test]
     fn destructive_crop_checks_bounds_after_target_resize() {
-        // RED before fix: the guard had no target size and compared corners
-        // only with the crop rectangle, so the resized canvas was absent from
-        // the verdict.
-        // GREEN: corners are mapped through the core resize/rotation chain and
-        // checked on the final canvas. With no target the crop rectangle stays
-        // the final canvas and the same request is still accepted.
+        // Corners are mapped through the core resize/rotation chain and checked
+        // on the final canvas. With no target the crop rectangle stays the final
+        // canvas and the same request is still accepted.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -1357,7 +1367,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        let mut shape = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 8.0,
@@ -1407,11 +1419,10 @@ mod tests {
 
     #[test]
     fn resized_bitmap_offset_is_not_rotated_by_the_crop_angle() {
-        // RED before fix: the guard mapped the bitmap centre itself through the
-        // crop rotation. Core maps the metadata centre and the compositor then
-        // offsets by (bitmap - metadata) / 2 in final canvas space. With a
-        // stroked bitmap that is larger than its metadata box, a rotated crop
-        // placed the artwork outside while the guard still accepted it.
+        // The guard maps the metadata centre through the crop rotation, then
+        // applies the compositor's (bitmap - metadata) / 2 offset in final
+        // canvas space. A rotated crop of a stroked bitmap larger than its
+        // metadata box is refused when the artwork lands outside.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -1420,7 +1431,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        let mut shape = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 1.0,
@@ -1476,11 +1489,10 @@ mod tests {
 
     #[test]
     fn quarter_turn_corners_on_crop_edge_are_accepted() {
-        // RED before fix: cos(-90 degrees) was about 6.1e-17 instead of zero.
-        // With the shape on the top edge at y = 0, the corner at x = 4094
-        // mapped to about -1.25e-13 and the epsilons-only guard refused a
-        // corner exactly on the edge. GREEN: quarter turns use exact
-        // coefficients; a corner one pixel beyond the edge is still refused.
+        // Quarter turns use exact coefficients, so a corner exactly on the
+        // rotated crop edge is accepted: cos(-90 degrees) is zero, not about
+        // 6.1e-17, and the x = 4094 corner does not map to about -1.25e-13. A
+        // corner one pixel beyond the edge is still refused.
         let document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -1489,7 +1501,9 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0].clone();
+        let mut shape = document.content_snapshot().unwrap().layers[0]
+            .as_ref()
+            .clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 2.0,

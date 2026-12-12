@@ -10,9 +10,11 @@
 
 use super::{shape, text};
 use crate::input::RenderInput;
-use photrez_document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D};
+use photrez_document::content::{
+    BlendMode, DocumentView, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
+};
 use photrez_raster::kernel::apply_basic_adjustment;
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::fmt;
 
 /// A composited document image in row-major RGBA order.
@@ -103,9 +105,46 @@ pub fn composite_layers_with_font_data(
     pixels: &dyn RenderInput,
     font_data: Option<&[u8]>,
 ) -> Result<CompositedRgba, CompositeError> {
-    let (width, height) = document_dimensions(content)?;
-    let output = composite_layers_in_region_with_font_data(
-        content,
+    composite_document_with_font_data(
+        &content.id,
+        content.width,
+        content.height,
+        &content.layers,
+        pixels,
+        font_data,
+    )
+}
+
+/// Composite a borrowed live-document view with the host's font registered.
+pub fn composite_view_with_font_data(
+    view: DocumentView<'_>,
+    pixels: &dyn RenderInput,
+    font_data: Option<&[u8]>,
+) -> Result<CompositedRgba, CompositeError> {
+    composite_document_with_font_data(
+        view.id,
+        view.width,
+        view.height,
+        view.layers,
+        pixels,
+        font_data,
+    )
+}
+
+fn composite_document_with_font_data<L: Borrow<PtzLayer>>(
+    content_id: &str,
+    document_width: f64,
+    document_height: f64,
+    layers: &[L],
+    pixels: &dyn RenderInput,
+    font_data: Option<&[u8]>,
+) -> Result<CompositedRgba, CompositeError> {
+    let (width, height) = document_dimensions(document_width, document_height)?;
+    let output = composite_document_in_region_with_font_data(
+        content_id,
+        document_width,
+        document_height,
+        layers,
         pixels,
         font_data,
         CompositeRegion {
@@ -138,7 +177,45 @@ pub fn composite_layers_in_region_with_font_data(
     font_data: Option<&[u8]>,
     region: CompositeRegion,
 ) -> Result<CompositedRegionRgba, CompositeError> {
-    let (document_width, document_height) = document_dimensions(content)?;
+    composite_document_in_region_with_font_data(
+        &content.id,
+        content.width,
+        content.height,
+        &content.layers,
+        pixels,
+        font_data,
+        region,
+    )
+}
+
+/// Composite a borrowed live-document view into a clipped region.
+pub fn composite_view_in_region_with_font_data(
+    view: DocumentView<'_>,
+    pixels: &dyn RenderInput,
+    font_data: Option<&[u8]>,
+    region: CompositeRegion,
+) -> Result<CompositedRegionRgba, CompositeError> {
+    composite_document_in_region_with_font_data(
+        view.id,
+        view.width,
+        view.height,
+        view.layers,
+        pixels,
+        font_data,
+        region,
+    )
+}
+
+fn composite_document_in_region_with_font_data<L: Borrow<PtzLayer>>(
+    content_id: &str,
+    document_width: f64,
+    document_height: f64,
+    layers: &[L],
+    pixels: &dyn RenderInput,
+    font_data: Option<&[u8]>,
+    region: CompositeRegion,
+) -> Result<CompositedRegionRgba, CompositeError> {
+    let (document_width, document_height) = document_dimensions(document_width, document_height)?;
     let x = region.x.min(document_width);
     let y = region.y.min(document_height);
     let right = region.x.saturating_add(region.width).min(document_width);
@@ -157,13 +234,13 @@ pub fn composite_layers_in_region_with_font_data(
 
     if clipped.width > 0 && clipped.height > 0 {
         let context = CompositeRegionContext {
-            content_id: &content.id,
+            content_id,
             pixels,
             font_data,
             region: clipped,
         };
-        for layer in content.layers.iter().rev() {
-            composite_layer_in_region(&mut out, &context, layer)?;
+        for layer in layers.iter().rev() {
+            composite_layer_in_region(&mut out, &context, layer.borrow())?;
         }
     }
 
@@ -337,9 +414,9 @@ fn layer_pixels<'a>(
     }
 }
 
-fn document_dimensions(content: &PtzDocumentContent) -> Result<(u32, u32), CompositeError> {
-    let width = integer_dimension(content.width).ok_or(CompositeError::ZeroDocumentDimension)?;
-    let height = integer_dimension(content.height).ok_or(CompositeError::ZeroDocumentDimension)?;
+fn document_dimensions(width: f64, height: f64) -> Result<(u32, u32), CompositeError> {
+    let width = integer_dimension(width).ok_or(CompositeError::ZeroDocumentDimension)?;
+    let height = integer_dimension(height).ok_or(CompositeError::ZeroDocumentDimension)?;
     if (width == 0) != (height == 0) {
         return Err(CompositeError::ZeroDocumentDimension);
     }

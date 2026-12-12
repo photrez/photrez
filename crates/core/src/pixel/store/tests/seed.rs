@@ -148,7 +148,7 @@ fn snapshot(r: &PixelStoreRegistry, layer_ids: &[&str]) -> SeedSnapshot {
         cursor: r.get_history_cursor(DOC),
         version: r.get_history_version(DOC),
         history_len: r.docs.get(DOC).map(|d| d.history.entries.len()),
-        content: r.document_content(DOC).cloned(),
+        content: r.document_content(DOC).map(|view| view.to_ptz_content()),
     }
 }
 
@@ -160,7 +160,12 @@ fn seeded_nondefault_baseline() -> (PixelStoreRegistry, PtzDocumentContent) {
     let content = nondefault_content(DOC);
     r.seed_document(DOC, content.clone())
         .expect("nondefault baseline seed");
-    assert_nondefault_metadata(r.document_content(DOC).expect("seeded content"), DOC);
+    assert_nondefault_metadata(
+        &r.document_content(DOC)
+            .expect("seeded content")
+            .to_ptz_content(),
+        DOC,
+    );
     assert!(
         r.apply_pixel_patch(DOC, "pixels", vec![tile(0, 0, 2, 1, 9)],)
             .is_some()
@@ -221,7 +226,9 @@ fn seed_document_rejects_id_and_dimension_mismatches_without_mutation() {
             before_entries
         );
         assert_eq!(r.get_store_bytes("seed-doc"), Some(before_bytes.clone()));
-        assert!(r.document_content("seed-doc").is_none());
+        // No replica exists to be absent: an unseeded engine reads as an empty view.
+        let content = r.document_content("seed-doc").expect("namespace is open");
+        assert!(content.id.is_empty() && content.layers.is_empty());
     }
 }
 
@@ -285,8 +292,9 @@ fn document_content_round_trips_nondefault_metadata() {
     let (r, _) = seeded_nondefault_baseline();
 
     assert_nondefault_metadata(
-        r.document_content("seed-regression")
-            .expect("nondefault content readback"),
+        &r.document_content("seed-regression")
+            .expect("nondefault content readback")
+            .to_ptz_content(),
         "seed-regression",
     );
 }

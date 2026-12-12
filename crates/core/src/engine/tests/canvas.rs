@@ -4,31 +4,34 @@
 // non-finite rejection, and doc_size undo/redo restoration) is caught. Each arm is
 // checked against the clean-room recomputation below, so a regression does not
 // depend on the arm's own math.
+use super::SeedTestLayers;
 use super::commands::{env, layer};
-use crate::document::content::{LayerType, PtzDocumentContent, SelectionShape, SelectionState};
-use crate::document::layer::LayerMeta;
+use crate::document::content::{
+    LayerType, PtzDocumentContent, PtzLayer, SelectionShape, SelectionState,
+};
 use crate::engine::DocumentCore;
 use crate::wire::command::*;
 
-fn mk(id: &str, x: f64, y: f64, w: f64, h: f64) -> LayerMeta {
+fn mk(id: &str, x: f64, y: f64, w: f64, h: f64) -> PtzLayer {
     let mut l = layer();
     l.id = id.into();
     l.name = id.into();
-    l.x = x;
-    l.y = y;
-    l.width = Some(w);
-    l.height = Some(h);
-    l.scale_x = 1.0;
-    l.scale_y = 1.0;
-    l.rotation = 0.0;
+    l.transform.x = x;
+    l.transform.y = y;
+    l.width = w;
+    l.height = h;
+    l.transform.scale_x = 1.0;
+    l.transform.scale_y = 1.0;
+    l.transform.rotation = 0.0;
     l
 }
 
-fn layer_by(e: &DocumentCore, id: &str) -> LayerMeta {
-    e.snapshot()
+fn layer_by(e: &DocumentCore, id: &str) -> PtzLayer {
+    e.view()
         .layers
-        .into_iter()
+        .iter()
         .find(|l| l.id == id)
+        .map(|l| l.as_ref().clone())
         .expect("layer present in snapshot")
 }
 
@@ -103,8 +106,8 @@ fn ref_apply_crop(
 fn crop_canvas_offsets_unlocked_and_resizes_doc() {
     let mut e = DocumentCore::new();
     let mut locked = mk("B", 5.0, 6.0, 50.0, 50.0);
-    locked.locked = Some(true);
-    e.seed_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0), locked], 0);
+    locked.locked = true;
+    e.seed_test_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0), locked], 0);
 
     e.apply(env(Command::CropCanvas {
         x: 10.0,
@@ -116,27 +119,27 @@ fn crop_canvas_offsets_unlocked_and_resizes_doc() {
 
     // Unlocked A shifted by (-x, -y).
     let a = layer_by(&e, "A");
-    assert!(close(a.x, 90.0));
-    assert!(close(a.y, 180.0));
+    assert!(close(a.transform.x, 90.0));
+    assert!(close(a.transform.y, 180.0));
     // Locked B untouched.
     let b = layer_by(&e, "B");
-    assert!(close(b.x, 5.0));
-    assert!(close(b.y, 6.0));
+    assert!(close(b.transform.x, 5.0));
+    assert!(close(b.transform.y, 6.0));
     // Document size set.
     assert_eq!(e.doc_size(), Some((500.0, 400.0)));
     // One history entry, DV bumped once.
     assert_eq!(e.entries.len(), 1);
     assert_eq!(e.entries[0].label, "Crop Canvas");
     assert_eq!(e.version(), 1);
-    // Delta is an ordered Upsert of every layer.
-    let changes = e.snapshot();
+    // The view carries every layer.
+    let changes = e.view();
     assert_eq!(changes.layers.len(), 2);
 }
 
 #[test]
 fn crop_canvas_clears_selection() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
     e.set_engine_selection(Some(SelectionState {
         x: 1.0,
         y: 2.0,
@@ -160,11 +163,11 @@ fn crop_canvas_clears_selection() {
 }
 
 #[test]
-fn crop_canvas_no_seeded_shadow_still_sets_doc_size() {
-    // Canvas arms do NOT require a seeded canonical shadow (unlike merge/flatten).
+fn crop_canvas_without_seeded_doc_still_sets_doc_size() {
+    // Canvas arms do NOT require a seeded document (unlike merge/flatten).
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
-    assert!(e.ptz_content().is_none());
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    assert!(e.doc_size().is_none());
 
     e.apply(env(Command::CropCanvas {
         x: 10.0,
@@ -175,15 +178,15 @@ fn crop_canvas_no_seeded_shadow_still_sets_doc_size() {
     .unwrap();
 
     assert_eq!(e.doc_size(), Some((800.0, 600.0)));
-    assert!(e.ptz_content().is_none());
+    assert_eq!(e.view().layers.len(), 1);
 }
 
 #[test]
-fn crop_canvas_syncs_shadow_dims_when_seeded() {
+fn crop_canvas_syncs_doc_dims_when_seeded() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
     e.seed_ptz(canonical_dim_doc());
-    assert_eq!(e.ptz_content().unwrap().width, 10.0);
+    assert_eq!(e.doc_size(), Some((10.0, 10.0)));
 
     e.apply(env(Command::CropCanvas {
         x: 0.0,
@@ -193,15 +196,15 @@ fn crop_canvas_syncs_shadow_dims_when_seeded() {
     }))
     .unwrap();
 
-    assert_eq!(e.ptz_content().unwrap().width, 320.0);
-    assert_eq!(e.ptz_content().unwrap().height, 240.0);
+    assert_eq!(e.doc_size(), Some((320.0, 240.0)));
+    assert_eq!((e.view().width, e.view().height), (320.0, 240.0));
 }
 
 #[test]
 fn crop_canvas_non_positive_is_silent_noop() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0)], 0);
-    let snap_before = e.snapshot();
+    e.seed_test_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0)], 0);
+    let snap_before = e.layers().to_vec();
 
     // width <= 0: no entry, snapshot unchanged, DV still bumps once.
     e.apply(env(Command::CropCanvas {
@@ -215,14 +218,14 @@ fn crop_canvas_non_positive_is_silent_noop() {
     assert_eq!(e.entries.len(), 0);
     assert_eq!(e.version(), 1);
     assert_eq!(e.doc_size(), None);
-    assert_eq!(e.snapshot().layers, snap_before.layers);
+    assert_eq!(e.layers(), snap_before.as_slice());
 }
 
 #[test]
 fn crop_canvas_non_finite_rejects_before_mutation() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0)], 0);
-    let snap_before = e.snapshot();
+    e.seed_test_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0)], 0);
+    let snap_before = e.layers().to_vec();
 
     let res = e.apply(env(Command::CropCanvas {
         x: f64::NAN,
@@ -236,16 +239,16 @@ fn crop_canvas_non_finite_rejects_before_mutation() {
     assert_eq!(e.entries.len(), 0);
     assert_eq!(e.version(), 0);
     assert_eq!(e.doc_size(), None);
-    assert_eq!(e.snapshot().layers, snap_before.layers);
+    assert_eq!(e.layers(), snap_before.as_slice());
 }
 
 #[test]
 fn crop_canvas_overflowed_position_rejects_before_mutation() {
-    // RED before fix: the first crop moved the layer to a finite 1e308 and
-    // the second identical crop overflowed it to infinity and committed.
-    // GREEN: the overflow rejects with E_INVALID and nothing mutates.
+    // The first crop lands the layer at a finite position near 1e308. The
+    // second identical crop would overflow it, so it rejects with E_INVALID
+    // and the layers stay unchanged.
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
     let crop = || {
         env(Command::CropCanvas {
             x: -1e308,
@@ -255,18 +258,18 @@ fn crop_canvas_overflowed_position_rejects_before_mutation() {
         })
     };
     e.apply(crop()).expect("the first crop lands finite");
-    let snap_before = e.snapshot();
+    let snap_before = e.layers().to_vec();
     let res = e.apply(crop());
     assert!(res.is_err(), "the overflowing crop must be refused");
     assert_eq!(res.unwrap_err().code, "E_INVALID");
-    assert_eq!(e.snapshot().layers, snap_before.layers);
+    assert_eq!(e.layers(), snap_before.as_slice());
 }
 
 #[test]
 fn apply_crop_reduces_a_huge_finite_rotation_before_placing_layers() {
     let apply = |rotation: f64| {
         let mut e = DocumentCore::new();
-        e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
+        e.seed_test_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
         e.apply(env(Command::ApplyCrop {
             x: 10.0,
             y: 10.0,
@@ -280,21 +283,26 @@ fn apply_crop_reduces_a_huge_finite_rotation_before_placing_layers() {
         }))
         .unwrap();
         let a = layer_by(&e, "A");
-        (a.x, a.y, a.scale_x, a.scale_y, a.rotation)
+        (
+            a.transform.x,
+            a.transform.y,
+            a.transform.scale_x,
+            a.transform.scale_y,
+            a.transform.rotation,
+        )
     };
-    // Red: `f64::MAX` reached the radian conversion unreduced, so its placement
-    // differed from the equivalent reduced angle.
+    // A `f64::MAX` rotation places layers exactly like the equivalent reduced
+    // angle, `f64::MAX % 360.0`.
     let huge = apply(f64::MAX);
     let reduced = apply(f64::MAX % 360.0);
     assert_eq!(huge, reduced);
 
-    // RED before fix: subtracting the reduced crop rotation from a huge
-    // layer rotation rounded in binary64 (2^60 - 136 -> 2^60 - 128), so
-    // equal rotations left a residue of 8 instead of cancelling to 0.
+    // Equal huge layer and crop rotations cancel exactly to 0, even though
+    // binary64 rounds 2^60 - 136 to 2^60 - 128.
     let mut e = DocumentCore::new();
     let mut huge_layer = mk("A", 100.0, 100.0, 200.0, 100.0);
-    huge_layer.rotation = (1u64 << 60) as f64;
-    e.seed_layers(vec![huge_layer], 0);
+    huge_layer.transform.rotation = (1u64 << 60) as f64;
+    e.seed_test_layers(vec![huge_layer], 0);
     e.apply(env(Command::ApplyCrop {
         x: 10.0,
         y: 10.0,
@@ -308,7 +316,7 @@ fn apply_crop_reduces_a_huge_finite_rotation_before_placing_layers() {
     }))
     .unwrap();
     assert_eq!(
-        layer_by(&e, "A").rotation,
+        layer_by(&e, "A").transform.rotation,
         0.0,
         "equal huge rotations must cancel exactly"
     );
@@ -316,14 +324,14 @@ fn apply_crop_reduces_a_huge_finite_rotation_before_placing_layers() {
 
 #[test]
 fn destructive_crop_refuses_a_transformed_raster() {
-    // RED before fix: the bake kept or cleared source pixels by center
-    // position, so a 4x-scaled raster pixel painting inside the crop was
-    // cleared. GREEN: refused before mutation; aligned rasters proceed.
+    // A 4x-scaled raster whose pixel paints inside the crop is refused with
+    // E_INVALID before mutation. An aligned raster proceeds, and the
+    // non-destructive crop keeps working.
     let mut e = DocumentCore::new();
     let mut raster = mk("A", -0.25, 0.0, 1.0, 1.0);
-    raster.layer_type = Some(LayerType::Raster);
-    raster.scale_x = 4.0;
-    e.seed_layers(vec![raster], 0);
+    raster.layer_type = LayerType::Raster;
+    raster.transform.scale_x = 4.0;
+    e.seed_test_layers(vec![raster], 0);
     let crop = |delete: bool| {
         env(Command::ApplyCrop {
             x: 0.0,
@@ -347,9 +355,9 @@ fn destructive_crop_refuses_a_transformed_raster() {
     // whose only pixel center maps outside the 1px-tall output.
     let mut e = DocumentCore::new();
     let mut rotated = mk("A", 0.0, 0.0, 1.0, 1.0);
-    rotated.layer_type = Some(LayerType::Raster);
-    rotated.rotation = 90.0;
-    e.seed_layers(vec![rotated], 0);
+    rotated.layer_type = LayerType::Raster;
+    rotated.transform.rotation = 90.0;
+    e.seed_test_layers(vec![rotated], 0);
     let rejected = e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
@@ -372,9 +380,9 @@ fn destructive_crop_refuses_a_transformed_raster() {
     // x=5, cleared by the bake) into the last retained pixel at 25%.
     let mut e = DocumentCore::new();
     let mut scaled = mk("A", 0.0, 0.0, 3.0, 1.0);
-    scaled.layer_type = Some(LayerType::Raster);
-    scaled.scale_x = 2.0;
-    e.seed_layers(vec![scaled], 0);
+    scaled.layer_type = LayerType::Raster;
+    scaled.transform.scale_x = 2.0;
+    e.seed_test_layers(vec![scaled], 0);
     let crop = |delete: bool| {
         env(Command::ApplyCrop {
             x: 0.0,
@@ -400,14 +408,13 @@ fn destructive_crop_refuses_a_transformed_raster() {
 
 #[test]
 fn destructive_crop_allows_a_grid_aligned_flipped_raster() {
-    // RED before fix: every flip was refused, even an integer-aligned one
-    // whose pixels all stay inside the crop. GREEN: a flip mirrors pixel
-    // centers onto the same grid, so alignment is the only test.
+    // A flip mirrors pixel centers onto the same grid, so alignment is the
+    // only test: an integer-aligned flipped raster keeps every pixel.
     let mut e = DocumentCore::new();
     let mut flipped = mk("A", 10.0, 10.0, 50.0, 50.0);
-    flipped.layer_type = Some(LayerType::Raster);
-    flipped.flip_h = Some(true);
-    e.seed_layers(vec![flipped], 0);
+    flipped.layer_type = LayerType::Raster;
+    flipped.transform.flip_h = true;
+    e.seed_test_layers(vec![flipped], 0);
     e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
@@ -425,9 +432,9 @@ fn destructive_crop_allows_a_grid_aligned_flipped_raster() {
     // actually clears its edge texels (centers reach x=60 in a 60px crop).
     let mut e = DocumentCore::new();
     let mut flipped = mk("A", 10.5, 10.0, 50.0, 50.0);
-    flipped.layer_type = Some(LayerType::Raster);
-    flipped.flip_h = Some(true);
-    e.seed_layers(vec![flipped], 0);
+    flipped.layer_type = LayerType::Raster;
+    flipped.transform.flip_h = true;
+    e.seed_test_layers(vec![flipped], 0);
     let rejected = e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
@@ -444,15 +451,15 @@ fn destructive_crop_allows_a_grid_aligned_flipped_raster() {
 
 #[test]
 fn destructive_crop_exempts_the_fill_reset_background() {
-    // RED before fix: an off-grid flipped Background refused the crop
-    // even though the fill samples it through its placement and resets
-    // it to identity, so the deletion bake clears nothing from it.
+    // An off-grid flipped Background does not refuse the crop. The fill
+    // samples it through its placement and resets it to identity, so the
+    // deletion bake clears nothing from it.
     let background = |locked: bool| {
         let mut layer = mk("BG", 0.5, 0.5, 3.0, 1.0);
-        layer.layer_type = Some(LayerType::Raster);
+        layer.layer_type = LayerType::Raster;
         layer.is_background = Some(true);
-        layer.flip_h = Some(true);
-        layer.locked = Some(locked);
+        layer.transform.flip_h = true;
+        layer.locked = locked;
         layer
     };
     let crop = |fill: Option<[u8; 4]>| {
@@ -469,21 +476,21 @@ fn destructive_crop_exempts_the_fill_reset_background() {
         })
     };
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![background(false)], 0);
+    e.seed_test_layers(vec![background(false)], 0);
     assert_eq!(
         e.apply(crop(None)).unwrap_err().code,
         "E_INVALID",
         "without the fill reset the off-grid flip is refused"
     );
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![background(false)], 0);
+    e.seed_test_layers(vec![background(false)], 0);
     e.apply(crop(Some([0, 0, 255, 255])))
         .expect("the fill reset exempts the Background");
 
     // A base-locked Background is not exempt: the fill would replace its
     // pixels, so the crop is refused before mutation.
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![background(true)], 0);
+    e.seed_test_layers(vec![background(true)], 0);
     let version = e.version();
     assert_eq!(
         e.apply(crop(Some([0, 0, 255, 255]))).unwrap_err().code,
@@ -491,13 +498,13 @@ fn destructive_crop_exempts_the_fill_reset_background() {
         "fill cannot replace a locked Background"
     );
     assert_eq!(e.version(), version, "the refusal mutates nothing");
-    assert_eq!(layer_by(&e, "BG").x, 0.5);
+    assert_eq!(layer_by(&e, "BG").transform.x, 0.5);
 }
 
 #[test]
 fn apply_crop_plain_rect_recenters_layer() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
+    e.seed_test_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
 
     e.apply(env(Command::ApplyCrop {
         x: 50.0,
@@ -515,11 +522,11 @@ fn apply_crop_plain_rect_recenters_layer() {
     // Worked calculation: center (200,150) -> crop center (100,100) -> offset (100,50),
     // rotated 0 -> final center (150,100) -> new top-left (50,50).
     let a = layer_by(&e, "A");
-    assert!(close(a.x, 50.0));
-    assert!(close(a.y, 50.0));
-    assert!(close(a.scale_x, 1.0));
-    assert!(close(a.scale_y, 1.0));
-    assert!(close(a.rotation, 0.0));
+    assert!(close(a.transform.x, 50.0));
+    assert!(close(a.transform.y, 50.0));
+    assert!(close(a.transform.scale_x, 1.0));
+    assert!(close(a.transform.scale_y, 1.0));
+    assert!(close(a.transform.rotation, 0.0));
     assert_eq!(e.doc_size(), Some((100.0, 100.0)));
 }
 
@@ -529,10 +536,10 @@ fn apply_crop_with_rotation_and_target_matches_the_worked_numbers() {
     // Layer at (100,100), 200x100, rotation 179; crop 50x50 at (10,10) rotated -5,
     // written out to 100x200 (forces a normalize_rotation wrap on
     // layer.rotation minus the crop rotation).
-    e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
+    e.seed_test_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
     {
         let mut l = e.layers.get(0).expect("present").clone();
-        l.rotation = 179.0;
+        l.transform.rotation = 179.0;
         e.layers = e.layers.replaced(0, l);
     }
 
@@ -553,18 +560,23 @@ fn apply_crop_with_rotation_and_target_matches_the_worked_numbers() {
     let (ex, ey, esx, esy, erot) = ref_apply_crop(
         10.0, 10.0, 50.0, 50.0, -5.0, 100.0, 200.0, 100.0, 100.0, 200.0, 100.0, 179.0,
     );
-    assert!(close(a.x, ex), "x {} vs {}", a.x, ex);
-    assert!(close(a.y, ey), "y {} vs {}", a.y, ey);
-    assert!(close(a.scale_x, esx));
-    assert!(close(a.scale_y, esy));
-    assert!(close(a.rotation, erot), "rot {} vs {}", a.rotation, erot);
+    assert!(close(a.transform.x, ex), "x {} vs {}", a.transform.x, ex);
+    assert!(close(a.transform.y, ey), "y {} vs {}", a.transform.y, ey);
+    assert!(close(a.transform.scale_x, esx));
+    assert!(close(a.transform.scale_y, esy));
+    assert!(
+        close(a.transform.rotation, erot),
+        "rot {} vs {}",
+        a.transform.rotation,
+        erot
+    );
     assert_eq!(e.doc_size(), Some((100.0, 200.0)));
 }
 
 #[test]
 fn apply_crop_rotation_turns_the_layer_the_other_way() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 0.0, 0.0, 100.0, 100.0)], 0);
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 100.0, 100.0)], 0);
 
     e.apply(env(Command::ApplyCrop {
         x: 0.0,
@@ -583,16 +595,20 @@ fn apply_crop_rotation_turns_the_layer_the_other_way() {
     // pointer's clockwise turn), and the crop turns the content the other
     // way, so a crop rotation of 30 degrees leaves the layer at -30.
     let a = layer_by(&e, "A");
-    assert!(close(a.rotation, -30.0), "rot {}", a.rotation);
+    assert!(
+        close(a.transform.rotation, -30.0),
+        "rot {}",
+        a.transform.rotation
+    );
 }
 
 #[test]
 fn huge_finite_crop_rotation_keeps_layer_transforms_finite() {
-    // RED before fix: (-rot * PI) overflowed to infinity near f64::MAX, so
-    // cos/sin produced NaN and every layer transform became NaN. Green: divide
-    // before multiplying, so a finite degree input stays finite.
+    // A finite degree input (`f64::MAX`) keeps every layer transform finite.
+    // The radians conversion divides before it multiplies, so it cannot
+    // overflow to infinity and turn cos/sin into NaN.
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 10.0, 20.0, 40.0, 30.0)], 0);
+    e.seed_test_layers(vec![mk("A", 10.0, 20.0, 40.0, 30.0)], 0);
 
     e.apply(env(Command::ApplyCrop {
         x: 0.0,
@@ -609,11 +625,11 @@ fn huge_finite_crop_rotation_keeps_layer_transforms_finite() {
 
     let a = layer_by(&e, "A");
     assert!(
-        a.x.is_finite()
-            && a.y.is_finite()
-            && a.scale_x.is_finite()
-            && a.scale_y.is_finite()
-            && a.rotation.is_finite(),
+        a.transform.x.is_finite()
+            && a.transform.y.is_finite()
+            && a.transform.scale_x.is_finite()
+            && a.transform.scale_y.is_finite()
+            && a.transform.rotation.is_finite(),
         "layer transform must stay finite: {a:?}"
     );
 }
@@ -621,7 +637,7 @@ fn huge_finite_crop_rotation_keeps_layer_transforms_finite() {
 #[test]
 fn apply_crop_half_target_pair_rejects() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
     let res = e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
@@ -641,8 +657,8 @@ fn apply_crop_half_target_pair_rejects() {
 #[test]
 fn apply_crop_non_finite_rotation_rejects() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
-    let snap_before = e.snapshot();
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    let snap_before = e.layers().to_vec();
     let res = e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
@@ -660,7 +676,7 @@ fn apply_crop_non_finite_rotation_rejects() {
     assert_eq!(e.entries.len(), 0);
     assert_eq!(e.version(), 0);
     assert_eq!(e.doc_size(), None);
-    assert_eq!(e.snapshot().layers, snap_before.layers);
+    assert_eq!(e.layers(), snap_before.as_slice());
 }
 
 #[test]
@@ -674,8 +690,8 @@ fn apply_crop_non_finite_target_rejects_before_mutation() {
         (200.0, f64::NEG_INFINITY),
     ] {
         let mut e = DocumentCore::new();
-        e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
-        let snap_before = e.snapshot();
+        e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+        let snap_before = e.layers().to_vec();
 
         let res = e.apply(env(Command::ApplyCrop {
             x: 0.0,
@@ -697,17 +713,18 @@ fn apply_crop_non_finite_target_rejects_before_mutation() {
         assert!(e.entries.is_empty());
         assert_eq!(e.version(), 0);
         assert_eq!(e.doc_size(), None);
-        assert_eq!(e.snapshot().layers, snap_before.layers);
+        assert_eq!(e.layers(), snap_before.as_slice());
     }
 }
 
 #[test]
 fn apply_crop_non_finite_placement_rejects_before_mutation() {
-    // RED before fix: the crop scaled a finite but extreme layer position into
-    // infinity, saved it as `null`, and the file could not be reopened.
+    // A crop that scales an extreme finite layer position (1.0e307) into
+    // infinity rejects with E_INVALID before mutation. A non-finite coordinate
+    // serializes as `null` and leaves the file unopenable.
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 1.0e307, 0.0, 50.0, 50.0)], 0);
-    let snap_before = e.snapshot();
+    e.seed_test_layers(vec![mk("A", 1.0e307, 0.0, 50.0, 50.0)], 0);
+    let snap_before = e.layers().to_vec();
     let res = e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
@@ -724,7 +741,7 @@ fn apply_crop_non_finite_placement_rejects_before_mutation() {
     assert!(e.entries.is_empty());
     assert_eq!(e.version(), 0);
     assert_eq!(e.doc_size(), None);
-    assert_eq!(e.snapshot().layers, snap_before.layers);
+    assert_eq!(e.layers(), snap_before.as_slice());
 }
 
 #[test]
@@ -735,8 +752,8 @@ fn apply_crop_oversized_output_rejects_before_mutation() {
         (16_385.0, 100.0, None, None),
     ] {
         let mut e = DocumentCore::new();
-        e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
-        let snap_before = e.snapshot();
+        e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+        let snap_before = e.layers().to_vec();
 
         let res = e.apply(env(Command::ApplyCrop {
             x: 0.0,
@@ -758,14 +775,14 @@ fn apply_crop_oversized_output_rejects_before_mutation() {
         assert!(e.entries.is_empty());
         assert_eq!(e.version(), 0);
         assert_eq!(e.doc_size(), None);
-        assert_eq!(e.snapshot().layers, snap_before.layers);
+        assert_eq!(e.layers(), snap_before.as_slice());
     }
 }
 
 #[test]
 fn apply_crop_accepts_output_at_the_maximum_edge() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
 
     e.apply(env(Command::ApplyCrop {
         x: 0.0,
@@ -791,7 +808,7 @@ fn crop_then_rename_undo_undo_restores_transforms_doc_size_and_name_lifo() {
     // rename), proving the mixed-stack walker restores both layer transforms AND
     // document size on the canvas entry.
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0)], 0);
 
     e.apply(env(Command::CropCanvas {
         x: 10.0,
@@ -800,7 +817,7 @@ fn crop_then_rename_undo_undo_restores_transforms_doc_size_and_name_lifo() {
         height: 400.0,
     }))
     .unwrap();
-    assert_eq!(layer_by(&e, "A").x, 90.0);
+    assert_eq!(layer_by(&e, "A").transform.x, 90.0);
     assert_eq!(e.doc_size(), Some((500.0, 400.0)));
 
     e.apply(env(Command::Rename {
@@ -813,21 +830,21 @@ fn crop_then_rename_undo_undo_restores_transforms_doc_size_and_name_lifo() {
     // Undo #1 (Rename): name back to "A"; transform + doc size retained.
     e.apply(env(Command::Undo)).unwrap();
     assert_eq!(layer_by(&e, "A").name, "A");
-    assert_eq!(layer_by(&e, "A").x, 90.0);
+    assert_eq!(layer_by(&e, "A").transform.x, 90.0);
     assert_eq!(e.doc_size(), Some((500.0, 400.0)));
 
     // Undo #2 (CropCanvas): transform + doc size restored to pre-crop.
     e.apply(env(Command::Undo)).unwrap();
-    assert_eq!(layer_by(&e, "A").x, 100.0);
-    assert_eq!(layer_by(&e, "A").y, 200.0);
+    assert_eq!(layer_by(&e, "A").transform.x, 100.0);
+    assert_eq!(layer_by(&e, "A").transform.y, 200.0);
     assert_eq!(e.doc_size(), None, "second undo restores document size too");
 }
 
 #[test]
 fn apply_crop_non_positive_is_silent_noop() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
-    let snap_before = e.snapshot();
+    e.seed_test_layers(vec![mk("A", 100.0, 100.0, 200.0, 100.0)], 0);
+    let snap_before = e.layers().to_vec();
     e.apply(env(Command::ApplyCrop {
         x: 0.0,
         y: 0.0,
@@ -843,13 +860,13 @@ fn apply_crop_non_positive_is_silent_noop() {
     assert_eq!(e.entries.len(), 0);
     assert_eq!(e.version(), 1);
     assert_eq!(e.doc_size(), None);
-    assert_eq!(e.snapshot().layers, snap_before.layers);
+    assert_eq!(e.layers(), snap_before.as_slice());
 }
 
 #[test]
 fn apply_crop_clears_selection() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
     e.set_engine_selection(Some(SelectionState {
         x: 1.0,
         y: 2.0,
@@ -875,24 +892,23 @@ fn apply_crop_clears_selection() {
 }
 
 #[test]
-fn resize_canvas_sets_dims_and_empty_delta() {
+fn resize_canvas_sets_dims_and_keeps_layers() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
 
-    let res = e
-        .apply(env(Command::ResizeCanvas {
-            width: 800.0,
-            height: 600.0,
-        }))
-        .unwrap();
+    e.apply(env(Command::ResizeCanvas {
+        width: 800.0,
+        height: 600.0,
+    }))
+    .unwrap();
 
     assert_eq!(e.doc_size(), Some((800.0, 600.0)));
     // Layers untouched.
     let a = layer_by(&e, "A");
-    assert!(close(a.x, 10.0));
-    assert!(close(a.y, 20.0));
-    // Empty layer delta, but an entry exists (doc effect rides the snapshot).
-    assert_eq!(res.delta.changes.len(), 0);
+    assert!(close(a.transform.x, 10.0));
+    assert!(close(a.transform.y, 20.0));
+    assert_eq!(e.view().layers.len(), 1);
+    // The doc-size effect still records one entry with no affected layers.
     assert_eq!(e.entries.len(), 1);
     assert_eq!(e.entries[0].label, "Resize Canvas");
     assert_eq!(e.entries[0].affected_layer_ids.len(), 0);
@@ -901,8 +917,8 @@ fn resize_canvas_sets_dims_and_empty_delta() {
 #[test]
 fn resize_canvas_non_positive_is_silent_noop() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
-    let snap_before = e.snapshot();
+    e.seed_test_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
+    let snap_before = e.layers().to_vec();
     e.apply(env(Command::ResizeCanvas {
         width: -1.0,
         height: 600.0,
@@ -911,13 +927,13 @@ fn resize_canvas_non_positive_is_silent_noop() {
     assert_eq!(e.entries.len(), 0);
     assert_eq!(e.version(), 1);
     assert_eq!(e.doc_size(), None);
-    assert_eq!(e.snapshot().layers, snap_before.layers);
+    assert_eq!(e.layers(), snap_before.as_slice());
 }
 
 #[test]
 fn resize_canvas_non_finite_rejects() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
     let res = e.apply(env(Command::ResizeCanvas {
         width: f64::INFINITY,
         height: 600.0,
@@ -930,7 +946,7 @@ fn resize_canvas_non_finite_rejects() {
 #[test]
 fn crop_canvas_undo_redo_restores_transforms_and_doc_size() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0)], 0);
 
     e.apply(env(Command::CropCanvas {
         x: 10.0,
@@ -939,16 +955,16 @@ fn crop_canvas_undo_redo_restores_transforms_and_doc_size() {
         height: 400.0,
     }))
     .unwrap();
-    assert_eq!(layer_by(&e, "A").x, 90.0);
+    assert_eq!(layer_by(&e, "A").transform.x, 90.0);
     assert_eq!(e.doc_size(), Some((500.0, 400.0)));
 
     e.apply(env(Command::Undo)).unwrap();
-    assert!(close(layer_by(&e, "A").x, 100.0));
-    assert!(close(layer_by(&e, "A").y, 200.0));
+    assert!(close(layer_by(&e, "A").transform.x, 100.0));
+    assert!(close(layer_by(&e, "A").transform.y, 200.0));
     assert_eq!(e.doc_size(), None, "undo must restore document size too");
 
     e.apply(env(Command::Redo)).unwrap();
-    assert_eq!(layer_by(&e, "A").x, 90.0);
+    assert_eq!(layer_by(&e, "A").transform.x, 90.0);
     assert_eq!(
         e.doc_size(),
         Some((500.0, 400.0)),
@@ -959,7 +975,7 @@ fn crop_canvas_undo_redo_restores_transforms_and_doc_size() {
 #[test]
 fn resize_canvas_undo_redo_restores_doc_size() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
 
     e.apply(env(Command::ResizeCanvas {
         width: 800.0,
@@ -980,16 +996,14 @@ fn resize_canvas_undo_redo_restores_doc_size() {
 }
 
 #[test]
-fn flatten_then_crop_keeps_shadow_dims_coherent() {
-    // Flatten then crop: the crop arm syncs the shadow dims to the crop rect even
-    // though the shadow layer set is otherwise governed by reconcile. A Flatten-
-    // minted layer is engine-only and unknown to the seeded shadow, so reconcile
-    // correctly marks the shadow incomplete; that is expected, not an arm defect.
+fn flatten_then_crop_keeps_doc_dims_coherent() {
+    // Flatten then crop: the crop arm syncs the document size to the crop rect
+    // even after Flatten minted a new merged layer.
     let mut e = DocumentCore::new();
-    // seed_ptz FIRST: the dim doc carries no layers, so up-projection would
-    // otherwise wipe the engine set; seed the layers AFTER so they survive.
+    // seed_ptz FIRST: the dim doc carries no layers, so the later layer seed
+    // survives; seed_ptz only takes a baseline size when none exists.
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(
+    e.seed_test_layers(
         vec![mk("A", 0.0, 0.0, 50.0, 50.0), mk("B", 5.0, 5.0, 40.0, 40.0)],
         0,
     );
@@ -997,7 +1011,7 @@ fn flatten_then_crop_keeps_shadow_dims_coherent() {
         merged_id: "BG".into(),
     }))
     .unwrap();
-    assert_eq!(e.snapshot().layers.len(), 1);
+    assert_eq!(e.view().layers.len(), 1);
 
     e.apply(env(Command::CropCanvas {
         x: 0.0,
@@ -1007,148 +1021,124 @@ fn flatten_then_crop_keeps_shadow_dims_coherent() {
     }))
     .unwrap();
 
-    let sh = e.ptz_content().unwrap();
-    // Dim sync is what the arm guarantees.
-    assert_eq!(sh.width, 300.0);
-    assert_eq!(sh.height, 200.0);
-    // The engine-minted BG layer is not in the seeded shadow, so the shadow is
-    // correctly flagged incomplete (reconcile cannot reconstruct it). Layer-set
-    // sync is reconcile's concern, not the crop arm's.
-    assert!(e.replica_incomplete());
+    assert_eq!(e.doc_size(), Some((300.0, 200.0)));
 }
 
-// Additive document-size delta signal (RenderDelta.width/height). These pin the
-// wire contract consumers use to resize the canvas from a delta without re-reading
-// the snapshot: the canvas arms carry the new size, Resize Canvas carries it with
-// an EMPTY layer delta, the undo/redo walker carries the restored size only when it
-// actually changed, and metadata entries carry None.
+// Document-size state after each canvas arm and its undo/redo walker: the canvas
+// arms set the new size, Resize Canvas sets it without touching layers, undo/redo
+// restore the previous size, and a metadata undo leaves it unchanged.
 
 #[test]
-fn crop_canvas_delta_carries_new_doc_dims() {
+fn crop_canvas_sets_new_doc_dims() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
-    let res = e
-        .apply(env(Command::CropCanvas {
-            x: 0.0,
-            y: 0.0,
-            width: 320.0,
-            height: 240.0,
-        }))
-        .unwrap();
-    assert_eq!(res.delta.width, Some(320.0));
-    assert_eq!(res.delta.height, Some(240.0));
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    e.apply(env(Command::CropCanvas {
+        x: 0.0,
+        y: 0.0,
+        width: 320.0,
+        height: 240.0,
+    }))
+    .unwrap();
+    assert_eq!(e.doc_size(), Some((320.0, 240.0)));
 }
 
 #[test]
-fn apply_crop_delta_carries_final_target_dims() {
+fn apply_crop_sets_final_target_dims() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 10.0, 10.0, 50.0, 50.0)], 0);
-    let res = e
-        .apply(env(Command::ApplyCrop {
-            x: 0.0,
-            y: 0.0,
-            width: 100.0,
-            height: 100.0,
-            rotation: None,
-            target_width: Some(200.0),
-            target_height: Some(100.0),
-            delete_cropped_pixels: false,
-            fill_background: None,
-        }))
-        .unwrap();
-    assert_eq!(res.delta.width, Some(200.0));
-    assert_eq!(res.delta.height, Some(100.0));
+    e.seed_test_layers(vec![mk("A", 10.0, 10.0, 50.0, 50.0)], 0);
+    e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        rotation: None,
+        target_width: Some(200.0),
+        target_height: Some(100.0),
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }))
+    .unwrap();
+    assert_eq!(e.doc_size(), Some((200.0, 100.0)));
 }
 
 #[test]
-fn resize_canvas_delta_carries_dims_with_empty_changes() {
+fn resize_canvas_sets_dims_without_changing_layers() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
-    let res = e
-        .apply(env(Command::ResizeCanvas {
-            width: 800.0,
-            height: 600.0,
-        }))
-        .unwrap();
-    assert!(res.delta.changes.is_empty());
-    assert_eq!(res.delta.width, Some(800.0));
-    assert_eq!(res.delta.height, Some(600.0));
+    e.seed_test_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
+    e.apply(env(Command::ResizeCanvas {
+        width: 800.0,
+        height: 600.0,
+    }))
+    .unwrap();
+    assert_eq!(e.view().layers.len(), 1);
+    assert_eq!(e.doc_size(), Some((800.0, 600.0)));
 }
 
 #[test]
-fn undo_and_redo_of_resize_carry_restored_dims() {
+fn undo_and_redo_of_resize_restore_dims() {
     let mut e = DocumentCore::new();
     // Seed a baseline size so the undo has a concrete size to restore (not None).
-    // seed_ptz first: the dim doc carries no layers, so the later seed_layers
+    // seed_ptz first: the dim doc carries no layers, so the later layer seed
     // survives and doc_size keeps its Some((10,10)) baseline.
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
+    e.seed_test_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);
     e.apply(env(Command::ResizeCanvas {
         width: 800.0,
         height: 600.0,
     }))
     .unwrap();
 
-    let undo = e.apply(env(Command::Undo)).unwrap();
+    e.apply(env(Command::Undo)).unwrap();
     assert_eq!(e.doc_size(), Some((10.0, 10.0)));
-    assert_eq!(undo.delta.width, Some(10.0));
-    assert_eq!(undo.delta.height, Some(10.0));
 
-    let redo = e.apply(env(Command::Redo)).unwrap();
+    e.apply(env(Command::Redo)).unwrap();
     assert_eq!(e.doc_size(), Some((800.0, 600.0)));
-    assert_eq!(redo.delta.width, Some(800.0));
-    assert_eq!(redo.delta.height, Some(600.0));
 }
 
 #[test]
-fn undo_of_metadata_keeps_delta_dims_none() {
+fn undo_of_metadata_keeps_doc_dims() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0)], 0);
-    let crop = e
-        .apply(env(Command::CropCanvas {
-            x: 10.0,
-            y: 20.0,
-            width: 500.0,
-            height: 400.0,
-        }))
-        .unwrap();
-    assert_eq!(crop.delta.width, Some(500.0));
+    e.seed_test_layers(vec![mk("A", 100.0, 200.0, 50.0, 50.0)], 0);
+    e.apply(env(Command::CropCanvas {
+        x: 10.0,
+        y: 20.0,
+        width: 500.0,
+        height: 400.0,
+    }))
+    .unwrap();
+    assert_eq!(e.doc_size(), Some((500.0, 400.0)));
 
     e.apply(env(Command::Rename {
         id: "A".into(),
         name: "Renamed".into(),
     }))
     .unwrap();
-    let undo = e.apply(env(Command::Undo)).unwrap();
+    e.apply(env(Command::Undo)).unwrap();
     assert_eq!(
         e.doc_size(),
         Some((500.0, 400.0)),
         "metadata undo leaves the document size unchanged"
     );
-    assert_eq!(undo.delta.width, None);
-    assert_eq!(undo.delta.height, None);
 }
 
 #[test]
 fn apply_crop_zero_target_is_silent_noop() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![mk("A", 10.0, 10.0, 50.0, 50.0)], 0);
-    let res = e
-        .apply(env(Command::ApplyCrop {
-            x: 0.0,
-            y: 0.0,
-            width: 100.0,
-            height: 100.0,
-            rotation: None,
-            target_width: Some(0.0),
-            target_height: Some(0.0),
-            delete_cropped_pixels: false,
-            fill_background: None,
-        }))
-        .unwrap();
+    e.seed_test_layers(vec![mk("A", 10.0, 10.0, 50.0, 50.0)], 0);
+    e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        rotation: None,
+        target_width: Some(0.0),
+        target_height: Some(0.0),
+        delete_cropped_pixels: false,
+        fill_background: None,
+    }))
+    .unwrap();
     assert_eq!(e.entries.len(), 0, "zero target creates no history entry");
     assert_eq!(e.doc_size(), None, "zero target cannot collapse doc size");
-    assert!(res.delta.changes.is_empty());
-    assert_eq!(res.delta.width, None);
+    assert_eq!(e.view().layers.len(), 1);
     assert_eq!(e.version(), 1, "silent no-op still bumps DV once");
 }

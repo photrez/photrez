@@ -303,7 +303,7 @@ impl PhotrezApp {
                         .sessions
                         .get(&doc_id)
                         .and_then(|session| session.loaded_document().content_snapshot())
-                    && !rename_metadata_fits(content, layer_id, name)
+                    && !rename_metadata_fits(&content.to_ptz_content(), layer_id, name)
                 {
                     return error(
                         "resource_limit",
@@ -754,13 +754,13 @@ impl PhotrezApp {
                         .iter()
                         .any(|layer| layer.is_background == Some(true));
                 if let Err(value) = photrez_core::crop_limits::validate_crop_layer_count(
-                    &content.layers,
+                    content.layers,
                     adds_background,
                     "apply_crop",
                 )
                 .and_then(|()| {
                     photrez_core::crop_limits::validate_crop_decoded_bytes(
-                        &content.layers,
+                        content.layers,
                         crop.fill_background.is_some(),
                         crop.target_width.unwrap_or(width),
                         crop.target_height.unwrap_or(height),
@@ -769,7 +769,7 @@ impl PhotrezApp {
                 })
                 .and_then(|()| {
                     photrez_core::crop_limits::reject_destructive_parametric_crossings(
-                        &content.layers,
+                        content.layers,
                         delete_cropped_pixels,
                         x,
                         y,

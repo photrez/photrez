@@ -90,14 +90,12 @@ impl PixelStoreRegistry {
         Ok(())
     }
 
-    /// Read the canonical typed content seeded into this document's engine.
-    pub fn document_content(&self, doc_id: &str) -> Option<&PtzDocumentContent> {
-        self.docs
-            .get(doc_id)?
-            .history
-            .replica
-            .as_ref()
-            .map(|replica| &replica.doc)
+    /// Read the live document content seeded into this document's engine.
+    pub fn document_content(
+        &self,
+        doc_id: &str,
+    ) -> Option<crate::document::content::DocumentView<'_>> {
+        self.docs.get(doc_id).map(|doc| doc.history.view())
     }
 
     /// Apply one typed command to the document's native history/pixel store,

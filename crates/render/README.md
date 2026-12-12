@@ -16,7 +16,8 @@ CPU compositing and the rasterizers behind it. The package is workspace-internal
 - Where the pixels live. `photrez-core` owns the registry and implements
   `RenderInput` for it; nothing in this package names a registry, a document
   store, or a history type.
-- The layer model. `photrez-document` owns `LayerMeta` and the persisted content.
+- The layer model. `photrez-document` owns `PtzLayer`, `DocumentView` and the
+  persisted content.
 - File I/O and GPUI.
 
 Compositing is the CPU authority: the output is correct without a GPU, and any

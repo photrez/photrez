@@ -1,55 +1,12 @@
 use super::*;
-use crate::document::content::{BlendMode, LayerType};
+use crate::document::content::{BlendMode, LayerType, Transform2D};
 
 impl DocumentCore {
     pub(super) fn apply_create_or_delete_arm(
         &mut self,
         command: Command,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    ) -> Result<(), ProtocolError> {
         match command {
-            Command::Ping { echo } => {
-                let id = format!("ping:{}", echo);
-                let layer = LayerMeta {
-                    id: id.clone(),
-                    name: echo.clone(),
-                    visible: true,
-                    opacity: 1.0,
-                    resource_id: self.next_resource,
-                    x: 0.0,
-                    y: 0.0,
-                    scale_x: 1.0,
-                    scale_y: 1.0,
-                    rotation: 0.0,
-                    dirty_rect: Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    }),
-                    layer_type: None,
-                    blend_mode: None,
-                    locked: None,
-                    lock_transparency: None,
-                    lock_position: None,
-                    lock_rotation: None,
-                    is_background: None,
-                    has_adjustments: Some(false),
-                    width: None,
-                    height: None,
-                    flip_h: None,
-                    flip_v: None,
-                    shape_params: None,
-                    text_data: None,
-                    basic_adjustment: None,
-                };
-                if let Some(pos) = self.layers.position_by_id(&id) {
-                    self.layers = self.layers.replaced(pos, layer.clone());
-                } else {
-                    self.next_resource += 1;
-                    self.layers = self.layers.pushed(layer.clone());
-                }
-                Ok(vec![LayerChange::Upsert { layer }])
-            }
             Command::AddLayer {
                 id,
                 name,
@@ -84,63 +41,67 @@ impl DocumentCore {
                         message: "addLayer origin must be finite".to_string(),
                     });
                 }
+                // A typed layer without its payload would save a document the
+                // loader refuses on reopen.
+                if matches!(layer_type.as_ref(), Some(LayerType::Shape)) && shape_params.is_none() {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "addLayer shape needs shape params".to_string(),
+                    });
+                }
+                if matches!(layer_type.as_ref(), Some(LayerType::Text)) && text_data.is_none() {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "addLayer text needs text data".to_string(),
+                    });
+                }
+                let rid = {
+                    let used: HashSet<ResourceId> =
+                        self.layers.iter().filter_map(|l| l.resource_id).collect();
+                    self.mint_resource(&used)
+                };
                 let _e = self.begin_forward("Add Layer", std::slice::from_ref(&id));
-                let mut layer = LayerMeta {
+                let kind = layer_type.unwrap_or(LayerType::Raster);
+                let layer = PtzLayer {
                     id: id.clone(),
-                    name: name.clone(),
+                    name,
+                    layer_type: kind.clone(),
                     visible: true,
                     opacity: 1.0,
-                    resource_id: self.next_resource,
-                    x: layer_x,
-                    y: layer_y,
-                    scale_x: 1.0,
-                    scale_y: 1.0,
-                    rotation: 0.0,
-                    dirty_rect: Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    }),
-                    layer_type: Some(LayerType::Raster),
-                    blend_mode: Some(BlendMode::Normal),
-                    locked: None,
+                    locked: false,
+                    is_background: None,
                     lock_transparency: None,
                     lock_position: None,
                     lock_rotation: None,
-                    is_background: None,
                     has_adjustments: Some(false),
-                    width: Some(width),
-                    height: Some(height),
-                    flip_h: None,
-                    flip_v: None,
-                    shape_params: None,
-                    text_data: None,
                     basic_adjustment: None,
+                    resource_id: Some(rid),
+                    blend_mode: BlendMode::Normal,
+                    transform: Transform2D {
+                        x: layer_x,
+                        y: layer_y,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    },
+                    width,
+                    height,
+                    // Typed add is metadata only: carry the matching nested
+                    // payload verbatim (rasterization stays host-side).
+                    shape_params: match kind {
+                        LayerType::Shape => shape_params,
+                        _ => None,
+                    },
+                    text_data: match kind {
+                        LayerType::Text => text_data,
+                        _ => None,
+                    },
                 };
-                // Typed add is metadata only: project the type and carry the
-                // matching nested payload verbatim (rasterization stays host-side).
-                if let Some(lt) = layer_type {
-                    layer.layer_type = Some(lt.clone());
-                    match lt {
-                        LayerType::Shape => {
-                            if let Some(p) = shape_params.clone() {
-                                layer.shape_params = Some(p);
-                            }
-                        }
-                        LayerType::Text => {
-                            if let Some(t) = text_data.clone() {
-                                layer.text_data = Some(t);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                self.next_resource += 1;
                 // Insert at the host-supplied index (clamped), not pushed at end.
-                self.layers = self.layers.insert_at(layer.clone(), index);
+                self.layers = self.layers.insert_at(layer, index);
                 self.finish_forward(_e);
-                Ok(vec![LayerChange::Upsert { layer }])
             }
             Command::AddLayerWithState {
                 id,
@@ -175,77 +136,64 @@ impl DocumentCore {
                         message: "addLayerWithState state must be finite".to_string(),
                     });
                 }
+                if matches!(layer_type.as_ref(), Some(LayerType::Shape)) && shape_params.is_none() {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "addLayerWithState shape needs shape params".to_string(),
+                    });
+                }
+                if matches!(layer_type.as_ref(), Some(LayerType::Text)) && text_data.is_none() {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "addLayerWithState text needs text data".to_string(),
+                    });
+                }
+                let rid = {
+                    let used: HashSet<ResourceId> =
+                        self.layers.iter().filter_map(|l| l.resource_id).collect();
+                    self.mint_resource(&used)
+                };
                 let _e = self.begin_forward("Add Layer", std::slice::from_ref(&id));
-                let mut layer = LayerMeta {
+                let kind = layer_type.unwrap_or(LayerType::Raster);
+                let layer = PtzLayer {
                     id: id.clone(),
-                    name: name.clone(),
+                    name,
+                    layer_type: kind.clone(),
                     visible,
                     opacity,
-                    resource_id: self.next_resource,
-                    x: transform.x,
-                    y: transform.y,
-                    scale_x: transform.scale_x,
-                    scale_y: transform.scale_y,
-                    rotation: transform.rotation,
-                    dirty_rect: Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    }),
-                    layer_type: Some(LayerType::Raster),
-                    blend_mode: Some(blend_mode),
-                    locked: Some(locked),
+                    locked,
+                    is_background: None,
                     lock_transparency: None,
                     lock_position: None,
                     lock_rotation: None,
-                    is_background: None,
                     has_adjustments: Some(false),
-                    width: Some(width),
-                    height: Some(height),
-                    flip_h: Some(transform.flip_h),
-                    flip_v: Some(transform.flip_v),
-                    shape_params: None,
-                    text_data: None,
                     basic_adjustment: None,
+                    resource_id: Some(rid),
+                    blend_mode,
+                    transform,
+                    width,
+                    height,
+                    shape_params: match kind {
+                        LayerType::Shape => shape_params,
+                        _ => None,
+                    },
+                    text_data: match kind {
+                        LayerType::Text => text_data,
+                        _ => None,
+                    },
                 };
-                if let Some(lt) = layer_type {
-                    layer.layer_type = Some(lt.clone());
-                    match lt {
-                        LayerType::Shape => {
-                            if let Some(p) = shape_params {
-                                layer.shape_params = Some(p);
-                            }
-                        }
-                        LayerType::Text => {
-                            if let Some(t) = text_data {
-                                layer.text_data = Some(t);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                self.next_resource += 1;
-                self.layers = self.layers.insert_at(layer.clone(), index);
+                self.layers = self.layers.insert_at(layer, index);
                 self.finish_forward(_e);
-                Ok(vec![LayerChange::Upsert { layer }])
             }
             Command::DeleteLayer { id } => {
-                if let Some(pos) = self.layers.position_by_id(&id)
-                    && let Some(resource_id) = self.layers.get(pos).map(|layer| layer.resource_id)
-                {
+                if let Some(pos) = self.layers.position_by_id(&id) {
                     let _e = self.begin_forward("Delete Layer", std::slice::from_ref(&id));
                     self.layers = self.layers.removed(pos);
                     self.finish_forward(_e);
-                    Ok(vec![LayerChange::Remove {
-                        id: id.clone(),
-                        resource_id,
-                    }])
-                } else {
-                    Ok(Vec::new())
                 }
             }
             _ => unreachable!("non-create/delete command reached create arm"),
         }
+        Ok(())
     }
 }

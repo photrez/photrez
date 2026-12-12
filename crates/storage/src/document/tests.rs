@@ -861,8 +861,7 @@ fn failed_candidate_load_does_not_mutate_a_caller_owned_registry() {
         .expect("active document is seeded");
     let content_before = active
         .document_content("active")
-        .expect("active content exists")
-        .clone();
+        .expect("active content exists");
     let pixels_before = active
         .get_layer("active", "active-layer")
         .expect("active layer exists")
@@ -873,7 +872,7 @@ fn failed_candidate_load_does_not_mutate_a_caller_owned_registry() {
         load(b"cancel-like rejection".to_vec()),
         "candidate is rejected",
     ));
-    assert_eq!(active.document_content("active"), Some(&content_before));
+    assert_eq!(active.document_content("active"), Some(content_before));
     assert_eq!(
         active
             .get_layer("active", "active-layer")

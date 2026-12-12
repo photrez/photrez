@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub enum PayloadKind {
     /// Row-major/storage pixel entry (handled by `undo_pixel`/`redo_pixel`).
     Pixel,
-    /// Native metadata (`LayerMeta`) payload (handled by the walker).
+    /// Native metadata (`PtzLayer`) payload (handled by the walker).
     Metadata,
 }
 

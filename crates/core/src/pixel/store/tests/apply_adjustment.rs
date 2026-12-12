@@ -75,7 +75,7 @@ fn baked_adjustment_replaces_canonical_pixels_and_one_undo_restores_both() {
         );
     }
     {
-        let metas = &reg.docs.get("d").unwrap().history.snapshot().layers;
+        let metas = &reg.docs.get("d").unwrap().history.view().layers;
         assert!(
             metas[0].basic_adjustment.is_none(),
             "bake drops the metadata"
@@ -94,7 +94,7 @@ fn baked_adjustment_replaces_canonical_pixels_and_one_undo_restores_both() {
         layer.pixels, PRE_BAKE,
         "one undo restores the pre-bake pixels"
     );
-    let metas = &reg.docs.get("d").unwrap().history.snapshot().layers;
+    let metas = &reg.docs.get("d").unwrap().history.view().layers;
     assert!(
         metas[0].basic_adjustment.is_some(),
         "one undo restores the adjustment metadata too"
@@ -131,7 +131,7 @@ fn apply_basic_adjustment_with_zero_adjustment_drops_metadata_without_touching_p
         layer.pixels, PRE_BAKE,
         "a zero-adjustment bake writes no pixels"
     );
-    let metas = &reg.docs.get("d").unwrap().history.snapshot().layers;
+    let metas = &reg.docs.get("d").unwrap().history.view().layers;
     assert!(metas[0].basic_adjustment.is_none());
     assert_eq!(metas[0].has_adjustments, Some(false));
 }

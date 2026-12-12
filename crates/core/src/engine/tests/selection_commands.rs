@@ -1,10 +1,11 @@
 // Selection-arm state contract: every selection command bumps the document version
 // (an accepted transition) but leaves the history entry count unchanged, and the
-// canonical shadow selection tracks the engine selection.
+// document view selection tracks the engine selection.
 use crate::document::content::{PtzDocumentContent, SelectionShape, SelectionState};
 use crate::engine::DocumentCore;
 use crate::wire::command::Command;
 
+use super::SeedTestLayers;
 use super::commands::{env, layer};
 
 fn sel_doc() -> PtzDocumentContent {
@@ -19,15 +20,15 @@ fn sel_doc() -> PtzDocumentContent {
 }
 
 #[test]
-fn selection_arms_bump_version_without_history_entries_and_track_shadow() {
+fn selection_arms_bump_version_without_history_entries_and_track_view() {
     let mut e = DocumentCore::new();
     e.seed_ptz(sel_doc());
-    e.seed_layers(vec![layer()], 0);
+    e.seed_test_layers(vec![layer()], 0);
 
     let entries0 = e.entries.len();
     let v0 = e.version();
 
-    // SetSelection -> version +1, no new entry, engine + shadow selection set.
+    // SetSelection -> version +1, no new entry, engine + view selection set.
     e.apply(env(Command::SetSelection {
         selection: SelectionState {
             x: 10.0,
@@ -48,9 +49,9 @@ fn selection_arms_bump_version_without_history_entries_and_track_shadow() {
     );
     assert_eq!(e.selection().unwrap().x, 10.0);
     assert_eq!(
-        e.ptz_content().unwrap().selection.as_ref().unwrap().x,
+        e.view().selection.unwrap().x,
         10.0,
-        "shadow selection tracks engine after set"
+        "view selection tracks engine after set"
     );
 
     // ClearSelection -> version +1, no new entry, both cleared.
@@ -62,10 +63,7 @@ fn selection_arms_bump_version_without_history_entries_and_track_shadow() {
         "clearSelection commits no history entry"
     );
     assert!(e.selection().is_none());
-    assert!(
-        e.ptz_content().unwrap().selection.is_none(),
-        "shadow cleared too"
-    );
+    assert!(e.view().selection.is_none(), "view selection cleared too");
 
     // SelectAll -> full-canvas rect from seeded doc dims, no new entry.
     e.apply(env(Command::SelectAll)).unwrap();
@@ -94,12 +92,12 @@ fn selection_arms_bump_version_without_history_entries_and_track_shadow() {
 
 #[test]
 fn invert_without_selection_falls_back_to_full_canvas() {
-    // No selection + seeded canonical -> InvertSelection falls back to the SAME
+    // No selection + seeded document size -> InvertSelection falls back to the SAME
     // full-canvas rect the SelectAll arm builds, exactly (no-op fallback removed
     // to mirror the host op). Still no history entry, still version +1.
     let mut e = DocumentCore::new();
     e.seed_ptz(sel_doc());
-    e.seed_layers(vec![layer()], 0);
+    e.seed_test_layers(vec![layer()], 0);
     let entries0 = e.entries.len();
     let v0 = e.version();
 
@@ -117,7 +115,7 @@ fn invert_without_selection_falls_back_to_full_canvas() {
     // Control: SelectAll on the same seeded dims.
     let mut ref_e = DocumentCore::new();
     ref_e.seed_ptz(sel_doc());
-    ref_e.seed_layers(vec![layer()], 0);
+    ref_e.seed_test_layers(vec![layer()], 0);
     ref_e.apply(env(Command::SelectAll)).unwrap();
     let all = ref_e
         .selection()
@@ -139,7 +137,7 @@ fn invert_without_selection_falls_back_to_full_canvas() {
     // Existing selection -> toggles inverted (unchanged behavior).
     let mut t = DocumentCore::new();
     t.seed_ptz(sel_doc());
-    t.seed_layers(vec![layer()], 0);
+    t.seed_test_layers(vec![layer()], 0);
     t.apply(env(Command::SetSelection {
         selection: SelectionState {
             x: 1.0,
@@ -159,10 +157,10 @@ fn invert_without_selection_falls_back_to_full_canvas() {
         "existing selection toggles inverted"
     );
 
-    // No canonical shadow -> falls back to select-all which requires seeded
-    // canonical, so it rejects with the same E_INVALID-shaped error as SelectAll.
+    // No document size -> falls back to select-all which requires seeded
+    // dimensions, so it rejects with the same E_INVALID-shaped error as SelectAll.
     let mut n = DocumentCore::new();
-    n.seed_layers(vec![layer()], 0);
+    n.seed_test_layers(vec![layer()], 0);
     let r = n.apply(env(Command::InvertSelection));
     assert!(r.is_err());
     assert_eq!(r.unwrap_err().code, "E_INVALID");
@@ -170,10 +168,10 @@ fn invert_without_selection_falls_back_to_full_canvas() {
 }
 
 #[test]
-fn select_all_without_seeded_canonical_rejects_e_invalid() {
+fn select_all_without_seeded_doc_size_rejects_e_invalid() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![layer()], 0);
-    // No canonical shadow seeded -> host must seed before select-all.
+    e.seed_test_layers(vec![layer()], 0);
+    // No document size seeded -> host must seed before select-all.
     let res = e.apply(env(Command::SelectAll));
     assert!(res.is_err());
     assert_eq!(res.unwrap_err().code, "E_INVALID");
@@ -183,10 +181,10 @@ fn select_all_without_seeded_canonical_rejects_e_invalid() {
 #[test]
 fn set_selection_rejects_nonfinite_or_negative_dims_with_e_invalid() {
     let mut e = DocumentCore::new();
-    e.seed_layers(vec![layer()], 0);
+    e.seed_test_layers(vec![layer()], 0);
     let bad = |sel: SelectionState| {
         let mut e2 = DocumentCore::new();
-        e2.seed_layers(vec![layer()], 0);
+        e2.seed_test_layers(vec![layer()], 0);
         let r = e2.apply(env(Command::SetSelection { selection: sel }));
         assert!(r.is_err(), "non-finite/negative geometry must be rejected");
         assert_eq!(r.unwrap_err().code, "E_INVALID");

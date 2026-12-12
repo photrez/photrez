@@ -1,8 +1,9 @@
 use super::error::next_action;
 use std::path::{Path, PathBuf};
 
-use photrez_core::document::content::PtzLayer;
+use photrez_core::document::content::{DocumentView, PtzLayer};
 use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
+use std::sync::Arc;
 
 use super::error::{OperationError, map_error};
 use photrez_storage::document::{LoadedDocument, load_document_candidate};
@@ -55,6 +56,7 @@ pub(super) fn layer_by_id<'a>(document: &'a LoadedDocument, id: &str) -> Option<
     document
         .content_snapshot()
         .and_then(|content| content.layers.iter().find(|layer| layer.id == id))
+        .map(|layer| layer.as_ref())
 }
 
 pub(super) fn composite_subset(
@@ -67,10 +69,13 @@ pub(super) fn composite_subset(
         message: format!("{operation}: canonical content is missing"),
         next_action: next_action("internal"),
     })?;
-    let mut subset = content.clone();
-    subset.layers = layers;
-    let composite = photrez_core::render::compositor::composite_layers_with_font_data(
-        &subset,
+    let subset_layers: Vec<Arc<PtzLayer>> = layers.into_iter().map(Arc::new).collect();
+    let subset = DocumentView {
+        layers: &subset_layers,
+        ..content
+    };
+    let composite = photrez_core::render::compositor::composite_view_with_font_data(
+        subset,
         &document.registry,
         Some(photrez_core::INTER),
     )

@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use photrez_core::document::content::{LayerType, PtzDocumentContent, PtzLayer};
+use photrez_core::document::content::{DocumentView, LayerType, PtzLayer};
 use photrez_core::pixel::export::encode_image;
 use photrez_core::ptz::file::PtzDocument;
 use photrez_core::raster::PixelLayer;
@@ -87,7 +87,7 @@ impl LoadedDocument {
             .registry
             .document_content(&self.document_id)
             .ok_or_else(|| ServiceError::Internal("loaded document content is missing".into()))?;
-        for layer in &content.layers {
+        for layer in content.layers {
             if layer.layer_type == LayerType::Shape {
                 validate_shape_rasterizable(layer)?;
                 continue;
@@ -184,7 +184,7 @@ impl LoadedDocument {
         // and silently change kind on reload. The no-replace path refuses
         // it in validate_renderable_layers; refuse here too so both save
         // modes publish the same document.
-        for layer in &content.layers {
+        for layer in content.layers {
             if let Some(params) = &layer.shape_params
                 && params.fill.kind == photrez_core::document::layer_params::ShapeFillKind::Gradient
                 && params.fill.gradient.is_none()
@@ -237,7 +237,7 @@ impl LoadedDocument {
     /// content: preserve the active layer when it still exists, keep the
     /// loaded viewport until the native viewport owns one, and write
     /// `dirty: false` because a successful save is the clean state.
-    fn live_document(&self, content: &PtzDocumentContent) -> Result<PtzDocument, ServiceError> {
+    fn live_document(&self, content: DocumentView<'_>) -> Result<PtzDocument, ServiceError> {
         if content.id != self.document_id {
             return Err(validation(
                 "canonical content id no longer matches the loaded document",
@@ -255,7 +255,7 @@ impl LoadedDocument {
             return Err(validation("canonical document dimensions are invalid"));
         }
         let mut seen = std::collections::HashSet::with_capacity(content.layers.len());
-        for layer in &content.layers {
+        for layer in content.layers {
             if layer.id.is_empty() || !seen.insert(layer.id.as_str()) {
                 return Err(validation(
                     "canonical layer ids must be non-empty and unique",
@@ -269,7 +269,7 @@ impl LoadedDocument {
             }
         }
         let original = self.document_snapshot();
-        let mut layers = content.layers.clone();
+        let mut layers = content.to_ptz_content().layers;
         // `resourceId` is a live store token, not file metadata: the file
         // envelope has no such field, and writing it would change every
         // unmodified round-trip.
@@ -282,13 +282,13 @@ impl LoadedDocument {
             .filter(|id| layers.iter().any(|layer| &layer.id == *id))
             .cloned();
         Ok(PtzDocument {
-            id: content.id.clone(),
-            name: content.name.clone(),
+            id: content.id.to_string(),
+            name: content.name.to_string(),
             width: content.width,
             height: content.height,
             layers,
             active_layer_id,
-            selection: content.selection.clone(),
+            selection: content.selection.cloned(),
             viewport: original.viewport.clone(),
             dirty: false,
         })
@@ -299,10 +299,10 @@ impl LoadedDocument {
     /// loaded document because the loader refuses them.
     fn raster_pngs(
         &self,
-        content: &PtzDocumentContent,
+        content: DocumentView<'_>,
     ) -> Result<Vec<(String, Vec<u8>)>, ServiceError> {
         let mut layers = Vec::new();
-        for layer in &content.layers {
+        for layer in content.layers {
             if !matches!(layer.layer_type, LayerType::Raster) {
                 continue;
             }

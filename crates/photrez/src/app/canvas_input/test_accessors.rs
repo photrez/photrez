@@ -93,7 +93,7 @@ impl App {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let loaded = self.sessions.get(&doc_id)?.loaded_document();
         let content = loaded.content_snapshot()?;
-        let composite = photrez_core::render::compositor::composite_layers_with_font_data(
+        let composite = photrez_core::render::compositor::composite_view_with_font_data(
             content,
             &loaded.registry,
             Some(crate::INTER),
@@ -231,7 +231,7 @@ impl App {
     pub(crate) fn active_core_selection_for_test(&self) -> Option<SelectionState> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let loaded = self.sessions.get(&doc_id)?.loaded_document();
-        loaded.content_snapshot()?.selection.clone()
+        loaded.content_snapshot()?.selection.cloned()
     }
 
     #[cfg(test)]

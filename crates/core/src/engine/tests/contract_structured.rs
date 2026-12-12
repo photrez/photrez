@@ -2,25 +2,12 @@
 use super::*;
 
 // ── Structural-sharing / no-aliasing (reviewer finding) ──────────────
-fn make_layer_meta(name: &str) -> LayerMeta {
-    LayerMeta {
+fn make_layer(name: &str) -> PtzLayer {
+    PtzLayer {
         id: uuid::Uuid::new_v4().to_string(),
         name: name.to_string(),
-        visible: true,
-        opacity: 1.0,
-        resource_id: 0,
-        x: 0.0,
-        y: 0.0,
-        scale_x: 1.0,
-        scale_y: 1.0,
-        rotation: 0.0,
-        dirty_rect: Some(Rect {
-            x: 0,
-            y: 0,
-            width: 1,
-            height: 1,
-        }),
-        ..Default::default()
+        resource_id: Some(0),
+        ..base_layer()
     }
 }
 
@@ -34,8 +21,8 @@ fn env(cmd: Command) -> CommandEnvelope {
 
 #[test]
 fn structural_sharing_unchanged_layer_shares_arc_ptr_across_replace() {
-    let l1 = make_layer_meta("L1");
-    let l2 = make_layer_meta("L2");
+    let l1 = make_layer("L1");
+    let l2 = make_layer("L2");
     let set = LayerSet::empty().pushed(l1.clone()).pushed(l2.clone());
 
     // Build an "after" state that only changes L1 via COW replace.
@@ -43,7 +30,7 @@ fn structural_sharing_unchanged_layer_shares_arc_ptr_across_replace() {
     edited_l1.opacity = 0.5;
     let after = set.replaced(0, edited_l1);
 
-    // Unchanged L2 keeps the SAME `Arc<LayerMeta>` allocation across before/after.
+    // Unchanged L2 keeps the SAME `Arc<PtzLayer>` allocation across before/after.
     assert!(
         Arc::ptr_eq(&set.0[1], &after.0[1]),
         "unchanged layer must share its Arc pointer across before/after",
@@ -61,38 +48,46 @@ fn structural_sharing_unchanged_layer_shares_arc_ptr_across_replace() {
 
 #[test]
 fn no_aliasing_editing_one_layer_does_not_mutate_shared_sibling() {
-    let l1 = make_layer_meta("L1");
-    let l2 = make_layer_meta("L2");
+    let l1 = make_layer("L1");
+    let l2 = make_layer("L2");
     let set = LayerSet::empty().pushed(l1.clone()).pushed(l2.clone());
 
     // COW-edit L1 (index 0); L2 (index 1) must be pointer- & value-identical.
     let mut edited_l1 = l1.clone();
-    edited_l1.x = 42.0;
+    edited_l1.transform.x = 42.0;
     let after = set.replaced(0, edited_l1);
 
     assert!(Arc::ptr_eq(&set.0[1], &after.0[1]));
     assert_eq!(after.0[1].as_ref(), &l2, "sibling value must be unchanged");
-    assert_eq!(set.0[0].as_ref().x, 0.0, "original set's L1 untouched");
-    assert_eq!(after.0[0].as_ref().x, 42.0, "edited set's L1 changed");
+    assert_eq!(
+        set.0[0].as_ref().transform.x,
+        0.0,
+        "original set's L1 untouched"
+    );
+    assert_eq!(
+        after.0[0].as_ref().transform.x,
+        42.0,
+        "edited set's L1 changed"
+    );
 }
 
 #[test]
 fn cow_builders_share_untouched_arcs_and_only_changed_layer_is_new() {
     let base = LayerSet::empty()
-        .pushed(make_layer_meta("L1"))
-        .pushed(make_layer_meta("L2"));
+        .pushed(make_layer("L1"))
+        .pushed(make_layer("L2"));
     let base_l1 = &base.0[0];
     let base_l2 = &base.0[1];
 
     // pushed: appends a new layer; existing Arc pointers shared.
-    let pushed = base.pushed(make_layer_meta("L3"));
+    let pushed = base.pushed(make_layer("L3"));
     assert_eq!(pushed.0.len(), 3);
     assert!(Arc::ptr_eq(base_l1, &pushed.0[0]));
     assert!(Arc::ptr_eq(base_l2, &pushed.0[1]));
     assert!(!Arc::ptr_eq(base_l1, &pushed.0[2])); // new layer distinct
 
     // replaced: index 1 becomes a fresh Arc; index 0 shared.
-    let replaced = base.replaced(1, make_layer_meta("L2b"));
+    let replaced = base.replaced(1, make_layer("L2b"));
     assert!(Arc::ptr_eq(base_l1, &replaced.0[0]));
     assert!(!Arc::ptr_eq(base_l2, &replaced.0[1]));
     assert_eq!(replaced.0[1].as_ref().name, "L2b");
@@ -134,7 +129,7 @@ fn engine_native_entry_before_after_share_unchanged_layer_arcs() {
     .unwrap();
     // Transform A (index 0): B must stay a shared Arc across the entry's
     // before/after LayerSets.
-    let id_a = eng.snapshot().layers[0].id.clone();
+    let id_a = eng.view().layers[0].id.clone();
     eng.apply(env(Command::TransformLayer {
         id: id_a,
         transform: TransformPatch {
@@ -159,8 +154,8 @@ fn engine_native_entry_before_after_share_unchanged_layer_arcs() {
             // A (index 0) changed -> fresh Arc pointer.
             assert!(!Arc::ptr_eq(&before.0[0], &after.0[0]));
             // Undo swaps back via O(1) Arc/clone, so before is the ORIGINAL.
-            assert_eq!(before.0[0].as_ref().x, 0.0);
-            assert_eq!(after.0[0].as_ref().x, 5.0);
+            assert_eq!(before.0[0].as_ref().transform.x, 0.0);
+            assert_eq!(after.0[0].as_ref().transform.x, 5.0);
         }
         _ => panic!("expected Native payload"),
     }
@@ -195,7 +190,7 @@ fn native_entry_memory_cost_does_not_double_count_shared_layers() {
         text_data: None,
     }))
     .unwrap();
-    let id_a = eng.snapshot().layers[0].id.clone();
+    let id_a = eng.view().layers[0].id.clone();
     eng.apply(env(Command::TransformLayer {
         id: id_a,
         transform: TransformPatch {
@@ -218,11 +213,11 @@ fn native_entry_memory_cost_does_not_double_count_shared_layers() {
         EntryPayload::Native { before, after, .. } => {
             let b: u64 = before
                 .iter()
-                .map(|a| DocumentCore::estimate_layer_meta_bytes(a.as_ref()))
+                .map(|a| DocumentCore::estimate_layer_bytes(a.as_ref()))
                 .sum();
             let a: u64 = after
                 .iter()
-                .map(|a| DocumentCore::estimate_layer_meta_bytes(a.as_ref()))
+                .map(|a| DocumentCore::estimate_layer_bytes(a.as_ref()))
                 .sum();
             b + a
         }
@@ -243,7 +238,7 @@ fn native_entry_memory_cost_does_not_double_count_shared_layers() {
 #[test]
 fn multi_step_undo_redo_restores_exact_field_state() {
     let mut eng = DocumentCore::new();
-    let mut checkpoints: Vec<Vec<LayerMeta>> = Vec::new();
+    let mut checkpoints: Vec<Vec<Arc<PtzLayer>>> = Vec::new();
 
     eng.apply(env(Command::AddLayer {
         id: "layer-base".into(),
@@ -258,7 +253,7 @@ fn multi_step_undo_redo_restores_exact_field_state() {
         text_data: None,
     }))
     .unwrap();
-    checkpoints.push(eng.snapshot().layers);
+    checkpoints.push(eng.view().layers.to_vec());
     eng.apply(env(Command::AddLayer {
         id: "layer-flip".into(),
         name: "flip".into(),
@@ -272,7 +267,7 @@ fn multi_step_undo_redo_restores_exact_field_state() {
         text_data: None,
     }))
     .unwrap();
-    checkpoints.push(eng.snapshot().layers);
+    checkpoints.push(eng.view().layers.to_vec());
 
     let base_id = checkpoints[0][0].id.clone();
     let base_res = checkpoints[0][0].resource_id;
@@ -294,20 +289,20 @@ fn multi_step_undo_redo_restores_exact_field_state() {
         },
     }))
     .unwrap();
-    checkpoints.push(eng.snapshot().layers); // S3
+    checkpoints.push(eng.view().layers.to_vec()); // S3
 
     eng.apply(env(Command::SetOpacity {
         id: flip_id.clone(),
         opacity: 0.25,
     }))
     .unwrap();
-    checkpoints.push(eng.snapshot().layers); // S4
+    checkpoints.push(eng.view().layers.to_vec()); // S4
 
     eng.apply(env(Command::DeleteLayer {
         id: flip_id.clone(),
     }))
     .unwrap();
-    checkpoints.push(eng.snapshot().layers); // S5 (tip)
+    checkpoints.push(eng.view().layers.to_vec()); // S5 (tip)
 
     // Forward tip is field-exact: transformed "base" survives, "flip" gone.
     assert_eq!(checkpoints.len(), 5);
@@ -317,17 +312,17 @@ fn multi_step_undo_redo_restores_exact_field_state() {
     assert_eq!(tip[0].id, base_id);
     assert_eq!(tip[0].name, base_name);
     assert_eq!(tip[0].resource_id, base_res);
-    assert_eq!(tip[0].x, 10.0);
-    assert_eq!(tip[0].scale_y, 3.0);
-    assert_eq!(tip[0].rotation, 45.0);
+    assert_eq!(tip[0].transform.x, 10.0);
+    assert_eq!(tip[0].transform.scale_y, 3.0);
+    assert_eq!(tip[0].transform.rotation, 45.0);
     assert_eq!(tip[0].opacity, 1.0);
 
     // Undo x5 walks back through every forward state, restoring the EXACT
     // layer-set (all fields) at each step, ending at the empty start state.
     for k in (0..5).rev() {
         eng.apply(env(Command::Undo)).unwrap();
-        let cur = eng.snapshot().layers;
-        let expected: Vec<LayerMeta> = if k == 0 {
+        let cur = eng.view().layers;
+        let expected: Vec<Arc<PtzLayer>> = if k == 0 {
             Vec::new()
         } else {
             checkpoints[k - 1].clone()
@@ -340,13 +335,13 @@ fn multi_step_undo_redo_restores_exact_field_state() {
             k,
         );
     }
-    assert_eq!(eng.snapshot().layers.len(), 0);
+    assert_eq!(eng.view().layers.len(), 0);
     assert_eq!(eng.cursor(), 0);
 
     // Redo x5 walks forward, re-materializing the exact field state again.
     for (k, expected) in checkpoints.iter().enumerate().take(5) {
         eng.apply(env(Command::Redo)).unwrap();
-        let cur = eng.snapshot().layers;
+        let cur = eng.view().layers;
         assert_eq!(
             &cur,
             expected,
@@ -359,47 +354,34 @@ fn multi_step_undo_redo_restores_exact_field_state() {
     // flip was deleted by step 5, so field-exact identity of BOTH layers is
     // verified at the intermediate redo checkpoints (S1..S4) above rather
     // than at the tip.
-    assert_eq!(eng.snapshot().layers.len(), 1);
-    assert_eq!(eng.snapshot().layers[0].resource_id, base_res);
-    assert_eq!(eng.snapshot().layers[0].name, base_name);
-    assert_eq!(eng.snapshot().layers[0].x, 10.0);
-    assert_eq!(eng.snapshot().layers[0].opacity, 1.0);
+    assert_eq!(eng.view().layers.len(), 1);
+    assert_eq!(eng.view().layers[0].resource_id, base_res);
+    assert_eq!(eng.view().layers[0].name, base_name);
+    assert_eq!(eng.view().layers[0].transform.x, 10.0);
+    assert_eq!(eng.view().layers[0].opacity, 1.0);
     // flip_res / flip_name / flip opacity 0.25 were each restored exactly at
     // the S2/S3/S4 redo checkpoints (compare against checkpoints[k]) - the
-    // redo loop above asserts Vec<LayerMeta> equality for every step.
+    // redo loop above asserts Vec<Arc<PtzLayer>> equality for every step.
     assert_eq!(flip_res, checkpoints[1][1].resource_id);
     assert_eq!(flip_name, checkpoints[1][1].name);
     assert_eq!(checkpoints[3][1].opacity, 0.25);
 }
 
 // ── Seed primitive (initial layer load) ───────────────────────────────
-// Builds a full `LayerMeta` for seed tests with the supplied id/name. Ids are
+// Builds a full `PtzLayer` for seed tests with the supplied id/name. Ids are
 // explicit (the whole point of seeding is id-preservation), everything else is
 // default so the assertions focus on id + version + history behavior.
-fn seed_layer(id: &str, name: &str) -> LayerMeta {
-    LayerMeta {
-        id: id.to_string(),
-        name: name.to_string(),
-        visible: true,
-        opacity: 1.0,
-        resource_id: 0,
-        x: 0.0,
-        y: 0.0,
-        scale_x: 1.0,
-        scale_y: 1.0,
-        rotation: 0.0,
-        dirty_rect: None,
-        ..Default::default()
-    }
+fn seed_layer(id: &str, name: &str) -> PtzLayer {
+    layer_with(id, name, 0)
 }
 
 #[test]
 fn seed_loads_explicit_ids_no_uuid_minting() {
     let mut eng = DocumentCore::new();
     let layers = vec![seed_layer("L-fixed-1", "A"), seed_layer("L-fixed-2", "B")];
-    eng.seed_layers(layers, 7);
+    eng.seed_test_layers(layers, 7);
     // (a) snapshot shows the EXACT supplied ids (no uuid minting).
-    let snap = eng.snapshot();
+    let snap = eng.view();
     assert_eq!(snap.layers.len(), 2);
     assert_eq!(snap.layers[0].id, "L-fixed-1");
     assert_eq!(snap.layers[1].id, "L-fixed-2");
@@ -413,7 +395,7 @@ fn seed_loads_explicit_ids_no_uuid_minting() {
 #[test]
 fn seed_then_add_layer_uses_expected_version_without_mismatch() {
     let mut eng = DocumentCore::new();
-    eng.seed_layers(vec![seed_layer("L-1", "A")], 7);
+    eng.seed_test_layers(vec![seed_layer("L-1", "A")], 7);
     // (c) a subsequent AddLayer with expected_version == seeded version is accepted.
     let r = eng
         .apply(CommandEnvelope {
@@ -433,8 +415,8 @@ fn seed_then_add_layer_uses_expected_version_without_mismatch() {
             },
         })
         .unwrap();
-    assert_eq!(r.delta.base_version, 7);
-    assert_eq!(eng.snapshot().layers.len(), 2);
+    assert_eq!(r.document_version, 8);
+    assert_eq!(eng.view().layers.len(), 2);
     // And expected_version 0 (stale vs seeded 7) is rejected as before.
     let err = eng
         .apply(CommandEnvelope {
@@ -455,25 +437,21 @@ fn seed_then_add_layer_uses_expected_version_without_mismatch() {
         })
         .unwrap_err();
     assert_eq!(err.code, "E_VERSION_MISMATCH");
-    assert_eq!(
-        eng.snapshot().layers.len(),
-        2,
-        "rejected command is a no-op"
-    );
+    assert_eq!(eng.view().layers.len(), 2, "rejected command is a no-op");
 }
 
 #[test]
-fn seed_is_idempotent_and_only_when_empty() {
+fn seed_replaces_layers_and_version() {
     let mut eng = DocumentCore::new();
-    eng.seed_layers(vec![seed_layer("L-1", "A")], 5);
-    // (d) second seed on the now-populated engine is a silent no-op.
-    eng.seed_layers(vec![seed_layer("DIFFERENT", "Z")], 99);
-    let snap = eng.snapshot();
-    assert_eq!(snap.layers.len(), 1, "second seed must not clobber");
-    assert_eq!(snap.layers[0].id, "L-1", "original seeded id preserved");
-    assert_eq!(eng.version(), 5, "version unchanged by second seed");
+    eng.seed_test_layers(vec![seed_layer("L-1", "A")], 5);
+    // The test-only seeder installs the supplied list and version verbatim.
+    eng.seed_test_layers(vec![seed_layer("DIFFERENT", "Z")], 99);
+    let snap = eng.view();
+    assert_eq!(snap.layers.len(), 1);
+    assert_eq!(snap.layers[0].id, "DIFFERENT");
+    assert_eq!(eng.version(), 99);
 
-    // (d) seed after a real command (engine non-empty) is also a no-op.
+    // Seeding after a real command also replaces the layer set and version.
     eng.apply(env(Command::AddLayer {
         id: "layer-B".into(),
         name: "B".into(),
@@ -487,14 +465,10 @@ fn seed_is_idempotent_and_only_when_empty() {
         text_data: None,
     }))
     .unwrap();
-    let before = eng.snapshot().layers.len();
-    eng.seed_layers(vec![seed_layer("X", "Y")], 123);
-    assert_eq!(
-        eng.snapshot().layers.len(),
-        before,
-        "seed on non-empty engine is a no-op"
-    );
-    assert_eq!(eng.version(), 6, "version unchanged by seed on non-empty");
+    eng.seed_test_layers(vec![seed_layer("X", "Y")], 123);
+    assert_eq!(eng.view().layers.len(), 1);
+    assert_eq!(eng.view().layers[0].id, "X");
+    assert_eq!(eng.version(), 123);
 }
 
 #[test]
@@ -502,7 +476,7 @@ fn seed_creates_no_history_entry_even_after_real_command() {
     let mut eng = DocumentCore::new();
     let n0 = eng.entries.len();
     // (e) seed pushes no history entry.
-    eng.seed_layers(vec![seed_layer("L-1", "A")], 3);
+    eng.seed_test_layers(vec![seed_layer("L-1", "A")], 3);
     assert_eq!(eng.entries.len(), n0, "seed pushes no history entry");
     // A real command afterward creates exactly one entry.
     eng.apply(env(Command::AddLayer {
@@ -526,17 +500,17 @@ fn seed_creates_no_history_entry_even_after_real_command() {
     // Undo removes JUST the AddLayer; the seeded layer (which had no entry)
     // remains, proving seed did not create an undo step.
     eng.apply(env(Command::Undo)).unwrap();
-    let snap = eng.snapshot();
+    let snap = eng.view();
     assert_eq!(snap.layers.len(), 1, "undo reverts only the AddLayer");
     assert_eq!(snap.layers[0].id, "L-1", "seeded layer survives undo");
 }
 
-// Builds a seeded `LayerMeta` carrying an EXPLICIT resource_id. The default
+// Builds a seeded layer carrying an EXPLICIT resource_id. The default
 // `seed_layer` helper always uses 0, so without this the next_resource bump
 // (max seeded resource + 1) is never exercised by any test.
-fn seed_layer_res(id: &str, name: &str, res: ResourceId) -> LayerMeta {
+fn seed_layer_res(id: &str, name: &str, res: ResourceId) -> PtzLayer {
     let mut l = seed_layer(id, name);
-    l.resource_id = res;
+    l.resource_id = Some(res);
     l
 }
 
@@ -544,7 +518,7 @@ fn seed_layer_res(id: &str, name: &str, res: ResourceId) -> LayerMeta {
 fn seed_bumps_next_resource_above_seeded_max() {
     let mut eng = DocumentCore::new();
     // Seed a layer that already owns resource_id 9.
-    eng.seed_layers(vec![seed_layer_res("L-1", "A", 9)], 7);
+    eng.seed_test_layers(vec![seed_layer_res("L-1", "A", 9)], 7);
     // A later AddLayer must take resource_id 10 (max+1), not collide with 9.
     eng.apply(CommandEnvelope {
         contract_version: CONTRACT_VERSION,
@@ -563,24 +537,29 @@ fn seed_bumps_next_resource_above_seeded_max() {
         },
     })
     .unwrap();
-    let snap = eng.snapshot();
+    let snap = eng.view();
     let added = snap
         .layers
         .iter()
         .find(|l| l.name == "B")
         .expect("added layer present");
     assert_eq!(
-        added.resource_id, 10,
+        added.resource_id,
+        Some(10),
         "AddLayer must not collide with seeded resource_id 9"
     );
-    assert_eq!(snap.layers[0].resource_id, 9, "seeded layer preserved at 9");
+    assert_eq!(
+        snap.layers[0].resource_id,
+        Some(9),
+        "seeded layer preserved at 9"
+    );
 }
 
 #[test]
 fn seed_next_resource_is_max_plus_one_not_count() {
     let mut eng = DocumentCore::new();
     // Two seeded layers with a gap: 3 and 9 (not contiguous, not count-based).
-    eng.seed_layers(
+    eng.seed_test_layers(
         vec![seed_layer_res("L-1", "A", 3), seed_layer_res("L-2", "B", 9)],
         7,
     );
@@ -601,16 +580,17 @@ fn seed_next_resource_is_max_plus_one_not_count() {
         },
     })
     .unwrap();
-    let snap = eng.snapshot();
+    let snap = eng.view();
     let added = snap
         .layers
         .iter()
         .find(|l| l.name == "C")
         .expect("added layer present");
     assert_eq!(
-        added.resource_id, 10,
+        added.resource_id,
+        Some(10),
         "must be max(3,9)+1 = 10, not count-based"
     );
-    assert!(snap.layers.iter().any(|l| l.resource_id == 3));
-    assert!(snap.layers.iter().any(|l| l.resource_id == 9));
+    assert!(snap.layers.iter().any(|l| l.resource_id == Some(3)));
+    assert!(snap.layers.iter().any(|l| l.resource_id == Some(9)));
 }

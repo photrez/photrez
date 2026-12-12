@@ -229,7 +229,7 @@ impl App {
         )
         .clamp(0.01, 1.0);
         let mut layers = Vec::with_capacity(snapshot.layers.len());
-        for layer in &snapshot.layers {
+        for layer in snapshot.layers {
             let Some(canonical) = photrez_core::render::RenderInput::layer_pixels(
                 &loaded.registry,
                 doc_id,

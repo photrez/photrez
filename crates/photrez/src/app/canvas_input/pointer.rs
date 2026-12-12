@@ -270,7 +270,7 @@ impl App {
                 self.move_auto_select_click(x, y, false, cx);
                 self.select_canvas_tool(ToolId::Text, cx);
                 self.begin_text_edit_existing(
-                    layer.id,
+                    layer.id.clone(),
                     layer.transform.x,
                     layer.transform.y,
                     text_data,

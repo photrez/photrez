@@ -24,10 +24,11 @@
 //     entries or their retained byte estimate
 
 use super::commands::{env, shape_params, text_data};
+use super::{SeedTestLayers, layer_with};
 use crate::document::content::{
-    BasicAdjustment, BlendMode, LayerType, PtzDocumentContent, SelectionShape, SelectionState,
+    BasicAdjustment, BlendMode, LayerType, PtzDocumentContent, PtzLayer, SelectionShape,
+    SelectionState,
 };
-use crate::document::layer::LayerMeta;
 use crate::engine::DocumentCore;
 use crate::wire::command::{Command, LockKind, TransformPatch};
 
@@ -36,7 +37,7 @@ const DEFAULT_SEED: u32 = 0xC0FFEE;
 
 // -- seeding (mirrors the structural/canvas arm tests) ---------------------
 
-/// Canonical shadow with known dims and an empty layer vector. Merge/flatten
+/// document content with known dims and an empty layer vector. Merge/flatten
 /// read document dims from this shadow; select-all/invert read it too.
 fn canonical_dim_doc() -> PtzDocumentContent {
     PtzDocumentContent {
@@ -49,31 +50,17 @@ fn canonical_dim_doc() -> PtzDocumentContent {
     }
 }
 
-fn seed_layer(id: &str, resource_id: u32) -> LayerMeta {
-    LayerMeta {
-        id: id.into(),
-        name: id.into(),
-        visible: true,
-        opacity: 1.0,
-        resource_id,
-        x: 0.0,
-        y: 0.0,
-        scale_x: 1.0,
-        scale_y: 1.0,
-        rotation: 0.0,
-        dirty_rect: None,
-        ..Default::default()
-    }
-}
-
-/// Engine with a seeded canonical shadow (dims) and two engine layers. Order
-/// matters: seed_ptz replaces the engine layer set from its push, so the
-/// dims push comes first and the layer load second, exactly as the structural
-/// and canvas arm tests do it.
+/// Engine with the document dims seeded and two engine layers. Order matters:
+/// seed_ptz sets the dims while doc_size is unset, so the dims push comes
+/// first and the layer load second, exactly as the structural and canvas arm
+/// tests do it.
 fn seeded_engine() -> DocumentCore {
     let mut e = DocumentCore::new();
     e.seed_ptz(canonical_dim_doc());
-    e.seed_layers(vec![seed_layer("L1", 1), seed_layer("L2", 2)], 0);
+    e.seed_test_layers(
+        vec![layer_with("L1", "L1", 1), layer_with("L2", "L2", 2)],
+        0,
+    );
     e
 }
 
@@ -141,7 +128,7 @@ fn fresh_id(next_id: &mut u32) -> String {
 }
 
 fn live_ids(e: &DocumentCore) -> Vec<String> {
-    e.snapshot().layers.iter().map(|l| l.id.clone()).collect()
+    e.view().layers.iter().map(|l| l.id.clone()).collect()
 }
 
 /// Mostly a live id, occasionally an unknown one, so the arms' silent no-op
@@ -174,8 +161,9 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 /// would be a false invariant; the meaningful round-trip check is that the
 /// STATE and the cursor are restored.
 fn state_digest(e: &DocumentCore) -> u64 {
-    let s = e.snapshot();
-    let json = serde_json::to_string(&(s.layers, s.selection, s.width, s.height))
+    let s = e.view();
+    let layers: Vec<&PtzLayer> = s.layers.iter().map(|l| l.as_ref()).collect();
+    let json = serde_json::to_string(&(layers, s.selection, s.width, s.height))
         .expect("snapshot state serializes to JSON");
     fnv1a64(json.as_bytes())
 }
@@ -578,14 +566,14 @@ fn fuzz_run(seed: u32, ops: usize) -> FuzzStats {
             q.entries.len()
         );
 
-        let snapshot = e.snapshot();
+        let snapshot = e.view();
         assert!(
             snapshot.layers.len() <= layer_bound,
             "layer count {} exceeds the op-derived bound {layer_bound}",
             snapshot.layers.len()
         );
         let mut seen = std::collections::HashSet::with_capacity(snapshot.layers.len());
-        for layer in &snapshot.layers {
+        for layer in snapshot.layers {
             assert!(!layer.id.is_empty(), "empty layer id in snapshot");
             assert!(
                 seen.insert(layer.id.clone()),

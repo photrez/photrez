@@ -1,7 +1,6 @@
 // The runtime document engine: the authoritative `DocumentCore` state and its
-// history stream, the command families that change it, the structural-sharing layer
-// set, the duplicate-name planner, and the projection and replica that bind
-// `.ptz` file bytes to live state. The layer model itself belongs to
+// history stream, the command families that change it, the structural-sharing
+// layer set, and the duplicate-name planner. The layer model itself belongs to
 // `photrez-document` and is re-exported from `document`.
 //
 // `DocumentCore` is the item the rest of the crate consumes; every submodule
@@ -9,8 +8,6 @@
 // imports below are the shared surface the child modules pick up through
 // `use super::*;`.
 
-use self::projection::{project_known_layer, project_new_layer};
-use self::replica::PtzReplica;
 use crate::raster::state_node::StateNode;
 use crate::raster::tile::TilePatch;
 use crate::wire::command::*;
@@ -18,7 +15,6 @@ use crate::wire::history::*;
 use crate::wire::projection::*;
 use photrez_document::content::*;
 use photrez_document::identity::*;
-use photrez_document::layer::*;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -35,9 +31,7 @@ pub(crate) mod crop_bake;
 pub(crate) mod duplicate_name;
 pub(crate) mod history;
 pub(crate) mod layer_set;
-pub(crate) mod projection;
 pub(crate) mod rasterize_bake;
-pub(crate) mod replica;
 mod state;
 mod structural;
 
@@ -263,100 +257,6 @@ impl DocumentCore {
             last_seq: self.next_seq.saturating_sub(1),
             entries,
         }
-    }
-
-    /// Walker-only delta used by the undo/redo arms. The undo/redo walker passes
-    /// `new` as the MERGED vector produced by `restore_with_foreign` - i.e. the
-    /// exact desired end state (captured entry vector + foreign survivors appended).
-    /// The delta is therefore the authoritative final layer vector:
-    ///
-    /// - FAST PATH: identical membership AND order (pointer-identical Arcs) => empty
-    ///   delta. Structural sharing makes this O(n) zip the cheap no-op check.
-    /// - otherwise: Remove every layer present in `old` but absent from `new`
-    ///   (these are the ids this entry itself introduced; foreign survivors are
-    ///   already present in `new` via `restore_with_foreign`, so they are never
-    ///   removed - membership safety), then Upsert EVERY layer of `new` in `new`'s
-    ///   order. Because the upserts carry `new`'s exact sequence, the host
-    ///   reconstructs order from the delta alone - no snapshot re-read, no
-    ///   tail-append ambiguity, and a restored/merged layer lands at its SNAPSHOT
-    ///   position (not the stack bottom).
-    pub(crate) fn diff_walker(old: &LayerSet, new: &LayerSet) -> Vec<LayerChange> {
-        // FAST PATH: same membership + same order (Arc-pointer identical) => genuine
-        // no-op. A value change (fresh Arc) or a move makes the zip differ, so the
-        // full restatement below fires instead.
-        if old.0.len() == new.0.len() && old.iter().zip(new.iter()).all(|(a, b)| Arc::ptr_eq(a, b))
-        {
-            return Vec::new();
-        }
-        // AUTHORITATIVE FULL-VECTOR DELTA. `new` is the merged end state, so it
-        // lists every layer exactly once in final order.
-        let new_ids: HashSet<&str> = new.iter().map(|a| a.id.as_str()).collect();
-        let mut changes = Vec::new();
-        // Remove layers the entry introduced: present in `old` (current) but gone
-        // from the merged `new`. What lands in `new` is decided by
-        // `restore_with_foreign`, which keeps every current layer the entry is
-        // not proven to have created - so this loop only reaches ids the entry
-        // itself brought in.
-        for o in old.iter() {
-            if !new_ids.contains(o.id.as_str()) {
-                changes.push(LayerChange::Remove {
-                    id: o.id.clone(),
-                    resource_id: o.resource_id,
-                });
-            }
-        }
-        // Upsert EVERY merged layer in `new`'s order. This restates the full
-        // sequence: a reorder, a value undo, a delete-undo, and a merge all carry
-        // an ordered upsert of the entire stack, so the host adopts it verbatim.
-        for arc in new.iter() {
-            changes.push(LayerChange::Upsert {
-                layer: arc.as_ref().clone(),
-            });
-        }
-        changes
-    }
-
-    /// Diff two layer sets into the ordered change delta applied to the host.
-    /// See `diff_walker` for the scoped (walker) variant. `#[cfg(test)]` because
-    /// the non-walker contract is pinned only by a unit test in
-    /// `document/tests/reorder_history.rs`; production uses `diff_walker` directly.
-    #[cfg(test)]
-    pub(crate) fn diff(old: &LayerSet, new: &LayerSet) -> Vec<LayerChange> {
-        Self::diff_walker(old, new)
-    }
-
-    /// Walker-state restore that PRESERVES layers this entry did not create.
-    /// Undo/redo restores the entry's captured vector, but layers the host
-    /// created since then (a canonical re-push the engine learned through the
-    /// mirror) are not part of this entry's own transition - dropping them here
-    /// would silently delete live layers from the native set. Result: the
-    /// captured order first, survivors appended in current order (a bounded
-    /// placement for layers the entry's capture predates).
-    ///
-    /// `other_side` is the entry's opposite state: on undo that is the post-
-    /// state, on redo it is the set the transition destroyed. A native entry
-    /// captures both sides at commit time, so `other_side` is authoritative
-    /// evidence of which ids THIS entry's transition brought into existence and
-    /// a layer that appears only there is not kept as a survivor.
-    pub(crate) fn restore_with_foreign(
-        current: &LayerSet,
-        captured: &LayerSet,
-        other_side: &LayerSet,
-    ) -> LayerSet {
-        let captured_ids: HashSet<&str> = captured.iter().map(|a| a.id.as_str()).collect();
-        let other_ids: HashSet<&str> = other_side.iter().map(|a| a.id.as_str()).collect();
-        let mut v: Vec<Arc<LayerMeta>> = captured.0.to_vec();
-        for arc in current.iter() {
-            let id = arc.id.as_str();
-            if captured_ids.contains(id) {
-                continue;
-            }
-            // Survivor unless the entry is proven to have brought it in.
-            if !other_ids.contains(id) {
-                v.push(arc.clone());
-            }
-        }
-        LayerSet(Arc::new(v))
     }
 }
 

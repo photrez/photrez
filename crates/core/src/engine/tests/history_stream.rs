@@ -86,14 +86,10 @@ fn cursor_walks_back_and_forward_with_native_payload() {
     eng.apply(env(Command::Undo)).unwrap();
     assert_eq!(eng.history_query().cursor, 0);
     assert_eq!(eng.version(), dv_after_add + 1); // undo is itself a transition
-    let r2 = eng.apply(env(Command::Redo)).unwrap();
+    eng.apply(env(Command::Redo)).unwrap();
     assert_eq!(eng.history_query().cursor, 1);
-    assert!(
-        r2.delta
-            .changes
-            .iter()
-            .any(|c| matches!(c, LayerChange::Upsert { .. }))
-    );
+    assert_eq!(eng.layers().len(), 1, "redo restores the added layer");
+    assert_eq!(eng.layers()[0].id, "A-id");
 }
 
 #[test]
@@ -103,7 +99,6 @@ fn document_version_independent_from_cursor_on_noop_undo() {
     let r = eng.apply(env(Command::Undo)).unwrap();
     assert_eq!(eng.history_query().cursor, 0); // cursor unchanged
     assert_eq!(r.document_version, v0 + 1); // DV advanced anyway
-    assert!(r.delta.changes.is_empty());
 }
 
 #[test]
@@ -141,8 +136,8 @@ fn redo_region_truncated_by_new_forward_command() {
     assert_eq!(q.entries.len(), 1);
     assert_eq!(q.entries[0].label, "Add Layer");
     assert_eq!(q.last_seq, 2); // seq NOT reused (next_seq monotonic)
-    let r = eng.apply(env(Command::Redo)).unwrap();
-    assert!(r.delta.changes.is_empty()); // nothing to redo
+    eng.apply(env(Command::Redo)).unwrap();
+    assert_eq!(eng.layers().len(), 1, "nothing to redo");
 }
 
 #[test]

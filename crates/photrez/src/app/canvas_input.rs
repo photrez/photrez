@@ -484,7 +484,7 @@ impl App {
         let content = loaded
             .content_snapshot()
             .ok_or_else(|| "loaded content is missing".to_string())?
-            .clone();
+            .to_ptz_content();
         Ok((doc_id, content))
     }
 
@@ -507,7 +507,7 @@ impl App {
         self.sessions
             .get(&doc_id)
             .and_then(|session| session.loaded_document().content_snapshot())
-            .and_then(|content| content.selection.clone())
+            .and_then(|content| content.selection.cloned())
     }
 
     /// The document layer selected in the Layers panel, or the first raster layer when
@@ -540,7 +540,7 @@ impl App {
                 .find(|layer| matches!(layer.layer_type, LayerType::Raster))
                 .ok_or_else(|| "no raster layer is active".to_string())?,
         };
-        Ok((doc_id, layer.clone()))
+        Ok((doc_id, layer.as_ref().clone()))
     }
 
     /// The cursor the canvas should show, from the reachable native inputs.
@@ -701,6 +701,7 @@ impl App {
                     .find(|layer| matches!(layer.layer_type, LayerType::Raster))
             })
             .ok_or_else(|| "no raster layer is available".to_string())?
+            .as_ref()
             .clone();
         if !allow_locked && layer.locked {
             return Err("the selected layer is locked".to_string());

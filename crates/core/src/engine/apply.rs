@@ -1,6 +1,6 @@
 // apply() command-arm dispatch for DocumentCore. Kept separate from the engine
 // so both stay under the size cap; this is a sibling impl DocumentCore block
-// (method visibility is per-impl, not per module).
+// (method visibility is per-impl, not per-module).
 use super::*;
 use crate::document::content::SelectionState;
 
@@ -10,15 +10,10 @@ mod metadata;
 mod selection;
 
 impl DocumentCore {
-    // Selection is engine-local UI state, not an undoable transition. Set the
-    // engine field AND mirror it onto the canonical shadow (when seeded) so the
-    // protocol_canonical_native read-back stays truthful. No history entry, empty
-    // delta: the caller's apply() tail bumps the version and reconciles.
+    // Selection is engine-local UI state, not an undoable transition: set the
+    // engine field directly. No history entry is created.
     pub(crate) fn set_engine_selection(&mut self, sel: Option<SelectionState>) {
-        self.selection = sel.clone();
-        if let Some(shadow) = &mut self.replica {
-            shadow.doc.selection = sel;
-        }
+        self.selection = sel;
     }
 
     pub fn apply(&mut self, envelope: CommandEnvelope) -> Result<CommandResult, ProtocolError> {
@@ -39,15 +34,8 @@ impl DocumentCore {
                 message: format!("expected version {} got {}", expected, self.version),
             });
         }
-        let base = self.version;
-        // Additive document-size signal for this delta: set by the canvas-size arms
-        // and by the undo/redo walker when a canvas entry's dimensions are restored.
-        // None for every other command, so the delta stays byte-identical.
-        let mut delta_dims: Option<(f64, f64)> = None;
-        let changes = match envelope.command {
-            Command::Noop => Vec::new(),
-            cmd @ (Command::Ping { .. }
-            | Command::AddLayer { .. }
+        match envelope.command {
+            cmd @ (Command::AddLayer { .. }
             | Command::AddLayerWithState { .. }
             | Command::DeleteLayer { .. }) => self.apply_create_or_delete_arm(cmd)?,
             cmd @ (Command::SetVisible { .. }
@@ -73,11 +61,9 @@ impl DocumentCore {
             | Command::SetOpacity { .. }) => self.apply_selection_or_transform_arm(cmd)?,
             // -- Structural command arms (duplicate / merge-down / merge-selected /
             //    flatten / rasterize) --
-            // Each arm delegates to a private helper in document/structural.rs
-            // that performs the full begin_forward -> mutate -> finish_forward
-            // sequence and returns the delta. The helpers reject E_INVALID before
-            // mutation and treat unknown / not-mergeable ids as silent no-ops
-            // (empty delta).
+            // Each arm performs its own begin_forward -> mutate -> finish_forward
+            // sequence. Helpers reject E_INVALID before mutation and treat
+            // unknown / not-mergeable ids as silent no-ops.
             Command::DuplicateLayer { id, new_id } => self.apply_duplicate(&id, &new_id)?,
             Command::MergeDown { id, merged_id } => self.apply_merge_down(&id, &merged_id)?,
             Command::MergeSelected { ids, merged_id } => {
@@ -89,26 +75,15 @@ impl DocumentCore {
                 self.apply_adjustment(&id, pixels.as_ref())?
             }
             // -- Canvas-size command arms (Crop Canvas / Apply Crop / Resize Canvas) --
-            // Each delegates to a private helper in document/canvas.rs that
-            // performs begin_forward -> mutate doc_size + (optional) layers ->
-            // finish_forward and returns the delta (ordered all-layer Upserts for
-            // the crop arms; an empty delta for resize, whose only effect is the
-            // document size). Helpers reject E_INVALID before mutation and treat
+            // Each performs begin_forward -> mutate doc_size + (optional) layers ->
+            // finish_forward. Helpers reject E_INVALID before mutation and treat
             // non-positive dims as a silent no-op.
             Command::CropCanvas {
                 x,
                 y,
                 width,
                 height,
-            } => {
-                let entries_before = self.entries.len();
-                let changes = self.apply_crop_canvas(x, y, width, height)?;
-                // A silent no-op creates no entry; a real crop carries the new size.
-                if self.entries.len() > entries_before {
-                    delta_dims = self.doc_size;
-                }
-                changes
-            }
+            } => self.apply_crop_canvas(x, y, width, height)?,
             Command::ApplyCrop {
                 x,
                 y,
@@ -119,203 +94,89 @@ impl DocumentCore {
                 target_height,
                 delete_cropped_pixels,
                 fill_background,
-            } => {
-                let entries_before = self.entries.len();
-                let changes = self.apply_apply_crop(
-                    x,
-                    y,
-                    width,
-                    height,
-                    rotation,
-                    target_width,
-                    target_height,
-                    delete_cropped_pixels,
-                    fill_background,
-                )?;
-                if self.entries.len() > entries_before {
-                    delta_dims = self.doc_size;
-                }
-                changes
-            }
-            Command::ResizeCanvas { width, height } => {
-                let entries_before = self.entries.len();
-                let changes = self.apply_resize_canvas(width, height)?;
-                // Resize emits an empty layer delta; these dims are its only signal.
-                if self.entries.len() > entries_before {
-                    delta_dims = self.doc_size;
-                }
-                changes
-            }
+            } => self.apply_apply_crop(
+                x,
+                y,
+                width,
+                height,
+                rotation,
+                target_width,
+                target_height,
+                delete_cropped_pixels,
+                fill_background,
+            )?,
+            Command::ResizeCanvas { width, height } => self.apply_resize_canvas(width, height)?,
             Command::Undo => {
-                if self.cursor == 0 {
-                    // No-op undo: DV still bumps (accepted transition event).
-                    Vec::new()
-                } else {
-                    let e = &self.entries[self.cursor - 1];
-                    match &e.payload {
+                if self.cursor > 0 {
+                    let entry = &self.entries[self.cursor - 1];
+                    match &entry.payload {
                         EntryPayload::Native {
                             before,
-                            after,
                             doc_size_before,
                             pixel_deltas,
                             ..
                         } => {
-                            let new_layers =
-                                Self::restore_with_foreign(&self.layers, before, after);
-                            // `new_layers` is the merged end state (captured entry
-                            // vector + foreign survivors). `diff_walker` emits Remove
-                            // for ids the entry introduced (current \ merged) and an
-                            // ordered Upsert of EVERY merged layer - so the delta is
-                            // the authoritative final vector and a restored/merged
-                            // layer lands at its snapshot position.
-                            let changes = Self::diff_walker(&self.layers, &new_layers);
-                            self.layers = new_layers;
-                            // Restore the document size for canvas arms. This is
-                            // always written (Some or None) so a None->Some crop
-                            // undoes back to None; metadata arms leave the value
-                            // unchanged, so restoring it is a no-op for them. Attach
-                            // the restored size to the delta only when it actually
-                            // changed; metadata entries (unchanged dims) stay None.
-                            let pre_doc = self.doc_size;
+                            // O(1): the captured set is an Arc; swap it in.
+                            self.layers = before.clone();
+                            // Restore the document size for canvas arms. Canvas
+                            // arms capture their pre-state, so this also undoes a
+                            // Some -> None transition. Metadata arms never mutate
+                            // dims, so the restore is a no-op for them.
                             self.doc_size = *doc_size_before;
-                            if pre_doc != *doc_size_before {
-                                delta_dims = *doc_size_before;
-                            }
-                            if let Some(d) = doc_size_before
-                                && let Some(sh) = &mut self.replica
-                            {
-                                sh.doc.width = d.0;
-                                sh.doc.height = d.1;
-                            }
                             // Pixel half of a destructive arm (crop with baking):
                             // replay the entry's `before` states so one undo step
                             // restores metadata AND pixels.
                             let restore = restored_pixel_steps(pixel_deltas, false);
                             self.pending_pixels.extend(restore);
-                            // doc_size single-owner invariant (enforced by construction,
-                            // never by seed_ptz): doc_size has exactly three owners -
-                            // (1) the baseline set in seed_ptz only when engine
-                            // doc_size is None (document open), (2) the canvas arms
-                            // (document/canvas.rs:90/214/253) which set doc_size AND
-                            // capture its before/after pair via begin_forward, (3) this
-                            // walker, which restores the captured pair. A canonical
-                            // re-push refreshes ONLY the shadow (SelectAll/Invert read it)
-                            // and can NEVER mutate doc_size or wipe history, so the
-                            // captured pair below always restores a value consistent with
-                            // the native dims timeline. Pinned by
-                            // repush_never_mutates_native_doc_size and
-                            // audit_sequence_repush_preserves_history_and_dims in
-                            // document/tests/seed.rs.
                             self.cursor -= 1;
-                            changes
                         }
                         EntryPayload::Pixel { .. } => {
                             // Pixel entries live in this same stream, so the
                             // walker is their executor: step the cursor here and
                             // hand the tiles to the enclosing DocumentPixelStore
-                            // via `pending_pixel`. That store owns the pixel
-                            // buffer, so it writes the tiles and returns them to
-                            // the host on `CommandResult::pixel_patches`.
-                            // A pixel step changes no layer metadata, so the
-                            // RenderDelta stays empty - emptiness is no longer a
-                            // signal that "Rust had nothing", which is why the
-                            // host must read `pixel_patches`, not the delta.
+                            // via `pending_pixels`.
                             if let Some((layer_id, tiles, node)) =
                                 self.pixel_step_at(self.cursor - 1, false)
                             {
                                 self.pending_pixels.push((layer_id, tiles, node));
                                 self.cursor -= 1;
                             }
-                            Vec::new()
                         }
                     }
                 }
             }
             Command::Redo => {
-                if self.cursor >= self.entries.len() {
-                    Vec::new()
-                } else {
-                    let e = &self.entries[self.cursor];
-                    match &e.payload {
+                if self.cursor < self.entries.len() {
+                    let entry = &self.entries[self.cursor];
+                    match &entry.payload {
                         EntryPayload::Native {
                             after,
-                            before,
                             doc_size_after,
                             pixel_deltas,
                             ..
                         } => {
-                            let new_layers =
-                                Self::restore_with_foreign(&self.layers, after, before);
-                            // `new_layers` is the merged end state; `diff_walker`
-                            // emits the authoritative full-vector delta (see undo arm).
-                            let changes = Self::diff_walker(&self.layers, &new_layers);
-                            self.layers = new_layers;
-                            // Restore the document size for canvas arms (see undo
-                            // branch: always written, Some or None). Attach the
-                            // restored size to the delta only when it actually changed.
-                            let pre_doc = self.doc_size;
+                            self.layers = after.clone();
                             self.doc_size = *doc_size_after;
-                            if pre_doc != *doc_size_after {
-                                delta_dims = *doc_size_after;
-                            }
-                            if let Some(d) = doc_size_after
-                                && let Some(sh) = &mut self.replica
-                            {
-                                sh.doc.width = d.0;
-                                sh.doc.height = d.1;
-                            }
-                            // See the undo arm: destructive arms carry their pixel
-                            // half in the entry, so redo replays the `after` states.
+                            // Redo replays the entry's `after` pixel states.
                             let restore = restored_pixel_steps(pixel_deltas, true);
                             self.pending_pixels.extend(restore);
-                            // doc_size single-owner invariant (enforced by construction,
-                            // never by seed_ptz): doc_size has exactly three owners -
-                            // (1) the baseline set in seed_ptz only when engine
-                            // doc_size is None (document open), (2) the canvas arms
-                            // (document/canvas.rs:90/214/253) which set doc_size AND
-                            // capture its before/after pair via begin_forward, (3) this
-                            // walker, which restores the captured pair. A canonical
-                            // re-push refreshes ONLY the shadow (SelectAll/Invert read it)
-                            // and can NEVER mutate doc_size or wipe history, so the
-                            // captured pair below always restores a value consistent with
-                            // the native dims timeline. Pinned by
-                            // repush_never_mutates_native_doc_size and
-                            // audit_sequence_repush_preserves_history_and_dims in
-                            // document/tests/seed.rs.
                             self.cursor += 1;
-                            changes
                         }
                         EntryPayload::Pixel { .. } => {
-                            // See the undo branch: the walker executes the pixel
-                            // step (cursor + tiles) and the enclosing
-                            // DocumentPixelStore completes the buffer write.
                             if let Some((layer_id, tiles, node)) =
                                 self.pixel_step_at(self.cursor, true)
                             {
                                 self.pending_pixels.push((layer_id, tiles, node));
                                 self.cursor += 1;
                             }
-                            Vec::new()
                         }
                     }
                 }
             }
-        };
+        }
         self.version += 1;
-        self.reconcile_replica();
-        let (width, height) = match delta_dims {
-            Some((w, h)) => (Some(w), Some(h)),
-            None => (None, None),
-        };
         Ok(CommandResult {
             document_version: self.version,
-            delta: RenderDelta {
-                base_version: base,
-                version: self.version,
-                changes,
-                width,
-                height,
-            },
             pixel_patches: None,
         })
     }

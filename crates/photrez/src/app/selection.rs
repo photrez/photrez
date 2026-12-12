@@ -244,7 +244,7 @@ impl App {
             .ok_or_else(|| "loaded content is missing".to_string())?;
         let selection = content
             .selection
-            .clone()
+            .cloned()
             .ok_or_else(|| "there is no active selection".to_string())?;
         Ok((doc_id, selection))
     }

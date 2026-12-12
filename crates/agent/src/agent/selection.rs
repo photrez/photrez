@@ -47,7 +47,7 @@ impl Agent {
         let (_, document) = load(&self.files, path, OP)?;
         let current = document
             .content_snapshot()
-            .and_then(|content| content.selection.clone());
+            .and_then(|content| content.selection.cloned());
         if current.is_none() {
             return self.unchanged_loaded(OP, document, output, json!([]));
         }
@@ -96,7 +96,7 @@ impl Agent {
         let (_, document) = load(&self.files, path, OP)?;
         let current = document
             .content_snapshot()
-            .and_then(|content| content.selection.clone());
+            .and_then(|content| content.selection.cloned());
         // An absent inversion flag and `false` describe the same mask. An
         // inverted mask is a real difference: the command clears it.
         let same_mask = current.as_ref().is_some_and(|current| {
@@ -124,7 +124,7 @@ impl Agent {
         let document_id = document.document_id().to_owned();
         let current = document
             .content_snapshot()
-            .and_then(|content| content.selection.clone());
+            .and_then(|content| content.selection.cloned());
         // The load seeds the engine-local selection from the document
         // (seed_ptz), which is the field InvertSelection reads, so no
         // SetSelection replay is needed before inverting.
@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn overflowing_selection_corners_are_refused() {
         assert!(selection_corners_are_finite(0.0, 0.0, 8.0, 8.0, 45.0));
-        // Red: every field is finite, but the rotated corners overflow.
+        // Every field is finite, but the rotated corners overflow.
         assert!(!selection_corners_are_finite(
             f64::MAX,
             0.0,
@@ -211,9 +211,9 @@ mod tests {
         assert!(!selection_corners_are_finite(0.0, 0.0, 1.0, 1.0, f64::NAN));
     }
 
-    // Red/green proof: the old bounds-only check accepted every mask below, so
-    // select_all reported changed:false and left the mask in place. The strict
-    // predicate rejects all non-canonical states.
+    // Matching bounds alone do not make a full rectangle: select_all must not
+    // report changed:false and leave a mask that is not canonical in place. The
+    // strict predicate rejects every such state below.
     #[test]
     fn full_rect_check_rejects_non_canonical_masks_with_matching_bounds() {
         assert!(is_full_rect_selection(&full(), 8.0, 8.0));

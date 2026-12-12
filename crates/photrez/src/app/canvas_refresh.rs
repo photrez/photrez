@@ -780,7 +780,7 @@ impl App {
             return false;
         }
         let Ok(composite) =
-            photrez_core::render::compositor::composite_layers_in_region_with_font_data(
+            photrez_core::render::compositor::composite_view_in_region_with_font_data(
                 content,
                 &loaded.registry,
                 Some(crate::INTER),
@@ -876,7 +876,7 @@ impl App {
         }
         let session = self.sessions.get(doc_id)?;
         let loaded = session.loaded_document();
-        let content = loaded.content_snapshot()?.clone();
+        let content = loaded.content_snapshot()?;
         let previous = self
             .projection_cache
             .as_ref()
@@ -922,7 +922,7 @@ impl App {
         let cache = Arc::new(ProjectionCache {
             doc_id: doc_id.to_string(),
             version,
-            content,
+            content: content.to_ptz_content(),
             input: Arc::new(ProjectionInput { layers }),
         });
         self.projection_cache = Some(Arc::clone(&cache));
@@ -1049,7 +1049,7 @@ impl App {
             let content = loaded
                 .content_snapshot()
                 .ok_or_else(|| "loaded content is missing".to_string())?;
-            photrez_core::render::compositor::composite_layers_with_font_data(
+            photrez_core::render::compositor::composite_view_with_font_data(
                 content,
                 &loaded.registry,
                 Some(crate::INTER),
@@ -1081,7 +1081,7 @@ impl App {
             let content = loaded
                 .content_snapshot()
                 .ok_or_else(|| "loaded content is missing".to_string())?
-                .clone();
+                .to_ptz_content();
             let version = loaded
                 .registry
                 .get_history_version(&doc_id)
@@ -1389,7 +1389,7 @@ mod tests {
 
     #[test]
     fn rotated_crop_preview_matches_the_executed_apply_output() {
-        use photrez_core::document::layer::LayerMeta;
+        use photrez_core::document::content::{PtzDocumentContent, PtzLayer, Transform2D};
         use photrez_core::engine::DocumentCore;
 
         let (mut content, input) = crop_preview_fixture();
@@ -1422,24 +1422,42 @@ mod tests {
         );
 
         let mut core = DocumentCore::new();
-        core.seed_layers(
-            vec![LayerMeta {
+        core.seed_ptz(PtzDocumentContent {
+            id: "preview-doc".to_owned(),
+            name: "Preview".to_owned(),
+            width: 3.0,
+            height: 3.0,
+            layers: vec![PtzLayer {
                 id: "preview".to_owned(),
                 name: "Preview".to_owned(),
+                layer_type: photrez_core::document::content::LayerType::Raster,
                 visible: true,
                 opacity: 1.0,
-                resource_id: 1,
-                x: 0.0,
-                y: 0.0,
-                scale_x: 1.0,
-                scale_y: 1.0,
-                rotation: 0.0,
-                width: Some(3.0),
-                height: Some(3.0),
-                ..LayerMeta::default()
+                locked: false,
+                is_background: None,
+                lock_transparency: None,
+                lock_position: None,
+                lock_rotation: None,
+                has_adjustments: None,
+                basic_adjustment: None,
+                resource_id: Some(1),
+                blend_mode: photrez_core::document::content::BlendMode::Normal,
+                transform: Transform2D {
+                    x: 0.0,
+                    y: 0.0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                },
+                width: 3.0,
+                height: 3.0,
+                shape_params: None,
+                text_data: None,
             }],
-            0,
-        );
+            selection: None,
+        });
         core.apply(CommandEnvelope {
             contract_version: CONTRACT_VERSION,
             expected_version: None,
@@ -1456,8 +1474,8 @@ mod tests {
             },
         })
         .expect("core ApplyCrop command");
-        let applied = core.snapshot();
-        assert_eq!((applied.width, applied.height), (Some(3.0), Some(3.0)));
+        let applied = core.view();
+        assert_eq!((applied.width, applied.height), (3.0, 3.0));
         let layer = applied
             .layers
             .iter()
@@ -1465,14 +1483,14 @@ mod tests {
             .expect("applied raster layer");
         content.width = 3.0;
         content.height = 3.0;
-        content.layers[0].transform = photrez_core::document::content::Transform2D {
-            x: layer.x,
-            y: layer.y,
-            scale_x: layer.scale_x,
-            scale_y: layer.scale_y,
-            rotation: layer.rotation,
-            flip_h: layer.flip_h.unwrap_or(false),
-            flip_v: layer.flip_v.unwrap_or(false),
+        content.layers[0].transform = Transform2D {
+            x: layer.transform.x,
+            y: layer.transform.y,
+            scale_x: layer.transform.scale_x,
+            scale_y: layer.transform.scale_y,
+            rotation: layer.transform.rotation,
+            flip_h: layer.transform.flip_h,
+            flip_v: layer.transform.flip_v,
         };
         let output = photrez_core::render::compositor::composite_layers_in_region_with_font_data(
             &content,

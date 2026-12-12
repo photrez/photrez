@@ -5,10 +5,10 @@ impl DocumentCore {
     pub(super) fn apply_selection_or_transform_arm(
         &mut self,
         command: Command,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    ) -> Result<(), ProtocolError> {
         match command {
-            // Selection rides whole-document snapshots: no history entry and an
-            // empty delta, while the apply() tail still bumps the version.
+            // Selection rides whole-document snapshots: no history entry, while
+            // the apply() tail still bumps the version.
             Command::SetSelection { selection } => {
                 // Trust boundary: reject non-finite or negative-dimension geometry
                 // before mutation. Finite fields can still overflow when corners
@@ -28,23 +28,17 @@ impl DocumentCore {
                     });
                 }
                 self.set_engine_selection(Some(selection));
-                Ok(Vec::new())
             }
             Command::ClearSelection => {
                 self.set_engine_selection(None);
-                Ok(Vec::new())
             }
             Command::SelectAll => {
-                // The engine has no dims; the canonical shadow does. Reject before
-                // mutation if the host has not seeded the document.
-                let (w, h) = match &self.replica {
-                    Some(sh) => (sh.doc.width, sh.doc.height),
-                    None => {
-                        return Err(ProtocolError {
-                            code: "E_INVALID".to_string(),
-                            message: "selectAll requires a seeded canonical document (host must seed before select-all)".to_string(),
-                        });
-                    }
+                // Reject before mutation if the host has not seeded dimensions.
+                let Some((w, h)) = self.doc_size else {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "selectAll requires a seeded document (host must seed before select-all)".to_string(),
+                    });
                 };
                 self.set_engine_selection(Some(SelectionState {
                     x: 0.0,
@@ -55,7 +49,6 @@ impl DocumentCore {
                     shape: None,
                     inverted: None,
                 }));
-                Ok(Vec::new())
             }
             Command::InvertSelection => {
                 // Mirrors the host op: with no selection, build SelectAll's
@@ -64,14 +57,11 @@ impl DocumentCore {
                     sel.inverted = Some(!sel.inverted.unwrap_or(false));
                     self.set_engine_selection(Some(sel));
                 } else {
-                    let (w, h) = match &self.replica {
-                        Some(sh) => (sh.doc.width, sh.doc.height),
-                        None => {
-                            return Err(ProtocolError {
-                                code: "E_INVALID".to_string(),
-                                message: "invertSelection with no selection falls back to select-all, which requires a seeded canonical document (host must seed before select-all)".to_string(),
-                            });
-                        }
+                    let Some((w, h)) = self.doc_size else {
+                        return Err(ProtocolError {
+                            code: "E_INVALID".to_string(),
+                            message: "invertSelection with no selection falls back to select-all, which requires a seeded document (host must seed before select-all)".to_string(),
+                        });
                     };
                     self.set_engine_selection(Some(SelectionState {
                         x: 0.0,
@@ -83,7 +73,6 @@ impl DocumentCore {
                         inverted: None,
                     }));
                 }
-                Ok(Vec::new())
             }
             Command::TransformLayer { id, transform } => {
                 if let Some(pos) = self.layers.position_by_id(&id)
@@ -97,29 +86,20 @@ impl DocumentCore {
                         });
                     }
                     let _e = self.begin_forward("Transform Layer", std::slice::from_ref(&id));
-                    layer.x = transform.x;
-                    layer.y = transform.y;
-                    layer.scale_x = transform.scale_x;
-                    layer.scale_y = transform.scale_y;
-                    layer.rotation = transform.rotation;
-                    // Additive Option fields: None leaves the flip unset.
+                    layer.transform.x = transform.x;
+                    layer.transform.y = transform.y;
+                    layer.transform.scale_x = transform.scale_x;
+                    layer.transform.scale_y = transform.scale_y;
+                    layer.transform.rotation = transform.rotation;
+                    // Additive Option fields: None leaves the flip unchanged.
                     if let Some(fh) = transform.flip_h {
-                        layer.flip_h = Some(fh);
+                        layer.transform.flip_h = fh;
                     }
                     if let Some(fv) = transform.flip_v {
-                        layer.flip_v = Some(fv);
+                        layer.transform.flip_v = fv;
                     }
-                    layer.dirty_rect = Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    });
-                    self.layers = self.layers.replaced(pos, layer.clone());
+                    self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
-                    Ok(vec![LayerChange::Upsert { layer }])
-                } else {
-                    Ok(Vec::new())
                 }
             }
             Command::SetOpacity { id, opacity } => {
@@ -129,21 +109,13 @@ impl DocumentCore {
                 {
                     let _e = self.begin_forward("Set Opacity", std::slice::from_ref(&id));
                     layer.opacity = clamped;
-                    layer.dirty_rect = Some(Rect {
-                        x: 0,
-                        y: 0,
-                        width: 1,
-                        height: 1,
-                    });
-                    self.layers = self.layers.replaced(pos, layer.clone());
+                    self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
-                    Ok(vec![LayerChange::Upsert { layer }])
-                } else {
-                    Ok(Vec::new())
                 }
             }
             _ => unreachable!("non-selection/transform command reached selection arm"),
         }
+        Ok(())
     }
 }
 

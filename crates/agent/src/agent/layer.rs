@@ -1,6 +1,7 @@
 use super::error::map_error_with_output;
 use super::error::next_action;
 use super::result::display_path;
+use std::borrow::Borrow;
 use std::path::Path;
 
 use photrez_core::document::content::{BasicAdjustment, PtzLayer, Transform2D};
@@ -95,16 +96,20 @@ fn adjustment_unchanged(
 /// Mirror core's Reorder arm: remove and reinsert, then pin the Background at
 /// the bottom. Returns the projected layer order, or `None` when core refuses
 /// the move because the layer is the Background.
-fn reordered_order(layers: &[PtzLayer], from: usize, to: usize) -> Option<Vec<&str>> {
-    let moved = layers.get(from)?;
+fn reordered_order<L: Borrow<PtzLayer>>(layers: &[L], from: usize, to: usize) -> Option<Vec<&str>> {
+    let moved = layers.get(from)?.borrow();
     if moved.is_background == Some(true) {
         return None;
     }
-    let mut ids: Vec<&str> = layers.iter().map(|layer| layer.id.as_str()).collect();
+    let mut ids: Vec<&str> = layers
+        .iter()
+        .map(|layer| layer.borrow().id.as_str())
+        .collect();
     let moved_id = ids.remove(from);
     ids.insert(to.min(ids.len()), moved_id);
     if let Some(background) = layers
         .iter()
+        .map(Borrow::borrow)
         .find(|layer| layer.is_background == Some(true))
         && let Some(pos) = ids.iter().position(|id| *id == background.id.as_str())
         && pos + 1 != ids.len()
@@ -315,7 +320,7 @@ impl Agent {
                 message: format!("{OP}: no layer with id {layer_id}"),
                 next_action: next_action("unknown_layer"),
             })?;
-        let Some(projected) = reordered_order(&content.layers, from, to) else {
+        let Some(projected) = reordered_order(content.layers, from, to) else {
             return Err(OperationError {
                 code: "invalid_input",
                 message: format!(
@@ -727,10 +732,9 @@ mod tests {
 
     #[test]
     fn set_layer_opacity_applies_tiny_nonzero_to_zero() {
-        // RED before fix: the epsilon guard treated 1e-20 as equal to zero and
-        // returned changed:false without writing the layer.
-        // GREEN: exact equality sends the request to core, which saves opacity
-        // zero; an exact repeat still stays a no-op.
+        // A tiny nonzero opacity such as 1e-20 is not zero: exact equality
+        // sends the request to core, which saves opacity zero. An exact repeat
+        // stays a no-op.
         let root = temp_root();
         let input = root.0.join("input.ptz");
         let tiny = root.0.join("tiny.ptz");
@@ -763,10 +767,8 @@ mod tests {
         assert_eq!(unchanged["changed"], false, "an exact repeat is a no-op");
     }
 
-    /// RED before fix: `create_dir_all` joined a stale directory from an earlier
-    /// run, and an assertion panic skipped the manual cleanup.
-    /// GREEN: exclusive create refuses a taken path; Drop removes only the
-    /// directory this test created, even during unwinding.
+    /// Exclusive create refuses a taken path. Drop removes only the directory
+    /// this test created, even during unwinding.
     #[test]
     fn opacity_temp_root_refuses_taken_path_and_removes_directory_on_drop() {
         let root = temp_root();
@@ -809,14 +811,19 @@ mod tests {
                 )
                 .unwrap();
         }
-        document.content_snapshot().unwrap().layers.clone()
+        document
+            .content_snapshot()
+            .unwrap()
+            .layers
+            .iter()
+            .map(|layer| layer.as_ref().clone())
+            .collect()
     }
 
     #[test]
     fn rename_background_reports_the_cleared_flags() {
-        // RED before fix: renaming a Background reported only the name while
-        // core also cleared is_background and both locked-transform flags.
-        // GREEN: every field core writes is reported; a normal rename stays
+        // Every field core writes is reported, including the cleared
+        // is_background and both locked-transform flags. A normal rename stays
         // name-only.
         let layers = three_layer_stack();
         let background = layers
@@ -853,10 +860,8 @@ mod tests {
 
     #[test]
     fn background_flag_reports_each_lock_transition() {
-        // RED before fix: marking a layer as Background reported only the flag
-        // while core also enabled the position and rotation locks.
-        // GREEN: both lock transitions are reported; a lock already enabled is
-        // not reported again.
+        // A Background layer reports the flag and both lock transitions. A
+        // lock already enabled is not reported again.
         let layers = three_layer_stack();
         let normal = layers[0].clone();
         let changes = background_flag_changes(&normal.id, &normal);
@@ -891,10 +896,9 @@ mod tests {
 
     #[test]
     fn adjustment_values_are_normalized_to_the_saved_range() {
-        // RED before fix: a 150 brightness request reported 0 -> 150 although
-        // core clamps to 100 on write, so changed:true claimed a value that was
-        // never saved.
-        // GREEN: the change record carries core's clamped values.
+        // Core clamps to 100 on write, so a 150 brightness request is reported
+        // as 100. The change record carries core's clamped values, never an
+        // unsaved one.
         let normalized = normalized_adjustment(150.0, 200.0, -300.0);
         assert_eq!(normalized.brightness, 100.0);
         assert_eq!(normalized.contrast, 100.0);
@@ -905,9 +909,8 @@ mod tests {
 
     #[test]
     fn reorder_result_uses_the_saved_stack_index() {
-        // RED before fix: moving A to index 1 in [A, Background] reported 0 -> 1
-        // while core re-seated Background and saved A at index 0.
-        // GREEN: the result reports the index core actually saves, and a
+        // Moving A to index 1 in [A, Background] re-seats Background, so core
+        // saves A at index 0 and the result reports that saved index. A
         // Background move is refused instead of reported as a change.
         let layers = three_layer_stack();
         assert_eq!(layers[2].is_background, Some(true));
@@ -920,9 +923,9 @@ mod tests {
 
     #[test]
     fn reorder_reports_every_layer_whose_index_changes() {
-        // RED before fix: with [B, Background, A] moving B to index 1, core saved
-        // [B, A, Background] but the result reported only B: 0 -> 0.
-        // GREEN: compare saved and projected stacks and report each moved index.
+        // With [B, Background, A] and B moved to index 1, core saves [B, A,
+        // Background]. Comparing saved and projected stacks reports each moved
+        // index, not only B.
         let mut layers = three_layer_stack(); // [B, A, Background]
         let b_id = layers[0].id.clone();
         let a_id = layers[1].id.clone();
@@ -949,10 +952,9 @@ mod tests {
 
     #[test]
     fn reorder_noop_uses_the_full_projected_order() {
-        // RED before fix: the guard compared only the moved index with `from`.
-        // Re-seating Background changed the whole stack while that index stayed
-        // the same, so the save was skipped.
-        // GREEN: a no-op needs the complete projected order to match.
+        // Re-seating Background changes the whole stack while the moved index
+        // stays the same. A no-op therefore requires the complete projected
+        // order to match.
         let mut layers = three_layer_stack();
         layers.swap(1, 2); // [B, Background, A]: Background is off the bottom.
         let projected = reordered_order(&layers, 0, 1).expect("reorder B");
@@ -969,10 +971,9 @@ mod tests {
         assert_eq!(projected, current);
     }
 
-    /// RED: the no-op guard compared only the stored values, so a `true` flag
-    /// with no adjustment, or an adjustment with no flag, was reported as
-    /// unchanged while core would have rewritten the flag. GREEN: the guard
-    /// also compares the flag core derives.
+    /// The no-op guard compares the stored values and the flag that core
+    /// derives. A `true` flag with no adjustment, or an adjustment with no
+    /// flag, is not unchanged.
     #[test]
     fn adjustment_noop_compares_the_derived_flag() {
         let brightness = BasicAdjustment {

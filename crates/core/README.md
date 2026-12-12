@@ -15,7 +15,7 @@ application uses.
   its `RenderInput`. The paint rasterizer and brush geometry the tool path uses
   are `photrez-raster` modules.
 
-The persisted content model and the `LayerMeta` value live in
+The persisted content model and its `DocumentView` live in
 `photrez-document`; the pixel buffers, kernels, paint rasterizer and brush
 geometry in `photrez-raster`; the `.ptz` envelope, its writers and readers, and
 the image codecs in `photrez-format`; and the compositor in `photrez-render`.
@@ -28,7 +28,7 @@ application imports.
 - GPUI state, views, input policy, or window lifecycle.
 - File I/O, save streams, autosave, printing, or platform adapters.
 - A second document store or a second history cursor.
-- A layer type of its own: `render` reads `LayerMeta` and must not define one.
+- A layer type of its own: `render` reads `PtzLayer` and must not define one.
 
 ## Module boundaries
 
@@ -76,12 +76,9 @@ application imports.
 
 - `DocumentVersion` is a leaf alias in `wire::command.rs`; `ResourceId` is one
   in `photrez-document/src/identity.rs`.
-- The layer metadata value is `LayerMeta` in `photrez-document/src/layer.rs`.
-  There is no second layer type in `render`.
-- Persisted model: `PtzDocumentContent`, `PtzLayer`, `PtzDocument`,
-  `PtzReplica`.
-- Model projection: `to_render_layer`, `project_known_layer`,
-  `project_new_layer`, `merge_into_layer`.
+- The layer value is `PtzLayer`; `DocumentView<'a>` is its borrowed, `Copy`
+  read view. There is no second layer type in `render`.
+- Persisted model: `PtzDocumentContent`, `PtzLayer`, `PtzDocument`.
 - `canonical` and `shadow` are not synonyms for the persisted model or a second
   authority. Use the names above.
 

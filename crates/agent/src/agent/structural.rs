@@ -7,6 +7,7 @@ use photrez_core::document::layer_params::{
     ShapeFill, ShapeFillKind, ShapeGradient, ShapeGradientKind, ShapeKind, ShapeParams,
     ShapeStroke, TextAlign, TextBoxMode, TextData, TextFontStyle, TextStroke, TextStrokeAlign,
 };
+use std::borrow::Borrow;
 use std::path::Path;
 
 use photrez_core::protocol::{Command, RasterizePixels};
@@ -163,7 +164,7 @@ fn document_raster_decoded_bytes(document: &LoadedDocument) -> u64 {
             .layers
             .iter()
             .filter(|layer| layer.layer_type == LayerType::Raster)
-            .map(raster_decoded_bytes)
+            .map(|layer| raster_decoded_bytes(layer))
             .sum()
     })
 }
@@ -430,13 +431,14 @@ fn validate_text_render_budget(
 /// layer is Normal. A non-Normal layer anywhere in the subset can blend with a
 /// backdrop that the subset composite omits, including through a transparent
 /// layer below it.
-fn require_mergeable_subset(
+fn require_mergeable_subset<L: Borrow<PtzLayer>>(
     selected: &[PtzLayer],
-    all: &[PtzLayer],
+    all: &[L],
     operation: &str,
 ) -> Result<(), OperationError> {
     let positions: Vec<usize> = all
         .iter()
+        .map(Borrow::borrow)
         .enumerate()
         .filter(|(_, layer)| selected.iter().any(|item| item.id == layer.id))
         .map(|(index, _)| index)
@@ -1407,7 +1409,7 @@ impl Agent {
                 .layers
                 .iter()
                 .filter(|layer| layer.layer_type == LayerType::Raster)
-                .map(raster_decoded_bytes)
+                .map(|layer| raster_decoded_bytes(layer))
                 .sum();
             let added = if source.layer_type == LayerType::Raster {
                 raster_decoded_bytes(&source)
@@ -1537,7 +1539,10 @@ impl Agent {
                     next_action: next_action("invalid_input"),
                 });
             }
-            let pair = vec![content.layers[index].clone(), bottom.clone()];
+            let pair = vec![
+                content.layers[index].as_ref().clone(),
+                bottom.as_ref().clone(),
+            ];
             require_merge_decoded_capacity(&document, &pair, (content.width, content.height), OP)?;
             let (width, height, pixels) = composite_subset(&document, pair, OP)?;
             (bottom.id.clone(), width, height, pixels)
@@ -1599,7 +1604,7 @@ impl Agent {
             .layers
             .iter()
             .filter(|layer| layer_ids.iter().any(|id| id == &layer.id))
-            .cloned()
+            .map(|layer| layer.as_ref().clone())
             .collect();
         if selected.len() != layer_ids.len() {
             return Err(OperationError {
@@ -1608,7 +1613,7 @@ impl Agent {
                 next_action: next_action("unknown_layer"),
             });
         }
-        require_mergeable_subset(&selected, &content.layers, OP)?;
+        require_mergeable_subset(&selected, content.layers, OP)?;
         require_merge_decoded_capacity(&document, &selected, (content.width, content.height), OP)?;
         let sources: Vec<String> = selected.iter().map(|layer| layer.id.clone()).collect();
         let (width, height, pixels) = composite_subset(&document, selected, OP)?;
@@ -1669,7 +1674,12 @@ impl Agent {
             .iter()
             .map(|layer| layer.id.clone())
             .collect();
-        let (width, height, pixels) = composite_subset(&document, content.layers.clone(), OP)?;
+        let layers: Vec<PtzLayer> = content
+            .layers
+            .iter()
+            .map(|layer| layer.as_ref().clone())
+            .collect();
+        let (width, height, pixels) = composite_subset(&document, layers, OP)?;
         seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
         let document_id = document.document_id().to_owned();
         document
@@ -1890,8 +1900,8 @@ mod tests {
 
     #[test]
     fn renderer_color_rule_matches_the_shape_rasterizer() {
-        // RED before fix: parse_rgba_hex accepted "ff0000", so add_shape_layer
-        // saved a color the rasterizer rejects on the next load.
+        // The shape rasterizer accepts a leading `#` plus 3, 4, 6, or 8 hex digits.
+        // Bare hex, a short digit count, non-hex text, and an empty string are refused.
         for accepted in ["#f00", "#f008", "#ff0000", "#11223344"] {
             assert!(valid_renderer_color(accepted), "{accepted} was refused");
         }
@@ -1902,8 +1912,8 @@ mod tests {
 
     #[test]
     fn new_layer_id_check_enforces_ptz_syntax() {
-        // RED before fix: "shape one" passed require_new_id and the saver
-        // stored it; the loader rejects that id when the file is reopened.
+        // PTZ id syntax refuses an id with a space, such as "shape one", because the
+        // loader rejects it on reopen. A unique valid id passes, and an existing id stays refused.
         let document = one_layer_document();
         assert!(require_valid_new_id(&document, "shape_one", "test").is_ok());
         assert_eq!(
@@ -1917,9 +1927,8 @@ mod tests {
 
     #[test]
     fn add_layer_validates_the_new_id_before_applying() {
-        // RED before fix: add_layer checked only uniqueness, so an empty id
-        // reached core and the saver wrote a file the loader rejects.
-        // GREEN: the shared preflight refuses empty ids; unused ids still work.
+        // The shared preflight refuses an empty id with invalid_input.
+        // An unused id still adds a layer.
         let root = temp_root();
         let input = root.0.join("input.ptz");
         let output = root.0.join("output.ptz");
@@ -1942,8 +1951,8 @@ mod tests {
 
     #[test]
     fn layer_count_guard_covers_metadata_only_layers() {
-        // RED before fix: a 201st shape layer added no PNG entry, so the
-        // archive budget passed and the loader refused the saved file.
+        // The loader layer limit counts every layer, including shape layers that add
+        // no PNG entry. A 201st layer is refused with resource_limit.
         let mut document = one_layer_document();
         let document_id = document.document_id().to_owned();
         for n in 0..199 {
@@ -2002,9 +2011,8 @@ mod tests {
 
     #[test]
     fn duplicate_capacity_rejects_only_above_the_limit() {
-        // RED before fix: no projected check existed, so the save-time count
-        // guard was the only rejection and a duplicate command was applied first.
-        // GREEN: a duplicate landing exactly on the limit passes.
+        // A duplicate that lands exactly on the layer limit passes.
+        // One more than the limit is refused with resource_limit before the command applies.
         let limit = photrez_storage::ptz_limits::MAX_LAYER_COUNT;
         assert!(require_duplicate_capacity(limit - 1, 1, "test").is_ok());
         assert_eq!(
@@ -2017,10 +2025,8 @@ mod tests {
 
     #[test]
     fn duplicate_decoded_budget_rejects_before_raster_copy() {
-        // RED before fix: duplicate_layer cloned raster pixels before the
-        // save-time archive budget refused a stack over 1 GiB.
-        // GREEN: reject a projected over-budget duplicate before the pixel copy;
-        // an exact-limit projection remains valid.
+        // A duplicate over the 1 GiB decoded budget is refused before the raster pixels are copied.
+        // An exact-limit projection remains valid.
         const LIMIT: u64 = photrez_storage::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
         assert!(require_duplicate_decoded_bytes(LIMIT - 4, 4, "test").is_ok());
         assert_eq!(
@@ -2051,11 +2057,8 @@ mod tests {
 
     #[test]
     fn merge_decoded_budget_rejects_before_compositing() {
-        // RED before fix: a merge kept every selected raster and added a
-        // canvas-sized raster, so the saved stack exceeded 1 GiB and only the
-        // loader refused it after the bake and raster encoding.
-        // GREEN: the projected total is refused before the canvas-sized
-        // composite exists; removing rasters frees their bytes.
+        // The merge projects its decoded total before the canvas-sized composite exists.
+        // Selected raster bytes are subtracted, so only a total over the 1 GiB limit is refused.
         const LIMIT: u64 = photrez_storage::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
         assert!(require_merge_decoded_bytes(LIMIT - 4, 0, 4, "test").is_ok());
         assert_eq!(
@@ -2090,11 +2093,8 @@ mod tests {
 
     #[test]
     fn new_raster_budget_is_checked_before_allocation() {
-        // RED before fix: add_layer, paint_gradient and add_image_layer checked
-        // only the layer count, so a stack over the decoded budget was built
-        // and the loader refused the saved file afterwards.
-        // GREEN: the projected total is refused before the raster exists, and a
-        // total exactly on the limit stays valid.
+        // add_layer, paint_gradient, and add_image_layer check the decoded budget before the raster exists.
+        // A total exactly on the limit stays valid.
         const LIMIT: u64 = photrez_storage::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
         let document = one_layer_document();
         let held = document_raster_decoded_bytes(&document);
@@ -2183,10 +2183,8 @@ mod tests {
 
     #[test]
     fn duplicate_layer_preflight_runs_before_raster_copy() {
-        // RED before fix: an at-limit document with a raster source that has no
-        // buffer reached the raster lookup and reported invalid_input from the
-        // copy step, or applied DuplicateLayer before the save-time guard.
-        // GREEN: the projected count is refused with resource_limit first.
+        // At the layer limit, a duplicate is refused with resource_limit before the raster lookup or copy.
+        // The preflight runs before DuplicateLayer applies.
         let root = temp_root();
         let input = root.0.join("at-limit.ptz");
         let output = root.0.join("copy.ptz");
@@ -2263,10 +2261,8 @@ mod tests {
 
     #[test]
     fn duplicate_layer_reports_the_new_layer_as_added() {
-        // RED before fix: structural_success reported from:true/to:false for
-        // the source, implying it was removed although the duplicate keeps it.
-        // GREEN: the change names the new layer as added and retains the source
-        // id only as provenance.
+        // The change record names the new layer as added. The source layer id appears
+        // only as provenance, because the duplicate keeps the source.
         let root = temp_root();
         let input = root.0.join("input.ptz");
         let output = root.0.join("copy.ptz");
@@ -2300,8 +2296,7 @@ mod tests {
 
     #[test]
     fn apply_basic_adjustment_reports_the_baked_transition() {
-        // RED before fix: clients saw a baked adjustment move from true to false.
-        // GREEN: baking reports false to true.
+        // Baking an adjustment reports adjustment_baked from false to true.
         let root = temp_root();
         let input = root.0.join("input.ptz");
         let output = root.0.join("baked.ptz");
@@ -2338,9 +2333,8 @@ mod tests {
 
     #[test]
     fn add_layer_rejects_a_layer_beyond_the_limit_before_allocating() {
-        // RED before fix: add_layer loaded the document and let the core build
-        // the 201st layer before the post-save loader guard refused it. GREEN:
-        // 199 -> 200 succeeds, and 200 -> 201 fails without writing an output.
+        // 199 -> 200 layers succeeds.
+        // 200 -> 201 is refused before allocation and writes no output.
         let root = temp_root();
         let input = root.0.join("full.ptz");
         let output = root.0.join("added.ptz");
@@ -2392,9 +2386,8 @@ mod tests {
 
     #[test]
     fn add_text_layer_refuses_content_that_shapes_to_no_ink() {
-        // RED before fix: U+200B passed the trim check, saved, and failed
-        // the load composite with EmptyInk. GREEN: refused at add time
-        // through the production rasterizer; ordinary text still adds.
+        // U+200B shapes to no ink, so it is refused at add time through the production rasterizer.
+        // Ordinary text still adds.
         let root = temp_root();
         let input = root.0.join("seed.ptz");
         let output = root.0.join("zw.ptz");
@@ -2427,9 +2420,8 @@ mod tests {
 
     #[test]
     fn rasterize_layer_materializes_an_empty_text_layer() {
-        // RED before fix: an empty text layer has no glyphs, so the preview
-        // rasterizer returned None and the operation was refused. GREEN: it
-        // materializes the compositor's transparent 1x1 bitmap.
+        // An empty text layer has no glyphs, so rasterizing it materializes the
+        // compositor's transparent 1x1 bitmap instead of refusing the operation.
         let root = temp_root();
         let input = root.0.join("empty-text.ptz");
         let output = root.0.join("rasterized.ptz");
@@ -2470,10 +2462,8 @@ mod tests {
 
     #[test]
     fn delete_layer_reports_the_removed_layer_as_deleted() {
-        // RED before fix: the record said from:true/to:false, so a deleted
-        // layer was reported as still present, and the checked snapshot was
-        // discarded by a second load. GREEN: the record shows deletion and
-        // the checked document goes straight to mutate_loaded.
+        // The record shows field "deleted" from false to true for the removed layer.
+        // The checked document goes straight to mutate_loaded, with no second load by path.
         let root = temp_root();
         let input = root.0.join("input.ptz");
         let output = root.0.join("deleted.ptz");
@@ -2518,9 +2508,8 @@ mod tests {
 
     #[test]
     fn area_text_box_uses_renderer_f32_limits() {
-        // RED before fix: 1e300 passed the f64 check but became infinity as
-        // f32, and 1e-300 became zero; the renderer then refused the box.
-        // GREEN: both are refused before the layer is saved.
+        // The renderer casts the box size to f32: 1e300 becomes infinity and 1e-300 becomes zero.
+        // Both are refused, NaN is refused, and 120.0 is accepted.
         assert!(valid_renderer_f32_size(120.0));
         assert!(!valid_renderer_f32_size(1e300));
         assert!(!valid_renderer_f32_size(1e-300));
@@ -2529,8 +2518,8 @@ mod tests {
 
     #[test]
     fn extreme_text_sizes_exceed_the_renderable_bitmap() {
-        // RED before fix: font_size and stroke_width only had to be finite, so
-        // 1e10 was saved and the renderer overflowed its pixel allocation.
+        // A font size, letter spacing, or stroke width of 1e10 overflows the renderable bitmap and is refused.
+        // So is 2048 glyphs of content.
         assert!(validate_text_render_budget("test", "A", 24.0, None, None, None, None).is_ok());
         assert!(validate_text_render_budget("test", "A", 1e10, None, None, None, None).is_err());
         assert!(
@@ -2545,10 +2534,9 @@ mod tests {
 
     #[test]
     fn area_text_box_is_budgeted_by_the_renderer_bitmap() {
-        // RED before fix: the area check only required a finite f32, so a
-        // 1e20 x 80 centered box was saved and the renderer refused it at load.
-        // GREEN: a centered box allocates a scratch bitmap as wide as the box,
-        // so the 1 GiB per-bitmap budget refuses it; 120 x 80 stays valid.
+        // A centered area box allocates a scratch bitmap as wide as the box, so the 1 GiB
+        // per-bitmap budget refuses 1e20 x 80 and accepts 120 x 80.
+        // A left-aligned box keeps the measured advance, so a huge box width stays accepted.
         let centered = |width| Some((width, 80.0, true));
         assert!(
             validate_text_render_budget("test", "A", 24.0, None, None, None, centered(120.0))
@@ -2612,10 +2600,9 @@ mod tests {
         );
     }
 
-    /// RED: the area budget counted source lines, so a wrapped layout passed
-    /// here and the renderer refused the 1 GiB scratch allocation at load.
-    /// GREEN: the character count bounds the laid-out lines, so the wrapped
-    /// bitmap is budgeted before the layer is saved.
+    /// The area budget bounds laid-out lines by the character count, not by source
+    /// lines. A wrapped layout that could exceed the 1 GiB scratch bitmap is refused
+    /// before the layer is saved.
     #[test]
     fn area_text_budget_counts_wrapped_lines_not_source_lines() {
         let content = "A ".repeat(128);
@@ -2727,9 +2714,8 @@ mod tests {
         );
     }
 
-    /// RED: an id with a space was saved here and refused by the editor on
-    /// open. GREEN: the editor's id rule refuses it before anything is
-    /// written, and a hyphenated id still creates.
+    /// The editor's id rule refuses an id with a space before anything is written.
+    /// A hyphenated id still creates.
     #[test]
     fn create_document_refuses_an_id_the_editor_cannot_open() {
         let root = temp_root();
@@ -2747,9 +2733,8 @@ mod tests {
         assert!(output.exists(), "the valid create publishes its file");
     }
 
-    /// RED: the authorized absolute path was published even when a non-Unicode
-    /// component made the reply path lossy. GREEN: the create is refused before
-    /// anything is written.
+    /// A non-Unicode output path component makes the reply path lossy, so the create
+    /// is refused with invalid_input before anything is written.
     #[cfg(unix)]
     #[test]
     fn create_document_refuses_a_non_unicode_output_path_before_writing() {
@@ -2771,11 +2756,9 @@ mod tests {
 
     #[test]
     fn merge_subset_guard_covers_backdrop_blends() {
-        // RED before fix: a contiguous subset whose lowest layer used Multiply
-        // baked the subset composite as Normal and changed the rendering, and a
-        // Multiply upper layer blended against an omitted backdrop.
-        // GREEN: any non-Normal selected layer is refused; an all-Normal
-        // contiguous subset passes.
+        // A selected layer with a non-Normal blend is refused, because the subset composite
+        // bakes as Normal and an upper Multiply layer would blend against an omitted backdrop.
+        // An all-Normal contiguous subset passes.
         let mut document = one_layer_document();
         let document_id = document.document_id().to_owned();
         for id in ["top", "bottom"] {
@@ -2798,7 +2781,13 @@ mod tests {
                 )
                 .unwrap();
         }
-        let layers = document.content_snapshot().unwrap().layers.clone();
+        let layers: Vec<PtzLayer> = document
+            .content_snapshot()
+            .unwrap()
+            .layers
+            .iter()
+            .map(|layer| layer.as_ref().clone())
+            .collect();
         let normal = vec![layers[0].clone(), layers[1].clone()];
         assert!(require_mergeable_subset(&normal, &layers, "test").is_ok());
 
@@ -2833,9 +2822,8 @@ mod tests {
 
     #[test]
     fn whitespace_only_text_has_no_ink() {
-        // RED before fix: whitespace-only content passed the empty check and
-        // saved a text layer the rasterizer painted as nothing.
-        // GREEN: whitespace is refused; a single glyph remains valid.
+        // Whitespace-only content has no visible ink and is refused as text.
+        // A single glyph remains valid.
         for blank in ["", " ", "\t\n  ", "\u{00a0}"] {
             assert!(
                 !has_visible_ink(blank),
@@ -2848,10 +2836,8 @@ mod tests {
 
     #[test]
     fn line_shape_rejects_gradient_fill() {
-        // RED before fix: a line accepted fill_gradient, which the shape
-        // rasterizer cannot paint; closed shapes use the same data safely.
-        // GREEN: only line gradients are refused, and the mutual-exclusion rule
-        // still applies to closed shapes.
+        // A line shape cannot paint a gradient fill, so fill_gradient is refused for lines with invalid_input.
+        // Closed shapes accept the same gradient data, and the mutual-exclusion rule still applies to them.
         let gradient =
             json!({"kind": "linear", "start": [0, 0], "end": [1, 1], "radius": 0, "stops": []});
         assert_eq!(

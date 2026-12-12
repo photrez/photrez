@@ -32,7 +32,7 @@ impl App {
             .sessions
             .get(&doc_id)
             .and_then(|session| session.loaded_document().content_snapshot())
-            .map(|content| content.layers.clone())
+            .map(|content| content.layers.to_vec())
             .unwrap_or_default();
         self.state.update(cx, |state, _| {
             let preserve_empty_selection = selected.is_none()
@@ -69,7 +69,7 @@ impl App {
                 .map(|layer| crate::state::LayerFlags {
                     visible: layer.visible,
                     locked: layer.locked,
-                    has_adjustments: layer.has_adjustments.unwrap_or(false),
+                    has_adjustments: layer.is_adjusted(),
                     lock_transparency: layer.lock_transparency.unwrap_or(false),
                     lock_position: layer.lock_position.unwrap_or(false),
                     lock_rotation: layer.lock_rotation.unwrap_or(false),
@@ -319,7 +319,7 @@ impl App {
         if let Some(session) = self.sessions.get(doc_id) {
             let loaded = session.loaded_document();
             if let Some(content) = loaded.content_snapshot() {
-                for layer in &content.layers {
+                for layer in content.layers {
                     let image = if matches!(layer.layer_type, LayerType::Raster) {
                         loaded
                             .registry

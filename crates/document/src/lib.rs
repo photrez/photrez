@@ -1,6 +1,6 @@
 //! The canonical Photrez document model: the persisted layer content, the
-//! nested per-layer parameters, the layer metadata value the engine stores in
-//! history, and the layer identity type.
+//! nested per-layer parameters, the borrowed live-document view, and the layer
+//! identity type.
 //!
 //! This crate owns no active document state. `photrez-core` owns the engine,
 //! the history stream, the pixel registry, and command dispatch, and re-exports
@@ -12,5 +12,4 @@
 
 pub mod content;
 pub mod identity;
-pub mod layer;
 pub mod layer_params;

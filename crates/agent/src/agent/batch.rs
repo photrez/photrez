@@ -367,7 +367,7 @@ impl Agent {
                 .layers
                 .iter()
                 .filter(|layer| layer.layer_type == LayerType::Raster)
-                .map(raster_decoded_bytes)
+                .map(|layer| raster_decoded_bytes(layer))
                 .sum();
             (content.layers.len(), bytes)
         };
@@ -474,8 +474,8 @@ mod tests {
 
     #[test]
     fn raster_only_sources_require_a_pixel_buffer() {
-        // RED before fix: duplicate_layers required a canonical raster buffer
-        // for every source, so duplicating a shape layer failed.
+        // Only raster sources need a canonical pixel buffer; a shape source
+        // does not.
         let mut document = LoadedDocument::seeded_background(
             "doc".to_owned(),
             "Background".to_owned(),
@@ -509,11 +509,8 @@ mod tests {
 
     #[test]
     fn batch_capacity_rejects_only_above_the_limit() {
-        // RED before fix: no projected check existed, so a 201-layer batch
-        // cloned every raster and applied DuplicateLayers before the save-time
-        // count guard refused the file.
-        // GREEN: the check runs before the copy loop; a batch landing exactly on
-        // the limit is allowed.
+        // The projected count is checked before any clone, and a batch landing
+        // exactly on the limit is allowed.
         let limit = photrez_storage::ptz_limits::MAX_LAYER_COUNT;
         assert!(require_batch_capacity(limit - 1, 1, 0, 0, "test").is_ok());
         assert_eq!(
@@ -532,11 +529,8 @@ mod tests {
 
     #[test]
     fn batch_capacity_rejects_decoded_byte_overflow() {
-        // RED before fix: only the layer count was checked. Three 8192x8192
-        // rasters (768 MiB) plus two copies (512 MiB) passed the count check and
-        // cloned both buffers before the save budget refused at 1 GiB.
-        // GREEN: the byte check runs before the copy loop; an exact-limit
-        // projection stays valid.
+        // The decoded-byte projection is checked before any clone; an
+        // exact-limit projection stays valid and one byte over is refused.
         const LIMIT: u64 = photrez_storage::ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES;
         let layer_bytes = 8_192u64 * 8_192 * 4; // 256 MiB per layer
         assert_eq!(
@@ -557,11 +551,8 @@ mod tests {
 
     #[test]
     fn require_unique_ids_rejects_empty_batches() {
-        // RED before fix: an empty layer_ids list passed validation, so the four
-        // metadata setters published a new PTZ with ok:true while core refuses
-        // an empty batch.
-        // GREEN: empty is invalid; duplicates stay invalid; a nonempty unique
-        // list stays valid and can still become a no-op batch.
+        // Empty is invalid, duplicates stay invalid, and a nonempty unique list
+        // stays valid even when the batch turns out to be a no-op.
         assert_eq!(
             require_unique_ids("test", &[]).unwrap_err().code,
             "invalid_input"
@@ -578,11 +569,8 @@ mod tests {
 
     #[test]
     fn batch_mutations_reuse_the_validated_snapshot() {
-        // RED before fix: each batch setter validated layer ids against the
-        // loaded document, then mutate() loaded the input again, so a swap
-        // between the loads applied the command to a different document.
-        // GREEN: every batch mutation goes through mutate_loaded with the
-        // snapshot that passed validation.
+        // Every batch mutation goes through mutate_loaded with the snapshot
+        // that passed validation, never a reload by path.
         let source = include_str!("batch.rs");
         let production = source.split("mod tests {").next().expect("production");
         assert!(
@@ -594,10 +582,8 @@ mod tests {
 
     #[test]
     fn duplicate_changes_report_the_new_layer_as_added() {
-        // RED before fix: duplicate_layers reported from:true/to:false for the
-        // source, implying it was removed although the copy keeps it.
-        // GREEN: the change names the copy as added and keeps the source id as
-        // provenance.
+        // The change names the copy as added and keeps the source id as
+        // provenance; the source is not reported as removed.
         let sources = vec!["source".to_owned()];
         let new_ids = vec!["copy".to_owned()];
         let changes = duplicate_changes(&sources, &new_ids, "duplicate_layers");
@@ -610,9 +596,8 @@ mod tests {
 
     #[test]
     fn batch_opacity_uses_exact_equality() {
-        // RED before fix: 1e-16 differed from zero by less than f64::EPSILON,
-        // so the no-op check hid that layer while core still wrote zero.
-        // GREEN: exact equality keeps the record and still skips an equal value.
+        // Exact equality keeps a tiny non-zero record and still skips an
+        // equal value.
         let ids = vec!["tiny".to_owned(), "half".to_owned(), "zero".to_owned()];
         let states = vec![Some(1e-16), Some(0.5), Some(0.0)];
         let changes = opacity_changes(&ids, &states, 0.0);

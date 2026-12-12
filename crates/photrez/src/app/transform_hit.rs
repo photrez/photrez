@@ -43,7 +43,7 @@ impl App {
             .and_then(|core_id| content.layers.iter().find(|layer| layer.id == core_id))
             .ok_or_else(|| "the selected layer is missing from the document".to_string())?
             .clone();
-        Ok((doc_id, layer))
+        Ok((doc_id, layer.as_ref().clone()))
     }
 
     /// Topmost visible, non-background layer under a document-space point.
@@ -54,7 +54,7 @@ impl App {
         let session = self.sessions.get(&doc_id)?;
         let loaded = session.loaded_document();
         let content = loaded.content_snapshot()?;
-        for layer in &content.layers {
+        for layer in content.layers {
             if !layer.visible || layer.opacity <= 0.0 || layer.is_background == Some(true) {
                 continue;
             }

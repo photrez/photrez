@@ -1,7 +1,7 @@
 // Canvas-size arms set undoable `doc_size`; crop arms also re-derive layer
-// transforms and restate every layer, while Resize Canvas emits an empty delta.
+// transforms. Resize Canvas changes only the document size.
 use super::*;
-use crate::document::content::{BlendMode, LayerType};
+use crate::document::content::{BlendMode, LayerType, Transform2D};
 
 const MAX_CROP_OUTPUT: f64 = 16_384.0;
 
@@ -42,6 +42,18 @@ fn normalize_rotation(angle_deg: f64) -> f64 {
     a
 }
 
+fn identity_transform() -> Transform2D {
+    Transform2D {
+        x: 0.0,
+        y: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+    }
+}
+
 impl DocumentCore {
     /// Crop the canvas: shift every unlocked layer by (-x, -y) and set the
     /// document size. Non-finite inputs are rejected and a non-positive size is
@@ -52,41 +64,30 @@ impl DocumentCore {
         y: f64,
         width: f64,
         height: f64,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    ) -> Result<(), ProtocolError> {
         if ![x, y, width, height].iter().all(|v| v.is_finite()) {
             return Err(e_invalid("cropCanvas requires finite x/y/width/height"));
         }
-        // Silent no-op on non-positive dims: no entry, snapshot unchanged, DV +1.
+        // Silent no-op on non-positive dims: no entry, unchanged state, DV +1.
         if width <= 0.0 || height <= 0.0 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let affected: Vec<String> = self.layers.0.iter().map(|l| l.id.clone()).collect();
         // Compute every position before touching any layer: a finite offset can
         // still overflow to infinity, which must reject the whole crop.
         let mut updates = Vec::new();
-        let mut i = 0;
-        while i < self.layers.0.len() {
-            let Some(layer) = self.layers.get(i).cloned() else {
-                break;
-            };
-            if layer.locked != Some(true) {
-                let mut changed = layer;
-                changed.x -= x;
-                changed.y -= y;
-                if !changed.x.is_finite() || !changed.y.is_finite() {
+        for (i, layer) in self.layers.0.iter().enumerate() {
+            if !layer.locked {
+                let mut changed = layer.as_ref().clone();
+                changed.transform.x -= x;
+                changed.transform.y -= y;
+                if !changed.transform.x.is_finite() || !changed.transform.y.is_finite() {
                     return Err(e_invalid(
                         "cropCanvas would place a layer at a non-finite coordinate",
                     ));
                 }
-                changed.dirty_rect = Some(Rect {
-                    x: 0,
-                    y: 0,
-                    width: 1,
-                    height: 1,
-                });
                 updates.push((i, changed));
             }
-            i += 1;
         }
         let _e = self.begin_forward("Crop Canvas", &affected);
         // Offset every unlocked layer. COW: only changed (unlocked) layers get a
@@ -94,24 +95,11 @@ impl DocumentCore {
         for (i, changed) in updates {
             self.layers = self.layers.replaced(i, changed);
         }
-        // Document size becomes the crop rect; keep the canonical shadow coherent.
         self.doc_size = Some((width, height));
-        if let Some(sh) = &mut self.replica {
-            sh.doc.width = width;
-            sh.doc.height = height;
-        }
-        // A crop clears the selection; mirror that onto the shadow too.
+        // A crop clears the selection.
         self.set_engine_selection(None);
         self.finish_forward(_e);
-        // Delta: ordered Upserts of ALL layers in final engine order.
-        Ok(self
-            .layers
-            .0
-            .iter()
-            .map(|l| LayerChange::Upsert {
-                layer: l.as_ref().clone(),
-            })
-            .collect())
+        Ok(())
     }
 
     /// Apply a non-destructive crop with optional rotation and target size to
@@ -129,7 +117,7 @@ impl DocumentCore {
         target_height: Option<f64>,
         delete_cropped_pixels: bool,
         fill_background: Option<[u8; 4]>,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    ) -> Result<(), ProtocolError> {
         // Reduce modulo 360 so equivalent rotations place layers identically;
         // a huge finite angle would lose meaning in the radian conversion.
         let rot = rotation.unwrap_or(0.0) % 360.0;
@@ -153,14 +141,14 @@ impl DocumentCore {
         }
         // Silent no-op on non-positive crop rect (the first guard).
         if width <= 0.0 || height <= 0.0 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let final_w = target_width.unwrap_or(width);
         let final_h = target_height.unwrap_or(height);
         // A target that collapses to zero or below is a silent no-op, so the
         // document size can never become 0x0.
         if final_w <= 0.0 || final_h <= 0.0 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         if final_w > MAX_CROP_OUTPUT || final_h > MAX_CROP_OUTPUT {
             return Err(e_invalid(
@@ -201,7 +189,7 @@ impl DocumentCore {
                 .as_ref()
                 .and_then(|id| self.layers.0.iter().find(|layer| &layer.id == id))
             && new_background_id.is_none()
-            && background.layer_type != Some(LayerType::Raster)
+            && background.layer_type != LayerType::Raster
         {
             return Err(e_invalid(
                 "applyCrop cannot fill a non-raster Background layer; use a raster Background or omit fill_background",
@@ -227,7 +215,7 @@ impl DocumentCore {
                 .as_ref()
                 .and_then(|id| self.layers.0.iter().find(|layer| &layer.id == id))
             && new_background_id.is_none()
-            && (background.opacity != 1.0 || background.has_adjustments == Some(true))
+            && (background.opacity != 1.0 || background.is_adjusted())
         {
             return Err(e_invalid(
                 "applyCrop cannot fill a Background with opacity or adjustments; reset them to identity or omit fill_background",
@@ -239,7 +227,7 @@ impl DocumentCore {
             && let Some(background) = background_id
                 .as_ref()
                 .and_then(|id| self.layers.0.iter().find(|layer| &layer.id == id))
-            && background.locked == Some(true)
+            && background.locked
         {
             return Err(e_invalid(
                 "applyCrop cannot fill a locked Background layer; unlock it or omit fill_background",
@@ -253,198 +241,187 @@ impl DocumentCore {
         // Compute every moved layer before touching any: a non-finite placement
         // must reject the whole crop, not leave a half-updated document.
         let mut updates = Vec::new();
-        let mut i = 0;
-        while i < self.layers.0.len() {
-            let Some(layer) = self.layers.get(i).cloned() else {
-                break;
-            };
-            if layer.locked != Some(true) {
-                // Dims are Option on the render layer; the native shadow always
-                // seeds them, so 0.0 only keeps the center math finite.
-                let lw = layer.width.unwrap_or(0.0);
-                let lh = layer.height.unwrap_or(0.0);
-                let lsx = layer.scale_x;
-                let lsy = layer.scale_y;
-                let lcx = layer.x + (lw * lsx.abs()) / 2.0;
-                let lcy = layer.y + (lh * lsy.abs()) / 2.0;
-                let vx = lcx - crop_center_x;
-                let vy = lcy - crop_center_y;
-                let rvx = vx * cos - vy * sin;
-                let rvy = vx * sin + vy * cos;
-                let nlcx = width / 2.0 + rvx;
-                let nlcy = height / 2.0 + rvy;
-                let final_cx = nlcx * export_scale_x;
-                let final_cy = nlcy * export_scale_y;
-                let final_scale_x = lsx * export_scale_x;
-                let final_scale_y = lsy * export_scale_y;
-                // Normalize first: subtracting from a huge finite angle rounds
-                // in binary64, so equal rotations would not cancel.
-                let final_rotation = normalize_rotation(normalize_rotation(layer.rotation) - rot);
-                let new_x = final_cx - (lw * final_scale_x.abs()) / 2.0;
-                let new_y = final_cy - (lh * final_scale_y.abs()) / 2.0;
-                if ![new_x, new_y, final_scale_x, final_scale_y, final_rotation]
-                    .iter()
-                    .all(|value| value.is_finite())
+        for (i, layer) in self.layers.0.iter().enumerate() {
+            if layer.locked {
+                continue;
+            }
+            let transform = &layer.transform;
+            let lw = layer.width;
+            let lh = layer.height;
+            // The pixel bake needs a real layer box; the non-destructive path
+            // keeps its finite-coordinate check below.
+            let bakes_pixels = delete_cropped_pixels || fill_background.is_some();
+            if bakes_pixels && (!lw.is_finite() || !lh.is_finite() || lw < 0.0 || lh < 0.0) {
+                return Err(e_invalid(
+                    "applyCrop requires finite non-negative layer dimensions",
+                ));
+            }
+            let lsx = transform.scale_x;
+            let lsy = transform.scale_y;
+            let lcx = transform.x + (lw * lsx.abs()) / 2.0;
+            let lcy = transform.y + (lh * lsy.abs()) / 2.0;
+            let vx = lcx - crop_center_x;
+            let vy = lcy - crop_center_y;
+            let rvx = vx * cos - vy * sin;
+            let rvy = vx * sin + vy * cos;
+            let nlcx = width / 2.0 + rvx;
+            let nlcy = height / 2.0 + rvy;
+            let final_cx = nlcx * export_scale_x;
+            let final_cy = nlcy * export_scale_y;
+            let final_scale_x = lsx * export_scale_x;
+            let final_scale_y = lsy * export_scale_y;
+            // Normalize first: subtracting from a huge finite angle rounds
+            // in binary64, so equal rotations would not cancel.
+            let final_rotation = normalize_rotation(normalize_rotation(transform.rotation) - rot);
+            let new_x = final_cx - (lw * final_scale_x.abs()) / 2.0;
+            let new_y = final_cy - (lh * final_scale_y.abs()) / 2.0;
+            if ![new_x, new_y, final_scale_x, final_scale_y, final_rotation]
+                .iter()
+                .all(|value| value.is_finite())
+            {
+                return Err(e_invalid(
+                    "applyCrop would place a layer at a non-finite coordinate",
+                ));
+            }
+            // The bake keeps or clears a source pixel by its mapped center,
+            // so only a grid-aligned placement keeps exactly what the center
+            // test should. Bilinear sampling can still lose an edge pixel; a
+            // fill-reset Background is exempt and locked layers never get here.
+            let fill_resets_background =
+                fill_background.is_some() && background_id.as_deref() == Some(layer.id.as_str());
+            if delete_cropped_pixels
+                && layer.layer_type == LayerType::Raster
+                && !fill_resets_background
+            {
+                let grid_aligned = |offset: f64, final_scale: f64| {
+                    final_scale == 0.0
+                        || (offset % final_scale).abs() < 1e-9
+                        || (final_scale - (offset % final_scale)).abs() < 1e-9
+                };
+                // True when a cleared texel sits within one spacing of a
+                // retained edge sample, so the compositor blends it in.
+                let loses_samples = |offset: f64, spacing: f64, count: f64, final_size: f64| {
+                    if spacing <= 0.0 || count <= 0.0 {
+                        return false;
+                    }
+                    let first = offset + spacing / 2.0;
+                    if first < 0.0 {
+                        let cleared = (-first / spacing).ceil();
+                        let nearest = first + (cleared - 1.0) * spacing;
+                        if nearest > 0.5 - spacing {
+                            return true;
+                        }
+                    }
+                    let first_cleared = ((final_size - first) / spacing).ceil().max(0.0);
+                    if first_cleared < count {
+                        let nearest = first + first_cleared * spacing;
+                        if nearest < final_size - 0.5 + spacing {
+                            return true;
+                        }
+                    }
+                    false
+                };
+                // Every texel center inside the output loses nothing, so
+                // alignment cannot matter.
+                let fully_retained = final_rotation == 0.0 && {
+                    let axis_inside = |offset: f64, spacing: f64, count: f64, final_size: f64| {
+                        spacing <= 0.0
+                            || (offset + spacing / 2.0 >= 0.0
+                                && offset + (count - 0.5) * spacing < final_size)
+                    };
+                    axis_inside(new_x, final_scale_x.abs(), lw, final_w)
+                        && axis_inside(new_y, final_scale_y.abs(), lh, final_h)
+                };
+                if final_rotation != 0.0
+                    || (!fully_retained
+                        && (!grid_aligned(new_x, final_scale_x.abs())
+                            || !grid_aligned(new_y, final_scale_y.abs())
+                            || loses_samples(new_x, final_scale_x.abs(), lw, final_w)
+                            || loses_samples(new_y, final_scale_y.abs(), lh, final_h)))
                 {
                     return Err(e_invalid(
-                        "applyCrop would place a layer at a non-finite coordinate",
+                        "applyCrop cannot destructively crop a raster layer whose final placement is not grid-aligned without losing visible pixels; use delete_cropped_pixels=false",
                     ));
                 }
-                // The bake keeps or clears a source pixel by its mapped center,
-                // so only a grid-aligned placement keeps exactly what the center
-                // test should. Bilinear sampling can still lose an edge pixel; a
-                // fill-reset Background is exempt and locked layers never get here.
-                let fill_resets_background = fill_background.is_some()
-                    && background_id.as_deref() == Some(layer.id.as_str())
-                    && layer.width.is_some()
-                    && layer.height.is_some();
-                if delete_cropped_pixels
-                    && layer.layer_type == Some(LayerType::Raster)
-                    && !fill_resets_background
-                {
-                    let grid_aligned = |offset: f64, final_scale: f64| {
-                        final_scale == 0.0
-                            || (offset % final_scale).abs() < 1e-9
-                            || (final_scale - (offset % final_scale)).abs() < 1e-9
-                    };
-                    // True when a cleared texel sits within one spacing of a
-                    // retained edge sample, so the compositor blends it in.
-                    let loses_samples = |offset: f64, spacing: f64, count: f64, final_size: f64| {
-                        if spacing <= 0.0 || count <= 0.0 {
-                            return false;
-                        }
-                        let first = offset + spacing / 2.0;
-                        if first < 0.0 {
-                            let cleared = (-first / spacing).ceil();
-                            let nearest = first + (cleared - 1.0) * spacing;
-                            if nearest > 0.5 - spacing {
-                                return true;
-                            }
-                        }
-                        let first_cleared = ((final_size - first) / spacing).ceil().max(0.0);
-                        if first_cleared < count {
-                            let nearest = first + first_cleared * spacing;
-                            if nearest < final_size - 0.5 + spacing {
-                                return true;
-                            }
-                        }
-                        false
-                    };
-                    // Every texel center inside the output loses nothing, so
-                    // alignment cannot matter.
-                    let fully_retained = final_rotation == 0.0 && {
-                        let axis_inside =
-                            |offset: f64, spacing: f64, count: f64, final_size: f64| {
-                                spacing <= 0.0
-                                    || (offset + spacing / 2.0 >= 0.0
-                                        && offset + (count - 0.5) * spacing < final_size)
-                            };
-                        axis_inside(new_x, final_scale_x.abs(), lw, final_w)
-                            && axis_inside(new_y, final_scale_y.abs(), lh, final_h)
-                    };
-                    if final_rotation != 0.0
-                        || (!fully_retained
-                            && (!grid_aligned(new_x, final_scale_x.abs())
-                                || !grid_aligned(new_y, final_scale_y.abs())
-                                || loses_samples(new_x, final_scale_x.abs(), lw, final_w)
-                                || loses_samples(new_y, final_scale_y.abs(), lh, final_h)))
-                    {
-                        return Err(e_invalid(
-                            "applyCrop cannot destructively crop a raster layer whose final placement is not grid-aligned without losing visible pixels; use delete_cropped_pixels=false",
-                        ));
-                    }
-                }
-                let mut changed = layer;
-                changed.x = new_x;
-                changed.y = new_y;
-                changed.scale_x = final_scale_x;
-                changed.scale_y = final_scale_y;
-                changed.rotation = final_rotation;
-                // flips stay unchanged (non-destructive branch)
-                changed.dirty_rect = Some(Rect {
-                    x: 0,
-                    y: 0,
-                    width: 1,
-                    height: 1,
-                });
-                updates.push((i, changed));
             }
-            i += 1;
+            let mut changed = layer.as_ref().clone();
+            changed.transform.x = new_x;
+            changed.transform.y = new_y;
+            changed.transform.scale_x = final_scale_x;
+            changed.transform.scale_y = final_scale_y;
+            changed.transform.rotation = final_rotation;
+            // flips stay unchanged (non-destructive branch)
+            updates.push((i, changed));
         }
         let _e = self.begin_forward("Crop Canvas", &affected);
         for (i, changed) in updates {
             self.layers = self.layers.replaced(i, changed);
         }
         self.doc_size = Some((final_w, final_h));
-        if let Some(sh) = &mut self.replica {
-            sh.doc.width = final_w;
-            sh.doc.height = final_h;
-        }
         self.set_engine_selection(None);
         if let Some(id) = &new_background_id {
-            let resource_id = self.next_resource;
-            self.next_resource += 1;
-            self.layers = self.layers.pushed(LayerMeta {
+            let used: HashSet<ResourceId> =
+                self.layers.iter().filter_map(|l| l.resource_id).collect();
+            let resource_id = self.mint_resource(&used);
+            self.layers = self.layers.pushed(PtzLayer {
                 id: id.clone(),
                 name: "Background".to_string(),
+                layer_type: LayerType::Raster,
                 visible: true,
                 opacity: 1.0,
-                resource_id,
-                x: 0.0,
-                y: 0.0,
-                scale_x: 1.0,
-                scale_y: 1.0,
-                rotation: 0.0,
-                dirty_rect: Some(Rect {
-                    x: 0,
-                    y: 0,
-                    width: 1,
-                    height: 1,
-                }),
-                layer_type: Some(LayerType::Raster),
-                blend_mode: Some(BlendMode::Normal),
-                locked: Some(false),
+                locked: false,
+                is_background: Some(true),
                 lock_transparency: None,
                 lock_position: Some(true),
                 lock_rotation: Some(true),
-                is_background: Some(true),
                 has_adjustments: Some(false),
-                width: Some(final_w),
-                height: Some(final_h),
-                flip_h: Some(false),
-                flip_v: Some(false),
+                basic_adjustment: None,
+                resource_id: Some(resource_id),
+                blend_mode: BlendMode::Normal,
+                transform: identity_transform(),
+                width: final_w,
+                height: final_h,
                 shape_params: None,
                 text_data: None,
-                basic_adjustment: None,
             });
         }
         // Sample the post-crop Background before metadata resets its placement.
         let background_fill = match (fill_background, background_id.as_ref()) {
-            (Some(color), Some(layer_id)) => self
-                .layers
-                .0
-                .iter()
-                .find(|l| &l.id == layer_id)
-                .and_then(|layer| {
-                    let (width, height) = (layer.width?, layer.height?);
-                    let create_background = new_background_id.as_deref() == Some(layer_id.as_str());
-                    Some(crate::engine::crop_bake::FillBakePlan {
-                        layer_id: layer_id.clone(),
-                        create_background,
-                        placement: crate::engine::crop_bake::CropLayerPlacement {
-                            x: layer.x,
-                            y: layer.y,
-                            scale_x: layer.scale_x,
-                            scale_y: layer.scale_y,
-                            rotation: layer.rotation,
-                            flip_h: layer.flip_h.unwrap_or(false),
-                            flip_v: layer.flip_v.unwrap_or(false),
-                        },
-                        width: if create_background { 0 } else { width as u32 },
-                        height: if create_background { 0 } else { height as u32 },
-                        color,
+            (Some(color), Some(layer_id)) => {
+                self.layers
+                    .0
+                    .iter()
+                    .find(|l| &l.id == layer_id)
+                    .map(|layer| {
+                        let transform = &layer.transform;
+                        let create_background =
+                            new_background_id.as_deref() == Some(layer_id.as_str());
+                        crate::engine::crop_bake::FillBakePlan {
+                            layer_id: layer_id.clone(),
+                            create_background,
+                            placement: crate::engine::crop_bake::CropLayerPlacement {
+                                x: transform.x,
+                                y: transform.y,
+                                scale_x: transform.scale_x,
+                                scale_y: transform.scale_y,
+                                rotation: transform.rotation,
+                                flip_h: transform.flip_h,
+                                flip_v: transform.flip_v,
+                            },
+                            width: if create_background {
+                                0
+                            } else {
+                                layer.width as u32
+                            },
+                            height: if create_background {
+                                0
+                            } else {
+                                layer.height as u32
+                            },
+                            color,
+                        }
                     })
-                }),
+            }
             _ => None,
         };
         if let Some(fill) = &background_fill {
@@ -457,21 +434,9 @@ impl DocumentCore {
                 if layer.id != fill.layer_id {
                     continue;
                 }
-                layer.x = 0.0;
-                layer.y = 0.0;
-                layer.scale_x = 1.0;
-                layer.scale_y = 1.0;
-                layer.rotation = 0.0;
-                layer.flip_h = Some(false);
-                layer.flip_v = Some(false);
-                layer.width = Some(final_w);
-                layer.height = Some(final_h);
-                layer.dirty_rect = Some(Rect {
-                    x: 0,
-                    y: 0,
-                    width: 1,
-                    height: 1,
-                });
+                layer.transform = identity_transform();
+                layer.width = final_w;
+                layer.height = final_h;
                 self.layers = self.layers.replaced(index, layer);
             }
         }
@@ -480,18 +445,21 @@ impl DocumentCore {
                 self.layers
                     .0
                     .iter()
-                    .filter(|l| l.locked != Some(true) && l.width.is_some() && l.height.is_some())
-                    .map(|l| crate::engine::crop_bake::CropBakeLayer {
-                        layer_id: l.id.clone(),
-                        placement: crate::engine::crop_bake::CropLayerPlacement {
-                            x: l.x,
-                            y: l.y,
-                            scale_x: l.scale_x,
-                            scale_y: l.scale_y,
-                            rotation: l.rotation,
-                            flip_h: l.flip_h.unwrap_or(false),
-                            flip_v: l.flip_v.unwrap_or(false),
-                        },
+                    .filter(|l| !l.locked)
+                    .map(|l| {
+                        let transform = &l.transform;
+                        crate::engine::crop_bake::CropBakeLayer {
+                            layer_id: l.id.clone(),
+                            placement: crate::engine::crop_bake::CropLayerPlacement {
+                                x: transform.x,
+                                y: transform.y,
+                                scale_x: transform.scale_x,
+                                scale_y: transform.scale_y,
+                                rotation: transform.rotation,
+                                flip_h: transform.flip_h,
+                                flip_v: transform.flip_v,
+                            },
+                        }
                     })
                     .collect()
             } else {
@@ -508,40 +476,28 @@ impl DocumentCore {
             }
         }
         self.finish_forward(_e);
-        Ok(self
-            .layers
-            .0
-            .iter()
-            .map(|l| LayerChange::Upsert {
-                layer: l.as_ref().clone(),
-            })
-            .collect())
+        Ok(())
     }
 
     /// Resize the canvas: only the document size changes. Non-finite dims are
-    /// rejected and non-positive ones are a silent no-op. The layer delta is
-    /// empty, so consumers re-read the snapshot; the entry restores it on undo.
+    /// rejected and non-positive ones are a silent no-op. The layer set is
+    /// untouched; the entry restores the size on undo.
     pub(crate) fn apply_resize_canvas(
         &mut self,
         width: f64,
         height: f64,
-    ) -> Result<Vec<LayerChange>, ProtocolError> {
+    ) -> Result<(), ProtocolError> {
         if !width.is_finite() || !height.is_finite() {
             return Err(e_invalid("Resizing requires finite width and height"));
         }
-        // Silent no-op on non-positive dims: no entry, snapshot unchanged, DV +1.
+        // Silent no-op on non-positive dims: no entry, unchanged state, DV +1.
         if width <= 0.0 || height <= 0.0 {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let _e = self.begin_forward("Resize Canvas", &[]);
         self.doc_size = Some((width, height));
-        if let Some(sh) = &mut self.replica {
-            sh.doc.width = width;
-            sh.doc.height = height;
-        }
         self.finish_forward(_e);
-        // No layer changed: empty delta. Document size rides the snapshot.
-        Ok(Vec::new())
+        Ok(())
     }
 }
 

@@ -629,7 +629,7 @@ impl App {
         let mut scaled_layers = Vec::with_capacity(snapshot.layers.len());
         let mut scaled_pixels: Vec<(String, u32, u32, Vec<u8>)> =
             Vec::with_capacity(snapshot.layers.len());
-        for layer in &snapshot.layers {
+        for layer in snapshot.layers {
             let Some(canonical) = photrez_core::render::RenderInput::layer_pixels(
                 &loaded.registry,
                 &doc_id,
@@ -644,7 +644,7 @@ impl App {
                     // Zero-size raster layers paint nothing; keep them as-is.
                     let entry = (layer.id.clone(), 0, 0, Vec::new());
                     scaled_pixels.push(entry);
-                    let mut scaled = layer.clone();
+                    let mut scaled = layer.as_ref().clone();
                     scaled.width = 0.0;
                     scaled.height = 0.0;
                     scaled.transform.x *= scale;
@@ -681,14 +681,14 @@ impl App {
                 }
             };
             scaled_pixels.push((layer.id.clone(), scaled_pw, scaled_ph, bytes));
-            let mut scaled = layer.clone();
+            let mut scaled = layer.as_ref().clone();
             scaled.width = f64::from(scaled_pw);
             scaled.height = f64::from(scaled_ph);
             scaled.transform.x *= scale;
             scaled.transform.y *= scale;
             scaled_layers.push(scaled);
         }
-        let mut content = snapshot.clone();
+        let mut content = snapshot.to_ptz_content();
         content.width = f64::from(preview_doc_w);
         content.height = f64::from(preview_doc_h);
         content.layers = scaled_layers;

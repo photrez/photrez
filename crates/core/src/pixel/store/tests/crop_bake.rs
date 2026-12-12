@@ -413,16 +413,45 @@ fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
     reg.open_document("d");
     let store = reg.docs.get_mut("d").expect("doc open");
     let normal_id = "crop-fill-background-2";
-    let normal = crate::protocol::LayerMeta {
+    let normal = crate::document::content::PtzLayer {
         id: normal_id.to_string(),
         name: "Normal".to_string(),
-        resource_id: 1,
-        width: Some(8.0),
-        height: Some(8.0),
-        layer_type: Some(crate::document::content::LayerType::Raster),
-        ..Default::default()
+        layer_type: crate::document::content::LayerType::Raster,
+        visible: true,
+        opacity: 1.0,
+        locked: false,
+        is_background: None,
+        lock_transparency: None,
+        lock_position: None,
+        lock_rotation: None,
+        has_adjustments: None,
+        basic_adjustment: None,
+        resource_id: Some(1),
+        blend_mode: crate::document::content::BlendMode::Normal,
+        transform: crate::document::content::Transform2D {
+            x: 0.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        },
+        width: 8.0,
+        height: 8.0,
+        shape_params: None,
+        text_data: None,
     };
-    store.history.seed_layers(vec![normal], 0);
+    store
+        .history
+        .seed_ptz(crate::document::content::PtzDocumentContent {
+            id: "d".into(),
+            name: "d".into(),
+            width: 0.0,
+            height: 0.0,
+            layers: vec![normal],
+            selection: None,
+        });
     let normal_pixels = vec![73; 8 * 8 * 4];
     store.init_layer(normal_id, 8, 8, normal_pixels.clone());
     store.history.doc_size = Some((8.0, 8.0));

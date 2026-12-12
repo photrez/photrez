@@ -8,11 +8,12 @@ use crate::document::content::{LayerType, PtzLayer};
 use crate::limits::{MAX_DOCUMENT_DECODED_RGBA_BYTES, MAX_LAYER_COUNT, MAX_LAYER_DIMENSION};
 use crate::operation::{OperationError, next_action};
 use crate::render::{rasterize_text_preview, shape_raster_dimensions};
+use std::borrow::Borrow;
 
 /// Core mints one Background when a fill is requested and none exists. Count it
 /// before publication, because the loader rejects a saved stack above the limit.
-pub fn validate_crop_layer_count(
-    layers: &[PtzLayer],
+pub fn validate_crop_layer_count<L: Borrow<PtzLayer>>(
+    layers: &[L],
     adds_background: bool,
     operation: &str,
 ) -> Result<(), OperationError> {
@@ -59,8 +60,8 @@ pub fn decoded_bytes(width: f64, height: f64) -> u64 {
 /// output size: core mints one when none exists, and replaces the first
 /// Background with an output-sized raster. Every other Background keeps its
 /// bytes, so only the first one gives up its old count.
-pub fn validate_crop_decoded_bytes(
-    layers: &[PtzLayer],
+pub fn validate_crop_decoded_bytes<L: Borrow<PtzLayer>>(
+    layers: &[L],
     fills_background: bool,
     width: f64,
     height: f64,
@@ -70,6 +71,7 @@ pub fn validate_crop_decoded_bytes(
     let mut total: u64 = 0;
     for layer in layers
         .iter()
+        .map(Borrow::borrow)
         .filter(|layer| layer.layer_type == LayerType::Raster)
     {
         let replaces =
@@ -173,8 +175,8 @@ fn cos_sin_degrees(degrees: f64) -> (f64, f64) {
 /// Core then scales the rotated crop coordinates onto the final canvas, so the
 /// bounds test uses the final size, not the crop rectangle.
 #[allow(clippy::too_many_arguments)]
-pub fn reject_destructive_parametric_crossings(
-    layers: &[PtzLayer],
+pub fn reject_destructive_parametric_crossings<L: Borrow<PtzLayer>>(
+    layers: &[L],
     destructive: bool,
     x: f64,
     y: f64,
@@ -205,7 +207,7 @@ pub fn reject_destructive_parametric_crossings(
     // A locked raster keeps its placement and pixels under a destructive
     // crop (the bake skips it), so pixels outside the output would
     // survive a crop that asked to discard them. Refuse those here.
-    let locked_raster_outside = layers.iter().any(|layer| {
+    let locked_raster_outside = layers.iter().map(Borrow::borrow).any(|layer| {
         if !layer.locked || layer.layer_type != LayerType::Raster {
             return false;
         }
@@ -248,7 +250,7 @@ pub fn reject_destructive_parametric_crossings(
             next_action: next_action("invalid_input"),
         });
     }
-    let crossing = layers.iter().any(|layer| {
+    let crossing = layers.iter().map(Borrow::borrow).any(|layer| {
         if !matches!(layer.layer_type, LayerType::Shape | LayerType::Text) {
             return false;
         }
