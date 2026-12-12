@@ -1,3 +1,8 @@
+// The print backend is Windows-only. Other hosts compile this module but
+// return `UnsupportedPlatform`, so its Windows-facing items have no caller
+// there.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 mod cancellation;
 mod error;
 mod geometry;
