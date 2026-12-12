@@ -5,7 +5,9 @@
 
 use super::base_layer;
 use super::commands::env;
-use crate::document::content::{BasicAdjustment, PtzDocumentContent, PtzLayer, SelectionState};
+use crate::document::content::{
+    BasicAdjustment, LayerType, PtzDocumentContent, PtzLayer, SelectionState,
+};
 use crate::engine::DocumentCore;
 use crate::wire::command::*;
 
@@ -152,6 +154,70 @@ fn clearing_adjustments_preserves_an_absent_flag_but_clears_a_present_one() {
     .unwrap();
     assert_eq!(e.layers()[1].has_adjustments, Some(false));
     assert_eq!(e.layers()[1].basic_adjustment, None);
+}
+
+#[test]
+fn redundant_unlock_keeps_an_absent_partial_lock() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(content(vec![simple_layer("L1")], 10.0, 10.0));
+    e.apply(env(Command::SetLocked {
+        id: "L1".into(),
+        kind: LockKind::Transparency,
+        locked: false,
+    }))
+    .unwrap();
+    assert_eq!(e.layers()[0].lock_transparency, None);
+    e.apply(env(Command::SetLocked {
+        id: "L1".into(),
+        kind: LockKind::Transparency,
+        locked: true,
+    }))
+    .unwrap();
+    e.apply(env(Command::SetLocked {
+        id: "L1".into(),
+        kind: LockKind::Transparency,
+        locked: false,
+    }))
+    .unwrap();
+    assert_eq!(e.layers()[0].lock_transparency, Some(false));
+}
+
+#[test]
+fn seed_mints_tokens_that_do_not_collide_with_supplied_ones() {
+    let mut supplied = simple_layer("L1");
+    supplied.resource_id = Some(1);
+    let mut missing = simple_layer("L2");
+    missing.resource_id = None;
+    let mut e = DocumentCore::new();
+    e.seed_ptz(content(vec![missing, supplied], 10.0, 10.0));
+    let tokens: Vec<_> = e.layers().iter().map(|l| l.resource_id).collect();
+    assert!(
+        tokens.iter().all(Option::is_some),
+        "every layer has a token"
+    );
+    assert_ne!(tokens[0], tokens[1], "minted token avoids the supplied one");
+}
+
+#[test]
+fn typed_add_without_its_payload_is_rejected_before_history() {
+    let mut e = DocumentCore::new();
+    let error = e
+        .apply(env(Command::AddLayer {
+            id: "shape".into(),
+            name: "Shape".into(),
+            width: 1.0,
+            height: 1.0,
+            index: 0,
+            x: None,
+            y: None,
+            layer_type: Some(LayerType::Shape),
+            shape_params: None,
+            text_data: None,
+        }))
+        .unwrap_err();
+    assert_eq!(error.code, "E_INVALID");
+    assert_eq!(e.cursor(), 0);
+    assert!(e.layers().is_empty());
 }
 
 #[test]

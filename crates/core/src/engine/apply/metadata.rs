@@ -1,6 +1,15 @@
 use super::*;
 use crate::document::content::BasicAdjustment;
 
+/// An unlock keeps an absent flag absent; an explicit value becomes `false`.
+fn set_partial_lock(slot: &mut Option<bool>, locked: bool) {
+    match (*slot, locked) {
+        (Some(_), _) => *slot = Some(locked),
+        (None, true) => *slot = Some(true),
+        (None, false) => {}
+    }
+}
+
 impl DocumentCore {
     pub(super) fn apply_metadata_arm(&mut self, command: Command) -> Result<(), ProtocolError> {
         match command {
@@ -22,9 +31,11 @@ impl DocumentCore {
                     let _e = self.begin_forward("Set Lock", std::slice::from_ref(&id));
                     match kind {
                         LockKind::Base => layer.locked = locked,
-                        LockKind::Transparency => layer.lock_transparency = Some(locked),
-                        LockKind::Position => layer.lock_position = Some(locked),
-                        LockKind::Rotation => layer.lock_rotation = Some(locked),
+                        LockKind::Transparency => {
+                            set_partial_lock(&mut layer.lock_transparency, locked)
+                        }
+                        LockKind::Position => set_partial_lock(&mut layer.lock_position, locked),
+                        LockKind::Rotation => set_partial_lock(&mut layer.lock_rotation, locked),
                     }
                     self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);

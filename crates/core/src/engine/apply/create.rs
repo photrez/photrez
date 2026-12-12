@@ -41,6 +41,20 @@ impl DocumentCore {
                         message: "addLayer origin must be finite".to_string(),
                     });
                 }
+                // A typed layer without its payload would save a document the
+                // loader refuses on reopen.
+                if matches!(layer_type.as_ref(), Some(LayerType::Shape)) && shape_params.is_none() {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "addLayer shape needs shape params".to_string(),
+                    });
+                }
+                if matches!(layer_type.as_ref(), Some(LayerType::Text)) && text_data.is_none() {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "addLayer text needs text data".to_string(),
+                    });
+                }
                 let _e = self.begin_forward("Add Layer", std::slice::from_ref(&id));
                 let kind = layer_type.unwrap_or(LayerType::Raster);
                 let layer = PtzLayer {
@@ -80,7 +94,7 @@ impl DocumentCore {
                         _ => None,
                     },
                 };
-                self.next_resource += 1;
+                self.next_resource = self.next_resource.saturating_add(1);
                 // Insert at the host-supplied index (clamped), not pushed at end.
                 self.layers = self.layers.insert_at(layer, index);
                 self.finish_forward(_e);
@@ -118,6 +132,18 @@ impl DocumentCore {
                         message: "addLayerWithState state must be finite".to_string(),
                     });
                 }
+                if matches!(layer_type.as_ref(), Some(LayerType::Shape)) && shape_params.is_none() {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "addLayerWithState shape needs shape params".to_string(),
+                    });
+                }
+                if matches!(layer_type.as_ref(), Some(LayerType::Text)) && text_data.is_none() {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "addLayerWithState text needs text data".to_string(),
+                    });
+                }
                 let _e = self.begin_forward("Add Layer", std::slice::from_ref(&id));
                 let kind = layer_type.unwrap_or(LayerType::Raster);
                 let layer = PtzLayer {
@@ -147,7 +173,7 @@ impl DocumentCore {
                         _ => None,
                     },
                 };
-                self.next_resource += 1;
+                self.next_resource = self.next_resource.saturating_add(1);
                 self.layers = self.layers.insert_at(layer, index);
                 self.finish_forward(_e);
             }

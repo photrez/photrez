@@ -279,8 +279,13 @@ pub fn load_document_candidate_with_progress(
     let document_snapshot = PtzDocument::from_json(metadata_json)
         .map_err(|error| validation(format!("invalid document.json: {error}")))?;
     validate_document_envelope(metadata_json)?;
-    let content = PtzDocumentContent::from_ptz_document_json(metadata_json)
+    let mut content = PtzDocumentContent::from_ptz_document_json(metadata_json)
         .map_err(|error| validation(format!("invalid document.json: {error}")))?;
+    // Resource tokens are live store handles, never file metadata: drop any
+    // the archive carries so the engine mints fresh ones.
+    for layer in &mut content.layers {
+        layer.resource_id = None;
+    }
 
     let rasters = validate_content(&content, layer_entries, &mut budget)?;
     progress(0.20);

@@ -248,9 +248,10 @@ impl DocumentCore {
             let transform = &layer.transform;
             let lw = layer.width;
             let lh = layer.height;
-            // The seed and the add arms carry plain f64 dims; the center math
-            // below is only meaningful for a real layer box.
-            if !lw.is_finite() || !lh.is_finite() || lw < 0.0 || lh < 0.0 {
+            // The pixel bake needs a real layer box; the non-destructive path
+            // keeps its finite-coordinate check below.
+            let bakes_pixels = delete_cropped_pixels || fill_background.is_some();
+            if bakes_pixels && (!lw.is_finite() || !lh.is_finite() || lw < 0.0 || lh < 0.0) {
                 return Err(e_invalid(
                     "applyCrop requires finite non-negative layer dimensions",
                 ));
@@ -360,7 +361,7 @@ impl DocumentCore {
         self.set_engine_selection(None);
         if let Some(id) = &new_background_id {
             let resource_id = self.next_resource;
-            self.next_resource += 1;
+            self.next_resource = self.next_resource.saturating_add(1);
             self.layers = self.layers.pushed(PtzLayer {
                 id: id.clone(),
                 name: "Background".to_string(),

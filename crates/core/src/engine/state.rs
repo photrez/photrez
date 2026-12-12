@@ -133,18 +133,19 @@ impl DocumentCore {
             self.doc_size = Some((width, height));
         }
         self.doc_meta = DocumentMeta { id, name };
+        // Read supplied tokens first, so minting never reuses one of them.
+        if let Some(max_res) = layers.iter().filter_map(|l| l.resource_id).max() {
+            self.next_resource = self.next_resource.max(max_res.saturating_add(1));
+        }
         let mut arcs = Vec::with_capacity(layers.len());
         for mut layer in layers {
             if layer.resource_id.is_none() {
                 layer.resource_id = Some(self.next_resource);
-                self.next_resource += 1;
+                self.next_resource = self.next_resource.saturating_add(1);
             }
             arcs.push(Arc::new(layer));
         }
         self.layers = LayerSet::from_arcs(arcs);
-        if let Some(max_res) = self.layers.iter().filter_map(|l| l.resource_id).max() {
-            self.next_resource = self.next_resource.max(max_res.saturating_add(1));
-        }
         self.selection = selection;
     }
 

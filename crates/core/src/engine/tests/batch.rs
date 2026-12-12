@@ -394,7 +394,18 @@ fn duplicate_layers_clones_sources_and_selects_them_as_one_entry() {
     // Clones sit above their sources: full stack top-to-bottom N1, L1, N2, L2.
     let ids: Vec<String> = snapshot.layers.iter().map(|l| l.id.clone()).collect();
     assert_eq!(ids, vec!["N1", "L1", "N2", "L2"]);
-    assert_ne!(find(&e, "N1").resource_id, Some(1));
+    let n1 = find(&e, "N1")
+        .resource_id
+        .expect("the first duplicate has a token");
+    let n2 = find(&e, "N2")
+        .resource_id
+        .expect("the second duplicate has a token");
+    assert_ne!(n1, n2, "each duplicate mints its own token");
+    for source in ["L1", "L2"] {
+        let source_token = find(&e, source).resource_id;
+        assert_ne!(Some(n1), source_token);
+        assert_ne!(Some(n2), source_token);
+    }
     assert!(!find(&e, "N1").locked);
     assert!(find(&e, "N1").is_background.is_none());
     e.apply(env(Command::Undo)).unwrap();

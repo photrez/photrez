@@ -61,7 +61,7 @@ impl DocumentCore {
         let names: Vec<&str> = self.layers.0.iter().map(|l| l.name.as_str()).collect();
         let name = next_duplicate_name(&names, &src.name);
         let rid = self.next_resource;
-        self.next_resource += 1;
+        self.next_resource = self.next_resource.saturating_add(1);
         let mut nl = src;
         nl.id = new_id.to_string();
         nl.name = name;
@@ -115,7 +115,7 @@ impl DocumentCore {
         let blend_mode = bottom.blend_mode.clone();
         let (w, h) = canonical_dims(self)?;
         let rid = self.next_resource;
-        self.next_resource += 1;
+        self.next_resource = self.next_resource.saturating_add(1);
         let merged = PtzLayer {
             id: merged_id.to_string(),
             name,
@@ -183,7 +183,7 @@ impl DocumentCore {
         let locked = selected.iter().any(|l| l.locked);
         let (w, h) = canonical_dims(self)?;
         let rid = self.next_resource;
-        self.next_resource += 1;
+        self.next_resource = self.next_resource.saturating_add(1);
         let merged = PtzLayer {
             id: merged_id.to_string(),
             name,
@@ -245,7 +245,7 @@ impl DocumentCore {
         }
         let (w, h) = canonical_dims(self)?;
         let rid = self.next_resource;
-        self.next_resource += 1;
+        self.next_resource = self.next_resource.saturating_add(1);
         let merged = PtzLayer {
             id: merged_id.to_string(),
             name: "Background".to_string(),
