@@ -305,19 +305,3 @@ pub fn raster_shadow(
         out_tiles,
     )
 }
-
-/// Deterministic re-run returning ONLY the requested keys' patches (diff diagnostics).
-#[allow(clippy::too_many_arguments)] // flat args mirror the tile-key query command struct
-pub fn tiles_for_keys(
-    w: usize,
-    h: usize,
-    prep_white: bool,
-    eraser: bool,
-    brush: f64,
-    dabs: &[RasterDab],
-    tip: &RasterTip,
-    keys: &[String],
-) -> Vec<TilePatchOut> {
-    let (_, all) = raster_shadow(w, h, prep_white, None, eraser, brush, dabs, tip, true);
-    all.into_iter().filter(|t| keys.contains(&t.key)).collect()
-}

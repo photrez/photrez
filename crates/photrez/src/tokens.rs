@@ -386,12 +386,6 @@ pub mod title {
     pub const MENU_PX: f32 = 10.0;
     /// 12px text - menu triggers and the document name.
     pub const MENU_TEXT: f32 = 12.0;
-    /// Wide letter-spacing: `0.025em`, which at [`MENU_TEXT`] is 0.3px per
-    /// glyph.
-    ///
-    /// GPUI's text system has no letter-spacing at all; the title bar
-    /// compensates for it in measurement.
-    pub const TRACKING_EM: f32 = 0.025;
     /// 16px minimum width on the centre cell.
     pub const CENTER_MIN_W: f32 = 16.0;
     /// 6px inside the centre cell.
@@ -470,8 +464,6 @@ pub mod dim {
     pub const TRIANGLE: f32 = 5.0;
     /// 11px - fly-out menu row font size.
     pub const MENU_TEXT: f32 = 11.0;
-    /// 16px (1rem) - fly-out menu row icon.
-    pub const MENU_ICON: f32 = 16.0;
 }
 
 /// Test-only HSL to 8-bit RGB. The palette stores HSL, so this reproduces the

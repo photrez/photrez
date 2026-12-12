@@ -833,26 +833,6 @@ impl App {
         )
     }
 
-    /// Cycle the selected layer through the engine's blend modes. Superseded
-    /// by [`App::set_selected_blend`] for the dropdown; the keyboard path may
-    /// still reach it.
-    #[expect(dead_code, reason = "dropdown replaces the cycle interaction")]
-    pub(crate) fn cycle_selected_blend(&mut self, cx: &mut Context<Self>) {
-        let result = (|| {
-            let (doc_id, layer) = self.selected_layer(cx)?;
-            self.apply_core_command(
-                &doc_id,
-                Command::SetBlendMode {
-                    id: layer.id,
-                    mode: next_blend_mode(&layer.blend_mode),
-                },
-                true,
-                cx,
-            )
-        })();
-        self.report_layer_op(result, cx);
-    }
-
     /// Set the selected layers' blend modes at once; all members receive the
     /// mode and all members answer even when locked (blend is not
     /// locked-gated).
@@ -907,20 +887,3 @@ pub(crate) const BLEND_MODES: [BlendMode; 12] = [
     BlendMode::Difference,
     BlendMode::Exclusion,
 ];
-
-fn next_blend_mode(mode: &BlendMode) -> BlendMode {
-    match mode {
-        BlendMode::Normal => BlendMode::Multiply,
-        BlendMode::Multiply => BlendMode::Screen,
-        BlendMode::Screen => BlendMode::Overlay,
-        BlendMode::Overlay => BlendMode::Darken,
-        BlendMode::Darken => BlendMode::Lighten,
-        BlendMode::Lighten => BlendMode::ColorDodge,
-        BlendMode::ColorDodge => BlendMode::ColorBurn,
-        BlendMode::ColorBurn => BlendMode::SoftLight,
-        BlendMode::SoftLight => BlendMode::HardLight,
-        BlendMode::HardLight => BlendMode::Difference,
-        BlendMode::Difference => BlendMode::Exclusion,
-        BlendMode::Exclusion => BlendMode::Normal,
-    }
-}

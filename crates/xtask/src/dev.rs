@@ -10,7 +10,7 @@
 //! nothing is prepended there.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// Candidate linker directories, in the order they are tried. The search
@@ -71,44 +71,6 @@ fn expand_user_profile(path: &str) -> String {
     }
 }
 
-/// Print the MinGW directory the windows-gnu toolchain needs, in the POSIX
-/// form a Git Bash shell expects. Other toolchains print nothing.
-pub fn print_mingw_dir() -> i32 {
-    if !needs_mingw_on_path() {
-        return 0;
-    }
-    match find_mingw_bin() {
-        Some(mingw) => {
-            println!("{}", posix_path(&mingw));
-            0
-        }
-        None => {
-            eprintln!(
-                "xtask mingw-dir: no MinGW directory found. Tried: {}. \
-                 Install MSYS2, then: pacman -S mingw-w64-x86_64-gcc",
-                MINGW_BIN_CANDIDATES.join(", ")
-            );
-            0
-        }
-    }
-}
-
-/// Convert a Windows path to the POSIX form a Git Bash shell expects, for
-/// example `C:\msys64\mingw64\bin` to `/c/msys64/mingw64/bin`.
-fn posix_path(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let mut chars = text.chars();
-    let drive = chars.next();
-    let separator = chars.next();
-    match (drive, separator) {
-        (Some(drive), Some(':')) if drive.is_ascii_alphabetic() => {
-            let drive = drive.to_ascii_lowercase();
-            format!("/{drive}{}", chars.as_str())
-        }
-        _ => text,
-    }
-}
-
 /// Build and run the app with the linker directory on the child `PATH`.
 /// Extra arguments are forwarded to the application binary after `--`.
 pub fn run(args: &[String]) -> i32 {
@@ -163,24 +125,5 @@ fn run_inner(args: &[String], profile: Option<&str>) -> i32 {
             eprintln!("xtask dev: failed to start cargo: {e}");
             1
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::posix_path;
-    use std::path::Path;
-
-    #[test]
-    fn a_windows_path_becomes_a_posix_path_entry() {
-        assert_eq!(
-            posix_path(Path::new(r"C:\msys64\mingw64\bin")),
-            "/c/msys64/mingw64/bin"
-        );
-    }
-
-    #[test]
-    fn a_path_without_a_drive_letter_passes_through() {
-        assert_eq!(posix_path(Path::new("/usr/local/bin")), "/usr/local/bin");
     }
 }

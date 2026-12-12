@@ -76,20 +76,6 @@ impl App {
         })
     }
 
-    /// Expands/collapses the unit list. Superseded by the shared
-    /// `open_select` toggle; the dialog trigger uses `toggle_select_stay`.
-    #[expect(dead_code, reason = "superseded by the shared select toggle")]
-    pub(crate) fn toggle_resize_unit(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, _| {
-            state.open_select = if state.open_select == Some("resize-unit") {
-                None
-            } else {
-                Some("resize-unit")
-            };
-        });
-        cx.notify();
-    }
-
     /// Re-displays both fields in `unit`, keeping the pixel values authoritative.
     pub(crate) fn set_resize_unit(&mut self, unit: DimensionUnit, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {

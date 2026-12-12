@@ -7,7 +7,7 @@ The raster primitives Photrez edits pixels with. The package is workspace-intern
 
 - `layer`: `PixelLayer`, the canonical row-major RGBA buffer for one layer, with its
   tile write path and the cache-validity `epoch`.
-- `tile` and `tile_store`: the `TilePatch` value and the packed tile-major store.
+- `tile`: the `TilePatch` value.
 - `state_node`: the per-layer copy-on-write `StateNode` seam, `TileRef`, and
   `LayerState`.
 - `kernel`: the pixel compute kernels over an RGBA plane.
@@ -44,5 +44,3 @@ cargo test -p photrez-raster
 The `test-reference` feature exposes the reference copy to another package's tests.
 No production build of this workspace enables it. `paint` and `brush` need no
 package here: they take and return bytes, which is what keeps this package a leaf.
-The one external crate they use, `rayon`, is a dev-dependency for the paint
-measurement experiments only.

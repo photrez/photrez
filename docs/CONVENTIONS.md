@@ -16,11 +16,11 @@ For a behavior change, add a focused regression check that fails against the pre
 
 ## Code comment hygiene
 
-When adding or editing code comments, use the antislop-code skill as the detailed checklist.
-
-- Keep comments that add non-obvious information: why, constraints, contracts, security, performance, accessibility, edge cases, legal facts, or measured provenance.
+- Default to zero comments. Add one only for non-obvious why: invariants, constraints, contracts, security or TOCTOU boundaries, OS/FFI `SAFETY:` proofs, library quirks, performance facts, accessibility, edge cases, legal facts, or measured provenance.
+- Keep it to one short sentence. Multi-sentence comments are allowed only for `SAFETY:` proofs, security boundaries, or fatal OS or library quirks.
+- No `//!` headers on ordinary internal modules. Reserve them for crate roots, wire or file contracts, and security boundaries.
+- No changelog or test narration: no `RED`/`GREEN` chronology, bug history, or review stories in source or test comments.
 - Remove decorative separators, signature echoes, obvious restatements, workflow narration, empty labels, vague TODOs, and end markers.
-- Prefer one short comment per meaningful block. Comment density is not a target by itself.
 - Comment-only cleanup must not alter executable code, identifiers, imports, formatting, control flow, or logic. For non-trivial cleanup, prove the code token stream is unchanged with a string-aware comparison.
 - Apply the rule to the owned scope; a wider audit needs explicit scope and its own evidence.
 

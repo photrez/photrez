@@ -128,7 +128,6 @@ pub(crate) fn layer_corners(transform: &Transform2D, width: f64, height: f64) ->
     raw.map(|corner| rotate_point(corner, center, transform.rotation))
 }
 
-#[allow(dead_code)]
 pub(crate) fn layer_aabb(transform: &Transform2D, width: f64, height: f64) -> (f64, f64, f64, f64) {
     let corners = layer_corners(transform, width, height);
     let mut min_x = f64::INFINITY;
@@ -142,17 +141,6 @@ pub(crate) fn layer_aabb(transform: &Transform2D, width: f64, height: f64) -> (f
         max_y = max_y.max(corner.y);
     }
     (min_x, min_y, max_x - min_x, max_y - min_y)
-}
-
-#[allow(dead_code)]
-pub(crate) fn point_to_layer_local(
-    point: Point,
-    transform: &Transform2D,
-    width: f64,
-    height: f64,
-) -> Point {
-    let center = layer_center(transform, width, height);
-    rotate_point(point, center, -transform.rotation)
 }
 
 pub(crate) fn document_to_layer_local(
@@ -178,30 +166,6 @@ pub(crate) fn document_to_layer_local(
     Point {
         x: (if sx != 0.0 { rotated.x / sx } else { 0.0 }) + width / 2.0,
         y: (if sy != 0.0 { rotated.y / sy } else { 0.0 }) + height / 2.0,
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) fn nearest_rotate_corner(
-    point: Point,
-    transform: &Transform2D,
-    width: f64,
-    height: f64,
-) -> usize {
-    let center = layer_center(transform, width, height);
-    let local = rotate_point(point, center, -transform.rotation);
-    let effective_w = width * transform.scale_x.abs();
-    let effective_h = height * transform.scale_y.abs();
-    let cx = transform.x + effective_w / 2.0;
-    let cy = transform.y + effective_h / 2.0;
-    if local.x <= cx && local.y <= cy {
-        0
-    } else if local.x > cx && local.y <= cy {
-        1
-    } else if local.x > cx && local.y > cy {
-        2
-    } else {
-        3
     }
 }
 

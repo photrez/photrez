@@ -1,7 +1,2 @@
-//! Paint-level tests: the candidate rasterizer's own tests and the measurement
-//! experiments that attribute pipeline cost. Neither is part of the public
-//! surface.
-
 mod exactness;
-mod experiments;
 mod raster;

@@ -30,7 +30,3 @@ test-reference = []
 [dependencies]
 serde.workspace = true
 
-[dev-dependencies]
-# Only the paint measurement experiments parallelize, and they are test code,
-# so this stays out of the package's production dependency set.
-rayon.workspace = true
