@@ -3,7 +3,7 @@
 
 use super::PixelStoreRegistry;
 use crate::pixel::document_store::DocumentSnapshot;
-use crate::pixel::history::{HistoryDepth, HistoryTip};
+use crate::pixel::history::HistoryDepth;
 use crate::wire::history::HistoryQuery;
 
 impl PixelStoreRegistry {
@@ -58,36 +58,6 @@ impl PixelStoreRegistry {
             undo_depth,
             redo_depth,
             affected_layer_ids,
-        })
-    }
-
-    /// Read-only cursor position and per-direction tip kinds for the document's
-    /// history stream, for comparing this stream's cursor against the host's own
-    /// undo depth.
-    ///
-    /// `undo_tip_kind` is the kind of the entry the next undo would consume (the
-    /// entry just below the cursor, so `None` at cursor 0); `redo_tip_kind` is
-    /// the kind the next redo would consume (the entry just above the cursor, so
-    /// `None` at the stream end). Both are the same rule
-    /// `DocumentCore::tip_payload_kind` applies to the undo direction.
-    ///
-    /// `&self` only: no cursor pop, tile write, `version()` bump or
-    /// `Arc<StateNode>` mutation, and no pixel bytes or payload data are
-    /// returned, so two calls on an unchanged document are byte-identical.
-    pub fn get_history_tip(&self, doc_id: &str) -> Option<HistoryTip> {
-        let doc = self.docs.get(doc_id)?;
-        let history = &doc.history;
-        let total_depth = history.entries.len();
-        let cursor = history.cursor().min(total_depth);
-        Some(HistoryTip {
-            total_depth,
-            undo_depth: cursor,
-            redo_depth: total_depth - cursor,
-            undo_tip_kind: cursor
-                .checked_sub(1)
-                .and_then(|idx| history.entries.get(idx))
-                .map(|e| e.payload.kind()),
-            redo_tip_kind: history.entries.get(cursor).map(|e| e.payload.kind()),
         })
     }
 

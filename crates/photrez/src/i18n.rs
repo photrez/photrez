@@ -179,6 +179,7 @@ pub fn t_args(key: &str, args: &[(&str, &str)]) -> String {
 
 /// The active locale's `{base}_one` / `{base}_other` pair for `count`, with
 /// `%{count}` interpolated when the value names it.
+#[cfg(test)]
 pub fn t_plural(base: &str, count: u32) -> String {
     let key = format!("{base}_{}", if count == 1 { "one" } else { "other" });
     let Some(template) = lookup_template(&key) else {

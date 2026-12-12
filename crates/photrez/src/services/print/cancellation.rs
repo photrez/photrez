@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) struct PrintCancellation(Arc<AtomicBool>);
 
 impl PrintCancellation {
+    #[cfg(test)]
     pub(crate) fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }

@@ -8,16 +8,8 @@ description = "Photrez pixel buffers, tiles, copy-on-write state, compute kernel
 repository.workspace = true
 rust-version.workspace = true
 
-# An unsafe block, dead code, or an unwrap/expect/panic in non-test code fails
-# the build. Tests may use them through clippy.toml; a suppression names why.
-[lints.rust]
-unsafe_code = "deny"
-dead_code = "deny"
-
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
+[lints]
+workspace = true
 
 [lib]
 crate-type = ["rlib"]

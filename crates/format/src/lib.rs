@@ -1,6 +1,5 @@
 //! The `.ptz` file contract: the `document.json` envelope, its writer and
-//! reader, the seed-payload validation, the shared test fixtures, and the image
-//! payload codecs.
+//! reader, the shared test fixtures, and the image payload codecs.
 //!
 //! The content model this format serializes is owned by `photrez-document`; the
 //! envelope carries the format header, the session fields the loader restores,
@@ -13,9 +12,8 @@
 
 pub mod export;
 pub mod file;
-pub mod validate;
 
-#[cfg(any(test, feature = "ptz-test-fixtures"))]
+#[cfg(test)]
 pub mod fixtures;
 
 pub use file::PtzDocument;

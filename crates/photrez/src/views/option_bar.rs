@@ -44,7 +44,6 @@ use self::controls::*;
 use self::move_group::*;
 use self::overflow::*;
 pub(crate) use self::select_surface::SelectPanelSurface;
-pub use self::variants::crop_params;
 use self::variants::fade_in_row;
 use self::widgets::*;
 
@@ -367,9 +366,6 @@ pub(super) fn show_paint_size_slider() -> bool {
 /// string, slider percent and hardness string for the brush/eraser pair.
 ///
 /// Extracted so the branch logic is unit-testable without a GPUI context.
-///
-/// RED proof: swap the `size`/`hardness` assignments and
-/// `brush_params_brush_defaults` fails.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct BrushParams {
     pub icon: &'static [u8],
@@ -448,11 +444,6 @@ pub fn render(
 /// Pure dispatch for `variants::crop_items`: the resting-state strings/flags of the
 /// crop bar, extracted so the defaults are unit-testable without a GPUI
 /// context.
-///
-/// RED proof: set [`CropParams::ratio_value`] to `"Size"` (or
-/// [`CropParams::delete_checked`] to `false`) and `crop_bar_resting_state`
-/// fails — proving the branch default is read, not just hard-coded at the call
-/// site.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct CropParams {
     pub pill_label: &'static str,
@@ -478,9 +469,6 @@ mod tests {
 
     /// `brush_params` selects the right icon/label/size/hardness for brush vs
     /// eraser, and the constants it references are pinned.
-    ///
-    /// RED proof: lower `ERASER_SLIDER_PCT` to `1.0` and the eraser assertion
-    /// fails — proving the field is read, not just returned.
     #[test]
     fn brush_params_brush_defaults() {
         let p = brush_params(false);
@@ -515,13 +503,9 @@ mod tests {
     /// constants are the source of truth that `variants::crop_items` composes, so every
     /// label, checkbox default and dropdown value the recorded design encodes is
     /// asserted here.
-    ///
-    /// RED proof: flip `ratio_value` to `"Size"` (or `delete_checked` to
-    /// `false`) and the assertions below fail — the values are read from
-    /// [`crop_params`], not re-typed at the call site.
     #[test]
     fn crop_bar_resting_state() {
-        let p = crop_params();
+        let p = super::variants::crop_params();
         // Pill label + ratio dropdown face.
         assert_eq!(p.pill_label, PILL_LABEL_CROP_KEY);
         assert_eq!(t(p.pill_label), "Crop Tool");
@@ -542,11 +526,6 @@ mod tests {
 }
 
 /// The gradient strip paints the live swatch pair, not a fixed illustration.
-///
-/// RED proof: the strip used to call `gradient_strip()` with no arguments and
-/// hardcode `FG -> color::WHITE`, so these tests could not exist against the old
-/// shape. To re-prove the branches on the current code, make `gradient_preview`
-/// return `(FG, color::WHITE)` unconditionally: every assertion below fails.
 #[cfg(test)]
 mod gradient_preview_tests {
     use super::*;

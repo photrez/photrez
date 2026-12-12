@@ -155,10 +155,8 @@ pub struct BrushStroke {
     pub dabs: Vec<RasterDab>,
     pub tip: Rc<BrushTip>,
     pub eraser: bool,
-    pub size: f64,
     /// `opacity * flow` from the tool settings; every dab carries it.
     pub dab_alpha: f64,
-    pub start: (f64, f64),
     pub last: (f64, f64),
 }
 

@@ -6,6 +6,7 @@ pub(crate) enum PrintError {
     Service(ServiceError),
     RateLimited,
     Cancelled,
+    #[cfg_attr(windows, allow(dead_code))] // returned only on non-Windows hosts
     UnsupportedPlatform,
     Printer(String),
 }

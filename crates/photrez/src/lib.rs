@@ -20,19 +20,19 @@
 #[cfg(feature = "agent-bridge")]
 pub(crate) mod agent_bridge;
 pub mod app;
-pub mod components;
+pub(crate) mod components;
 pub(crate) mod crop_aspect;
 pub(crate) mod crop_geometry;
 pub mod display;
-pub mod i18n;
-pub mod icons;
-pub mod input_policy;
-pub mod palette;
+pub(crate) mod i18n;
+pub(crate) mod icons;
+pub(crate) mod input_policy;
+pub(crate) mod palette;
 pub mod services;
-pub mod state;
-pub mod tokens;
-pub mod units;
-pub mod views;
+pub(crate) mod state;
+pub(crate) mod tokens;
+pub(crate) mod units;
+pub(crate) mod views;
 
 rust_i18n::i18n!("locales", fallback = "en");
 

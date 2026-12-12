@@ -12,12 +12,10 @@ pub mod engine;
 pub mod document;
 // Crop preflight shared by the headless adapter and the editor bridge.
 pub mod crop_limits;
-pub mod geometry;
 // Resource limits the engine and the headless storage path both enforce.
 pub mod limits;
 // The refusal shape shared by the headless adapter and the editor bridge.
 pub mod operation;
-pub mod parallel;
 // Pixel ownership: the document-namespaced registry, the store that binds
 // buffers to a document's history, its byte accounting, and the image payload
 // codecs. The buffers, tiles, and kernels themselves are the raster primitives

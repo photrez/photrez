@@ -4,6 +4,5 @@
 
 mod file;
 mod reader;
-mod validate;
 mod writer;
 mod writer_golden;

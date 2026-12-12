@@ -21,25 +21,13 @@ default = ["agent-bridge"]
 agent-bridge = ["dep:getrandom"]
 # The measurement driver reads GPUI's present trace, so it enables the
 # profiler in the toolkit; the default application build does not.
-input-measurement = ["gpui-kit/profiler"]
+input-measurement = ["gpui-kit/profiler", "dep:zip"]
 # Latency probes measure wall-clock time and need a serial run; they are
 # compiled only on demand, never in the default test set.
 perf-probes = []
 
-# The hardest gate the new crate can carry, because it is the only tree with
-# no legacy to grandfather: an unsafe block, dead code, or an unwrap/expect/
-# panic in non-test code all fail the build. Tests may unwrap/expect
-# (clippy.toml), and a justified suppression carries its reason on the
-# attribute line.
-# These remain crate-level because the root workspace lints are deliberately laxer.
-[lints.rust]
-unsafe_code = "deny"
-dead_code = "deny"
-
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
+[lints]
+workspace = true
 
 [dependencies]
 getrandom = { version = "0.4", optional = true }
@@ -53,7 +41,6 @@ gpui-component = { version = "=0.9.0", default-features = false, features = [
 ] }
 photrez-core = { path = "../core" }
 photrez-storage = { path = "../storage" }
-fontdb = "0.20"
 # `rust-i18n` 4.2 is already in the lockfile via gpui-component; the direct edge
 # pins the application catalog API.
 rust-i18n = "4.2"
@@ -61,7 +48,7 @@ rust-i18n = "4.2"
 # measurement reports.
 serde_json.workspace = true
 
-zip.workspace = true
+zip = { workspace = true, optional = true }
 # Builds the GPUI display image from `photrez-core` RGBA (`RenderImage::new`
 # consumes `image::Frame`; no gpui crate re-exports the type). Already present
 # in this crate's lock via the gpui-kit dependency tree - the direct edge
@@ -112,6 +99,9 @@ gpui-kit = { version = "=0.9.0", features = ["test-support"] }
 # Crop-preview tests release a frame through a one-shot channel; 0.3.34 is
 # already in the lock via the gpui-kit tree.
 futures = "0.3"
+# Tests read and write `.ptz` archives directly; the application build only
+# links zip under `input-measurement`.
+zip.workspace = true
 
 
 

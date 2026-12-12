@@ -84,7 +84,6 @@ ignore = [
     "RUSTSEC-2026-0206", # rustybuzz - via usvg / resvg
     # Newly reported in this toolchain snapshot; revisit with the next upstream bump.
     "RUSTSEC-2026-0543", # chrono - unmaintained, via the gpui framework tree
-    "RUSTSEC-2026-0548", # zip - ZipStreamReader header mismatch, no patched release locked
 ]
 
 [sources]

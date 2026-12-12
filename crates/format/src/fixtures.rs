@@ -3,8 +3,8 @@
 //
 // ONE definition, shared with the core writer tests, the canonical model reader
 // tests, and the desktop command tests, so none of them can drift apart. Every
-// consumer here is `#[cfg(test)]`; `crates/core/Cargo.toml` keeps the module out
-// of the shipped library behind the `ptz-test-fixtures` feature.
+// consumer here is `#[cfg(test)]`, so the module stays out of the shipped
+// library.
 
 /// A real `document.json` dumped byte-for-byte from a running build
 /// (`photrez-ptz` v3). Two raster layers. This is the regression fixture: it is

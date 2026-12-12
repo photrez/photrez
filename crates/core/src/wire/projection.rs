@@ -47,11 +47,6 @@ pub struct RenderDelta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
 }
-impl RenderDelta {
-    pub fn is_applicable(&self, rendered_version: DocumentVersion) -> bool {
-        self.base_version == rendered_version
-    }
-}
 /// The delta tile set between two states: the tiles in `src` whose `TileRef`
 /// `Arc<[u8]>` (shared packed subarray) identity differs from the matching tile
 /// in `oth`. This is EXACTLY the set `LayerState::cow_batch` re-tiled (untouched

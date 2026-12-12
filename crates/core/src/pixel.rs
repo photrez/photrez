@@ -22,7 +22,7 @@ pub use photrez_format::export;
 
 pub use byte_accounting::{PixelStoreBytes, TileByteReport};
 pub(crate) use document_store::DocumentPixelStore;
-pub use history::{HistoryDepth, HistoryTip, PayloadKind};
+pub use history::HistoryDepth;
 pub use store::CommitPhases;
 pub use store::PixelStoreRegistry;
 #[cfg(test)]

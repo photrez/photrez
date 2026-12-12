@@ -105,11 +105,8 @@ const BTN_GAP: f32 = 4.0;
 /// 0.875rem (14px) — the history icon size.
 const HISTORY_ICON: f32 = 14.0;
 
-/// 1.75 icon stroke width. Deliberately *not*
-/// `tokens::dim::ICON_STROKE` (1.6, the tool rail's) and not
-/// `tokens::title::ICON_STROKE` (1.75, but title-bar scoped): `icons::HISTORY`
-/// bakes 1.5, so this call site asks [`crate::icons::with_stroke`] for
-/// its own width.
+/// 1.75 icon stroke width. `icons::HISTORY` bakes 1.5, so this call site
+/// asks [`crate::icons::with_stroke`] for its own width.
 const ICON_STROKE: f32 = 1.75;
 
 /// The History button's vertical padding. Its content box is 15px tall (the
@@ -201,6 +198,7 @@ impl FrameMetrics {
 }
 
 /// Nearest-rank percentile over draw durations, in ms. Empty input gives 0.0.
+#[cfg(any(test, feature = "input-measurement"))]
 pub fn frame_metrics_from_samples(samples: &[std::time::Duration]) -> FrameMetrics {
     if samples.is_empty() {
         return FrameMetrics::default();
@@ -595,9 +593,6 @@ mod tests {
     /// from — because `StyledText` exposes its runs as a private field, not a
     /// method. `frame_text` is a thin consumer of these specs, so exercising them
     /// IS exercising the production path.
-    ///
-    /// RED proof: alter any text, bold, or alpha value in
-    /// `frame_run_specs` and the corresponding assertion here flips.
     #[test]
     fn frame_cell_runs_match_resting_literal() {
         let runs = frame_run_specs(&FRAME, STATUS_COLOR);

@@ -171,9 +171,8 @@ pub fn live_num_field(
 /// ```
 ///
 /// The hover border (#4B515D) is a real difference from `NumField`, which
-/// has no hover at all, so it is recorded on [`color::HOVER_BORDER`] rather
-/// than applied here: see the module docs on why hover colours are omitted
-/// from a resting render.
+/// has no hover at all, so it is recorded here rather than applied: hover
+/// colours are omitted from a resting render.
 ///
 /// The chevron is drawn at stroke width 1.75; [`icons::CHEVRON_DOWN`] already
 /// carries 1.75 in its own SVG, because the icon's primary consumer pins that
@@ -250,60 +249,4 @@ pub fn prop_row(label: &str, slot: impl IntoElement) -> Div {
                 .overflow_hidden()
                 .child(slot),
         )
-}
-
-// ── EditableNumField ─────────────────────────────────────────────────────────
-
-/// The editable form of `NumField`.
-///
-/// ```text
-/// | label | 800 | px |          <- at rest
-/// ```
-///
-/// **At rest only.** A fully editable field needs focus, commit-on-blur,
-/// Enter/Escape and arrow-key stepping; none of that can be expressed as a
-/// function returning `impl IntoElement`, and none of it appears in any
-/// baseline — a field that is not being edited renders exactly this row of
-/// caption, mono value, caption.
-///
-/// So the interaction is the *whole* remaining difference, and it is deferred
-/// rather than half-built: a text input that cannot take focus is worse than
-/// an honest static row, because the first reader would assume the missing
-/// behaviour was a bug rather than a decision.
-///
-/// `disabled` is also unrendered for the same reason — it only changes the
-/// appearance *while an interaction is in progress* (a dimmed, inert state),
-/// and the resting pixels of a disabled field and an enabled one are identical
-/// until you reach for it.
-pub fn editable_num_field(
-    label: Option<&str>,
-    value: &str,
-    suffix: Option<&str>,
-    width: Option<f32>,
-) -> Div {
-    // `None` means "fill the slot I was dropped into", not "width 0".
-    //
-    // The old code read `None` as `w(px(0.0))` and paired it with
-    // `flex_shrink_0()` — a contradiction: `flex-basis: 0` with shrinking
-    // switched off and no width to grow from. The box stayed zero-wide and its
-    // children spilled out of it. That was the overlap in the Properties
-    // panel: Position, Size, Rotation and the percentage rows pass `None`, so
-    // all five fields painted their glyphs on top of one another.
-    let row = match width {
-        Some(w) => h_flex().w(px(w)).flex_none(),
-        None => h_flex().flex_1().min_w(px(0.0)),
-    };
-
-    let mut inner = h_flex();
-    inner = field_chrome(PAD_X)(inner);
-
-    if let Some(l) = label {
-        inner = inner.child(caption(l));
-    }
-    inner = inner.child(value_mono(value));
-    if let Some(s) = suffix {
-        inner = inner.child(caption(s));
-    }
-
-    row.child(inner)
 }

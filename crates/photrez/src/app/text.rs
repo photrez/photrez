@@ -237,9 +237,6 @@ impl App {
             true,
             cx,
         )?;
-        if self.state.read(cx).active_tool == ToolId::Text {
-            // stay on the text tool for the next placement
-        }
         Ok(())
     }
 

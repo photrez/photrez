@@ -13,11 +13,7 @@ impl DocumentCore {
     // Selection is engine-local UI state, not an undoable transition. Set the
     // engine field AND mirror it onto the canonical shadow (when seeded) so the
     // protocol_canonical_native read-back stays truthful. No history entry, empty
-    // delta — the caller's apply() tail bumps the version and reconciles.
-    // Selection is engine-local UI state, not an undoable transition. Set the
-    // engine field AND mirror it onto the canonical shadow (when seeded) so the
-    // protocol_canonical_native read-back stays truthful. No history entry, empty
-    // delta — the caller's apply() tail bumps the version and reconciles.
+    // delta: the caller's apply() tail bumps the version and reconciles.
     pub(crate) fn set_engine_selection(&mut self, sel: Option<SelectionState>) {
         self.selection = sel.clone();
         if let Some(shadow) = &mut self.replica {
@@ -446,8 +442,8 @@ impl DocumentCore {
                             // undo_snapshot/redo_snapshot, not the walker.
                             Vec::new()
                         }
-                        // External entries are handled above (captured native
-                        // order restore + host handoff); unreachable here.
+                        // See undo branch: external entries are handled above
+                        // (captured native order restore + host handoff).
                         EntryPayload::External { .. } => Vec::new(),
                     }
                 }

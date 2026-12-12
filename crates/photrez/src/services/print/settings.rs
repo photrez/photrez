@@ -95,6 +95,7 @@ impl PrintSettings {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn set_margin_mm(&mut self, margin_mm: f64) {
         if !margin_mm.is_finite() {
             self.margin_mm = margin_mm;
@@ -103,6 +104,7 @@ impl PrintSettings {
         self.margin_mm = margin_mm.clamp(self.hardware_margin_min_mm, 100.0);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_hardware_margin_min_mm(&mut self, minimum_mm: f64) -> Result<(), PrintError> {
         if !minimum_mm.is_finite() {
             return Err(PrintError::validation(
@@ -114,6 +116,7 @@ impl PrintSettings {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn set_per_side_margins(
         &mut self,
         left_mm: f64,
@@ -144,12 +147,9 @@ impl PrintSettings {
         self.copies = copies.max(1);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_scale_percent(&mut self, percent: f64) {
         self.scale_percent = percent.clamp(1.0, 1000.0);
-    }
-
-    pub(crate) fn set_unit(&mut self, unit: &str) {
-        self.unit = unit.to_owned();
     }
 
     pub(crate) fn set_selected_printer(&mut self, printer: Option<String>) {
@@ -230,6 +230,7 @@ impl PrintSettings {
     }
 }
 
+#[cfg(test)]
 fn non_negative(value: f64) -> f64 {
     if value.is_finite() {
         value.max(0.0)

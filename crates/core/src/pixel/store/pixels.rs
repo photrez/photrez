@@ -157,38 +157,7 @@ impl PixelStoreRegistry {
         Some((before, after, epoch, version))
     }
 
-    /// Compute `before` (exact pre-stroke tiles) and `after` (canonical pixels
-    /// plus the dab batch) without mutating the buffer. The raster is bounded to
-    /// the dabs' tile-aligned rectangle, so cost scales with the stroke.
     #[allow(clippy::too_many_arguments)] // flat args mirror the compute-commit command struct
-    pub fn compute_commit(
-        &self,
-        doc_id: &str,
-        layer_id: &str,
-        w: usize,
-        h: usize,
-        eraser: bool,
-        brush: f64,
-        dabs: &[RasterDab],
-        tip: &RasterTip,
-        include_tiles: bool,
-    ) -> Option<(Vec<TilePatch>, Vec<TilePatch>)> {
-        let mut phases = CommitPhases::default();
-        self.compute_commit_inner(
-            doc_id,
-            layer_id,
-            w,
-            h,
-            eraser,
-            brush,
-            dabs,
-            tip,
-            include_tiles,
-            &mut phases,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)] // see `compute_commit`
     fn compute_commit_inner(
         &self,
         doc_id: &str,

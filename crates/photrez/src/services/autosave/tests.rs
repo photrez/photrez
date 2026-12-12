@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::services::autosave::{AutosaveManifest, AutosaveStore, SaveJob, SaveQueue};
+use crate::services::autosave::{AutosaveManifest, AutosaveStore};
 use crate::services::document::load_document_candidate;
 use crate::services::file_io::{FileIo, LocalFileIo};
 use crate::services::save_stream::SaveStream;
@@ -95,7 +95,6 @@ fn malformed_or_unsafe_manifest_is_rejected_without_mutation() {
     fs::write(manifest_path, b"{").expect("malformed manifest is written");
 
     assert_eq!(store.list().unwrap_err().code(), "E_VALIDATION");
-    assert_eq!(store.clear_all().unwrap_err().code(), "E_VALIDATION");
     assert_eq!(fs::read(manifest_path).unwrap(), b"{");
     assert_eq!(fs::read(&archive_path).unwrap(), b"preserve archive");
 
@@ -170,8 +169,6 @@ fn manifest_replacement_is_atomic_and_clear_operations_are_explicit() {
     assert!(store.clear_one("a").expect("one entry clears"));
     assert!(!store.archive_path("a").unwrap().exists());
     assert_eq!(read_ids(&store), ["z"]);
-    assert_eq!(store.clear_all().expect("all entries clear"), 1);
-    assert!(read_ids(&store).is_empty());
 }
 
 #[test]
@@ -190,20 +187,6 @@ fn failed_manifest_replacement_preserves_previous_bytes_and_cleans_temp_file() {
     );
     assert_eq!(fs::read(store.manifest_path()).unwrap(), prior);
     assert_eq!(fs::read_dir(store.autosave_dir()).unwrap().count(), 1);
-}
-
-#[test]
-fn queue_rejects_low_priority_work_and_allows_one_manual_pending_job() {
-    let mut queue = SaveQueue::default();
-    assert!(queue.enqueue_autosave("auto"));
-    assert!(queue.enqueue_manual("manual"));
-    assert!(!queue.enqueue_manual("manual-2"));
-    assert_eq!(queue.pending(), Some(&SaveJob::Manual("manual".into())));
-    assert!(!queue.enqueue_autosave("later"));
-    assert_eq!(queue.complete(), Some(SaveJob::Manual("manual".into())));
-    assert!(!queue.enqueue_autosave("later"));
-    assert_eq!(queue.complete(), None);
-    assert!(queue.enqueue_autosave("later"));
 }
 
 #[test]
