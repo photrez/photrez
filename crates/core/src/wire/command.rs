@@ -36,22 +36,6 @@ pub struct TransformLayerEntry {
     pub transform: TransformPatch,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct StrokePoint {
-    pub x: f64,
-    pub y: f64,
-    pub pressure: f64,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct BrushSettings {
-    pub size: f64,
-    pub hardness: f64,
-    pub opacity: f64,
-    pub flow: f64,
-}
-
 /// The host-rendered bitmap that materializes a parametric layer's pixels at
 /// rasterize time (`RasterizeLayer`). The host owns rendering (the same
 /// rasterizers the compositor uses); the engine owns the metadata flip and
@@ -378,11 +362,6 @@ pub enum Command {
         width: f64,
         height: f64,
     },
-    BrushStroke {
-        layer_id: String,
-        points: Vec<StrokePoint>,
-        settings: BrushSettings,
-    },
     Undo,
     Redo,
     // Selection arms: selection is engine-local UI state that rides whole-document
@@ -399,31 +378,6 @@ pub enum Command {
     // the host op, which falls back to select-all (full canvas from seeded canonical
     // dims; canonical absent rejects with E_INVALID like SelectAll). No history entry.
     InvertSelection,
-    // Records a transition the host performed outside the engine into the
-    // authoritative history stream.
-    // Advances DocumentVersion by exactly 1; payload stays behind the EXTERNAL
-    // PayloadAdapter (token only) — never re-owned by Rust.
-    //
-    // `doc_size_before` / `doc_size_after` are the HOST's document-size halves,
-    // supplied TOGETHER by the caller that knows both (see the `External`
-    // payload's contract). Both are `None` for a transition that changes no size.
-    RecordExternalTransition {
-        label: String,
-        affected_layer_ids: Vec<String>,
-        adapter_id: String,
-        token: String,
-        memory_cost_bytes: u64,
-        #[serde(default)]
-        doc_size_before: Option<(f64, f64)>,
-        #[serde(default)]
-        doc_size_after: Option<(f64, f64)>,
-        /// Ids this transition MINTED (a merge/flatten destination). Only the host
-        /// that performed the op knows these; the engine cannot infer them from the
-        /// whole-document `after` push. Absent = nothing minted, which leaves the
-        /// pre-existing survivor rule in force.
-        #[serde(default)]
-        minted_layer_ids: Vec<String>,
-    },
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -438,13 +392,6 @@ pub struct CommandEnvelope {
 pub struct CommandResult {
     pub document_version: DocumentVersion,
     pub delta: RenderDelta,
-    // History stream: "external" means the entry at the cursor is owned by an external
-    // PayloadAdapter — the HOST executes it via its adapter and then calls
-    // protocol_history_cursor_commit. Absent = applied.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_seq: Option<u64>,
     // Present iff this step stepped a `Pixel` history entry. The cursor has
     // ALREADY moved when the host sees this, so the host must project these
     // tiles and must NOT run a pixel step of its own. `epoch`/`version` name
@@ -453,23 +400,6 @@ pub struct CommandResult {
     // step, so no existing producer's serialized shape changes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pixel_patches: Option<Vec<PixelPatchHandoff>>,
-    /// Present iff this step landed on an `External` entry. The host's
-    /// `token` for that entry, handed back verbatim.
-    ///
-    /// The host owns the pre-op rasters; Rust never sees a host raster object, so it
-    /// cannot store or replay one. But the host minted the token and parked the
-    /// pre-op snapshot (rasters included) under it at record time, so returning
-    /// the token is what lets the host find and re-apply those rasters. No new
-    /// field is added to `EntryPayload::External`: `token` already rides there
-    /// and this merely routes it back out, so the raster carrier is the token
-    /// that already existed.
-    ///
-    /// Absent for every non-External step, so no other producer's serialized
-    /// shape changes. An External step that carries no rasters (a layer delete,
-    /// a move) still emits the token; the host finds no rasters for it and its
-    /// existing fall-through routing is unchanged.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_token: Option<String>,
 }
 
 /// Pixel tiles one undo/redo step must replay on the host. Produced by the

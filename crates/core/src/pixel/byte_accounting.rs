@@ -223,13 +223,12 @@ impl DocumentPixelStore {
     /// `StateNode::id`. Ids are minted per `LayerState` from that LayerState's
     /// own `Arena` starting at 0 (`cow.rs:30-37`), and `init_layer` /
     /// `resize_layer` drop the `LayerState` while `history.invalidate_layer`
-    /// EARLY-RETURNS under a `pending_external` barrier
-    /// (`document/engine/state.rs`). A stale `Pixel` entry therefore survives with its
-    /// `Arc`s alive while the next commit's fresh `LayerState` mints id 0 again -
-    /// and an id-keyed dedup would skip the stale generation's states entirely,
-    /// dropping bytes that are demonstrably still live. The allocation address
-    /// cannot collide for the same reason tile keys cannot: both states are held by
-    /// a strong `Arc` for the whole walk.
+    /// removes that layer's pixel entries. A stale `Pixel` entry could survive
+    /// only while its `Arc`s stay alive and a fresh `LayerState` mints id 0
+    /// again - then an id-keyed dedup would skip the stale generation's states
+    /// entirely, dropping bytes that are demonstrably still live. The allocation
+    /// address cannot collide for the same reason tile keys cannot: both states
+    /// are held by a strong `Arc` for the whole walk.
     ///
     /// States walked, and nothing else holds pixel bytes: each layer's anchor
     /// and current `Arc<StateNode>`, then each `Pixel` entry's before/after pair.
@@ -315,9 +314,7 @@ impl PixelStoreRegistry {
     /// Consumers: only this crate's byte-accounting tests, which drive
     /// `get_store_bytes` directly. Nothing in the shipping UI, and no production
     /// command, reads this - the probe is a diagnostic, so its cost never lands on
-    /// a paint or undo path. The sibling `get_history_depth` probe has NO
-    /// production consumer either: it answers a cursor-agreement question nothing
-    /// asks yet.
+    /// a paint or undo path.
     pub fn get_store_bytes(&self, doc_id: &str) -> Option<PixelStoreBytes> {
         let doc = self.docs.get(doc_id)?;
         let row_major_bytes = doc.row_major_bytes();

@@ -105,12 +105,7 @@ fn undo_command_steps_the_pixel_cursor_and_returns_the_before_tiles() {
     reg.open_document("d");
     reg.add_layer("d", "L1", 8, 8, vec![0; 8 * 8 * 4]).unwrap();
     // One stroke: all-zero tile -> all-10 tile.
-    reg.apply_pixel_patch(
-        "d",
-        "L1",
-        vec![tile(0, 0, 8, 8, 0)],
-        vec![tile(0, 0, 8, 8, 10)],
-    );
+    reg.apply_pixel_patch("d", "L1", vec![tile(0, 0, 8, 8, 10)]);
     assert_eq!(reg.get_history_cursor("d"), Some(1), "stroke recorded");
 
     let res: CommandResult = reg
@@ -173,12 +168,7 @@ fn pixel_handoff_serializes_to_the_keys_the_host_parses() {
     let mut reg = PixelStoreRegistry::new();
     reg.open_document("d");
     reg.add_layer("d", "L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
-    reg.apply_pixel_patch(
-        "d",
-        "L1",
-        vec![tile(0, 0, 1, 1, 0)],
-        vec![tile(0, 0, 1, 1, 7)],
-    );
+    reg.apply_pixel_patch("d", "L1", vec![tile(0, 0, 1, 1, 7)]);
     let res: CommandResult = reg
         .docs
         .get_mut("d")
@@ -245,12 +235,7 @@ fn undo_command_writes_the_before_pixels_into_the_canonical_buffer() {
     let mut reg = PixelStoreRegistry::new();
     reg.open_document("d");
     reg.add_layer("d", "L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
-    reg.apply_pixel_patch(
-        "d",
-        "L1",
-        vec![tile(0, 0, 1, 1, 0)],
-        vec![tile(0, 0, 1, 1, 11)],
-    );
+    reg.apply_pixel_patch("d", "L1", vec![tile(0, 0, 1, 1, 11)]);
     assert_eq!(reg.get_layer("d", "L1").unwrap().pixels[0], 11);
 
     let res: CommandResult = reg
@@ -315,48 +300,10 @@ fn undo_command_on_a_metadata_entry_returns_no_pixel_handoff() {
 }
 
 #[test]
-fn native_cursor_commit_clears_pending_external_barrier() {
-    let mut reg = PixelStoreRegistry::new();
-    let eng = engine_for(&mut reg, "d");
-
-    // Record an external (host) transition -> External entry, cursor 1, v1.
-    eng.apply(envelope(Command::RecordExternalTransition {
-        label: "ts-op".to_string(),
-        affected_layer_ids: vec!["L".to_string()],
-        adapter_id: "native".to_string(),
-        token: "t1".to_string(),
-        memory_cost_bytes: 0,
-        // Size-neutral transition: this test is about cursor/version accounting.
-        doc_size_before: None,
-        doc_size_after: None,
-        minted_layer_ids: vec![],
-    }))
-    .expect("record external");
-
-    // Undo onto the External entry sets the pending_external handoff barrier.
-    let handoff = eng
-        .apply(envelope(Command::Undo))
-        .expect("undo onto external");
-    assert_eq!(handoff.status.as_deref(), Some("external"));
-    assert!(eng.pending_external.is_some(), "barrier set after handoff");
-
-    // protocol_history_cursor_commit clears it (external-handoff semantics).
-    let seq = eng.pending_external.as_ref().unwrap().0;
-    let commit: CommandResult = eng
-        .history_cursor_commit(seq, "undo")
-        .expect("cursor commit");
-    assert_eq!(commit.status.as_deref(), Some("external-confirmed"));
-    assert!(eng.pending_external.is_none(), "barrier cleared on commit");
-    assert_eq!(eng.version(), 2, "DocumentVersion advanced on commit");
-}
-
-#[test]
 fn native_engines_are_isolated_per_document() {
     let mut reg = PixelStoreRegistry::new();
-    engine_for(&mut reg, "docA").register_adapter("ts-adapter");
-    engine_for(&mut reg, "docB").register_adapter("ts-adapter");
 
-    // Per-doc isolation: each engine owns its own history + adapter set.
+    // Per-doc isolation: each engine owns its own history.
     engine_for(&mut reg, "docA")
         .apply(envelope(Command::AddLayer {
             id: "A-id".to_string(),

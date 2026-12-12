@@ -18,13 +18,18 @@ fn observable_layer_state(
     layer_id: &str,
 ) -> ObservableLayerState {
     let layer = r.get_layer(doc_id, layer_id).expect("layer exists");
-    let depth = r.get_history_depth(doc_id).map(|depth| {
-        (
-            depth.total_depth,
-            depth.undo_depth,
-            depth.redo_depth,
-            depth.affected_layer_ids,
-        )
+    let history = r.docs.get(doc_id).map(|doc| {
+        let h = &doc.history;
+        let total = h.entries.len();
+        let undo = h.cursor();
+        let mut affected: Vec<String> = h
+            .entries
+            .iter()
+            .flat_map(|e| e.affected_layer_ids.iter().cloned())
+            .collect();
+        affected.sort();
+        affected.dedup();
+        (total, undo, total - undo.min(total), affected)
     });
     ObservableLayerState {
         width: layer.width,
@@ -33,14 +38,14 @@ fn observable_layer_state(
         epoch: r.get_epoch(doc_id, layer_id).expect("epoch exists"),
         cursor: r.get_history_cursor(doc_id),
         version: r.get_history_version(doc_id),
-        history: depth,
+        history,
     }
 }
 
 fn seed_layer_with_history(r: &mut PixelStoreRegistry) {
     r.add_layer("invalid-input", "layer", 2, 2, vec![0; 16])
         .expect("valid seed");
-    r.apply_pixel_patch("invalid-input", "layer", vec![], vec![tile(0, 0, 2, 2, 7)])
+    r.apply_pixel_patch("invalid-input", "layer", vec![tile(0, 0, 2, 2, 7)])
         .expect("valid history entry");
 }
 
@@ -98,7 +103,7 @@ fn zero_by_zero_empty_layer_remains_valid() {
     assert!(layer.pixels.is_empty());
     assert_eq!(r.get_epoch("empty", "layer").unwrap(), 0);
     assert_eq!(r.get_history_cursor("empty"), Some(0));
-    assert_eq!(r.get_history_depth("empty").unwrap().total_depth, 0);
+    assert_eq!(r.docs.get("empty").unwrap().history.entries.len(), 0);
 }
 
 #[test]

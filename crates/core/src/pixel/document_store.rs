@@ -8,10 +8,6 @@ use crate::raster::tile::TilePatch;
 
 use crate::engine::history::PixelDelta;
 
-/// Re-export of the document snapshot DTO so `pixel::store` reaches it through
-/// this module only: the pixel -> document edge stays one-way.
-pub(crate) use crate::engine::DocumentSnapshot;
-
 /// Per-document pixel store: one `PixelLayer` per raster layer id plus the
 /// document's authoritative history stream, owned by `PixelStoreRegistry`.
 #[derive(Default)]

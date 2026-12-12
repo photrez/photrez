@@ -235,33 +235,6 @@ fn native_entry_memory_cost_does_not_double_count_shared_layers() {
     );
 }
 
-// -- Wire-format contract -------------------------------------------
-// `#[serde(rename_all = "camelCase", tag = "type")]` on the `Command` enum
-// renames the VARIANT only - NOT the fields of a struct variant. So the
-// `BrushStroke` variant carries `layer_id` (snake_case), not `layerId`. Every
-// command sender must emit `layer_id` on the wire. This pins that contract so
-// a future `rename_all_fields` or a sender regression is caught here.
-#[test]
-fn brush_stroke_wire_format_expects_snake_case_layer_id() {
-    let ok: CommandEnvelope = serde_json::from_str(
-            r#"{"contractVersion":1,"command":{"type":"brushStroke","layer_id":"L1","points":[{"x":0,"y":0,"pressure":0.5}],"settings":{"size":20,"hardness":0.5,"opacity":1,"flow":1}}}"#,
-        )
-        .unwrap();
-    match ok.command {
-        Command::BrushStroke { layer_id, .. } => assert_eq!(layer_id, "L1"),
-        _ => panic!("expected brushStroke"),
-    }
-
-    // A camelCase `layerId` sender must be REJECTED.
-    let err = serde_json::from_str::<CommandEnvelope>(
-        r#"{"contractVersion":1,"command":{"type":"brushStroke","layerId":"L1","points":[{"x":0,"y":0,"pressure":0.5}],"settings":{"size":20,"hardness":0.5,"opacity":1,"flow":1}}}"#,
-    );
-    assert!(
-        err.is_err(),
-        "camelCase layerId must be rejected: the enum variant field is snake_case layer_id",
-    );
-}
-
 // -- N>=3-step undo/redo restores the EXACT layer-set --------------
 // Applies a multi-step forward sequence then walks Undo xN / Redo xN and
 // asserts the EXACT layer-set (resource_id/opacity/transform/name) is

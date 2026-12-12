@@ -1,6 +1,6 @@
 use super::PixelStoreRegistry;
 use crate::document::content::{LayerType, PtzDocumentContent};
-use crate::pixel::document_store::DocumentPixelStore;
+use crate::pixel::DocumentPixelStore;
 use crate::raster::layer::PixelLayer;
 use std::collections::HashSet;
 

@@ -29,22 +29,30 @@ fn remove_layer_releases_storage() {
 }
 
 // Removal drops pixel storage but NOT the document-level history stream
-// (layer removal in `pixel/store/access.rs` vs the depth probe in
+// (layer removal in `pixel/store/access.rs` vs the stream in
 // `pixel/store/history.rs`): the epoch probe must reject the gone
-// layer while the read-only depth probe keeps reporting the entry, so a failed
+// layer while the read-only history stream keeps reporting the entry, so a failed
 // epoch read can never be read back as "no history exists".
+fn history_report(r: &crate::pixel::store::PixelStoreRegistry) -> (usize, usize, Vec<String>) {
+    let doc = r.docs.get("docA").expect("document open");
+    let mut affected: Vec<String> = doc
+        .history
+        .entries
+        .iter()
+        .flat_map(|e| e.affected_layer_ids.iter().cloned())
+        .collect();
+    affected.sort();
+    affected.dedup();
+    (doc.history.entries.len(), doc.history.cursor(), affected)
+}
+
 #[test]
 fn removed_layer_epoch_rejects_but_history_depth_survives() {
     let mut r = reg();
     r.open_document("docA");
     r.add_layer("docA", "L1", 64, 64, vec![0; 64 * 64 * 4])
         .unwrap();
-    let seeded = r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 8, 8, 0)],
-        vec![tile(0, 0, 8, 8, 9)],
-    );
+    let seeded = r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 8, 8, 9)]);
     assert!(
         seeded.is_some(),
         "the patch applies while the layer is alive"
@@ -56,11 +64,11 @@ fn removed_layer_epoch_rejects_but_history_depth_survives() {
         r.get_epoch("docA", "L1").unwrap_err(),
         "layer not initialized: L1"
     );
-    let first = r.get_history_depth("docA").expect("depth stays readable");
-    let second = r.get_history_depth("docA").expect("depth stays readable");
+    let first = history_report(&r);
+    let second = history_report(&r);
     assert_eq!(first, second, "two identical read-only calls agree");
-    assert_eq!(first.total_depth, 1, "the entry survives the layer removal");
-    assert_eq!(first.affected_layer_ids, vec!["L1".to_string()]);
+    assert_eq!(first.0, 1, "the entry survives the layer removal");
+    assert_eq!(first.2, vec!["L1".to_string()]);
 }
 
 #[test]
@@ -107,12 +115,7 @@ fn epoch_starts_zero_and_increments_on_mutation() {
     r.add_layer("docA", "L1", 64, 64, vec![0u8; 64 * 64 * 4])
         .unwrap();
     assert_eq!(r.get_epoch("docA", "L1").unwrap(), 0);
-    r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 32, 32, 0)],
-        vec![tile(0, 0, 32, 32, 5)],
-    );
+    r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 32, 32, 5)]);
     assert_eq!(r.get_epoch("docA", "L1").unwrap(), 1);
     r.undo_pixel("docA");
     assert_eq!(r.get_epoch("docA", "L1").unwrap(), 2);
@@ -129,12 +132,7 @@ fn registry_epoch_per_layer_independent() {
     r.add_layer("docA", "L2", 64, 64, vec![0; 64 * 64 * 4])
         .unwrap();
     assert_eq!(r.get_epoch("docA", "L1").unwrap(), 0);
-    r.apply_pixel_patch(
-        "docA",
-        "L1",
-        vec![tile(0, 0, 32, 32, 0)],
-        vec![tile(0, 0, 32, 32, 3)],
-    );
+    r.apply_pixel_patch("docA", "L1", vec![tile(0, 0, 32, 32, 3)]);
     assert_eq!(r.get_epoch("docA", "L1").unwrap(), 1);
     // L2 untouched.
     assert_eq!(r.get_epoch("docA", "L2").unwrap(), 0);

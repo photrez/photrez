@@ -42,7 +42,6 @@ impl PixelStoreRegistry {
         &mut self,
         doc_id: &str,
         layer_id: &str,
-        _before: Vec<TilePatch>,
         after: Vec<TilePatch>,
     ) -> Option<(Vec<TilePatch>, u64, u64)> {
         let doc = self.docs.get_mut(doc_id)?;
@@ -152,7 +151,7 @@ impl PixelStoreRegistry {
                 });
             }
         }
-        let res = self.apply_pixel_patch(doc_id, layer_id, before.clone(), after.clone())?;
+        let res = self.apply_pixel_patch(doc_id, layer_id, after.clone())?;
         let (_after, epoch, version) = res;
         Some((before, after, epoch, version))
     }
@@ -395,7 +394,7 @@ impl PixelStoreRegistry {
             phases,
         )?;
         let started = Instant::now();
-        let res = self.apply_pixel_patch(doc_id, layer_id, before.clone(), after.clone())?;
+        let res = self.apply_pixel_patch(doc_id, layer_id, after.clone())?;
         phases.apply_us = micros(started);
         // res = (after_tiles, epoch, version)
         let (_after_tiles, epoch, version) = res;
@@ -404,6 +403,7 @@ impl PixelStoreRegistry {
 
     /// Undo via the unified stream, returning `(layer_id, tiles, epoch,
     /// version)`. The undone node is re-anchored for the next commit.
+    #[cfg(test)]
     pub fn undo_pixel(&mut self, doc_id: &str) -> Option<(String, Vec<TilePatch>, u64, u64)> {
         let doc = self.docs.get_mut(doc_id)?;
         let res = doc.history.undo_pixel().ok()?;
@@ -424,6 +424,7 @@ impl PixelStoreRegistry {
     }
 
     /// Redo via the unified stream. Symmetric to `undo_pixel`.
+    #[cfg(test)]
     pub fn redo_pixel(&mut self, doc_id: &str) -> Option<(String, Vec<TilePatch>, u64, u64)> {
         let doc = self.docs.get_mut(doc_id)?;
         let res = doc.history.redo_pixel().ok()?;

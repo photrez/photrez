@@ -122,7 +122,7 @@ fn document_row_major_sums_each_layers_own_buffer() {
 #[test]
 fn one_copy_on_write_of_the_only_tile_shares_nothing() {
     let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit opens a Pixel entry and copy-on-writes the tile");
 
     let bytes = reg.get_store_bytes(&doc).expect("doc present");
@@ -151,9 +151,9 @@ fn one_copy_on_write_of_the_only_tile_shares_nothing() {
 #[test]
 fn a_second_commit_retains_the_intermediate_block() {
     let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("first commit");
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 7)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 7)])
         .expect("second commit");
 
     let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
@@ -229,7 +229,7 @@ fn the_layer_anchor_is_counted_even_with_no_history() {
 #[test]
 fn shared_bytes_covers_only_the_untouched_tiles_not_the_whole_block() {
     let (mut reg, doc, layer) = seeded(300, 300, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit inside the first 256px tile");
     let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
     assert_eq!(g.state_count, 2, "anchor plus the committed state");
@@ -290,7 +290,7 @@ fn a_multi_tile_commit_shares_only_the_tiles_it_did_not_edit() {
             patches.push(tile(tx * 256, ty * 256, 256, 256, 9));
         }
     }
-    reg.apply_pixel_patch(&doc, &layer, vec![], patches)
+    reg.apply_pixel_patch(&doc, &layer, patches)
         .expect("commit over 8 of the 256 tiles");
 
     let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
@@ -339,7 +339,7 @@ fn one_untouched_tile_of_four_shares_exactly_that_tile() {
         tile(256, 0, 256, 256, 9),
         tile(0, 256, 256, 256, 9),
     ];
-    reg.apply_pixel_patch(&doc, &layer, vec![], patches)
+    reg.apply_pixel_patch(&doc, &layer, patches)
         .expect("commit over 3 of the 4 tiles");
 
     let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
@@ -351,99 +351,6 @@ fn one_untouched_tile_of_four_shares_exactly_that_tile() {
     );
     assert_eq!(g.total_bytes, TILE_BYTES * 7);
     assert_eq!(g.tile_count, 7, "4 anchor tiles + 3 fresh");
-}
-
-/// THE ARENA-RESET CASE. `StateNode` ids are minted per `LayerState` from that
-/// LayerState's own `Arena`, starting at 0 (`raster/state_node/cow.rs`,
-/// `LayerState::new`). `init_layer` and
-/// `resize_layer` both drop the `LayerState` (`pixel/document_store.rs`),
-/// and both call `history.invalidate_layer`, which EARLY-RETURNS while a
-/// `pending_external` barrier is set (`document/engine/state.rs`). A barrier is set
-/// whenever the Undo/Redo walker lands on an `External` entry
-/// (`document/apply.rs`) and is cleared only by a successful
-/// `history_cursor_commit` (`document/history.rs`) - and production documents that a
-/// FAILED cursor confirmation leaves it set (the
-/// `E_EXTERNAL_PENDING` arm).
-///
-/// So: one commit mints ids 0 and 1, then a barrier is set and the layer is
-/// re-seeded, so the stale `Pixel` entry survives AND the next commit's fresh
-/// `LayerState` mints ids 0 and 1 AGAIN. A dedup key of (slot, node.id) then
-/// collides, and the first generation's blocks - still held alive by the stale
-/// entry - are never visited, so their bytes vanish from the tally.
-///
-/// Four 64-byte tiles are live here (two generations x anchor + fresh).
-#[test]
-fn bytes_survive_an_arena_reset_while_the_invalidate_barrier_is_set() {
-    let (mut reg, doc, layer) = seeded(4, 4, 0);
-
-    // Generation 1: ids 0 (anchor) and 1 (committed).
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
-        .expect("first commit");
-    assert_eq!(
-        reg.get_store_bytes(&doc)
-            .expect("doc")
-            .tile_graph
-            .total_bytes,
-        128,
-        "generation 1 holds two 64-byte tiles"
-    );
-
-    // The barrier the walker sets on an External handoff, left set because
-    // `history_cursor_commit` failed. The seed path (`add_layer`) applies no
-    // barrier guard.
-    reg.docs
-        .get_mut(&doc)
-        .expect("doc")
-        .history
-        .pending_external = Some((1, "undo".to_string()));
-
-    // Re-seed: drops the LayerState (so the next commit gets a FRESH Arena) and
-    // calls `invalidate_layer`, which early-returns and keeps the stale entry.
-    reg.add_layer(&doc, &layer, 4, 4, vec![0; 4 * 4 * 4])
-        .expect("re-seed under the barrier");
-    {
-        let store = reg.docs.get(&doc).expect("doc");
-        assert_eq!(
-            store.state_nodes.len(),
-            0,
-            "the re-seed dropped the LayerState, so the next commit starts a new Arena"
-        );
-        assert!(
-            store.history.pending_external.is_some(),
-            "the barrier is still set"
-        );
-        assert_eq!(
-            store.history.entries.len(),
-            1,
-            "`invalidate_layer` early-returned, so the stale Pixel entry survived and still \\
-             holds generation 1's two Arc<StateNode>s alive"
-        );
-    }
-
-    // Generation 2 mints ids 0 and 1 again - the collision.
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 7)])
-        .expect("second commit");
-
-    let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
-    assert_eq!(
-        g.total_bytes, 256,
-        "four live 64-byte tiles across two arena generations; the first generation's \\
-         tiles are still held by the stale entry and must still be counted"
-    );
-    assert_eq!(
-        g.tile_count, 4,
-        "the dedup key must be injective ACROSS an arena reset: 2 tiles per generation"
-    );
-    assert_eq!(
-        g.state_count, 4,
-        "two states per generation, so an id-collision key would collapse these to 2"
-    );
-    assert_eq!(
-        g.tile_reference_count, 4,
-        "4 states x 1 tile each. The re-seed emptied `state_nodes`, so generation 1 is \\
-         reached ONLY through the stale entry and generation 2 through both the new \\
-         LayerState and the new entry - each state still visited exactly once"
-    );
 }
 
 /// A seeded layer that has never been committed has ONE state, not two: base and
@@ -477,7 +384,7 @@ fn a_seeded_but_uncommitted_layer_reports_one_state() {
 #[test]
 fn the_totals_do_not_depend_on_the_key_the_split_uses() {
     let (mut reg, doc, layer) = seeded(300, 300, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit");
     let bytes = reg.get_store_bytes(&doc).expect("doc present");
     // 300*300*4 in the mirror, and 360,000 (anchor tiles) + 262,144 (fresh tile)
@@ -493,7 +400,7 @@ fn the_totals_do_not_depend_on_the_key_the_split_uses() {
 #[test]
 fn total_is_the_two_populations_added_and_they_stay_independent() {
     let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit");
     let bytes = reg.get_store_bytes(&doc).expect("doc present");
     assert_eq!(
@@ -510,7 +417,7 @@ fn total_is_the_two_populations_added_and_they_stay_independent() {
 #[test]
 fn accounting_is_read_only_and_repeatable() {
     let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit");
     let cursor_before = reg.get_history_cursor(&doc).expect("cursor");
     let version_before = reg.get_history_version(&doc).expect("version");
@@ -542,7 +449,7 @@ fn accounting_is_read_only_and_repeatable() {
 #[test]
 fn undo_re_anchors_without_changing_the_block_set() {
     let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit");
     let before_undo = reg.get_store_bytes(&doc).expect("bytes before undo");
     assert_eq!(before_undo.tile_graph.total_bytes, 128);
@@ -684,7 +591,7 @@ fn a_seeded_but_never_committed_document_reports_the_tile_graph_it_owes() {
         "without the owed-anchor figure the report is half the store, silently"
     );
 
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("first commit");
 
     let after_commit = reg.get_store_bytes(&doc).expect("doc present");
@@ -728,7 +635,7 @@ fn a_seeded_but_never_committed_document_reports_the_tile_graph_it_owes() {
 #[test]
 fn owed_anchor_bytes_counts_only_the_layers_that_owe_one() {
     let (mut reg, doc, layer) = seeded(512, 512, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("first commit");
     // 256x256*4 = 262,144: a second, still-uncommitted layer.
     reg.add_layer(&doc, "acct-layer-2", 256, 256, vec![0; 256 * 256 * 4])
@@ -787,7 +694,7 @@ fn owed_anchor_figures_never_exceed_the_layers_they_are_derived_from() {
         "non-zero owed bytes imply at least one layer was counted"
     );
 
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("first commit");
     let after = reg.get_store_bytes(&doc).expect("doc present");
     assert_eq!(after.owed_anchor_layer_count, 0);
@@ -818,7 +725,7 @@ fn eviction_releases_the_evicted_blocks_from_the_tile_graph() {
 
     // N = 50 commits fills the cap exactly.
     for fill in 0..50u8 {
-        reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, fill)])
+        reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, fill)])
             .expect("commit within the cap");
     }
     let at_n = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
@@ -829,13 +736,13 @@ fn eviction_releases_the_evicted_blocks_from_the_tile_graph() {
     );
 
     // N+1 = 51 commits is the first eviction.
-    reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, 50)])
+    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 50)])
         .expect("first evicting commit");
     let at_n_plus_1 = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
 
     // Push 9 more past the cap: the oldest entries are evicted one by one.
     for fill in 51..60u8 {
-        reg.apply_pixel_patch(&doc, &layer, vec![], vec![tile(0, 0, 4, 4, fill)])
+        reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, fill)])
             .expect("evicting commit");
     }
     let at_n_plus_10 = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
