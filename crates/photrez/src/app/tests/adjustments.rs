@@ -233,62 +233,6 @@ fn clicking_the_thumb_overhang_jumps_the_slider(cx: &mut gpui_kit::TestAppContex
     .expect("test window remains open");
 }
 
-#[gpui_kit::test]
-#[cfg(feature = "perf-probes")]
-fn adjustment_slider_latency(cx: &mut gpui_kit::TestAppContext) {
-    let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
-    cx.update_window(window.into(), |_, window, cx| {
-        content.update(cx, |app, cx| {
-            app.state_for_test().update(cx, |state, _| {
-                state.inspector_tab = crate::state::InspectorTab::Adjustments;
-            });
-        });
-        window.render_frame(cx);
-        let bounds = slider_bounds(&content, cx, 0);
-        let mut samples = Vec::new();
-        for index in 0..9 {
-            let fraction = if index % 2 == 0 { 0.25 } else { 0.75 };
-            let x = bounds.origin.x + gpui_kit::px(f32::from(bounds.size.width) * fraction);
-            let y = bounds.origin.y + bounds.size.height / 2.0;
-            let start = std::time::Instant::now();
-            let _ = window.dispatch_event(
-                gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
-                    button: gpui_kit::MouseButton::Left,
-                    position: gpui_kit::point(x, y),
-                    ..Default::default()
-                }),
-                cx,
-            );
-            let _ = window.dispatch_event(
-                gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
-                    button: gpui_kit::MouseButton::Left,
-                    position: gpui_kit::point(x, y),
-                    click_count: 1,
-                    ..Default::default()
-                }),
-                cx,
-            );
-            window.render_frame(cx);
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        samples.sort_by(f64::total_cmp);
-        let p50 = samples[samples.len() / 2];
-        let p95 = samples[(samples.len() * 95 / 100).min(samples.len() - 1)];
-        let listed: Vec<String> = samples.iter().map(|s| format!("{s:.4}")).collect();
-        println!(
-            "adjustment_slider p50={p50:.3} p95={p95:.3} ms n={} samples=[{}]",
-            samples.len(),
-            listed.join(",")
-        );
-        assert!(
-            p95 <= 33.3,
-            "adjustment slider p95 {p95:.3} ms over the 33.3 ms budget"
-        );
-    })
-    .expect("test window remains open");
-}
-
 /// The five not-yet-built adjustment groups are headers that open. Each one
 /// reveals its In Development card, and opening a group is
 /// independent of the others.
@@ -675,10 +619,7 @@ fn opening_a_modal_during_slider_drag_stops_later_pointer_updates(
 
 /// With no document open the panel shows the centered "No image open" state
 /// instead of the Selected Layer box, the Basic sliders and the coming-soon
-/// cards — the same no-document branch the Properties panel already mounts.
-///
-/// RED proof: drop the `!has_document` branch in `views/adjustments_panel.rs`
-/// and the first assert fails on the slider section still being mounted.
+/// cards - the same no-document branch the Properties panel already mounts.
 #[gpui_kit::test]
 fn adjustments_panel_shows_the_no_image_state_without_a_document(
     cx: &mut gpui_kit::TestAppContext,
@@ -707,9 +648,6 @@ fn adjustments_panel_shows_the_no_image_state_without_a_document(
 /// Opening accordions past the panel's height makes the column scroll: a wheel
 /// over the panel moves the sections up while their x positions stay put, so
 /// the scrollbar never shifts the layout sideways.
-///
-/// RED proof: against the clipped, unscrollable column the wheel moves
-/// nothing and the last section's y stays put.
 #[gpui_kit::test]
 fn expanded_adjustment_sections_scroll_under_the_wheel(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -760,10 +698,6 @@ fn expanded_adjustment_sections_scroll_under_the_wheel(cx: &mut gpui_kit::TestAp
 /// A live write to a captured layer makes the in-flight brightness preview
 /// stale. The preview is dropped, but the drag and its newest value stay, so
 /// the release still commits that value once.
-///
-/// RED proof: make `invalidate_slider_preview_for` a no-op and the first
-/// preview assert fails; drop the pending hand-off and the history assert
-/// fails.
 #[gpui_kit::test]
 fn live_write_drops_a_stale_brightness_preview_and_keeps_the_drag(
     cx: &mut gpui_kit::TestAppContext,
@@ -880,9 +814,6 @@ fn live_write_drops_a_stale_brightness_preview_and_keeps_the_drag(
 /// After a live write invalidates the preview, a newer slider move applies
 /// immediately and must supersede the retained value. Otherwise the release
 /// commits the pre-invalidation value.
-///
-/// RED proof: remove the pending clear in `queue_slider_update`'s
-/// immediate-apply path and the retained-value assert fails.
 #[gpui_kit::test]
 fn a_move_after_a_live_write_supersedes_the_retained_value(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

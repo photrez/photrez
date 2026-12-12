@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering;
 
 #[gpui_kit::test]
 fn ctrl_n_opens_the_new_document_dialog(cx: &mut gpui_kit::TestAppContext) {
@@ -476,9 +477,6 @@ impl crate::services::print::PrintDispatch for RecordingPrintBackend {
 
 /// Ctrl+P must hand the active document's validated pixels to the print
 /// boundary with the default paper and no output file.
-///
-/// RED proof: remove the `ctrl-p` binding or the print handler and the
-/// backend records no call.
 #[gpui_kit::test]
 fn ctrl_p_sends_the_active_document_to_the_print_backend(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;

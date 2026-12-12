@@ -1,44 +1,12 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const BOUNDED_RASTER: &[u8] = include_bytes!("../../tests/fixtures/bounded-raster.ptz");
 const EXPECTED_CANONICAL_RGBA: &[u8] = include_bytes!("../../tests/fixtures/bounded-raster.rgba");
-static NEXT_TEST_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Self {
-        for _ in 0..32 {
-            let id = NEXT_TEST_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-            let path =
-                std::env::temp_dir().join(format!("photrez-app-open-{}-{id}", std::process::id()));
-            match std::fs::create_dir(&path) {
-                // Resolve the scratch root: a temp directory can sit behind a
-                // symbolic link, which the file boundary rejects anywhere in a
-                // path, so the boundary must be handed the link-free spelling.
-                Ok(()) => return Self(std::fs::canonicalize(&path).unwrap_or(path)),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("create test directory: {error}"),
-            }
-        }
-        panic!("could not allocate a unique test directory");
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+pub(super) use crate::test_support::ScratchDirectory as TestDirectory;
 
 /// The bridge must return what the production reader parses, not a value
-/// of its own. RED proof: stub `probe_document_size()` to return
-/// `(1.0, 1.0)` and this test fails while the window number changes.
+/// of its own.
 #[test]
 fn bridge_returns_core_parsed_dimensions() {
     assert_eq!(probe_document_size(), (1748.0, 1240.0));
@@ -192,12 +160,34 @@ fn mount_app(
     mount_app_sized(cx, open_path, file_io, 1366.0)
 }
 
+/// Dispatch one platform event and paint the frame it produces.
+fn dispatch(window: &mut gpui_kit::Window, event: gpui_kit::PlatformInput, cx: &mut gpui_kit::App) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let _ = window.dispatch_event(event, cx);
+    window.render_frame(cx);
+}
+
 /// Mount the production root at an explicit window width.
 fn mount_app_sized(
     cx: &mut gpui_kit::TestAppContext,
     open_path: Option<PathBuf>,
     file_io: Option<Arc<dyn FileIo>>,
     width: f32,
+) -> (gpui_kit::WindowHandle<gpui_kit::base::Root>, Entity<App>) {
+    open_test_window(cx, width, move |window, cx| match (open_path, file_io) {
+        (Some(path), Some(file_io)) => App::new_with_file_io(window, None, Some(path), file_io, cx),
+        (None, Some(file_io)) => App::new_with_file_io(window, None, None, file_io, cx),
+        _ => App::new(window, None, None, cx),
+    })
+}
+
+/// Run the host setup every mounted test needs, then open the production root
+/// in a test window of `width` x 820.
+pub(super) fn open_test_window(
+    cx: &mut gpui_kit::TestAppContext,
+    width: f32,
+    build: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::Context<App>) -> App,
 ) -> (gpui_kit::WindowHandle<gpui_kit::base::Root>, Entity<App>) {
     use gpui_kit::base::Root;
     use gpui_kit::{AppContext, Bounds, Point, WindowBounds, WindowOptions, px, size};
@@ -209,7 +199,6 @@ fn mount_app_sized(
         crate::views::title_bar::init(&cx.svg_renderer());
         load_fonts(cx);
     });
-
     cx.update(|cx| {
         let bounds = Bounds {
             origin: Point::default(),
@@ -221,15 +210,7 @@ fn mount_app_sized(
                 ..Default::default()
             },
             cx,
-            move |window, cx| {
-                cx.new(|cx| match (open_path, file_io) {
-                    (Some(path), Some(file_io)) => {
-                        App::new_with_file_io(window, None, Some(path), file_io, cx)
-                    }
-                    (None, Some(file_io)) => App::new_with_file_io(window, None, None, file_io, cx),
-                    _ => App::new(window, None, None, cx),
-                })
-            },
+            move |window, cx| cx.new(|cx| build(window, cx)),
         )
         .expect("open test window");
         (window.downcast::<Root>().expect("base root"), content)
@@ -245,42 +226,14 @@ fn mount_app_with_cache_root(
     file_io: Arc<dyn FileIo>,
     cache_root: PathBuf,
 ) -> (gpui_kit::WindowHandle<gpui_kit::base::Root>, Entity<App>) {
-    use gpui_kit::base::Root;
-    use gpui_kit::{AppContext, Bounds, Point, WindowBounds, WindowOptions, px, size};
-
-    cx.update(|cx| {
-        crate::init_gpui_host(cx, None);
-        // A repeating animation must not keep the test harness awake.
-        cx.set_reduce_motion(true);
-        crate::views::title_bar::init(&cx.svg_renderer());
-        load_fonts(cx);
-    });
-
-    cx.update(|cx| {
-        let bounds = Bounds {
-            origin: Point::default(),
-            size: size(px(1366.), px(820.)),
-        };
-        let (window, content) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            cx,
-            move |window, cx| {
-                cx.new(|cx| {
-                    App::new_with_cache_root(window, None, Some(open_path), file_io, cache_root, cx)
-                })
-            },
-        )
-        .expect("open test window");
-        (window.downcast::<Root>().expect("base root"), content)
+    open_test_window(cx, 1366.0, move |window, cx| {
+        App::new_with_cache_root(window, None, Some(open_path), file_io, cache_root, cx)
     })
 }
 
 /// Mount an app whose active document is the bounded fixture, backed by a
 /// real approval store so the save path can be exercised end to end.
-fn mount_fixture_app(
+pub(super) fn mount_fixture_app(
     cx: &mut gpui_kit::TestAppContext,
     directory: &TestDirectory,
 ) -> (
@@ -332,50 +285,19 @@ fn mount_app_with_settings(
     settings: Option<FileSettings>,
     file_io: Option<Arc<dyn FileIo>>,
 ) -> (gpui_kit::WindowHandle<gpui_kit::base::Root>, Entity<App>) {
-    use gpui_kit::base::Root;
-    use gpui_kit::{AppContext, Bounds, Point, WindowBounds, WindowOptions, px, size};
-
-    cx.update(|cx| {
-        crate::init_gpui_host(cx, None);
-        // A repeating animation must not keep the test harness awake.
-        cx.set_reduce_motion(true);
-        crate::views::title_bar::init(&cx.svg_renderer());
-        load_fonts(cx);
-    });
-    cx.update(|cx| {
-        let bounds = Bounds {
-            origin: Point::default(),
-            size: size(px(1366.), px(820.)),
-        };
-        let (window, content) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
+    open_test_window(cx, 1366.0, move |window, cx| {
+        App::new_with_file_io(
+            window,
+            settings,
+            None,
+            file_io.expect("settings mount passes a file boundary"),
             cx,
-            move |window, cx| {
-                cx.new(|cx| {
-                    App::new_with_file_io(
-                        window,
-                        settings,
-                        None,
-                        file_io.expect("settings mount passes a file boundary"),
-                        cx,
-                    )
-                })
-            },
         )
-        .expect("open test window");
-        (window.downcast::<Root>().expect("base root"), content)
     })
 }
 
 /// Ctrl+S must reach the session's SaveStream: the archive is rewritten
 /// from the loaded core document and the dirty revision becomes saved.
-///
-/// RED proof: remove the key binding or the root `on_action` and the
-/// pressed shortcut leaves the session at revision 1 / saved 0 and the
-/// deleted archive is not recreated.
 mod color_picker;
 
 mod layers_footer;
@@ -413,9 +335,6 @@ mod recovery;
 
 mod canvas_input;
 
-#[cfg(feature = "perf-probes")]
-mod layer_latency;
-
 mod layers_panel;
 
 mod menus;
@@ -423,9 +342,6 @@ mod menus;
 mod rail;
 
 mod selection_clipboard;
-
-#[cfg(feature = "perf-probes")]
-mod selection_latency;
 
 mod selection;
 

@@ -1,6 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
 
 use crate::services::autosave::{AutosaveManifest, AutosaveStore};
 use crate::services::document::load_document_candidate;
@@ -8,38 +7,9 @@ use crate::services::file_io::{FileIo, LocalFileIo};
 use crate::services::save_stream::SaveStream;
 use crate::services::session::SessionRegistry;
 
-static NEXT_TEMP_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/bounded-raster.ptz");
 
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Self {
-        for _ in 0..32 {
-            let id = NEXT_TEMP_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-            let path =
-                std::env::temp_dir().join(format!("photrez-autosave-{}-{id}", std::process::id()));
-            match fs::create_dir(&path) {
-                // Hand the file boundary the link-free spelling of the scratch
-                // root; a temp directory can sit behind a symbolic link.
-                Ok(()) => return Self(fs::canonicalize(&path).unwrap_or(path)),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("create test directory: {error}"),
-            }
-        }
-        panic!("could not allocate a unique test directory");
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_support::ScratchDirectory as TestDirectory;
 
 fn read_ids(store: &AutosaveStore) -> Vec<String> {
     store
