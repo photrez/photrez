@@ -324,7 +324,7 @@ impl Agent {
                     next_action: next_action("invalid_input"),
                 });
             }
-            if background.opacity != 1.0 || background.has_adjustments == Some(true) {
+            if background.opacity != 1.0 || background.is_adjusted() {
                 return Err(OperationError {
                     code: "invalid_input",
                     message: format!(

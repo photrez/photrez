@@ -46,6 +46,14 @@ pub enum BlendMode {
 /// Pixels are NOT stored: a raster layer's two bitmap slots are represented
 /// by `resource_id` (a token handle). `bitmapEpoch` is intentionally excluded
 /// (transient).
+impl PtzLayer {
+    /// True when the layer carries adjustment values or an explicit true flag.
+    /// Readers use this effective form; the stored flag stays untouched.
+    pub fn is_adjusted(&self) -> bool {
+        self.basic_adjustment.is_some() || self.has_adjustments == Some(true)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PtzLayer {

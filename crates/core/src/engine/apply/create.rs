@@ -55,6 +55,11 @@ impl DocumentCore {
                         message: "addLayer text needs text data".to_string(),
                     });
                 }
+                let rid = {
+                    let used: HashSet<ResourceId> =
+                        self.layers.iter().filter_map(|l| l.resource_id).collect();
+                    self.mint_resource(&used)
+                };
                 let _e = self.begin_forward("Add Layer", std::slice::from_ref(&id));
                 let kind = layer_type.unwrap_or(LayerType::Raster);
                 let layer = PtzLayer {
@@ -70,7 +75,7 @@ impl DocumentCore {
                     lock_rotation: None,
                     has_adjustments: Some(false),
                     basic_adjustment: None,
-                    resource_id: Some(self.next_resource),
+                    resource_id: Some(rid),
                     blend_mode: BlendMode::Normal,
                     transform: Transform2D {
                         x: layer_x,
@@ -94,7 +99,6 @@ impl DocumentCore {
                         _ => None,
                     },
                 };
-                self.next_resource = self.next_resource.saturating_add(1);
                 // Insert at the host-supplied index (clamped), not pushed at end.
                 self.layers = self.layers.insert_at(layer, index);
                 self.finish_forward(_e);
@@ -144,6 +148,11 @@ impl DocumentCore {
                         message: "addLayerWithState text needs text data".to_string(),
                     });
                 }
+                let rid = {
+                    let used: HashSet<ResourceId> =
+                        self.layers.iter().filter_map(|l| l.resource_id).collect();
+                    self.mint_resource(&used)
+                };
                 let _e = self.begin_forward("Add Layer", std::slice::from_ref(&id));
                 let kind = layer_type.unwrap_or(LayerType::Raster);
                 let layer = PtzLayer {
@@ -159,7 +168,7 @@ impl DocumentCore {
                     lock_rotation: None,
                     has_adjustments: Some(false),
                     basic_adjustment: None,
-                    resource_id: Some(self.next_resource),
+                    resource_id: Some(rid),
                     blend_mode,
                     transform,
                     width,
@@ -173,7 +182,6 @@ impl DocumentCore {
                         _ => None,
                     },
                 };
-                self.next_resource = self.next_resource.saturating_add(1);
                 self.layers = self.layers.insert_at(layer, index);
                 self.finish_forward(_e);
             }

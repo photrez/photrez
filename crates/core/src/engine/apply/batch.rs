@@ -250,8 +250,9 @@ impl DocumentCore {
             };
             let names: Vec<&str> = self.layers.0.iter().map(|l| l.name.as_str()).collect();
             let name = next_duplicate_name(&names, &src.name);
-            let rid = self.next_resource;
-            self.next_resource = self.next_resource.saturating_add(1);
+            let used: HashSet<ResourceId> =
+                self.layers.iter().filter_map(|l| l.resource_id).collect();
+            let rid = self.mint_resource(&used);
             let mut clone = src;
             clone.id = new_id.clone();
             clone.name = name;

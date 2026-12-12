@@ -215,7 +215,7 @@ impl DocumentCore {
                 .as_ref()
                 .and_then(|id| self.layers.0.iter().find(|layer| &layer.id == id))
             && new_background_id.is_none()
-            && (background.opacity != 1.0 || background.has_adjustments == Some(true))
+            && (background.opacity != 1.0 || background.is_adjusted())
         {
             return Err(e_invalid(
                 "applyCrop cannot fill a Background with opacity or adjustments; reset them to identity or omit fill_background",
@@ -360,8 +360,9 @@ impl DocumentCore {
         self.doc_size = Some((final_w, final_h));
         self.set_engine_selection(None);
         if let Some(id) = &new_background_id {
-            let resource_id = self.next_resource;
-            self.next_resource = self.next_resource.saturating_add(1);
+            let used: HashSet<ResourceId> =
+                self.layers.iter().filter_map(|l| l.resource_id).collect();
+            let resource_id = self.mint_resource(&used);
             self.layers = self.layers.pushed(PtzLayer {
                 id: id.clone(),
                 name: "Background".to_string(),

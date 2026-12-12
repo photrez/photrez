@@ -69,7 +69,7 @@ impl App {
                 .map(|layer| crate::state::LayerFlags {
                     visible: layer.visible,
                     locked: layer.locked,
-                    has_adjustments: layer.has_adjustments.unwrap_or(false),
+                    has_adjustments: layer.is_adjusted(),
                     lock_transparency: layer.lock_transparency.unwrap_or(false),
                     lock_position: layer.lock_position.unwrap_or(false),
                     lock_rotation: layer.lock_rotation.unwrap_or(false),

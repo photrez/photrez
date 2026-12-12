@@ -60,8 +60,8 @@ impl DocumentCore {
         };
         let names: Vec<&str> = self.layers.0.iter().map(|l| l.name.as_str()).collect();
         let name = next_duplicate_name(&names, &src.name);
-        let rid = self.next_resource;
-        self.next_resource = self.next_resource.saturating_add(1);
+        let used: HashSet<ResourceId> = self.layers.iter().filter_map(|l| l.resource_id).collect();
+        let rid = self.mint_resource(&used);
         let mut nl = src;
         nl.id = new_id.to_string();
         nl.name = name;
@@ -114,8 +114,8 @@ impl DocumentCore {
         let locked = bottom.locked || top.locked;
         let blend_mode = bottom.blend_mode.clone();
         let (w, h) = canonical_dims(self)?;
-        let rid = self.next_resource;
-        self.next_resource = self.next_resource.saturating_add(1);
+        let used: HashSet<ResourceId> = self.layers.iter().filter_map(|l| l.resource_id).collect();
+        let rid = self.mint_resource(&used);
         let merged = PtzLayer {
             id: merged_id.to_string(),
             name,
@@ -182,8 +182,8 @@ impl DocumentCore {
         let name = selected[0].name.clone();
         let locked = selected.iter().any(|l| l.locked);
         let (w, h) = canonical_dims(self)?;
-        let rid = self.next_resource;
-        self.next_resource = self.next_resource.saturating_add(1);
+        let used: HashSet<ResourceId> = self.layers.iter().filter_map(|l| l.resource_id).collect();
+        let rid = self.mint_resource(&used);
         let merged = PtzLayer {
             id: merged_id.to_string(),
             name,
@@ -244,8 +244,8 @@ impl DocumentCore {
             return Ok(());
         }
         let (w, h) = canonical_dims(self)?;
-        let rid = self.next_resource;
-        self.next_resource = self.next_resource.saturating_add(1);
+        let used: HashSet<ResourceId> = self.layers.iter().filter_map(|l| l.resource_id).collect();
+        let rid = self.mint_resource(&used);
         let merged = PtzLayer {
             id: merged_id.to_string(),
             name: "Background".to_string(),

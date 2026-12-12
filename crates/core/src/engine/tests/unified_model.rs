@@ -199,6 +199,52 @@ fn seed_mints_tokens_that_do_not_collide_with_supplied_ones() {
 }
 
 #[test]
+fn seed_mints_a_free_token_when_the_supplied_range_is_exhausted() {
+    use crate::document::identity::ResourceId;
+
+    let mut supplied = simple_layer("L1");
+    supplied.resource_id = Some(ResourceId::MAX);
+    let mut missing = simple_layer("L2");
+    missing.resource_id = None;
+    let mut e = DocumentCore::new();
+    e.seed_ptz(content(vec![missing, supplied], 10.0, 10.0));
+    let tokens: Vec<_> = e.layers().iter().map(|l| l.resource_id).collect();
+    assert!(
+        tokens.iter().all(Option::is_some),
+        "every layer has a token"
+    );
+    assert_ne!(tokens[0], tokens[1], "minting skips the occupied maximum");
+}
+
+#[test]
+fn crop_fill_refuses_a_background_that_only_carries_adjustment_values() {
+    let mut background = simple_layer("bg");
+    background.is_background = Some(true);
+    background.basic_adjustment = Some(BasicAdjustment {
+        brightness: 1.0,
+        contrast: 0.0,
+        saturation: 0.0,
+    });
+    background.has_adjustments = None;
+    let mut e = DocumentCore::new();
+    e.seed_ptz(content(vec![background], 10.0, 10.0));
+    let error = e
+        .apply(env(Command::ApplyCrop {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+            rotation: None,
+            target_width: None,
+            target_height: None,
+            delete_cropped_pixels: false,
+            fill_background: Some([255, 0, 0, 255]),
+        }))
+        .unwrap_err();
+    assert_eq!(error.code, "E_INVALID");
+}
+
+#[test]
 fn typed_add_without_its_payload_is_rejected_before_history() {
     let mut e = DocumentCore::new();
     let error = e

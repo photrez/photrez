@@ -134,19 +134,33 @@ impl DocumentCore {
         }
         self.doc_meta = DocumentMeta { id, name };
         // Read supplied tokens first, so minting never reuses one of them.
-        if let Some(max_res) = layers.iter().filter_map(|l| l.resource_id).max() {
+        let mut used: HashSet<ResourceId> = layers.iter().filter_map(|l| l.resource_id).collect();
+        if let Some(max_res) = used.iter().copied().max() {
             self.next_resource = self.next_resource.max(max_res.saturating_add(1));
         }
         let mut arcs = Vec::with_capacity(layers.len());
         for mut layer in layers {
             if layer.resource_id.is_none() {
-                layer.resource_id = Some(self.next_resource);
-                self.next_resource = self.next_resource.saturating_add(1);
+                let rid = self.mint_resource(&used);
+                used.insert(rid);
+                layer.resource_id = Some(rid);
             }
             arcs.push(Arc::new(layer));
         }
         self.layers = LayerSet::from_arcs(arcs);
         self.selection = selection;
+    }
+
+    /// Mint a token the given set does not use. The frontier normally supplies
+    /// it; when the range is exhausted the search wraps and skips occupied
+    /// tokens, so a crafted seed cannot force a duplicate.
+    pub(crate) fn mint_resource(&mut self, used: &HashSet<ResourceId>) -> ResourceId {
+        let mut candidate = self.next_resource.max(1);
+        while used.contains(&candidate) {
+            candidate = candidate.checked_add(1).unwrap_or(1);
+        }
+        self.next_resource = candidate.checked_add(1).unwrap_or(1);
+        candidate
     }
 
     /// Per-`Arc<PtzLayer>` slack in the byte estimate: control block plus
