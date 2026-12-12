@@ -1,77 +1,3 @@
-//! The right dock: its appearance and its two tab strips.
-//!
-//! # Two layouts
-//!
-//! `AppState::right_dock_layout` picks one of two arrangements:
-//! `SideBySide` (the default; the 533x750 two-column capture below) and
-//! `Stacked` (one 272px column, the inspector above the layer dock, 2px
-//! `BORDER` split). The toggle in the tab bar's utility cluster flips between
-//! them and tints its glyph ACCENT in the stacked state, mirroring the
-//! reference's layout toggle.
-//!
-//! # Geometry: 533x750 at (833,46)
-//!
-//! `manifest.json`: `shell-right-dock` / `dock-properties` / `dock-adjustments` /
-//! `dock-history` / `dock-presets` are 533x750 at (833,46), the `<main>` row
-//! beside the canvas. 750 = 820 - 46 (title bar) - 24 (status bar); five
-//! captures share the rect and differ only in selected tabs.
-//!
-//! Two columns measured in `dock-properties.png`:
-//! ```text
-//!   InspectorDock   x 833..1104   (272)   272px wide
-//!   +---------------------------+------------------+  y=46
-//!   | tab bar  38px  Properties | tab bar  38px    |  1px bottom border #333333
-//!   |                           | Layers | History  |
-//!   +---------------------------+------------------+  y=84
-//!   | panel content   712 tall   | panel content    |
-//!   |  272 - 2*1 border          |  527 tall        |
-//!   +----------------------------+------------------+  y=611
-//!   | Navigator (260x185 @1106,611)                 |
-//!   +-----------------------------------------------+  y=795
-//! ```
-//! 833 + 272 = 1105; InspectorDock's 1px right border takes 1px, placing
-//! `shell-navigator` at 1106, not 1105. LayerDock is 260px
-//! wide to the window edge; 272 + 1 + 260 = 533.
-//! Tab bars are 38px in both columns. The active
-//! **2px** ACCENT underline is 78px under "Properties" and 57px under "Layers",
-//! the labels' advance widths at 11.5px medium; buttons are **content-width,
-//! not equal-width**.
-//! Bottom Navigator: 185px; 38 (tab bar) + 527 (panel) + 185 = 750.
-//! `shell-navigator` is 260x185 at (1106,611): 611 = 46 + 38 + 527. Its 185
-//! includes a 1px top border; canvas below the 38px header is 185 - 38 - 1 = 146.
-//!
-//! The dock reads its tab choice from [`AppState`]
-//! (`inspector_tab` / `layer_tab`):
-//! each frame this view copies the two `Copy` fields `inspector_tab` and
-//! `layer_tab` from [`AppState`], matching the shell's selection.
-//! A tab click writes the clicked tab to [`AppState`] and notifies the root,
-//! lighting it and swapping the panel next frame.
-//! Inactive tabs brighten their text and gain a 2%-white background on hover,
-//! reproduced through `.hover(...)` with `hsla(0.0, 0.0, 1.0, 0.02)`.
-//! No [`crate::tokens::color`] token represents 2% white.
-//! Every border here resolves to #333333
-//! ([`color::BORDER`]), not the #2e2e2e divider token ([`color::DIVIDER`]).
-//! `tokens.rs` sampled `shell-right-dock`'s left border: 750/750 pixels
-//! #333333; the divider value is corrected here.
-//! Four dock panels: `inspector_body` / `layer_body` call `properties_panel`,
-//! `adjustments_panel`, `layers`, and `history`; each owns its body and pixels,
-//! while this module frames and switches them.
-//! The Navigator's preview is canvas-drawn,
-//! not reproducible statically; frame, header,
-//! and label are drawn.
-//!
-//! # Gaps
-//!
-//! * No `z_index`; everything renders last in `workspace.rs`'s tree.
-//! * `Tooltip`, `FadeIn`, the colour transition, and per-row hover on active tabs
-//!   are interaction-only. Active-tab hover is omitted; inactive-tab hover is
-//!   reproduced.
-//! * Known deviation: the Presets tab's 50% opacity is omitted; re-add
-//!   `.opacity(0.5)` if the baseline flags it as too bright.
-//! * The Navigator mounts its collapse chevron, fit button and zoom row
-//!   function-first; the pixel shape follows this app's own slider and
-//!   header idioms rather than the captured one.
-
 use crate::components::ui;
 use crate::display::canvas_bridge::{self, Camera, CanvasImage};
 use crate::i18n::t;
@@ -90,59 +16,40 @@ use gpui_kit::{
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// The dock's measured width: 533px.
 const DOCK_W: f32 = 533.0;
-/// Stacked: one 272px column (300px at the wide breakpoint), the inspector
-/// above the layer dock. Matches the reference's `w-[272px] 2xl:w-[300px]`.
+/// Stacked layout uses one 272px column, or 300px at the wide breakpoint.
 const STACKED_W: f32 = INSPECTOR_W;
 const STACKED_W_WIDE: f32 = INSPECTOR_W_WIDE;
 
-/// The dock at the wide breakpoint (viewport 1536 px or wider): the layout
-/// widens both columns to 300px and 298px.
+/// At viewports of 1536px or wider, the dock widens to 598px with 300px and 298px columns.
 const DOCK_W_WIDE: f32 = 598.0;
 
-/// The whole `<main>` row: 820 - 46 - 24.
-///
-/// Unused in `render()` — the parent `workspace.rs` sets the dock's height
-/// externally, so this documents the baseline geometry rather than driving
-/// layout. It is exercised by the geometry-pin test.
+/// Baseline height is 750px; the workspace sets the runtime height.
 #[allow(dead_code)]
 const DOCK_H: f32 = 750.0;
 
-/// InspectorDock's width: 272px.
 const INSPECTOR_W: f32 = 272.0;
 
-/// InspectorDock at the wide breakpoint: 300px.
 const INSPECTOR_W_WIDE: f32 = 300.0;
 
-/// LayerDock's width: 260px.
 const LAYER_W: f32 = 260.0;
 
-/// LayerDock at the wide breakpoint: 298px.
 const LAYER_W_WIDE: f32 = 298.0;
 
-/// Both tab bars: 38px.
 const TAB_BAR_H: f32 = 38.0;
 
-/// The border between the two columns.
 const SPLIT_BORDER: f32 = 1.0;
 
-/// The Navigator block: 185px tall. The 185 counts the block's own 1px top
-/// border, so the canvas below the 38px header is `185 - 38 - 1` = 146.
+/// Navigator height is 185px including its 1px top border; the 38px header leaves 146px below.
 const NAV_H: f32 = 185.0;
 const NAV_HEADER_H: f32 = 38.0;
 
-/// The active tab's underline: 2px tall.
 const UNDERLINE_H: f32 = 2.0;
 
-/// A tab button's horizontal inset: 12px.
 const TAB_PAD_X: f32 = 12.0;
 
-/// The tab labels: 11.5px, medium weight.
 const TAB_TEXT: f32 = 11.5;
 
-/// The live app-state entity the dock writes its tab selection back into, plus
-/// the owning-root context each button's click handler uses to run on the app.
 #[allow(clippy::too_many_arguments)] // the dock reads one state record spread across panel inputs
 pub fn render(
     state: &Entity<AppState>,
@@ -209,33 +116,18 @@ pub fn render(
     )
     .id("layer-dock")
     .test_support();
-    if stacked {
-        v_flex()
-            .id("right-dock")
-            .test_support()
-            .flex_none()
-            .items_stretch()
-            .w(px(dock_w))
-            .h_full()
-            .bg(color::PANEL)
-            .child(inspector)
-            .child(layer)
-    } else {
-        h_flex()
-            .id("right-dock")
-            .test_support()
-            .flex_none()
-            .items_stretch()
-            .w(px(dock_w))
-            .h_full()
-            .bg(color::PANEL)
-            .child(inspector)
-            .child(layer)
-    }
+    let dock = if stacked { v_flex() } else { h_flex() };
+    dock.id("right-dock")
+        .test_support()
+        .flex_none()
+        .items_stretch()
+        .w(px(dock_w))
+        .h_full()
+        .bg(color::PANEL)
+        .child(inspector)
+        .child(layer)
 }
 
-/// The inspector column: tab bar plus the panel body. In the stacked layout
-/// it is one half of a full-height column above the layer dock.
 #[allow(clippy::too_many_arguments)] // the dock reads one state record spread across panel inputs
 fn inspector_dock(
     inspector_tab: InspectorTab,
@@ -290,13 +182,7 @@ fn inspector_dock(
     )
 }
 
-/// The Adjustments and Properties branches wrap their panels because the panel
-/// `render()` functions return opaque `impl IntoElement`, not `Div`, so they
-/// need a uniform type from this single `match`. The wrapper must be a flex
-/// column, not a plain `div()`: the toolkit's default `display: block` would
-/// size the panel by its content instead of letting its `h_full`/`flex_1`
-/// reach the column. The Presets stub returns `Div` and sets its own `h_full`,
-/// so it needs no wrapper.
+/// Flex wrappers let opaque panel elements fill the inspector body.
 fn inspector_body(
     inspector_tab: &InspectorTab,
     state: &Entity<AppState>,
@@ -330,8 +216,6 @@ fn inspector_body(
     }
 }
 
-/// The right column: tabs, a panel body, then the Navigator pinned to the
-/// bottom.
 #[allow(clippy::too_many_arguments)] // the dock reads one state record spread across panel inputs
 fn layer_dock(
     layer_tab: LayerTab,
@@ -390,13 +274,7 @@ fn layer_dock(
     )
 }
 
-/// Both branches are wrapped in a flex column because the panel `render()`
-/// functions return opaque `impl IntoElement`, not `Div`, and a plain `div()`
-/// is `display: block` in the toolkit - its child would take its content
-/// height, so the panel's `flex_1`/`h_full` would never reach the column and
-/// the Layers action footer would sit right under the rows instead of at the
-/// panel's foot. History's root stretches the same way (it was a fixed
-/// baseline height); at the baseline window both resolve to the measured 527.
+/// Flex wrappers let opaque panel elements fill the column and keep the Layers footer at the bottom.
 fn layer_body(
     layer_tab: &LayerTab,
     state: &Entity<AppState>,
@@ -417,10 +295,7 @@ fn layer_body(
     }
 }
 
-/// The Presets tab's placeholder, transcribed from the capture.
-///
-/// The only one of the three inspector bodies with no separate component: a
-/// centred icon and two lines, and its body is the "Coming soon" stub.
+/// Presets remains a "Coming soon" placeholder; its reference 50% opacity is not applied.
 fn presets_stub() -> Div {
     v_flex()
         .w_full()
@@ -461,16 +336,40 @@ fn presets_stub() -> Div {
         )
 }
 
-/// The bottom Navigator section: a collapsible header, the preview or the
-/// no-image state, and the zoom row.
-///
-/// The chevron collapses the section to its 38px header, the maximize button
-/// fits the canvas to the viewport, and the zoom row (minus, track, plus,
-/// percent) spans [`crate::app::NAV_ZOOM_MIN`] to [`crate::app::NAV_ZOOM_MAX`],
-/// stepping with the camera's own zoom actions. With no document open the
-/// preview shows its dashed no-image state and the zoom row paints at 50%
-/// without handlers, the treatment the Layers panel uses for its own rows.
 #[allow(clippy::too_many_arguments)] // one section reading one state record plus its canvas inputs
+fn zoom_button(
+    id: &'static str,
+    data: &'static [u8],
+    enabled: bool,
+    on_click: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
+    cx: &Context<crate::app::App>,
+) -> gpui_kit::AnyElement {
+    let button = h_flex()
+        .id(id)
+        .test_support()
+        .size(px(16.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(
+            Icon::default()
+                .data(data)
+                .size(px(12.0))
+                .text_color(color::TEXT_DIM),
+        );
+    if enabled {
+        button
+            .hover(|style| style.text_color(color::TEXT))
+            .on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
+            )
+            .into_any_element()
+    } else {
+        button.into_any_element()
+    }
+}
+
+/// The Navigator collapses to its 38px header; without a document, zoom controls are disabled and dimmed to 50%.
 fn navigator(
     state: &Entity<AppState>,
     canvas: Option<&CanvasImage>,
@@ -484,8 +383,6 @@ fn navigator(
         let s = state.read(cx);
         (s.has_document, s.navigator_collapsed)
     };
-    // Fit to the viewport, the header's right button while the body shows.
-    // Without a document the handler answers nothing.
     let fit = div()
         .id("navigator-fit")
         .test_support()
@@ -625,8 +522,6 @@ fn navigator(
                 ),
         )
     };
-    // The zoom row: the percent readout rides the live camera, falling back
-    // to 100% where the dock has no readout yet.
     let zoom_fraction = zoom_percent
         .map(|percent| {
             (percent as f32 / 100. - crate::app::NAV_ZOOM_MIN)
@@ -665,49 +560,20 @@ fn navigator(
     } else {
         track_visual.into_any_element()
     };
-    let minus = h_flex()
-        .id("navigator-zoom-out")
-        .test_support()
-        .size(px(16.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .child(
-            Icon::default()
-                .data(icons::MINUS)
-                .size(px(12.0))
-                .text_color(color::TEXT_DIM),
-        );
-    let plus = h_flex()
-        .id("navigator-zoom-in")
-        .test_support()
-        .size(px(16.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .child(
-            Icon::default()
-                .data(icons::PLUS)
-                .size(px(12.0))
-                .text_color(color::TEXT_DIM),
-        );
-    let (minus, plus) = if has_document {
-        (
-            minus
-                .hover(|style| style.text_color(color::TEXT))
-                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    app.zoom_out(cx);
-                }))
-                .into_any_element(),
-            plus.hover(|style| style.text_color(color::TEXT))
-                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    app.zoom_in(cx);
-                }))
-                .into_any_element(),
-        )
-    } else {
-        (minus.into_any_element(), plus.into_any_element())
-    };
+    let minus = zoom_button(
+        "navigator-zoom-out",
+        icons::MINUS,
+        has_document,
+        |app, cx| app.zoom_out(cx),
+        cx,
+    );
+    let plus = zoom_button(
+        "navigator-zoom-in",
+        icons::PLUS,
+        has_document,
+        |app, cx| app.zoom_in(cx),
+        cx,
+    );
     v_flex()
         .w_full()
         .h(px(NAV_H))

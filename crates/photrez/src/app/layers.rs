@@ -1,10 +1,6 @@
-//! Structural layer operations that need pixels, not only metadata.
-//!
-//! The core metadata commands create/remove layer nodes; the pixel store owns
-//! the buffers. These methods composite or copy the source pixels first, seed
-//! the new layer, then apply the single metadata history entry. Buffers of
-//! removed layers are retained so undo can re-link them; a later cleanup can
-//! drop buffers that are unreachable on both history branches.
+//! Structural layer operations that need pixels: composite or copy the source,
+//! seed the new layer, then apply the metadata history entry. Removed-layer
+//! buffers are kept so undo can re-link them.
 
 use gpui_kit::Context;
 use photrez_core::document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer};
@@ -87,8 +83,7 @@ impl App {
         self.select_all_layers(cx);
     }
 
-    /// Composite every visible layer into a new raster layer at the top while
-    /// keeping the sources.
+    /// Composite every visible layer into a new top raster layer, keeping the sources.
     pub(crate) fn stamp_visible(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let (doc_id, content) = {
             let doc_id = self.active_doc_id()?;
@@ -106,15 +101,10 @@ impl App {
         }
         let composite = self.composite_layers(&doc_id, &content, visible)?;
         let new_id = next_layer_id();
-        self.seed_layer(
+        self.commit_new_layer(
             &doc_id,
             &new_id,
-            composite.width,
-            composite.height,
-            composite.pixels,
-        )?;
-        self.apply_structural(
-            &doc_id,
+            composite,
             Command::AddLayer {
                 id: new_id.clone(),
                 name: "Stamp Visible".to_string(),
@@ -127,18 +117,9 @@ impl App {
                 shape_params: None,
                 text_data: None,
             },
+            Some(true),
             cx,
         )?;
-        self.state.update(cx, |state, _| {
-            if let Some(row) = state
-                .layers
-                .iter()
-                .find(|row| row.core_id.as_deref() == Some(new_id.as_str()))
-            {
-                state.selected_layer = row.id;
-                state.selected_layers = vec![row.id];
-            }
-        });
         cx.notify();
         Ok(())
     }
@@ -156,9 +137,7 @@ impl App {
         match result {
             Ok(()) => self.set_status_error(None, cx),
             Err(error) => {
-                // Layers context-menu operations report failures here; the
-                // status bar is easy to miss, so a refusal also posts a warn
-                // toast with the reason.
+                // The status bar is easy to miss, so a refusal also posts a warn toast.
                 self.set_status_error(Some(error.clone()), cx);
                 self.show_toast(error, crate::state::ToastSeverity::Warn, cx);
             }
@@ -174,7 +153,6 @@ impl App {
         self.report_layer_op(result, cx);
     }
 
-    /// Duplicate the selected layer, including its pixels for a raster layer.
     pub(crate) fn duplicate_selected_layer(
         &mut self,
         cx: &mut Context<Self>,
@@ -194,14 +172,9 @@ impl App {
         } else {
             ids
         };
-        let doc_id = self.active_doc_id()?;
         let new_ids: Vec<String> = ids.iter().map(|_| next_layer_id()).collect();
-        let content = self
-            .sessions
-            .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
-            .ok_or_else(|| "loaded content is missing".to_string())?;
-        let layers = content.layers.clone();
+        let (doc_id, content) = self.active_content()?;
+        let layers = content.layers;
         for (src_id, new_id) in ids.iter().zip(new_ids.iter()) {
             let Some(layer) = layers.iter().find(|l| &l.id == src_id).cloned() else {
                 continue;
@@ -258,7 +231,6 @@ impl App {
         Ok(first)
     }
 
-    /// Reset the selected layer's transform to identity at the current origin.
     pub(crate) fn reset_selected_transform(
         &mut self,
         cx: &mut Context<Self>,
@@ -300,18 +272,9 @@ impl App {
         )
     }
 
-    /// Rasterize a parametric layer to a plain raster (`RasterizeLayer`).
-    ///
-    /// Native-only addition: the Properties panel carries no rasterize row, so
-    /// the sole entry point is the text layer's `opt-text-rasterize` trigger in
-    /// the option bar, which reports the result through
-    /// `report_layer_op_for_view`.
-    ///
-    /// Parametric layers are metadata-only in the store, so the host renders
-    /// the layer's bitmap first and hands it to `RasterizeLayer` — the
-    /// command materializes it as the rasterized layer's canonical buffer.
-    /// Text layers always carry their bitmap, which is why rasterizing one
-    /// composites it.
+    /// Rasterize a parametric layer to a plain raster (`RasterizeLayer`): the host
+    /// renders the bitmap because the store keeps parametric layers metadata-only.
+    /// The only entry point is the text layer's `opt-text-rasterize` trigger.
     pub(crate) fn rasterize_selected_layer(
         &mut self,
         cx: &mut Context<Self>,
@@ -328,10 +291,8 @@ impl App {
                 .and_then(photrez_core::render::rasterize_shape_preview),
             _ => None,
         };
-        // A parametric layer whose features the rasterizer cannot render
-        // (decorated/styled text outside the core subset) refuses the
-        // rasterize with a typed error instead of producing a Raster layer
-        // the compositor cannot paint.
+        // Unrenderable parametric content (decorated text outside the core
+        // subset) refuses with a typed error instead of an unpaintable Raster layer.
         let Some((width, height, rgba)) = rendered else {
             return Err("rasterize: the layer's content cannot be rendered to pixels".to_string());
         };
@@ -391,32 +352,18 @@ impl App {
         }
         let composite = self.composite_layers(&doc_id, &content, selected.clone())?;
         let new_id = next_layer_id();
-        self.seed_layer(
+        let ids: Vec<String> = selected.into_iter().map(|layer| layer.id).collect();
+        self.commit_new_layer(
             &doc_id,
             &new_id,
-            composite.width,
-            composite.height,
-            composite.pixels,
-        )?;
-        let ids: Vec<String> = selected.into_iter().map(|layer| layer.id).collect();
-        self.apply_structural(
-            &doc_id,
+            composite,
             Command::MergeSelected {
-                ids: ids.clone(),
+                ids,
                 merged_id: new_id.clone(),
             },
+            Some(true),
             cx,
         )?;
-        self.state.update(cx, |state, _| {
-            if let Some(row) = state
-                .layers
-                .iter()
-                .find(|row| row.core_id.as_deref() == Some(new_id.as_str()))
-            {
-                state.selected_layer = row.id;
-                state.selected_layers = vec![row.id];
-            }
-        });
         cx.notify();
         Ok(())
     }
@@ -440,19 +387,15 @@ impl App {
             .clone();
         let composite = self.composite_layers(&doc_id, &content, vec![selected.clone(), below])?;
         let new_id = next_layer_id();
-        self.seed_layer(
+        self.commit_new_layer(
             &doc_id,
             &new_id,
-            composite.width,
-            composite.height,
-            composite.pixels,
-        )?;
-        self.apply_structural(
-            &doc_id,
+            composite,
             Command::MergeDown {
                 id: selected.id,
-                merged_id: new_id,
+                merged_id: new_id.clone(),
             },
+            None,
             cx,
         )
     }
@@ -466,14 +409,16 @@ impl App {
         }
         let composite = self.composite_layers(&doc_id, &content, content.layers.clone())?;
         let new_id = next_layer_id();
-        self.seed_layer(
+        self.commit_new_layer(
             &doc_id,
             &new_id,
-            composite.width,
-            composite.height,
-            composite.pixels,
-        )?;
-        self.apply_structural(&doc_id, Command::Flatten { merged_id: new_id }, cx)
+            composite,
+            Command::Flatten {
+                merged_id: new_id.clone(),
+            },
+            None,
+            cx,
+        )
     }
 
     fn content(&self, doc_id: &str) -> Result<PtzDocumentContent, String> {
@@ -548,9 +493,55 @@ impl App {
         cx.notify();
         Ok(())
     }
+
+    fn target_core_ids(&self, cx: &Context<Self>, primary: &str) -> Vec<String> {
+        let ids = self.selected_core_ids(cx);
+        if ids.is_empty() {
+            vec![primary.to_string()]
+        } else {
+            ids
+        }
+    }
+
+    fn select_row_by_core_id(&mut self, core_id: &str, multi: bool, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, _| {
+            if let Some(row) = state
+                .layers
+                .iter()
+                .find(|row| row.core_id.as_deref() == Some(core_id))
+            {
+                state.selected_layer = row.id;
+                if multi {
+                    state.selected_layers = vec![row.id];
+                }
+            }
+        });
+    }
+
+    fn commit_new_layer(
+        &mut self,
+        doc_id: &str,
+        layer_id: &str,
+        composite: CompositedRgba,
+        command: Command,
+        select: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.seed_layer(
+            doc_id,
+            layer_id,
+            composite.width,
+            composite.height,
+            composite.pixels,
+        )?;
+        self.apply_structural(doc_id, command, cx)?;
+        if let Some(multi) = select {
+            self.select_row_by_core_id(layer_id, multi, cx);
+        }
+        Ok(())
+    }
 }
 
-/// Panel-driven layer operations: the row eye toggle and the action footer.
 impl App {
     fn layer_by_core_id(&self, core_id: &str) -> Result<(String, PtzLayer), String> {
         let doc_id = self.active_doc_id()?;
@@ -570,10 +561,9 @@ impl App {
         Ok((doc_id, layer))
     }
 
-    /// The tid group a row action applies to: the whole selection when the
-    /// clicked core id belongs to a selected row, otherwise the row alone.
-    /// The clicked row leads, so shared values (visibility target, lock
-    /// target) come from the clicked row, like the reference row handlers.
+    /// The tid group a row action applies to: the whole selection when the clicked
+    /// core id belongs to a selected row, otherwise the row alone. The clicked row
+    /// leads, so shared values come from it.
     fn tid_group_for_core(&self, core_id: &str, cx: &Context<Self>) -> Option<Vec<String>> {
         let state = self.state.read(cx);
         let clicked_row_id = state
@@ -616,8 +606,7 @@ impl App {
         self.report_layer_op(result, cx);
     }
 
-    /// Toggle the base lock. If the clicked layer belongs to a multi
-    /// selection, the whole group flips in one history entry.
+    /// Toggle the base lock; a multi selection flips as one history entry.
     pub(crate) fn toggle_layer_locked(&mut self, core_id: String, cx: &mut Context<Self>) {
         let result = (|| {
             let ids = self
@@ -639,7 +628,6 @@ impl App {
         self.report_layer_op(result, cx);
     }
 
-    /// Flip one of the four lock flags on a layer.
     pub(crate) fn toggle_layer_lock(
         &mut self,
         core_id: String,
@@ -668,7 +656,6 @@ impl App {
         self.report_layer_op(result, cx);
     }
 
-    /// Add an empty transparent raster layer at the top and select it.
     pub(crate) fn add_empty_layer(&mut self, cx: &mut Context<Self>) {
         let result = (|| {
             let (doc_w, doc_h) = self.active_document_size()?;
@@ -683,15 +670,14 @@ impl App {
                 .collect();
             let name = next_new_layer_name(&names);
             let id = next_layer_id();
-            self.seed_layer(
+            self.commit_new_layer(
                 &doc_id,
                 &id,
-                width,
-                height,
-                vec![0; width as usize * height as usize * 4],
-            )?;
-            self.apply_structural(
-                &doc_id,
+                CompositedRgba {
+                    width,
+                    height,
+                    pixels: vec![0; width as usize * height as usize * 4],
+                },
                 Command::AddLayer {
                     id: id.clone(),
                     name,
@@ -704,17 +690,9 @@ impl App {
                     shape_params: None,
                     text_data: None,
                 },
+                Some(false),
                 cx,
             )?;
-            self.state.update(cx, |state, _| {
-                if let Some(row) = state
-                    .layers
-                    .iter()
-                    .find(|row| row.core_id.as_deref() == Some(id.as_str()))
-                {
-                    state.selected_layer = row.id;
-                }
-            });
             Ok(())
         })();
         self.report_layer_op(result, cx);
@@ -746,10 +724,9 @@ impl App {
                 .cloned()
                 .collect();
             if targets.is_empty() {
-                // A single remaining layer may be deleted: the document
-                // becomes empty and the panels fall back to Canvas. The
-                // row/footer controls stay disabled for this case; only a
-                // delete the caller asked for reaches this branch.
+                // A single remaining layer may be deleted: the document becomes
+                // empty and the panels fall back to Canvas. The row/footer controls
+                // stay disabled for this case; only a requested delete reaches here.
                 let count = self
                     .sessions
                     .get(&doc_id)
@@ -766,19 +743,13 @@ impl App {
         self.report_layer_op(result, cx);
     }
 
-    /// Step the selected layer's opacity by `delta`, clamped to `0..=1`.
-    /// Applies the same clamped value to every selected layer. The Move
-    /// option bar's steps and the panel's +/- buttons all use this path.
+    /// Step opacity by `delta`, clamped to `0..=1`, for every selected layer; the
+    /// option bar steps and the panel's +/- buttons share this path.
     pub(crate) fn adjust_selected_opacity(&mut self, delta: f64, cx: &mut Context<Self>) {
         let result = (|| {
             let (doc_id, layer) = self.selected_layer(cx)?;
             let opacity = (layer.opacity + delta).clamp(0.0, 1.0);
-            let ids = self.selected_core_ids(cx);
-            let ids = if ids.is_empty() {
-                vec![layer.id.clone()]
-            } else {
-                ids
-            };
+            let ids = self.target_core_ids(cx, &layer.id);
             self.apply_core_command(
                 &doc_id,
                 Command::SetLayersOpacity { ids, opacity },
@@ -789,10 +760,8 @@ impl App {
         self.report_layer_op(result, cx);
     }
 
-    /// Set the selected layers' opacity outright. Locked members answer
-    /// nothing; with nothing unlocked the command is not sent. The
-    /// Properties panel's track drags and the option bar's percent writes
-    /// reach this.
+    /// Set opacity outright for unlocked selected layers; locked members answer
+    /// nothing and no command is sent when none remain.
     pub(crate) fn set_selected_layer_opacity(
         &mut self,
         opacity: f64,
@@ -833,9 +802,8 @@ impl App {
         )
     }
 
-    /// Set the selected layers' blend modes at once; all members receive the
-    /// mode and all members answer even when locked (blend is not
-    /// locked-gated).
+    /// Set blend mode on all selected layers; unlike opacity, blend is not
+    /// locked-gated, so locked members answer too.
     pub(crate) fn set_selected_blend(&mut self, index: usize, cx: &mut Context<Self>) {
         let result = (|| {
             let mode = BLEND_MODES
@@ -843,12 +811,7 @@ impl App {
                 .cloned()
                 .ok_or_else(|| "unknown blend mode".to_string())?;
             let (doc_id, layer) = self.selected_layer(cx)?;
-            let ids = self.selected_core_ids(cx);
-            let ids = if ids.is_empty() {
-                vec![layer.id.clone()]
-            } else {
-                ids
-            };
+            let ids = self.target_core_ids(cx, &layer.id);
             self.apply_core_command(&doc_id, Command::SetLayersBlendMode { ids, mode }, true, cx)
         })();
         self.report_layer_op(result, cx);

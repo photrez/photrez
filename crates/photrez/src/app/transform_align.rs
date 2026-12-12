@@ -1,46 +1,57 @@
-//! Multi-selection layout commands: align to the canvas and distribute along one
-//! axis. Both build a list of edits and commit them as one
-//! `GroupTransformLayers` command.
+//! Multi-selection layout commands: align and distribute.
+//! Each action commits all edits as one `GroupTransformLayers` command.
 
 use gpui_kit::Context;
-use photrez_core::document::content::Transform2D;
+use photrez_core::document::content::{PtzLayer, Transform2D};
 use photrez_core::protocol::Command;
 
 use super::App;
 use super::transform_move::LayerBounds;
 
+#[derive(Clone, Copy)]
+enum LockAxis {
+    Position,
+    Rotation,
+}
+
+fn layer_answers_edit(layer: &PtzLayer, axis: LockAxis) -> bool {
+    !layer.locked
+        && layer.is_background != Some(true)
+        && match axis {
+            LockAxis::Position => layer.lock_position != Some(true),
+            LockAxis::Rotation => layer.lock_rotation != Some(true),
+        }
+}
+
 impl App {
-    /// Align the selected layers to the canvas (Properties multi-selection).
-    /// `mode`: 0 left, 1 centre horizontally, 2 right, 3 top, 4 centre
-    /// vertically, 5 bottom. Locked / position-locked / background members
-    /// never move.
+    fn selected_layers_snapshot(&self) -> Result<(String, Vec<PtzLayer>), String> {
+        let (doc_id, loaded) = self.active_loaded()?;
+        let content = loaded
+            .content_snapshot()
+            .ok_or_else(|| "loaded content is missing".to_string())?;
+        Ok((doc_id, content.layers.clone()))
+    }
+
+    /// Align to the canvas by mode: 0 left, 1 centre-x, 2 right, 3 top,
+    /// 4 centre-y, 5 bottom; locked, position-locked, and background layers stay put.
     pub(crate) fn align_selected_layers(
         &mut self,
         mode: u8,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let doc_id = self.active_doc_id()?;
+        let (doc_id, layers) = self.selected_layers_snapshot()?;
         let (doc_w, doc_h) = self.active_document_size()?;
-        let layers = self
-            .sessions
-            .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
-            .map(|content| content.layers.clone())
-            .ok_or_else(|| "loaded content is missing".to_string())?;
         let ids = self.selected_core_ids(cx);
         let mut edits = Vec::new();
         for id in ids {
             let Some(layer) = layers.iter().find(|layer| layer.id == id) else {
                 continue;
             };
-            if layer.locked
-                || layer.lock_position == Some(true)
-                || layer.is_background == Some(true)
-            {
+            if !layer_answers_edit(layer, LockAxis::Position) {
                 continue;
             }
             // Align keeps the document-sized layer box; shape-rect alignment is
-            // a separate, not-yet-implemented behaviour.
+            // not implemented.
             let layer_w = (layer.width * layer.transform.scale_x).round();
             let layer_h = (layer.height * layer.transform.scale_y).round();
             let (mut x, mut y) = (layer.transform.x, layer.transform.y);
@@ -60,29 +71,19 @@ impl App {
         self.apply_transform_edits(&doc_id, edits, cx)
     }
 
-    /// Evenly distribute the selected layers' spacing along one axis. Keeps
-    /// the outermost members fixed.
+    /// Distribute spacing evenly along one axis; the outermost members stay fixed.
     pub(crate) fn distribute_selected_layers(
         &mut self,
         horizontal: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let doc_id = self.active_doc_id()?;
-        let layers = self
-            .sessions
-            .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
-            .map(|content| content.layers.clone())
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let (doc_id, layers) = self.selected_layers_snapshot()?;
         let mut members: Vec<(String, Transform2D, LayerBounds)> = Vec::new();
         for id in self.selected_core_ids(cx) {
             let Some(layer) = layers.iter().find(|layer| layer.id == id) else {
                 continue;
             };
-            if layer.locked
-                || layer.lock_position == Some(true)
-                || layer.is_background == Some(true)
-            {
+            if !layer_answers_edit(layer, LockAxis::Position) {
                 continue;
             }
             let aabb = crate::app::transform_geometry::layer_aabb(
@@ -175,33 +176,21 @@ impl App {
         self.apply_core_command(doc_id, Command::GroupTransformLayers { patches }, true, cx)
     }
 
-    /// Fit the selected layers to the canvas: each one scales to the
-    /// largest factor that keeps its natural size inside the document and
-    /// lands centred on both axes. Scale signs are preserved (a layer
-    /// flipped on either axis stays flipped). Locked / position-locked /
-    /// background members never move.
+    /// Fit to canvas, preserving scale signs; locked, position-locked, and
+    /// background layers stay put.
     pub(crate) fn fit_selected_layers_to_canvas(
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let doc_id = self.active_doc_id()?;
+        let (doc_id, layers) = self.selected_layers_snapshot()?;
         let (doc_w, doc_h) = self.active_document_size()?;
-        let layers = self
-            .sessions
-            .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
-            .map(|content| content.layers.clone())
-            .ok_or_else(|| "loaded content is missing".to_string())?;
         let ids = self.selected_core_ids(cx);
         let mut edits = Vec::new();
         for id in ids {
             let Some(layer) = layers.iter().find(|layer| layer.id == id) else {
                 continue;
             };
-            if layer.locked
-                || layer.lock_position == Some(true)
-                || layer.is_background == Some(true)
-            {
+            if !layer_answers_edit(layer, LockAxis::Position) {
                 continue;
             }
             if layer.width <= 0.0 || layer.height <= 0.0 {
@@ -232,30 +221,21 @@ impl App {
         self.apply_transform_edits(&doc_id, edits, cx)
     }
 
-    /// Rotate the selected layers by 90 degrees, normalized like a rotation
-    /// drag. Locked / rotation-locked / background members never move.
+    /// Rotate 90 degrees with drag-style normalization; locked, rotation-locked,
+    /// and background layers stay put.
     pub(crate) fn rotate_selected_layers_90(
         &mut self,
         clockwise: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let doc_id = self.active_doc_id()?;
-        let layers = self
-            .sessions
-            .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
-            .map(|content| content.layers.clone())
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let (doc_id, layers) = self.selected_layers_snapshot()?;
         let ids = self.selected_core_ids(cx);
         let mut edits = Vec::new();
         for id in ids {
             let Some(layer) = layers.iter().find(|layer| layer.id == id) else {
                 continue;
             };
-            if layer.locked
-                || layer.lock_rotation == Some(true)
-                || layer.is_background == Some(true)
-            {
+            if !layer_answers_edit(layer, LockAxis::Rotation) {
                 continue;
             }
             let delta = if clockwise { 90.0 } else { -90.0 };

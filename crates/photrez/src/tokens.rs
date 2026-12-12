@@ -1,40 +1,10 @@
 //! Design tokens for the native Photrez shell.
-//!
-//! Source of truth: this file. The views read these constants, so a token
-//! change is a code change with a test that can notice it. The swatch pair is
-//! the example: `dim::SWATCH` is 28px, `views/tool_rail.rs` draws both colour
-//! circles at that size, and the tests below pin the value.
-//!
-//! # Why HSL and not OKLCH
-//!
-//! GPUI's paint pipeline is `Hsla`-native; there is no OKLCH path (no gamut
-//! mapping, no `(0,0,0)`-chroma shortcut). Every colour below was computed as:
-//!
-//!   1. OKLCH -> linear sRGB  (OKLab inverse: l_ = L + ...a + ...b, then cube)
-//!   2. linear -> sRGB  (piecewise transfer function, clamped to gamut)
-//!   3. sRGB -> HSL     (what gpui actually stores)
-//!
-//! Step 1 was verified against anchors: `oklch(0.5 0 0)` -> 99,
-//! `oklch(0.6 0 0)` -> 128, `oklch(1 0 0)` -> 255.
-//!
-//! Clamping matters only for the two chromatic tokens (ACCENT, BRAND): OKLCH
-//! chroma 0.15/0.20 at those hues sits marginally outside sRGB, so the shipped
-//! release clips them too. This build clips identically, so the rendered colour
-//! matches.
-//!
-//! # Known fidelity limits
-//!
-//! * OKLCH is not representable, so the ramp is only as smooth as sRGB allows.
-//!   For this palette chroma is 0 for every neutral, so the gap is zero.
-//! * The theme's radius scale is a base value minus a pixel offset, and it is
-//!   never used by the tool rail, which hardcodes a 5px corner.
+//! GPUI paints `Hsla` only, so each colour is the gamut-clipped sRGB result of
+//! its OKLCH source.
 
-/// Design tokens from the design's original theme block,
-/// keyed by the role each colour paints.
+/// Colour tokens keyed by the role each colour paints.
 ///
-/// Import as `gpui_kit::Hsla` rather than `gpui::Hsla`: this crate depends only
-/// on `gpui-kit`, which re-exports GPUI at its root (`pub use ::gpui::*`) but
-/// does not make a `gpui` crate available to dependents.
+/// Use `gpui_kit::Hsla`: this crate depends only on `gpui-kit`.
 pub mod color {
     use gpui_kit::Hsla;
 
@@ -97,8 +67,7 @@ pub mod color {
 
     /// `oklch(0.3 0 0)` = `#2E2E2E` = rgb(46, 46, 46)
     ///
-    /// This is what reaches the screen when the thing carrying it is a
-    /// **background**. See [`BORDER`] before using it as a divider.
+    /// A background paints this; a border paints [`BORDER`] instead.
     pub const DIVIDER: Hsla = Hsla {
         h: 0.0,
         s: 0.0,
@@ -106,21 +75,13 @@ pub mod color {
         a: 1.0,
     };
 
-    /// `oklch(0.32 0 0)` = `#333333` = rgb(51, 51, 51) - **the colour every
-    /// border in Photrez actually paints.**
+    /// `oklch(0.32 0 0)` = `#333333` = rgb(51, 51, 51): the colour every border
+    /// in Photrez paints.
     ///
-    /// The design defines a global border colour, `oklch(0.32 0 0)`, that
-    /// outranks the per-element border colour a component asks for, so a
-    /// divider or a white-at-20% edge still lands on #333333 in the rendered
-    /// result.
-    ///
-    /// Only the border colour is global: fills keep their own token, so a
-    /// divider *background* still paints [`DIVIDER`] (#2e2e2e) and must keep
-    /// using it. Two tokens, not one, because the rule reaches one property
-    /// and not the other.
-    ///
-    /// Verified rather than reasoned - sampling the border row/column of four
-    /// independent shell baselines:
+    /// The global border colour outranks the per-element colour a component asks
+    /// for, so a divider or a white-at-20% edge still lands on #333333. Fills
+    /// keep their own token: a divider background still paints [`DIVIDER`]
+    /// (#2e2e2e). Measured on four shell baselines, unanimous on every rule:
     ///
     /// | surface | rule | pixels |
     /// |---|---|---|
@@ -129,15 +90,8 @@ pub mod color {
     /// | `shell-status-bar` | top border | #333333 x 1366/1366 |
     /// | `shell-right-dock` | left border | #333333 x 750/750 |
     ///
-    /// Every one is unanimous, with no #2e2e2e anywhere on the rule - so this
-    /// is not an anti-aliasing artefact and not a rounding difference.
-    ///
-    /// A second, independent line of evidence: the rail's swatch rings use a
-    /// white border at 20% (#484848 over the #1b1b1b rail) yet the rail diff
-    /// still reports 98.3% agreement with a raw diff of 2.377% - 927 pixels
-    /// off. That residue is unexplained unless the override applies to those
-    /// rings too. It hides from the hard count only because the classifier
-    /// buckets both #333333 (luma 51) and #484848 (luma 72) as `active`.
+    /// The rail's white-at-20% swatch rings also land on #333333 (98.3% rail
+    /// agreement, 927 pixels off), a residue the classifier hides.
     pub const BORDER: Hsla = Hsla {
         h: 0.0,
         s: 0.0,
@@ -296,14 +250,11 @@ pub mod color {
         a: 1.0,
     };
 
-    /// `oklch(0.58 0 0)` = `#7A7A7A` in the recorded palette; raised to `#8C8C8C`
-    /// = rgb(140, 140, 140) for legibility.
+    /// `oklch(0.58 0 0)` = `#7A7A7A` recorded; raised to `#8C8C8C`
+    /// = rgb(140, 140, 140) for AA contrast.
     ///
-    /// At 122 the dim text measured 3.66:1 to 4.18:1 against the shell's dark
-    /// surfaces, below the 4.5:1 AA floor for body text. 140 clears it on every
-    /// surface this colour lands on (worst pairing 4.67:1, on `TAB_ACTIVE`).
-    /// Pinned by `core_values_are_pinned` and guarded by
-    /// `text_dim_meets_aa_on_dark_surfaces`.
+    /// At 122 it measured 3.66:1 to 4.18:1, below the 4.5:1 AA floor. 140 clears
+    /// every surface it lands on (worst 4.67:1, on `TAB_ACTIVE`).
     pub const TEXT_DIM: Hsla = Hsla {
         h: 0.0,
         s: 0.0,
@@ -338,128 +289,69 @@ pub mod color {
 
 /// Static dimensions for the title bar and the menu bar, in pixels.
 ///
-/// Kept separate from [`dim`] because these surfaces size their own controls
-/// rather than sharing the tool rail's scale.
+/// Separate from [`dim`]: these surfaces size their own controls.
 pub mod title {
-    /// 46px tall for the header row. Its box includes its own border, so the
-    /// 1px bottom edge is taken out of this, leaving 45px of content - which is
-    /// why the 46px window-control buttons overflow by 0.5px top and bottom and
-    /// are clipped to the bar.
+    /// 46px header row, border included, leaving 45px of content. The 46px
+    /// window-control buttons therefore overflow 0.5px and are clipped.
     pub const HEADER_H: f32 = 46.0;
-    /// 12px left inset on the logo cell.
     pub const LOGO_PAD_L: f32 = 12.0;
-    /// Left inset for the logo cell **on macOS only**, replacing `LOGO_PAD_L`.
-    ///
-    /// macOS keeps AppKit's traffic lights pinned to the top-left of a titled
-    /// window even when the title bar is transparent - `NSTitledWindowMask` is
-    /// never dropped, only `titlebarAppearsTransparent` and a hidden title are
-    /// set. The cluster starts at the top-left and runs about three 20px
-    /// buttons wide.
-    ///
-    /// Photrez's logo occupies x = 12..42, which is exactly that space, so on
-    /// macOS the logo is pushed clear of the traffic lights and the menu bar
-    /// follows it - the standard arrangement for a Mac app that keeps its mark
-    /// beside the window buttons.
-    ///
-    /// **Estimate, unverified**: this machine is Windows, so the clearance is
-    /// derived from AppKit's documented button pitch rather than measured.
-    /// Read it back on a Mac before trusting it; a couple of pixels either way
-    /// only affects where the logo starts, not the rest of the bar.
+    /// macOS logo inset: clears AppKit's traffic lights, which stay pinned
+    /// top-left on a transparent title bar. Estimate, unverified: derived from
+    /// AppKit's button pitch, not measured.
     pub const LOGO_PAD_L_MACOS: f32 = 78.0;
-    /// 8px right inset on the logo cell.
     pub const LOGO_PAD_R: f32 = 8.0;
-    /// 30px square for the logo graphic.
     pub const LOGO: f32 = 30.0;
-    /// 8px between the logo cell and the menu bar. Together with the logo
-    /// cell (12 + 30 + 8 = 50) this puts the first menu trigger at x = 58,
-    /// which is what the baseline measured.
+    /// 8px between the logo cell and the menu bar; with the 50px cell this
+    /// puts the first trigger at the measured x = 58.
     pub const LEFT_GAP: f32 = 8.0;
-    /// 2px between menu triggers.
     pub const MENU_GAP: f32 = 2.0;
-    /// 26px tall for a menu trigger.
     pub const MENU_H: f32 = 26.0;
-    /// 4px corner radius - menu triggers and the undo/redo buttons.
     pub const RADIUS: f32 = 4.0;
-    /// 10px horizontal padding on a menu trigger, before the tracking
-    /// compensation below.
     pub const MENU_PX: f32 = 10.0;
-    /// 12px text - menu triggers and the document name.
     pub const MENU_TEXT: f32 = 12.0;
-    /// 16px minimum width on the centre cell.
     pub const CENTER_MIN_W: f32 = 16.0;
-    /// 6px inside the centre cell.
     pub const CENTER_GAP: f32 = 6.0;
-    /// 11px on the `.` separator.
     pub const SEP_TEXT: f32 = 11.0;
-    /// 11.5px on the "photrez" wordmark.
     pub const WORDMARK_TEXT: f32 = 11.5;
-    /// 12px right margin on the undo/redo group.
     pub const UNDO_MR: f32 = 12.0;
-    /// 2px inside the undo/redo group.
     pub const UNDO_GAP: f32 = 2.0;
-    /// 28px square on the undo/redo buttons.
     pub const UNDO_BTN: f32 = 28.0;
-    /// 4px horizontal margin on the vertical rule after the redo button.
     pub const RULE_MX: f32 = 4.0;
-    /// 14px tall for that rule.
     pub const RULE_H: f32 = 14.0;
-    /// 44px wide for a window-control button.
     pub const WINDOW_BTN_W: f32 = 44.0;
-    /// 46px tall for a window-control button - deliberately the *full* header
-    /// height, not the 45px content box.
+    /// 46px: the full header height, not the 45px content box.
     pub const WINDOW_BTN_H: f32 = 46.0;
-    /// 16px square - undo, redo and close icons.
     pub const ICON_16: f32 = 16.0;
-    /// 15px square - the minimize icon.
     pub const ICON_15: f32 = 15.0;
-    /// 12px square - the maximize icon.
     pub const ICON_12: f32 = 12.0;
 }
 
 /// Static dimensions for the tool rail, in pixels.
 ///
-/// The rem scale assumes a 16px root, so every `_1.._N` step below is
-/// already resolved: 0.125rem = 2px, 0.5rem = 8px, etc.
+/// Resolved at a 16px root: 0.125rem = 2px, 0.5rem = 8px.
 pub mod dim {
-    /// 52px - rail width.
     pub const RAIL_W: f32 = 52.0;
-    /// 8px (0.5rem) vertical padding.
     pub const RAIL_PY: f32 = 8.0;
-    /// 2px (0.125rem).
     pub const RAIL_GAP: f32 = 2.0;
-    /// 36px square - tool button.
     pub const TOOL_BTN: f32 = 36.0;
     /// 5px tool-button corner. Deliberately *not* the theme's 0.375rem radius
     /// scale; this component hardcodes 5px.
     pub const TOOL_BTN_RADIUS: f32 = 5.0;
-    /// 18px square - tool button icon.
     pub const ICON: f32 = 18.0;
-    /// 1px - divider height.
     pub const DIVIDER_H: f32 = 1.0;
-    /// 24px (1.5rem) - divider width.
     pub const DIVIDER_W: f32 = 24.0;
-    /// 4px (0.25rem) - space below the divider.
     pub const DIVIDER_MB: f32 = 4.0;
-    /// 38px square - swatch stack container.
     pub const SWATCH_BOX: f32 = 38.0;
-    /// 8px (0.5rem) - space above/below the swatch stack.
     pub const SWATCH_MY: f32 = 8.0;
-    /// 28px square - each overlapping colour circle.
     pub const SWATCH: f32 = 28.0;
-    /// -6px (-0.375rem) up and right - swap button offset.
     pub const SWAP_OFFSET: f32 = -6.0;
-    /// 16px (1rem) - swap button.
     pub const SWAP_BTN: f32 = 16.0;
-    /// 10px (0.625rem) - swap button icon.
     pub const SWAP_ICON: f32 = 10.0;
-    /// 4px (0.25rem) from the bottom right - sub-variant triangle inset.
     pub const TRIANGLE_INSET: f32 = 4.0;
-    /// 5px - sub-variant triangle.
     pub const TRIANGLE: f32 = 5.0;
 }
 
-/// Test-only HSL to 8-bit RGB. The palette stores HSL, so this reproduces the
-/// pixel a capture compares.
+/// Test-only HSL to 8-bit RGB, matching the pixel a capture compares.
 #[cfg(test)]
 pub(crate) fn hsla_to_rgb(colour: gpui_kit::Hsla) -> (u8, u8, u8) {
     fn sector(p: f32, q: f32, mut t: f32) -> f32 {
@@ -498,32 +390,31 @@ pub(crate) fn hsla_to_rgb(colour: gpui_kit::Hsla) -> (u8, u8, u8) {
 mod tests {
     use super::{color, dim, hsla_to_rgb, title};
 
-    /// The bar's own popovers paint `#1D2026`, one step above the bar itself and
-    /// a different fill again from the shared dropdown list.
+    /// Bar popovers paint `#1D2026`, one step above the bar and apart from the
+    /// shared dropdown list.
     #[test]
     fn bar_popover_paints_the_pinned_fill() {
         assert_eq!(hsla_to_rgb(color::BAR_POPOVER), (29, 32, 38));
         assert_eq!(hsla_to_rgb(color::TOOLBAR), (27, 27, 27));
     }
 
-    /// The lists sit a step below the panel they open from, so the neutral panel
-    /// colour is not an acceptable substitute.
+    /// Lists sit a step below the panel they open from, so `PANEL` is no
+    /// substitute.
     #[test]
     fn menu_list_paints_the_pinned_fill() {
         assert_eq!(hsla_to_rgb(color::MENU_LIST), (27, 29, 34));
         assert_eq!(hsla_to_rgb(color::PANEL), (30, 30, 30));
     }
 
-    /// The tool mark is a different orange from the theme accent, and the layout
-    /// uses each in a different construction, so they must not merge.
+    /// `TOOL_MARK` and `ACCENT` are different oranges, drawn by different
+    /// constructions, so they must not merge.
     #[test]
     fn tool_mark_is_not_the_theme_accent() {
         assert_eq!(hsla_to_rgb(color::TOOL_MARK), (225, 90, 23));
         assert_eq!(hsla_to_rgb(color::ACCENT), (242, 142, 66));
     }
 
-    /// The save-state dots paint at full opacity, so the tier itself is the
-    /// pixel a capture compares.
+    /// The save dots paint at full opacity, so the tier is the pixel.
     #[test]
     fn save_state_dots_paint_their_palette_tiers() {
         assert_eq!(hsla_to_rgb(color::YELLOW_400), (250, 204, 21));
@@ -531,8 +422,8 @@ mod tests {
         assert_eq!(hsla_to_rgb(color::RED_400), (248, 113, 113));
     }
 
-    /// The printer-error banner paints rose at 20% over the field behind it, so
-    /// the composited pixel is what a capture sees.
+    /// The error banner composites rose at 20% over the field behind it, so the
+    /// capture sees the composited pixel.
     #[test]
     fn error_banner_tier_composites_over_the_field() {
         assert_eq!(hsla_to_rgb(color::ROSE_400), (251, 113, 133));
@@ -551,8 +442,7 @@ mod tests {
         );
     }
 
-    /// The badge and destructive tiers are painted translucent over the panel, so
-    /// the composited pixel is what a capture compares, not the tier alone.
+    /// Badge and destructive tiers paint translucent over the panel.
     #[test]
     fn badge_and_destructive_tiers_composite_over_the_panel() {
         let panel = hsla_to_rgb(color::PANEL);
@@ -570,14 +460,8 @@ mod tests {
         assert_eq!(over((251, 44, 54), 0.1), (52, 31, 32));
     }
 
-    /// ACCENT (`oklch(0.74 0.15 55)`) and BRAND (`oklch(0.62 0.2 36)`) carry
-    /// chroma that sits marginally outside sRGB, so the 0.1.0 release clipped
-    /// them before rendering. The tokens are the *clipped* result, not the raw
-    /// OKLCH value, so their h/s/l must reproduce the sRGB that release landed
-    /// on. These pins
-    /// assert that holds. A recompute that skips the
-    /// clip (or re-derives from OKLCH without clamping) will change the hue,
-    /// saturation or lightness and break the assertion.
+    /// `ACCENT` and `BRAND` carry chroma that sits marginally outside sRGB, so
+    /// the tokens hold the clipped sRGB result, not the raw OKLCH values.
     #[test]
     fn accent_and_brand_are_clipped_not_raw_oklch() {
         // Clipped sRGB: oklch(0.74 0.15 55) -> #F28E42 -> HSL.
@@ -591,12 +475,9 @@ mod tests {
         assert_eq!(color::BRAND.l, 0.4961);
     }
 
-    /// A silent edit to the table (e.g. one colour's lightness drifting, or a
-    /// shell geometry constant re-measured) must redden. Pins a few exact
-    /// colours and the measured shell geometry numbers.
+    /// Pins exact colours and the measured shell geometry against silent drift.
     #[test]
     fn core_values_are_pinned() {
-        // Exact chromatic + neutral colours, straight from the theme block.
         assert_eq!(color::BG.l, 0.0902);
         assert_eq!(color::PANEL.l, 0.1176);
         assert_eq!(color::CANVAS.l, 0.0588);
@@ -615,7 +496,6 @@ mod tests {
         assert_eq!(color::ACCENT_15.l, 0.6039);
         assert_eq!(color::ACCENT_15.a, 0.15);
 
-        // Measured shell geometry.
         assert_eq!(title::HEADER_H, 46.0);
         assert_eq!(dim::RAIL_W, 52.0);
         assert_eq!(dim::TOOL_BTN, 36.0);
@@ -623,13 +503,11 @@ mod tests {
         assert_eq!(dim::RAIL_PY, 8.0);
     }
 
-    /// Dim text must clear WCAG AA (4.5:1) on every dark surface it lands on.
-    /// Reverting the lightness toward the recorded 0.4784 must redden this.
+    /// `TEXT_DIM` must clear WCAG AA (4.5:1) on every dark surface it lands on.
     #[test]
     fn text_dim_meets_aa_on_dark_surfaces() {
-        // HSL greys only: h and s are 0, so the single channel is the RGB
-        // value the WCAG transfer function needs. Non-grey tokens would need
-        // per-channel math and do not appear here.
+        // HSL greys only: h and s are 0, so one channel is the RGB value WCAG
+        // needs.
         fn luminance(channel: f32) -> f32 {
             if channel <= 0.04045 {
                 channel / 12.92

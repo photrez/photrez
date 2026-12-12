@@ -1,74 +1,6 @@
-//! The Properties (inspector) panel: its appearance, for the largest panel in
-//! the app.
-//!
-//! # Geometry: 272 wide, x 833..1104, y 84..795
-//!
-//! The InspectorDock column is 272px wide, and the
-//! dock itself is 533x750 at (833,46) in `manifest.json`, so this panel is the
-//! leftmost 272px of `dock-properties.png` below its 38px tab bar — i.e. crop
-//! x 0..271, crop y 38..749.
-//!
-//! Every number below was read back out of that PNG rather than derived from
-//! the styling that produced it, because the two disagree in places:
-//!
-//! ```text
-//! tab bar bottom border  crop y=37   (viewport y=83)     #333333 full width
-//! section 1             crop y=38..137                   "Selected Layer"
-//!   SectionHeader       text crop y=151..163             <- wait, see below
-//!   LayerThumb box      crop y=75..126, x 12..259        #1B1B1B border, FIELD fill
-//!     thumb 34x34       crop x 20..54, crop y 83..117     checkerboard, own 1px border
-//!     name              crop y 87..98                    11.5px medium, TEXT
-//!     type + size       crop y 104..113                  10.5px, TEXT_DIM
-//! section 1 divider     crop y=137       (viewport 183)
-//! section 2             crop y=138..470                   "Transform"
-//!   SectionHeader       text crop y=151..163
-//!   field boxes         24px tall, ~92px each            <-- see note
-//! section 2 divider     crop y=470       (viewport 516)
-//! panel ends            crop y=470, i.e. content is 433 of 712px
-//! ```
-//!
-//! Two things in that list are worth stating again, because both contradict the
-//! obvious reading of the recorded frame:
-//!
-//! * **The section 1 header text and the section 2 header text are both at crop
-//!   y=151..163.** That is not a copy-paste error — it is what the scan found,
-//!   and it is the first clue that this capture is *not* the
-//!   "single layer selected" branch the recorded default implies. See
-//!   "What state the baseline caught" below.
-//! * **The panel's content stops at crop y=470 of a 712px column.** This view
-//!   therefore does not need to fill the height, and a stretch-to-fill scroll
-//!   column is enough; there is nothing to scroll.
-//!
-//! # What state the baseline caught
-//!
-//! `PropertiesPanel` has four branches (`activeDocumentId`, multi-select,
-//! `safeLayer`, then `CanvasProperties` as the fallback). Both section headers
-//! measuring at the same crop rows says the visible pair is
-//! "Selected Layer" + "Transform" — the single-selected-layer branch — and
-//! that the two headers happen to land 13px apart in *viewport* terms because
-//! section 1 is 99px tall and puts its own header first. The literal values
-//! (name, type, transform numbers) are the ones the recorded capture shows for
-//! whatever layer the capture had selected; they are reproduced here as
-//! constants and are the first thing to correct if a capture disagrees.
-//!
-//! # Known gaps, specific to this panel
-//!
-//! * The layer thumbnail is canvas-drawn, so the
-//!   *pixels* of the layer preview are not reproducible from a static view.
-//!   Its box, border, size and checkerboard are; the image inside it is not.
-//! * The checkerboard itself alternates `rgba(255,255,255,0.05)` and
-//!   `rgba(255,255,255,0.1)` in 6px cells. GPUI's
-//!   `checkerboard()` takes one colour, so this view paints the 7.5% mean rather
-//!   than the two-tone original. Measured base is FIELD (`#252525`): the two
-//!   cell values compute to 41 and 52.5 over it, and the scan reads ~48/59,
-//!   close enough that the base is right and the difference is the canvas's own
-//!   compositing.
-//! * Tooltips, the disabled state (35% opacity), hover borders and the
-//!   status-hint row are all interaction states, so none is rendered here.
-//! * The scroll column reserves 6px for a scrollbar gutter on every
-//!   scrollable area, whether or not the content overflows. This panel's
-//!   rows are 6px narrower than its 272px column would suggest. Transcribed as
-//!   `.pr(px(6.))`.
+//! The Properties (inspector) panel: 272px wide in the InspectorDock slot.
+//! Every scrollable area reserves a 6px scrollbar gutter. The thumbnail is
+//! canvas-drawn, so its pixels are not reproducible from a static view.
 
 use crate::components::ui;
 use crate::i18n::t;
@@ -80,10 +12,8 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, FontWeight, TestSupportExt, div, px, relative};
 
-/// The inspector dock's width at the wide breakpoint: 272 px.
-///
-/// Unused in `render()` — the parent dock sets size via `.w_full().h_full()` —
-/// so it documents the baseline geometry rather than driving layout.
+/// The inspector dock's width at the wide breakpoint: 272 px. The parent dock
+/// sets size, so this documents the baseline rather than driving layout.
 #[expect(
     dead_code,
     reason = "documents baseline geometry; parent dock sets size via w_full()/h_full()"
@@ -97,8 +27,7 @@ const PANEL_W: f32 = 272.0;
 )]
 const PANEL_H: f32 = 712.0;
 
-/// The panel's own horizontal inset, measured as the first ink pixel
-/// at crop x=12 in `dock-properties.png`.
+/// The panel's horizontal inset: 12px, the first ink pixel in `dock-properties.png`.
 const PAD_X: f32 = 14.0;
 
 /// 10px — the inset around each section's content.
@@ -133,14 +62,12 @@ const HDR_ICON: f32 = 15.0;
 /// 12.5px, medium weight — `SectionHeader`'s label.
 const HDR_TEXT: f32 = 12.5;
 
-// --- Selected Layer card: live values ---
 /// The card's live subtitle, pinned by a test in this module's `tests`.
 pub(crate) fn selected_layer_subtitle(kind: &str, width: u32, height: u32) -> String {
     format!("{kind} layer \u{b7} {width} \u{d7} {height} px")
 }
 
-/// The wired Actions row: (test id, handler) paired with the [ACTIONS] table
-/// order. The handlers are the ones the deleted additive strip used.
+/// The wired Actions row: (test id, handler) in [ACTIONS] table order.
 type ActionHandler = fn(&mut crate::app::App, &mut Context<crate::app::App>) -> Result<(), String>;
 const ACTION_HANDLERS: &[(&str, ActionHandler)] = &[
     ("prop-flip-h", |app, cx| app.flip_selected_layer(true, cx)),
@@ -148,7 +75,6 @@ const ACTION_HANDLERS: &[(&str, ActionHandler)] = &[
     ("prop-reset", |app, cx| app.reset_selected_transform(cx)),
 ];
 
-// --- Action + quick-row icon tables (static, asserted in tests) ---
 // Action button labels are catalog keys; rendered at the call site via `t()`.
 pub const ACTIONS: &[(&[u8], &str)] = &[
     (icons::FLIP_H, "properties.flipH"),
@@ -217,11 +143,9 @@ pub fn render(
         .h_full()
         .overflow_hidden()
         .bg(color::PANEL)
-        // The scroll gutter reserves 6px on the trailing edge of
-        // every scrollable area, even with nothing to scroll. The design's
-        // own box scan (x 12..259)
-        // matches the no-padding code within crop slop — so this view follows
-        // the measurement, not the sentence.
+        // Every scrollable area reserves a 6px trailing gutter, even with
+        // nothing to scroll; the measured box (x 12..259) wins over the design's
+        // prose.
         .child(v_flex().flex_1().overflow_hidden().child(body))
 }
 
@@ -554,11 +478,8 @@ pub(super) fn canvas_action_button(
         .child(label.to_string())
 }
 
-/// A section header — a 16px icon box holding a
-/// 15px icon, an 8px gap, then a 12.5px medium label.
-///
-/// `trailing` is dropped: none of the captured panels use it, and it exists so
-/// a caller can put something on the right of the same row.
+/// A section header: a 16px icon box with a 15px icon, an 8px gap, then a
+/// 12.5px medium label. `trailing` is omitted: no captured panel uses it.
 pub(super) fn section_header(icon: &'static [u8], label: &str) -> Div {
     h_flex().items_center().justify_between().child(
         h_flex()
@@ -700,6 +621,34 @@ fn status_hint(id: &'static str, message: String) -> impl IntoElement {
         )
 }
 
+fn panel_button_shell(id: &'static str) -> gpui_kit::Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .h(px(BTN))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(R4))
+        .border(px(1.0))
+        .border_color(color::FIELD_BORDER)
+        .bg(color::FIELD)
+}
+
+fn report_action(
+    app: &mut crate::app::App,
+    label: &str,
+    result: Result<(), String>,
+    cx: &mut Context<crate::app::App>,
+) {
+    match result {
+        Ok(()) => app.set_status_error(None, cx),
+        Err(error) => app.set_status_error(Some(format!("{label}: {error}")), cx),
+    }
+}
+
 /// The Actions-row button: the captured chrome with the wired handler and the
 /// test id the mounted tests click (`prop-flip-h` etc.).
 fn wired_action_button(
@@ -709,29 +658,15 @@ fn wired_action_button(
     cx: &Context<crate::app::App>,
     action: ActionHandler,
 ) -> impl IntoElement {
-    div()
-        .id(id)
+    panel_button_shell(id)
         .test_support()
-        .flex_1()
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .h(px(BTN))
-        .flex()
-        .items_center()
-        .justify_center()
         .gap(px(4.0))
-        .rounded(px(R4))
-        .border(px(1.0))
-        .border_color(color::FIELD_BORDER)
-        .bg(color::FIELD)
         .px(px(6.0))
         .on_click(
-            cx.listener(
-                move |app, _: &gpui_kit::ClickEvent, _window, cx| match action(app, cx) {
-                    Ok(()) => app.set_status_error(None, cx),
-                    Err(error) => app.set_status_error(Some(format!("Properties: {error}")), cx),
-                },
-            ),
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                let result = action(app, cx);
+                report_action(app, "Properties", result, cx);
+            }),
         )
         .child(
             Icon::default()
@@ -751,10 +686,9 @@ fn wired_action_button(
         )
 }
 
-/// The Quick-row button: a 14px glyph, icon only. Hover publishes the
-/// tooltip key through the shared live-tooltip state; a disabled button has
-/// the dimmed look and no click affordance, like the option bar's locked
-/// controls.
+/// The Quick-row button: a 14px glyph, icon only. Hover publishes the tooltip
+/// key through the shared live-tooltip state; disabled dims it and drops the
+/// click handler.
 #[allow(clippy::too_many_arguments)]
 fn quick_action_button(
     state: &gpui_kit::Entity<crate::state::AppState>,
@@ -773,20 +707,8 @@ fn quick_action_button(
             })
     };
     let hover_id = id.to_string();
-    let mut button = div()
-        .id(id)
+    let mut button = panel_button_shell(id)
         .test_support()
-        .flex_1()
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .h(px(BTN))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(R4))
-        .border(px(1.0))
-        .border_color(color::FIELD_BORDER)
-        .bg(color::FIELD)
         .px(px(8.0))
         .aria_label(tooltip.clone())
         .on_hover(cx.listener(move |app, hovered: &bool, _window, cx| {
@@ -807,12 +729,10 @@ fn quick_action_button(
         );
     if enabled {
         button = button.on_click(
-            cx.listener(
-                move |app, _: &gpui_kit::ClickEvent, _window, cx| match action(app, cx) {
-                    Ok(()) => app.set_status_error(None, cx),
-                    Err(error) => app.set_status_error(Some(format!("Properties: {error}")), cx),
-                },
-            ),
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                let result = action(app, cx);
+                report_action(app, "Properties", result, cx);
+            }),
         );
     } else {
         button = button.opacity(0.3);

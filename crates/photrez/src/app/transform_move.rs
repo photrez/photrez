@@ -1,8 +1,5 @@
-//! Move-tool transform session: frame move, eight-handle resize and rotation
-//! around the layer centre. Geometry comes from `transform_geometry`;
-//! the live preview recomposites the document with the dragged transform and
-//! commits one history entry per gesture: a single layer uses
-//! `TransformLayer`, a group one `GroupTransformLayers`.
+//! Move-tool transform session: frame move, eight-handle resize, rotation.
+//! One history entry per gesture: `TransformLayer` or `GroupTransformLayers`.
 
 use gpui_kit::Context;
 use photrez_core::document::content::Transform2D;
@@ -21,9 +18,6 @@ pub(super) type LayerBounds = (f64, f64, f64, f64);
 /// A snap guide proposed while dragging: (is-vertical, document position).
 type GuideLine = (bool, f64);
 
-/// Build the absolute-patch a host preview diffs to a core element. Kept
-/// beside the arm entry points because both the single-layer and the group
-/// commit paths set the same fields.
 fn patch_of(transform: &Transform2D) -> TransformPatch {
     TransformPatch {
         x: transform.x,
@@ -84,9 +78,7 @@ fn nearly_equal(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
 
-/// A transform update that leaves every field at its starting value is a
-/// no-op, not a history entry. This covers click-without-drag and a drag that
-/// returns to its origin.
+/// A no-op update (click without drag, or a drag back to origin) is not a history entry.
 fn transforms_equal(a: &Transform2D, b: &Transform2D) -> bool {
     nearly_equal(a.x, b.x)
         && nearly_equal(a.y, b.y)
@@ -97,10 +89,20 @@ fn transforms_equal(a: &Transform2D, b: &Transform2D) -> bool {
         && a.flip_v == b.flip_v
 }
 
+fn mode_for_handle(handle: Handle) -> TransformMode {
+    match handle {
+        Handle::Move => TransformMode::Move,
+        Handle::Rotate => TransformMode::Rotate,
+        other => TransformMode::Resize(other),
+    }
+}
+
 impl App {
-    /// The Move bar's live transform readout: the same layer the transform
-    /// frame, the align group and Reset all act on, so the five numbers always
-    /// describe what the canvas is holding.
+    fn mode_is_allowed(&self, mode: TransformMode, cx: &Context<Self>) -> bool {
+        self.state.read(cx).show_transform_controls || mode == TransformMode::Move
+    }
+
+    /// Move-bar readout for the same layer the frame, align group, and Reset act on.
     pub(crate) fn transform_readout(
         &self,
         cx: &gpui_kit::App,
@@ -120,14 +122,9 @@ impl App {
         })
     }
 
-    /// Commits one transform field, from the Move bar (`num-*`) or the
-    /// Properties panel (`prop-*`). The patch carries the whole transform
-    /// because `TransformLayer` is absolute; the two flip flags stay `None` so
-    /// the layer's mirrored state survives the edit.
-    ///
-    /// W and H are size in document pixels, so they commit as a scale: this
-    /// build divides by the layer's source size. With the ratio held, the
-    /// other axis follows at the same magnitude.
+    /// Commit one field (`num-*`/`prop-*`): the absolute patch carries the whole
+    /// transform, flip flags stay `None` to keep mirroring, and W/H pixels scale
+    /// against source size (a held ratio carries the other axis).
     pub(crate) fn set_transform_field(
         &mut self,
         id: &'static str,
@@ -273,13 +270,8 @@ impl App {
         ) else {
             return false;
         };
-        let mode = match handle {
-            Handle::Move => TransformMode::Move,
-            Handle::Rotate => TransformMode::Rotate,
-            other => TransformMode::Resize(other),
-        };
-        let show_controls = self.state.read(cx).show_transform_controls;
-        if !show_controls && mode != TransformMode::Move {
+        let mode = mode_for_handle(handle);
+        if !self.mode_is_allowed(mode, cx) {
             return false;
         }
         let blocked = layer.locked
@@ -390,13 +382,8 @@ impl App {
         ) else {
             return false;
         };
-        let mode = match handle {
-            Handle::Move => TransformMode::Move,
-            Handle::Rotate => TransformMode::Rotate,
-            other => TransformMode::Resize(other),
-        };
-        let show_controls = self.state.read(cx).show_transform_controls;
-        if !show_controls && mode != TransformMode::Move {
+        let mode = mode_for_handle(handle);
+        if !self.mode_is_allowed(mode, cx) {
             return false;
         }
         members.retain(|member| match mode {
@@ -437,9 +424,8 @@ impl App {
             return;
         }
 
-        // The first move of a frame applies now so the preview and HUD appear
-        // on the very next render; moves that arrive before that render
-        // coalesce into one update through the frame callback.
+        // The first move of a frame applies now so the preview and HUD show on
+        // the next render; later moves coalesce into one update.
         self.transform_drag_frame_pending = true;
         let generation = self.transform_drag_frame_generation;
         cx.on_next_frame(window, move |app, _, cx| {
@@ -488,8 +474,7 @@ impl App {
         self.transform_drag_frame_generation = self.transform_drag_frame_generation.wrapping_add(1);
     }
 
-    /// Update the preview for one pointer move. Returns true when the gesture
-    /// consumed the event.
+    /// Update the preview for one pointer move; true when the gesture consumed it.
     pub(crate) fn update_transform_drag(
         &mut self,
         point: (f64, f64),
@@ -696,11 +681,9 @@ impl App {
                     .collect()
             }
         };
-        // Position-locked members stay in Rotate and Resize gestures (only
-        // Move excludes them up front), but their x/y must not change or
-        // core rejects the whole batch on pointer-up. Clamp the preview
-        // (and therefore the commit, which replays it) to their start
-        // position, mirroring core's transform_lock_violation.
+        // Position-locked members stay in Rotate and Resize, but x/y must not
+        // change or core rejects the batch on pointer-up. Clamp the preview and
+        // the commit to the start, mirroring core's transform_lock_violation.
         for (id, transform) in &mut previews {
             if let Some(member) = drag.members.iter().find(|member| &member.id == id)
                 && member.lock_position
@@ -756,8 +739,7 @@ impl App {
         true
     }
 
-    /// Candidate snap offsets from the dragged layer's AABB to the canvas and
-    /// other visible layers, within 6 screen pixels.
+    /// Snap offsets to the canvas and visible layers, within 6 screen pixels.
     fn snap_offsets(
         &self,
         layer_id: &str,
@@ -830,9 +812,7 @@ impl App {
         ))
     }
 
-    /// Commit the previewed transform as one history entry: one per gesture
-    /// (`TransformLayer` for a single layer, `GroupTransformLayers` for a
-    /// group).
+    /// Commit the previewed transform as one history entry.
     pub(crate) fn finish_transform_drag(&mut self, cx: &mut Context<Self>) -> bool {
         if self.transform_drag.is_some() || self.group_transform_drag.is_some() {
             self.clear_queued_transform_drag_update();
@@ -939,10 +919,8 @@ impl App {
         )
     }
 
-    /// True when an active transform drag (single or group) targets
-    /// `layer_id`. The live bridge uses this to decide whether a crop
-    /// fill that resets the Background placement also invalidates the
-    /// drag, whose preview still holds the pre-fill placement.
+    /// True when an active drag targets `layer_id`; the live bridge uses this to
+    /// drop a drag whose preview holds a pre-crop-fill placement.
     #[cfg(feature = "agent-bridge")]
     pub(crate) fn transform_drag_targets(&self, layer_id: &str) -> bool {
         self.transform_drag
@@ -954,14 +932,12 @@ impl App {
                 .is_some_and(|drag| drag.members.iter().any(|member| member.id == layer_id))
     }
 
-    /// Drop the preview without committing.
     pub(crate) fn cancel_transform_drag(&mut self, cx: &mut Context<Self>) -> bool {
         self.cancel_transform_drag_inner(cx, true)
     }
 
-    /// Cancel without scheduling a refresh: the live-crop acceptance path
-    /// already scheduled one through apply_layer_command, and a second
-    /// full refresh would only invalidate the first composite.
+    /// Cancel without a refresh: live-crop acceptance already scheduled one,
+    /// and a second full refresh would invalidate the first composite.
     #[cfg(feature = "agent-bridge")]
     pub(crate) fn cancel_transform_drag_without_refresh(&mut self, cx: &mut Context<Self>) -> bool {
         self.cancel_transform_drag_inner(cx, false)

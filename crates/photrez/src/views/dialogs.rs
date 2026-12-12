@@ -1,45 +1,6 @@
-//! The dialogs, rendered through the shared dialog chrome.
-//!
-//! [`render_dialog`] is the production entry point. It builds the framed shell
-//! for each [`DialogId`] from live state, then centres it in the window and
-//! owns the modal curtain, focus trap, Escape routing, drag offset and fade-in.
-//! The backdrop is transparent: the shell behind a dialog stays at full
-//! brightness, so nothing is dimmed.
-//!
-//! # The chrome
-//!
-//! ```text
-//!   shell     10px radius, 1px FIELD_BORDER edge, PANEL fill,
-//!             shadow 0 12px 32px rgba(0,0,0,0.45)
-//!   titlebar  36px   TOPBAR fill, 1px bottom DIVIDER border, 12px side inset
-//!             brand svg 18px + 12px medium title + 20px close button
-//!   body      PANEL, 16px padding, 12px text, 18px line height
-//!   actions   45px   (44px min-height + 1px top border)  TOPBAR at 65%,
-//!             12px side inset
-//!             buttons 28px tall, 64px min-width, 6px radius, 12px side
-//!             inset, 11px medium text
-//! ```
-//!
-//! Reading the colours down a column gives 20 (TOPBAR) for the titlebar, 30
-//! (PANEL) for the body, and 23 for the footer - and 23 is TOPBAR at 65%
-//! composited over PANEL, not a token of its own. That is why the footer is a
-//! translucent TOPBAR rather than a constant someone picked to look right.
-//!
-//! # Gaps
-//!
-//! * The dialog buttons' keyboard-focus outline, their 75 ms colour
-//!   transition and the dialog fade-in animation are still unwired. The
-//!   Rename, Resize Canvas and New Document text fields are tab stops with the
-//!   shared focus band, so `Tab` moves real focus and the keystrokes follow it.
-//!   The modal focus trap keeps `Tab` and `Shift+Tab` inside the panel. The
-//!   titlebar close, Escape for Settings/About, and the About link row are live:
-//!   `chrome::dialog_close_button` runs each dialog's own dismissal, and
-//!   `dismiss_chrome_dialog` owns the managed-focus Escape. A click on the
-//!   backdrop does not dismiss the dialog.
-//! * The colour picker is non-modal, so its backdrop is click-through and the
-//!   canvas behind stays live.
-//! * Icon edges carry LCD subpixel colour GPUI cannot reproduce: it tints an
-//!   alpha mask, and the font-smoothing hint covers type only, not SVG.
+//! Dialog chrome for [`render_dialog`]: centred shell, transparent backdrop,
+//! focus trap and Escape routing. Known gaps: unwired button focus/fade-in,
+//! non-modal colour picker, and subpixel colour loss on SVG icons.
 
 use gpui_kit::base::{FocusTrapElement, h_flex, v_flex};
 use gpui_kit::component::Icon;
@@ -59,54 +20,36 @@ use crate::state::{AppState, DialogId};
 use crate::tokens::color;
 use crate::units::DimensionUnit;
 
-/// 36px \u{2014} the titlebar's height.
 const TITLEBAR_H: f32 = 36.0;
 
-/// 44px min-height plus the 1px top border \u{2014} the footer's measured height in
-/// `dialog-about.png` (y=249..294).
+/// 44px min-height plus the 1px top border; measured in `dialog-about.png` at y=249..294.
 const ACTIONS_H: f32 = 45.0;
 
-/// 8px / 6px radius \u{2014} shell and buttons.
 const SHELL_R: f32 = 10.0;
 
-/// 4px / 6px radius inside the dialog bodies. Named here
-/// rather than imported because `ui.rs` keeps RADIUS private to the panel
-/// primitives, and the two actually differ: the panel field is 4px, this one
-/// is also 4px but the lock button above it is 6px.
+/// Named here because `ui.rs` keeps RADIUS private to the panel primitives.
 const R4: f32 = 4.0;
-/// The second body radius: 6px against [`R4`]'s 4px, consumed by the About
-/// dialog's spec panel.
 const R6: f32 = 6.0;
 const BTN_R: f32 = 6.0;
 
-/// 12px on the titlebar and footer, 20px horizontal and vertical on the body.
 const BAR_PX: f32 = 12.0;
 const BODY_PX: f32 = 20.0;
 const BODY_PY: f32 = 20.0;
 
-/// 28px tall, 64px min-width \u{2014} a footer button.
 const BTN_H: f32 = 28.0;
 const BTN_MIN_W: f32 = 64.0;
 
-/// 20px / 10px \u{2014} the close button and its X.
 const CLOSE_BOX: f32 = 20.0;
 const CLOSE_ICON: f32 = 10.0;
 
-/// 18px \u{2014} the brand mark in the titlebar.
 const BRAND: f32 = 18.0;
 
-/// 12px title, 11px buttons.
 const TITLE_TEXT: f32 = 12.0;
 const BTN_TEXT: f32 = 11.0;
 
-/// 8px between the brand mark and the title, and between footer buttons.
 const GAP_2: f32 = 8.0;
 
-/// The footer's fill: TOPBAR at 65% over the dialog root, held as the design's
-/// own ingredient rather than a pre-blended number. TOPBAR is `#141414` (20) and
-/// PANEL `#1e1e1e` (30), so the renderer's blend gives 0.65*20 + 0.35*30 = 23.5,
-/// which is what the scan reads. Pre-blending it and keeping the alpha blended
-/// twice, and left the footer 2/255 light.
+/// TOPBAR at 65% over PANEL: 0.65*20 + 0.35*30 = 23.5, the footer tone the scan reads.
 const FOOTER_FILL: Hsla = Hsla {
     h: 0.0,
     s: 0.0,
@@ -114,9 +57,6 @@ const FOOTER_FILL: Hsla = Hsla {
     a: 0.65,
 };
 
-/// The live Settings body: the Interface section with the
-/// language dropdown. The list expands inline because a popup deferred inside
-/// a dialog overlay never receives hits (measured during the units work).
 fn settings_body_live(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app::App>) -> Div {
     use crate::i18n;
     let current = i18n::locale();
@@ -166,9 +106,7 @@ fn settings_body_live(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::ap
         );
     let mut wrapper = div().relative().child(trigger);
     if open {
-        // The panel floats over the dialog instead of expanding inline: it
-        // paints late (deferred), above the dialog's own chrome, and takes
-        // its clicks itself.
+        // Deferred so the panel paints above the dialog chrome and takes its own clicks.
         let options: Vec<String> = locales.iter().map(|locale| locale.name()).collect();
         wrapper = wrapper.child(gpui_kit::deferred(
             crate::views::option_bar::controls::floating_options_panel(
@@ -195,10 +133,7 @@ fn settings_body_live(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::ap
         .child(h_flex().pl(px(8.0)).child(wrapper))
 }
 
-/// Render a production dialog over the live shell.
-///
-/// The agent-consent overlay has two states: a modal prompt before access is
-/// granted and a non-modal Revoke control after it.
+/// Agent-consent overlay: a modal prompt before access, a non-modal Revoke control after.
 #[cfg(feature = "agent-bridge")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConsentControls {
@@ -215,8 +150,7 @@ fn consent_controls(granted: bool) -> ConsentControls {
     }
 }
 
-/// A consent action that is a real keyboard target. `Button` carries focus
-/// and Enter/Space activation; the label names the control for assistive tech.
+/// A real keyboard target: `Button` carries focus and Enter/Space, and the label names it for assistive tech.
 #[cfg(feature = "agent-bridge")]
 fn consent_button(id: &'static str, label: &str, primary: bool) -> Button {
     Button::new(id)
@@ -240,8 +174,7 @@ fn consent_button(id: &'static str, label: &str, primary: bool) -> Button {
 pub fn bridge_granted_bar(_cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
     div()
 }
-/// Non-modal control shown while access is granted. It stays mounted after
-/// the consent dialog closes so the user can revoke without reopening it.
+/// Non-modal Revoke control that stays mounted after the consent dialog closes.
 #[cfg(feature = "agent-bridge")]
 pub fn bridge_granted_bar(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
     div()
@@ -273,10 +206,23 @@ pub fn bridge_granted_bar(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoE
         )
 }
 
-/// The overlay is transparent (the dialog has no scrim) and ignores a
-/// click outside; the framed shell is centred in the window at its measured
-/// size.
-// Distinct focus handles keep each dialog's keyboard target explicit.
+fn dialog_frame(id: &'static str, shell: impl IntoElement) -> gpui_kit::AnyElement {
+    div().id(id).test_support().child(shell).into_any_element()
+}
+
+fn close_button(
+    cx: &gpui_kit::Context<crate::app::App>,
+    cancel: fn(&mut crate::app::App, &mut Context<crate::app::App>),
+) -> impl IntoElement {
+    dialog_close_button(
+        cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+            cx.stop_propagation();
+            cancel(app, cx);
+        }),
+    )
+}
+
+/// Draws the dialog centred over a transparent overlay that ignores outside clicks.
 #[allow(clippy::too_many_arguments)]
 pub fn render_dialog(
     state: &Entity<AppState>,
@@ -294,22 +240,14 @@ pub fn render_dialog(
     let _ = bridge_granted;
     let framed = match dialog {
         DialogId::DirtyClose => dirty_close_shell(state, dialog, cx).into_any_element(),
-        DialogId::NewDocument => div()
-            .id("dialog-new-document")
-            .test_support()
-            .child(new_document_shell(state, dialog, cx))
-            .into_any_element(),
+        DialogId::NewDocument => {
+            dialog_frame("dialog-new-document", new_document_shell(state, dialog, cx))
+        }
         DialogId::ResizeCanvas => {
-            let close = chrome::dialog_close_button(cx.listener(
-                |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.cancel_resize_canvas(cx);
-                },
-            ));
-            div()
-                .id("dialog-resize-canvas")
-                .test_support()
-                .child(chrome::dialog_shell_auto_actions(
+            let close = close_button(cx, crate::app::App::cancel_resize_canvas);
+            dialog_frame(
+                "dialog-resize-canvas",
+                chrome::dialog_shell_auto_actions(
                     "Resize Canvas",
                     360.0,
                     resize_canvas_body(state, cx),
@@ -342,24 +280,20 @@ pub fn render_dialog(
                     ],
                     close,
                     Some((cx, dialog)),
-                ))
-                .into_any_element()
+                ),
+            )
         }
-        DialogId::Rename => div()
-            .id("dialog-rename")
-            .test_support()
-            .child(dialog_shell_live(
+        DialogId::Rename => dialog_frame(
+            "dialog-rename",
+            dialog_shell_live(
                 "Rename layer",
                 360.0,
                 180.0,
                 rename_body(state, cx),
-                dialog_close_button(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.cancel_rename_layer(cx);
-                })),
+                close_button(cx, crate::app::App::cancel_rename_layer),
                 Some((cx, dialog)),
-            ))
-            .into_any_element(),
+            ),
+        ),
         DialogId::Print => print::render(state, document_size, cx),
         DialogId::Export => {
             let cancel = dialog_action_button(
@@ -382,44 +316,32 @@ pub fn render_dialog(
                 }),
             )
             .into_any_element();
-            let close = chrome::dialog_close_button(cx.listener(
-                |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.close_active_dialog(cx);
-                },
-            ));
-            div()
-                .id("dialog-export")
-                .test_support()
-                .child(chrome::dialog_shell_auto_actions(
+            let close = close_button(cx, crate::app::App::close_active_dialog);
+            dialog_frame(
+                "dialog-export",
+                chrome::dialog_shell_auto_actions(
                     &t("dialogs.export.title"),
                     360.0,
                     export_body(state, document_size, cx),
                     vec![cancel, confirm],
                     close,
                     Some((cx, dialog)),
-                ))
-                .into_any_element()
+                ),
+            )
         }
         DialogId::Recovery => {
-            let close = chrome::dialog_close_button(cx.listener(
-                |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.close_active_dialog(cx);
-                },
-            ));
-            div()
-                .id("dialog-recovery")
-                .test_support()
-                .child(chrome::dialog_shell_auto_actions(
+            let close = close_button(cx, crate::app::App::close_active_dialog);
+            dialog_frame(
+                "dialog-recovery",
+                chrome::dialog_shell_auto_actions(
                     &t("dialogs.recovery.title"),
                     380.0,
                     recovery_body(state, cx),
                     recovery_actions(cx),
                     close,
                     Some((cx, dialog)),
-                ))
-                .into_any_element()
+                ),
+            )
         }
         #[cfg(feature = "agent-bridge")]
         DialogId::AgentConsent => {
@@ -452,25 +374,19 @@ pub fn render_dialog(
                         app.deny_bridge(cx);
                     }))
                     .into_any_element();
-                div()
-                    .id("dialog-agent-consent")
-                    .test_support()
-                    .child(chrome::dialog_shell_auto_actions(
+                dialog_frame(
+                    "dialog-agent-consent",
+                    chrome::dialog_shell_auto_actions(
                         &t("dialogs.agentConsent.title"),
                         420.0,
                         div()
                             .child(t("dialogs.agentConsent.request"))
                             .child(div().child(t("dialogs.agentConsent.scope"))),
                         vec![deny, read, write],
-                        chrome::dialog_close_button(cx.listener(
-                            |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                                cx.stop_propagation();
-                                app.deny_bridge(cx);
-                            },
-                        )),
+                        close_button(cx, crate::app::App::deny_bridge),
                         Some((cx, dialog)),
-                    ))
-                    .into_any_element()
+                    ),
+                )
             }
         }
         DialogId::Settings => {
@@ -484,24 +400,18 @@ pub fn render_dialog(
                 }),
             )
             .into_any_element();
-            let close = chrome::dialog_close_button(cx.listener(
-                |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.close_settings(cx);
-                },
-            ));
-            div()
-                .id("dialog-settings")
-                .test_support()
-                .child(chrome::dialog_shell_auto_actions(
+            let close = close_button(cx, crate::app::App::close_settings);
+            dialog_frame(
+                "dialog-settings",
+                chrome::dialog_shell_auto_actions(
                     &t("settings.title"),
                     420.0,
                     settings_body_live(state, cx),
                     vec![ok],
                     close,
                     Some((cx, dialog)),
-                ))
-                .into_any_element()
+                ),
+            )
         }
         DialogId::About => {
             let close = dialog_action_button(
@@ -515,27 +425,20 @@ pub fn render_dialog(
                 }),
             )
             .into_any_element();
-            let dismiss = chrome::dialog_close_button(cx.listener(
-                |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.close_active_dialog(cx);
-                },
-            ));
-            div()
-                .id("dialog-about")
-                .test_support()
-                .child(chrome::dialog_shell_auto_actions(
+            let dismiss = close_button(cx, crate::app::App::close_active_dialog);
+            dialog_frame(
+                "dialog-about",
+                chrome::dialog_shell_auto_actions(
                     &t("dialogs.about.title"),
                     400.0,
                     about_body(),
                     vec![close],
                     dismiss,
                     Some((cx, dialog)),
-                ))
-                .into_any_element()
+                ),
+            )
         }
     };
-    // The live dialog is centred in the window.
     let viewport = window.viewport_size();
     let (limit_x, limit_y) = drag::offset_limit(viewport);
     let (offset_x, offset_y) = drag::offset(dialog);
@@ -549,10 +452,7 @@ pub fn render_dialog(
         .flex()
         .items_center()
         .justify_center()
-        // The modal curtain: a press anywhere on the overlay is the modal's
-        // business and stops here, so no surface under the dialog - canvas,
-        // navigator, dock - starts a gesture behind it. The dialog's own
-        // controls and the titlebar drag run first as inner handlers.
+        // Modal curtain: a press on the overlay stops here so no surface under the dialog starts a gesture.
         .on_mouse_down(
             gpui_kit::MouseButton::Left,
             cx.listener(|_, _, _, cx| cx.stop_propagation()),
@@ -580,8 +480,7 @@ pub fn render_dialog(
                     }),
                 )
         })
-        // Settings and About have no field of their own; the recorded build still
-        // routes Escape through `DesktopDialog`'s managed key handler.
+        // Settings and About have no field of their own; Escape routes through the managed key handler.
         .when(
             matches!(dialog, DialogId::Settings | DialogId::About),
             |overlay| {
@@ -594,9 +493,7 @@ pub fn render_dialog(
                 ))
             },
         )
-        // The dirty-close prompt is modal: a click outside must not discard
-        // the user's decision. Dialogs elsewhere follow the same rule, so
-        // dismissal is only through their own controls.
+        // Modal: a click outside must not discard the user's decision; only the dialog's own controls dismiss it.
         .on_click(|_, _, _| {})
         .on_mouse_move(
             cx.listener(|_app, event: &gpui_kit::MouseMoveEvent, window, cx| {
@@ -616,11 +513,8 @@ pub fn render_dialog(
                 }
             }),
         )
-        // A press on the dialog's own surface (padding, body text, a slider)
-        // must not bubble out to the backdrop. Every control inside already
-        // stops propagation; this covers the rest.
-        // The trap host keeps Tab inside the panel: the recorded cycle wrapped
-        // at its ends, and here focus cannot leave at all.
+        // A press on the dialog surface must not bubble out to the backdrop; inner controls stop it themselves.
+        // The trap host keeps Tab inside the panel.
         .child(
             div()
                 .id("dialog-surface")
@@ -636,9 +530,7 @@ pub fn render_dialog(
                     None => framed.into_any_element(),
                 }),
         )
-        // The design fades the dialog panel in over 200ms. The backdrop this
-        // group paints is transparent, so fading the group reaches the panel and
-        // nothing else.
+        // The backdrop paints transparent, so fading this group fades only the panel.
         .with_animation(
             "dialog-fade-in",
             gpui_kit::Animation::new(std::time::Duration::from_millis(200))
@@ -648,12 +540,7 @@ pub fn render_dialog(
         .into_any_element()
 }
 
-/// The dirty-close prompt: Save, Discard, or Cancel.
-///
-/// The document-close confirm offers Discard/Cancel only; the
-/// native prompt adds Save because the save path must stay reachable
-/// from the close decision. Geometry follows the settings dialog's measured
-/// frame (420x171 at 473,324).
+/// Save/Discard/Cancel: Save keeps the save path reachable from the close decision; frame 420x171 at 473,324.
 fn dirty_close_shell(
     state: &Entity<AppState>,
     dialog: DialogId,
@@ -712,10 +599,6 @@ fn dirty_close_shell(
 mod consent_tests {
     use super::*;
 
-    /// RED: the granted state reused the modal prompt and its Deny button, so
-    /// Allow left the user behind a modal with no distinct Revoke control.
-    /// GREEN: granting shows only the non-modal Revoke state; the ungranted
-    /// state keeps the modal prompt whose Deny button fails closed.
     #[test]
     fn granting_replaces_the_modal_prompt_with_the_revoke_control() {
         assert_eq!(consent_controls(true), ConsentControls::Revoke);
@@ -728,11 +611,6 @@ mod chrome;
 mod drag;
 #[cfg(test)]
 mod consent_button_tests {
-    /// RED: consent labels were fixed English strings, so id and bjn users saw
-    /// untranslated actions. GREEN: every action and prompt reads the locale
-    /// catalog, each Button uses the same translated visible and a11y label,
-    /// and every catalog carries the consent entries without a fallback. The
-    /// production slice keeps this test from matching its own assertions.
     #[test]
     fn consent_prompt_and_actions_use_locale_labels() {
         let source = include_str!("dialogs.rs")
@@ -778,8 +656,7 @@ mod consent_button_tests {
             crate::i18n::Locale::Id,
             crate::i18n::Locale::Bjn,
         ] {
-            // The snapshot loader reads this locale only: a missing entry
-            // stays missing instead of resolving through the English fallback.
+            // The snapshot loader reads one locale: a missing entry stays missing, with no English fallback.
             let entries = crate::i18n::catalog_snapshot::load(locale).entries;
             for key in keys {
                 let label = entries

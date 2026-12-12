@@ -1,105 +1,3 @@
-//! The History panel: its appearance.
-//!
-//! # Where it sits: 260x527 at (1106, 84)
-//!
-//! Exactly `layers_panel`'s slot — the *other* tab of the same LayerDock pane,
-//! so only one of the two is ever on screen and they
-//! share bounds. The height, 527, is `611 - 84`: the panel column stretches
-//! between the dock's 38px tab bar (y 46..83, its bottom border painted at 83)
-//! the Navigator (`shell-navigator` manifest box, y=611, drawn by whoever
-//! owns the dock chrome — not here). See `layers_panel.rs` for how those
-//! anchors were derived from `manifest.json`. The panel root is `flex_1` (its
-//! parent is the definite flex column in `right_dock::layer_body`), so 527 is
-//! what the column resolves to at the baseline window and the list absorbs any
-//! difference when the window is taller or shorter.
-//!
-//! The baseline is **`dock-history.png`** (533x750 @ 833,46), the whole right
-//! dock with this tab selected; in crop coordinates this panel occupies
-//! x 273..533, y 38..564.
-//!
-//! # Measured from the baseline
-//!
-//! Scan passes over the baseline crop (column at x=500, row at y=57,
-//! ink profiling per band) give, crop-relative:
-//!
-//! ```text
-//! row box     y 38..75 (38px), x 273..526 (254px — not 260, see below)
-//! row fill    #393939 = white at 12% over the #1e1e1e panel  (0.12*255+0.88*30 = 57)
-//! icon ink    x 290..303, y 50..63, peak colour #f28e42 = color::ACCENT
-//! label ink   x 315..344 ("Open"), peak colour #cacaca = color::TEXT
-//! hint ink    x 290..373, y 88..97, peak colour #4e4e4e
-//! y 98..564   nothing but #1e1e1e
-//! ```
-//!
-//! Every coordinate falls out of the row arithmetic: 16px horizontal padding
-//! puts the
-//! 16px icon box at x=289, a 10px gap puts the label at x=315, and the
-//! 38px row centres its content, putting both glyph runs exactly where the ink
-//! lands (icon box y 49..64 with 1px AA inset; 12px Inter line box 14.5px
-//! centred → cap top at 52.6, descender to 64.3 — measured 52..63). The hint's
-//! brightest pixel (78) sits just under the 80 that dim text at 55%
-//! composites to, as expected for antialiased 11px text.
-//!
-//! # The 260-wide column's rows are 254 wide: the scrollbar gutter
-//!
-//! The row stops at x=526, six pixels short of the panel's right edge, even
-//! though the list is given no padding. The cause is global:
-//! every scrollable area reserves a 6px scrollbar gutter
-//! (overriding the wider 10px default). The capture therefore shows a 6px
-//! strip on the right of the scroll container whether or not it overflows; the
-//! track is transparent so the panel background shows through. It is
-//! transcribed as `.pr(px(SCROLLBAR_GUTTER))` on the scroll column, which
-//! makes every full-width child 260 - 6 = 254 wide — matching the scan to the
-//! pixel. (GPUI has no scrollbars to reserve space, so the reservation is
-//! spelled out rather than emergent.)
-//!
-//! # What the captured state contains
-//!
-//! Exactly one history item and the hint line. Both facts come from the
-//! engine rather than being invented: the panel reads the document's
-//! history stack, every stack starts with an
-//! `Open` entry,
-//! and the captured document has no edits on top of it, so the list holds one
-//! item; the panel shows "Edits appear here" when
-//! the stack holds exactly one entry. The single item is the *current* step
-//! (index 0 === the active history index), which is why it carries the
-//! 12%-white fill, the accent icon and the full-strength label.
-//!
-//! The per-label icon map (`action_icon`) is transcribed in full even
-//! though only its first arm (`"open"` → `image`) is reachable here: it is
-//! pure presentation, and the other arms decide which glyph later states
-//! show.
-//!
-//! # Complete vs. omitted
-//!
-//! * **Complete:** the panel shell, the row's three visual states (current /
-//!   future-italic-dim / past-dim — only "current" is on screen in the
-//!   baseline, but the branches are presentational and cheap), the label→icon
-//!   map, and the hint line.
-//! * **Omitted — state the capture never shows:** the no-document fallback
-//!   (an 88px dashed box with a `history` glyph and "No image open"); it is
-//!   keyed on `activeDocumentId`, which is not a thing a static render has.
-//! * **Omitted — interaction only:** the click handler and the current-step
-//!   marker, the keyboard-focus fill (white at 7.5%), the hover fill (white at
-//!   2%) and the matching text-colour shifts, colour transitions,
-//!   text-selection suppression, and real scrolling (the content is 67px tall
-//!   in a 527px column).
-//! * Label clipping *is* transcribed (clipped to its box, ellipsis, kept on
-//!   one line), but it can never fire in this state: "Open" is
-//!   30px of the 196px the label gets.
-//!
-//! # Known fidelity gaps
-//!
-//! * The reference measurement shows LCD subpixel-AA fringes on the glyphs (paired
-//!   #c4793f / #398aae pixels around the accent icon and the label); GPUI
-//!   rasterises greyscale, so glyph edges will differ in colour though not in
-//!   position or mass.
-//! * Vertical centering: the 12px label's 14.5px line box in the 38px row
-//!   leaves a half-pixel tie (11.75) that GPUI rounds down (the project-wide
-//!   known gap), so the label may sit 1px above the measured cap-top row.
-//! * Icon tint is static (decided at tree-build time), matching the resting
-//!   state; the hover tint is left out with the rest of the hover state.
-
 use crate::components::ui;
 use crate::i18n::t;
 use crate::icons;
@@ -111,72 +9,48 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, FontWeight, Hsla, TestSupportExt, div, px};
 
-// ── Geometry ────────────────────────────────────────────────────────────────
-
-/// LayerDock's column width: `shell-navigator` is 260 wide at x=1106 and the
-/// dock runs to the window edge at 1366.
+/// Baseline dock crop is 533×750 at (833,46); this panel is 260×527 at (1106,84).
 const PANEL_W: f32 = 260.0;
 
-/// Content height above the Navigator at the baseline window: 611 - 84.
-///
-/// Kept as the measured figure rather than as a layout input — the root is
-/// `flex_1` now (its parent supplies the definite column), so this is what the
-/// panel works out to at 1366x820 and what a capture at any other height grows
-/// or shrinks from.
+/// Baseline height: 527px = 611 - 84; the flex root adapts to other window heights.
 #[expect(
     dead_code,
     reason = "documents baseline geometry; root is flex_1 and absorbs window height"
 )]
 const PANEL_H: f32 = 527.0;
 
-/// The 6px gutter reserved for the scrollable list's scrollbar.
-/// See the module docs; this is why rows are 254 wide inside a 260 panel.
+/// GPUI reserves no scrollbar space, so 6px padding leaves 254px rows in the 260px panel.
 const SCROLLBAR_GUTTER: f32 = 6.0;
 
-/// 38px tall — a history row.
+/// Baseline row bounds: x=273..526, y=38..75.
 const ROW_H: f32 = 38.0;
 
-/// 16px horizontal padding, on a row and on the hint line.
 const PAD_X: f32 = 16.0;
 
-/// 4px vertical padding on a row — no visual effect under centred alignment
-/// in a fixed-height
-/// row, transcribed for completeness.
 const ROW_PY: f32 = 4.0;
 
-/// 10px between a row's icon and label.
 const ROW_GAP: f32 = 10.0;
 
-/// 8px above and below the hint text.
 const HINT_PY: f32 = 8.0;
 
-/// 16px — the row icon.
+/// Baseline ink: icon x=290..303/y=50..63 at #f28e42; label x=315..344 at #cacaca.
 const ICON_ROW: f32 = 16.0;
 
-/// 12px — a row label.
+/// GPUI's 14.5px line box can round down and place the 12px label 1px high.
 const TEXT_ROW: f32 = 12.0;
 
-/// 11px — the hint.
+/// The 11px hint uses greyscale rasterization; the reference has LCD fringes (#c4793f/#398aae).
 const TEXT_HINT: f32 = 11.0;
 
 /// A 2.0 stroke width on the *current* row's icon.
-/// Every `icons::` constant is baked at 1.5 or 1.6, so both branches ask
-/// `with_stroke` rather than editing the constants.
+/// Icon constants are baked at 1.5px or 1.6px, so `with_stroke` adjusts them.
 const STROKE_ACTIVE: f32 = 2.0;
 
-/// Stroke width 1.75 on a non-current row's icon (same line).
+/// Non-current row icons use a 1.75px stroke.
 const STROKE_IDLE: f32 = 1.75;
 
-// ── Faces ────────────────────────────────────────────────────────────────────
-
-// UI font: the row label inherits it from the dock chrome; main.rs loads the collection.
-//── Colours not in tokens.rs ────────────────────────────────────────────────
-//
-// The four alpha composites below are local candidates for `tokens.rs`
-// consolidation; each is named for its opacity.
-
-/// White at 12% — the current row's fill. Over `color::PANEL` this is
-/// (57,57,57), which is exactly the #393939 the column scan reads at x=500.
+/// 12% white over `color::PANEL` measures #393939 (RGB 57,57,57).
+/// The panel stays #1e1e1e from y=98 through y=564.
 const WHITE_12: Hsla = Hsla {
     h: 0.0,
     s: 0.0,
@@ -184,8 +58,7 @@ const WHITE_12: Hsla = Hsla {
     a: 0.12,
 };
 
-/// Editor text at 40% — a *future* (redo) row's label. Unreachable in the
-/// captured state: the stack has no redo entries.
+/// The baseline has no redo entries.
 const TEXT_40: Hsla = Hsla {
     h: color::TEXT.h,
     s: color::TEXT.s,
@@ -193,7 +66,6 @@ const TEXT_40: Hsla = Hsla {
     a: 0.40,
 };
 
-/// Editor text at 30% — a *future* row's icon. Same reachability note.
 const TEXT_30: Hsla = Hsla {
     h: color::TEXT.h,
     s: color::TEXT.s,
@@ -201,24 +73,12 @@ const TEXT_30: Hsla = Hsla {
     a: 0.30,
 };
 
-// ── Copy ────────────────────────────────────────────────────────────────────
-
-/// The catalog key for the single-item hint: `t("history.editsAppearHere")`
-/// renders `"Edits appear here"` in `en` (`locales/en.json`).
-/// The panel asks for that key through [`t`]; the const holds the key, and
-/// every call site wraps it with [`t`].
 const HINT_TEXT_KEY: &str = "history.editsAppearHere";
 
-// ── Data ────────────────────────────────────────────────────────────────────
-
-/// The row's visual state, marked on each row element.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
-    /// The cursor is on this entry.
     Current,
-    /// A redo row ahead of the cursor.
     Future,
-    /// A committed row behind the cursor.
     Past,
 }
 
@@ -234,11 +94,10 @@ impl Step {
     }
 }
 
-// ── Panel ───────────────────────────────────────────────────────────────────
-
-/// The captured default state has one `Open` row and the “Edits appear here”
-/// hint; a document with entries lists them from the oldest applied entry to
-/// the newest redo row.
+/// The hint appears when the history has at most one row.
+/// The 88px dashed "No image open" fallback is not implemented here.
+/// Hover/focus fills (2%/7.5%), transitions, selection lock, and scrolling are not reproduced.
+/// The baseline list is 67px tall in the 527px column.
 pub fn render(
     state: &gpui_kit::Entity<AppState>,
     cx: &gpui_kit::Context<crate::app::App>,
@@ -257,9 +116,6 @@ pub fn render(
         .child(list)
 }
 
-/// The stretch-to-fill, vertically scrollable container, with the 6px
-/// reserved-gutter strip on its right (module docs). Rows are
-/// full-width of what remains: 254px.
 fn list_column(rows: &[crate::state::HistoryRow], cx: &gpui_kit::Context<crate::app::App>) -> Div {
     let mut list = v_flex().flex_1().overflow_hidden().pr(px(SCROLLBAR_GUTTER));
     for (index, item) in rows.iter().enumerate() {
@@ -274,6 +130,7 @@ fn history_row(
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
     let step = Step::for_row(item);
+    // Icon tint is fixed at row construction; hover tint is not reproduced.
     let (icon_tint, label_color) = match step {
         Step::Current => (color::ACCENT, color::TEXT),
         Step::Future => (TEXT_30, TEXT_40),
@@ -285,6 +142,7 @@ fn history_row(
         STROKE_IDLE
     };
 
+    // "Open" occupies 30px of the 196px label box in the baseline.
     let mut label = div()
         .font_family(ui::FONT_UI)
         .text_size(px(TEXT_ROW))
@@ -322,23 +180,17 @@ fn history_row(
         .child(label)
 }
 
-/// The hint line: 16px horizontal and 8px vertical padding, 11px text in dim
-/// text at 55%. Shown when the stack holds a single entry, i.e. an
-/// untouched document. Default (400) weight: the design asks for no
-/// explicit weight.
+/// Baseline hint ink is #4e4e4e at x=290..373, y=88..97; its brightest pixel is 78.
 fn hint() -> Div {
     div()
         .px(px(PAD_X))
         .py(px(HINT_PY))
         .text_size(px(TEXT_HINT))
-        // Source asks for dim text at 55%; 55% composites to ~2.1:1
-        // over the panel, so the hint paints at the full dim strength.
+        // 55% dim text measures about 2.1:1 over the panel, so use full dim strength.
         .text_color(color::TEXT_DIM)
         .child(t(HINT_TEXT_KEY))
 }
 
-/// Picks a row's icon: keyword match on the lowercased
-/// label, `history` as the fallback.
 fn action_icon(label: &str) -> &'static [u8] {
     let l = label.to_lowercase();
     if l == "open" || l.contains("new document") {
@@ -375,11 +227,6 @@ fn action_icon(label: &str) -> &'static [u8] {
 mod tests {
     use super::*;
 
-    /// `action_icon` maps the engine's lowercased keyword set to an icon
-    /// constant. The baseline only exercises `"open"` → `IMAGE`, but the
-    /// full map is presentational and is transcribed whole — the test
-    /// pins every arm. RED proof: delete the `return icons::COPY` line and
-    /// the `paste` assertion flips to `HISTORY`.
     #[test]
     fn action_icon_map() {
         assert_eq!(action_icon("Open"), icons::IMAGE);
@@ -394,12 +241,9 @@ mod tests {
         assert_eq!(action_icon("Paste"), icons::COPY);
         assert_eq!(action_icon("Selection"), icons::RECTANGLE);
         assert_eq!(action_icon("Deselect"), icons::RECTANGLE);
-        // Unknown label → fallback.
         assert_eq!(action_icon("Unknown"), icons::HISTORY);
     }
 
-    /// The row state follows the core cursor: the current row, applied rows
-    /// behind it, and redo rows ahead of it.
     #[test]
     fn step_for_row_maps_cursor() {
         use crate::state::HistoryRow;
@@ -423,18 +267,11 @@ mod tests {
         assert_eq!(Step::for_row(&future), Step::Future);
     }
 
-    /// The hint is shown while the stream has no entries beyond the initial
-    /// "Open" row.
     #[test]
     fn hint_text_is_the_single_row_copy() {
         assert_eq!(t(HINT_TEXT_KEY), "Edits appear here");
     }
 
-    /// `Step` is `PartialEq + Eq` — the `Current` branch is the one the
-    /// baseline exercises; the other two exist for completeness and are
-    /// exercised by `history_row`'s match (not here, since that needs a
-    /// GPUI build). Pin the discriminant values so a future reordering
-    /// is caught.
     #[test]
     fn step_variants_are_distinct() {
         assert_ne!(Step::Current, Step::Future);

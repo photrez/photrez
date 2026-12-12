@@ -1,9 +1,3 @@
-//! Crop apply/cancel over the pending frame stored in `AppState.crop_rect`.
-//!
-//! The drag preview is UI state; the crop itself is the core `ApplyCrop`
-//! command (non-destructive: layers are recentered and the document resizes in
-//! one history entry). Apply then refits the viewport and returns to Move.
-
 use gpui_kit::Context;
 use photrez_core::document::content::LayerType;
 use photrez_core::protocol::Command;
@@ -64,6 +58,32 @@ pub(crate) fn push_crop_history(state: &mut AppState) {
         state.crop_history.push(snapshot);
         state.crop_redo.clear();
     }
+}
+
+fn reset_crop_frame(state: &mut AppState) {
+    state.crop_rect = None;
+    state.crop_hidden_preview = None;
+    state.crop_offset = (0.0, 0.0);
+    state.crop_rotation = 0.0;
+    state.selection_drag = None;
+}
+
+fn clear_crop_history(state: &mut AppState) {
+    state.crop_history.clear();
+    state.crop_redo.clear();
+}
+
+fn commit_fitted_crop(state: &mut AppState, rect: Option<[f64; 4]>) {
+    if let Some(rect) = rect {
+        push_crop_history(state);
+        state.crop_rect = Some(rect);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CropStep {
+    Undo,
+    Redo,
 }
 
 pub(crate) fn crop_resize_ratio(state: &AppState) -> Option<f64> {
@@ -606,8 +626,8 @@ impl App {
             true,
             cx,
         )?;
-        // A pending Move gesture holds pre-crop absolute transforms;
-        // releasing it now must not restore them over the crop offset.
+        // A pending Move gesture holds pre-crop absolute transforms; releasing it
+        // now must not restore them over the crop offset.
         self.cancel_transform_drag(cx);
         self.crop_straighten_document_id = None;
         self.state.update(cx, |state, _| {
@@ -637,29 +657,22 @@ impl App {
         Ok(())
     }
 
-    /// A live crop accepted by core shifts the document origin, so any
-    /// Crop-tool frame drawn against the old origin is stale. Discard the
-    /// frame, its gesture history, any pending Move drag, and pending
-    /// drawing gestures holding pre-crop coordinates; a refused crop, or
-    /// one that leaves coordinates unchanged, keeps all of them.
+    /// A live crop shifts the document origin, so discard the stale Crop frame, its
+    /// history, pending Move drag, and pre-crop drawing gestures; a refused or
+    /// coordinate-neutral crop keeps them.
     #[cfg(feature = "agent-bridge")]
     pub(crate) fn invalidate_crop_frame(&mut self, cx: &mut Context<Self>) {
         self.cancel_transform_drag_without_refresh(cx);
-        // An active brush stroke captured the pre-crop canvas dimensions;
-        // committing it against the resized buffer would index out of
-        // bounds. Discard the stroke and its axis-lock preview with it.
+        // An active brush stroke captured the pre-crop canvas dimensions, so
+        // committing it against the resized buffer would index out of bounds.
         self.input.cancel();
         self.brush_axis_lock = None;
         self.brush_stroke_start = None;
         self.brush_stroke_start_screen = None;
         self.crop_drag = None;
-        // A pending Crop, Selection, Shape, Gradient, or Text gesture
-        // still holds pre-crop coordinates; pointer-up or Escape would
-        // commit them against the shifted origin (a Shape drag's start
-        // stays in old coordinates while its endpoint maps to the new
-        // canvas). Discard by tool, not by snapshot presence: a Crop
-        // gesture creating a fresh frame has no crop_start yet but can
-        // already hold a modern preview in old coordinates.
+        // Discard pending gestures by tool, not snapshot presence: a Crop gesture
+        // may have no crop_start yet but a preview in old coordinates, and
+        // pointer-up would commit it against the shifted origin.
         if self.pending_gesture.as_ref().is_some_and(|gesture| {
             matches!(
                 gesture.tool,
@@ -673,9 +686,8 @@ impl App {
             self.pending_gesture = None;
         }
         self.crop_straighten_document_id = None;
-        // A retained text draft keeps its pre-crop origin; core moved the
-        // layer, so rebase the draft onto the post-crop geometry (and let
-        // the preview redraw there) instead of leaving doc_x/doc_y stale.
+        // Rebase a retained text draft onto the post-crop geometry: core moved the
+        // layer, so doc_x/doc_y would otherwise stay stale.
         if let Some(session) = self.state.read(cx).text_edit.clone()
             && let Some(doc_id) = self
                 .active_document
@@ -703,13 +715,8 @@ impl App {
             self.refresh_text_preview(cx);
         }
         self.state.update(cx, |state, _| {
-            state.crop_rect = None;
-            state.crop_hidden_preview = None;
-            state.crop_history.clear();
-            state.crop_redo.clear();
-            state.crop_offset = (0.0, 0.0);
-            state.crop_rotation = 0.0;
-            state.selection_drag = None;
+            reset_crop_frame(state);
+            clear_crop_history(state);
         });
         cx.notify();
     }
@@ -718,44 +725,37 @@ impl App {
     pub(crate) fn cancel_crop(&mut self, cx: &mut Context<Self>) {
         self.crop_straighten_document_id = None;
         self.state.update(cx, |state, _| {
-            state.crop_rect = None;
-            state.crop_hidden_preview = None;
-            state.crop_history.clear();
-            state.crop_redo.clear();
-            state.crop_offset = (0.0, 0.0);
-            state.crop_rotation = 0.0;
-            state.selection_drag = None;
+            reset_crop_frame(state);
+            clear_crop_history(state);
         });
         cx.notify();
     }
 
     /// Crop-tool Ctrl+Z: restore the previous frame, keeping a redo step.
     pub(crate) fn crop_undo(&mut self, cx: &mut Context<Self>) -> bool {
-        let updated = self.state.update(cx, |state, _| {
-            let Some(previous) = state.crop_history.pop() else {
-                return false;
-            };
-            if let Some(current) = crop_snapshot(state) {
-                state.crop_redo.push(current);
-            }
-            restore_crop_snapshot(state, previous);
-            true
-        });
-        if updated {
-            cx.notify();
-        }
-        updated
+        self.crop_step(CropStep::Undo, cx)
     }
 
     pub(crate) fn crop_redo(&mut self, cx: &mut Context<Self>) -> bool {
+        self.crop_step(CropStep::Redo, cx)
+    }
+
+    fn crop_step(&mut self, direction: CropStep, cx: &mut Context<Self>) -> bool {
         let updated = self.state.update(cx, |state, _| {
-            let Some(next) = state.crop_redo.pop() else {
+            let snapshot = match direction {
+                CropStep::Undo => state.crop_history.pop(),
+                CropStep::Redo => state.crop_redo.pop(),
+            };
+            let Some(snapshot) = snapshot else {
                 return false;
             };
             if let Some(current) = crop_snapshot(state) {
-                state.crop_history.push(current);
+                match direction {
+                    CropStep::Undo => state.crop_redo.push(current),
+                    CropStep::Redo => state.crop_history.push(current),
+                }
             }
-            restore_crop_snapshot(state, next);
+            restore_crop_snapshot(state, snapshot);
             true
         });
         if updated {
@@ -860,7 +860,6 @@ impl App {
     ) -> [f64; 4] {
         let [sx, sy, sw, sh] = drag.start_snapshot.frame;
         let Some(handle) = drag.handle else {
-            // No handle grabbed: the whole rect follows the pointer move.
             let dx = doc.0 - drag.start_doc.0;
             let dy = doc.1 - drag.start_doc.1;
             return [sx + dx, sy + dy, sw, sh];
@@ -889,8 +888,8 @@ impl App {
         self.state.read(cx).crop_rect
     }
 
-    /// Arrow keys move the pending crop frame, clamped to the document
-    /// (step 1, Shift step 10). Other tools ignore the keys.
+    /// Arrow keys move the pending crop frame, clamped to the document (step 1,
+    /// Shift step 10); other tools ignore the keys.
     fn nudge_crop(&mut self, dx: f64, dy: f64, cx: &mut Context<Self>) {
         let tool = self.state.read(cx).active_tool;
         if tool == ToolId::Move {
@@ -927,8 +926,8 @@ impl App {
 }
 
 impl App {
-    /// Crop bar ratio trigger: the list expands inline, like the language list
-    /// (a deferred popup inside a canvas overlay never receives hits).
+    /// Crop bar ratio trigger: the list expands inline, like the language list,
+    /// because a deferred popup inside a canvas overlay never receives hits.
     pub(crate) fn toggle_crop_ratio(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             state.crop_ratio_open = !state.crop_ratio_open;
@@ -946,26 +945,27 @@ impl App {
         cx.notify();
     }
 
-    /// A preset, a recent, or `Lock Current Shape`: refit the pending frame to
-    /// this aspect inside the document and remember it in the recents.
+    /// A preset, a recent, or `Lock Current Shape`: refit the pending frame to this
+    /// aspect inside the document and remember it in the recents.
     pub(crate) fn crop_choose_ratio(&mut self, aspect: (u32, u32), cx: &mut Context<Self>) {
         if aspect.0 == 0 || aspect.1 == 0 {
             return;
         }
-        let fitted = self.active_document_size().ok().map(|(doc_w, doc_h)| {
-            crate::crop_aspect::fit_crop_rect_to_aspect(aspect, doc_w, doc_h, 0.0)
-        });
+        let fitted = self.fitted_crop_rect(aspect);
         self.state.update(cx, |state, _| {
             state.crop_mode = crate::crop_aspect::CropMode::Ratio;
             state.crop_aspect = Some(aspect);
             state.crop_ratio_open = false;
             push_recent(&mut state.recent_crop_ratios, aspect);
-            if let Some(rect) = fitted {
-                push_crop_history(state);
-                state.crop_rect = Some(rect);
-            }
+            commit_fitted_crop(state, fitted);
         });
         cx.notify();
+    }
+
+    fn fitted_crop_rect(&self, target: (u32, u32)) -> Option<[f64; 4]> {
+        self.active_document_size().ok().map(|(doc_w, doc_h)| {
+            crate::crop_aspect::fit_crop_rect_to_aspect(target, doc_w, doc_h, 0.0)
+        })
     }
 
     /// Size mode: the Size fields drive a pixel target.
@@ -977,19 +977,14 @@ impl App {
                 state.crop_size_unit,
             )
         };
-        let fitted = self.active_document_size().ok().map(|(doc_w, doc_h)| {
-            crate::crop_aspect::fit_crop_rect_to_aspect(target, doc_w, doc_h, 0.0)
-        });
+        let fitted = self.fitted_crop_rect(target);
         self.state.update(cx, |state, _| {
             state.crop_mode = crate::crop_aspect::CropMode::Size;
             state.crop_size_target = Some(target);
             state.crop_size_w = format_unit(target.0, unit);
             state.crop_size_h = format_unit(target.1, unit);
             state.crop_ratio_open = false;
-            if let Some(rect) = fitted {
-                push_crop_history(state);
-                state.crop_rect = Some(rect);
-            }
+            commit_fitted_crop(state, fitted);
         });
         cx.notify();
     }
@@ -1052,9 +1047,7 @@ impl App {
         } else {
             target.1 = px;
         }
-        let fitted = self.active_document_size().ok().map(|(doc_w, doc_h)| {
-            crate::crop_aspect::fit_crop_rect_to_aspect(target, doc_w, doc_h, 0.0)
-        });
+        let fitted = self.fitted_crop_rect(target);
         self.state.update(cx, |state, _| {
             state.crop_size_target = Some(target);
             state.crop_size_field = field.min(1);
@@ -1063,10 +1056,7 @@ impl App {
             } else {
                 state.crop_size_h = text.trim().to_string();
             }
-            if let Some(rect) = fitted {
-                push_crop_history(state);
-                state.crop_rect = Some(rect);
-            }
+            commit_fitted_crop(state, fitted);
         });
         cx.notify();
     }
@@ -1082,17 +1072,12 @@ impl App {
             )
         };
         target = (target.1, target.0);
-        let fitted = self.active_document_size().ok().map(|(doc_w, doc_h)| {
-            crate::crop_aspect::fit_crop_rect_to_aspect(target, doc_w, doc_h, 0.0)
-        });
+        let fitted = self.fitted_crop_rect(target);
         self.state.update(cx, |state, _| {
             state.crop_size_target = Some(target);
             state.crop_size_w = h_text;
             state.crop_size_h = w_text;
-            if let Some(rect) = fitted {
-                push_crop_history(state);
-                state.crop_rect = Some(rect);
-            }
+            commit_fitted_crop(state, fitted);
         });
         cx.notify();
     }

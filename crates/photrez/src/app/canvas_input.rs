@@ -1,9 +1,3 @@
-//! Canvas pointer events into the native input chain.
-//!
-//! This is the production path: the hitbox's gpui mouse events reach these
-//! methods, which map window coordinates through the same fit placement the
-//! display seam paints, then mutate the loaded core document.
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -11,7 +5,7 @@ use gpui_kit::{
     Bounds, Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
 };
 use photrez_core::document::content::{
-    LayerType, PtzLayer, SelectionShape as CoreSelectionShape, SelectionState,
+    LayerType, PtzDocumentContent, PtzLayer, SelectionShape as CoreSelectionShape, SelectionState,
 };
 use photrez_core::document::layer_params::{
     ShapeFill, ShapeFillKind, ShapeKind, ShapeParams, ShapeStroke, TextData,
@@ -25,6 +19,7 @@ use super::transform_move::TransformDragUpdate;
 use crate::input_policy::{
     BrushTarget, CursorContext, CursorPolicy, PaintTarget, PendingGesture, brush,
 };
+use crate::services::document::LoadedDocument;
 use crate::state::{SelectionShape, ToolId};
 
 fn crop_replacement_drag_started(pending: &PendingGesture) -> bool {
@@ -52,9 +47,8 @@ pub(crate) struct SetCanvasTool(pub ToolId);
 #[action(namespace = photrez, no_json)]
 pub(crate) struct CancelCanvasGesture;
 
-/// Alt+Right brush adjustment: the size/hardness and screen origin captured
-/// when the drag starts. Live deltas follow the 0.5%/px size and
-/// 0.004/px hardness curves the paint tools are specified with.
+/// Alt+Right brush adjustment: the size/hardness and screen origin captured when
+/// the drag starts; live deltas follow the 0.5%/px size and 0.004/px hardness curves.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BrushAdjust {
     pub eraser: bool,
@@ -283,10 +277,34 @@ impl App {
         }
     }
 
-    /// Reorder one projected layer row through the core history, so the move
-    /// survives reprojection and undo. A row with no core id, which the demo
-    /// fixture can leave behind, reorders through the app's own UI state
-    /// instead, and that path records no history entry.
+    pub(crate) fn move_selected_layer(&mut self, up: bool, cx: &mut Context<Self>) {
+        let (from_row, to_row) = {
+            let state = self.state.read(cx);
+            let Some(index) = state
+                .layers
+                .iter()
+                .position(|row| row.id == state.selected_layer)
+            else {
+                return;
+            };
+            let target = if up {
+                index.checked_sub(1)
+            } else if index + 1 < state.layers.len() {
+                Some(index + 1)
+            } else {
+                None
+            };
+            let Some(target) = target else {
+                return;
+            };
+            (state.layers[index].id, state.layers[target].id)
+        };
+        self.reorder_layer_rows(from_row, to_row, cx);
+    }
+
+    /// Reorder one projected layer row through core history so the move survives
+    /// reprojection and undo; an unprojected demo row reorders through the app's own
+    /// UI state instead and records no history entry.
     pub(crate) fn reorder_layer_rows(
         &mut self,
         from_row: u64,
@@ -320,40 +338,13 @@ impl App {
             cx.notify();
             return;
         };
-        let selected_core = core_id.clone();
-        let result = self.active_doc_id().and_then(|doc_id| {
-            self.apply_core_command(
-                &doc_id,
-                Command::Reorder {
-                    id: core_id,
-                    to: to_index,
-                },
-                true,
-                cx,
-            )
-        });
-        match result {
-            Ok(()) => {
-                self.state.update(cx, |state, _| {
-                    if let Some(row) = state
-                        .layers
-                        .iter()
-                        .find(|row| row.core_id.as_deref() == Some(selected_core.as_str()))
-                    {
-                        state.selected_layer = row.id;
-                    }
-                });
-                self.set_status_error(None, cx);
-            }
-            Err(error) => self.set_status_error(Some(format!("Reorder: {error}")), cx),
-        }
+        self.apply_layer_reorder(core_id, to_index, cx);
         cx.notify();
     }
 
-    /// Reorder one row relative to another, landing it above or below the
-    /// target row, without using the target row's identity. This is what the
-    /// panel drop handler calls after it has resolved the pointer against the
-    /// row's bounds and the Background clamp.
+    /// Reorder one row relative to another, landing it above or below the target row
+    /// without using the target row's identity; the panel drop handler calls this after
+    /// resolving the pointer against the row's bounds and the Background clamp.
     pub(crate) fn reorder_layer_with_position(
         &mut self,
         from_row: u64,
@@ -411,9 +402,9 @@ impl App {
         self.reorder_layer_to_index(from_row, to_index, cx);
     }
 
-    /// Same-document reorder landing at an absolute index of the stack. The
-    /// index is post-removal: the core removes the layer, then inserts it at
-    /// `to_index` (clamped to the new length).
+    /// Same-document reorder landing at an absolute index: the index is post-removal,
+    /// because the core removes the layer, then inserts it at `to_index` (clamped to
+    /// the new length).
     fn reorder_layer_to_index(&mut self, from_row: u64, to_index: usize, cx: &mut Context<Self>) {
         let projected = {
             let state = self.state.read(cx);
@@ -437,6 +428,11 @@ impl App {
             cx.notify();
             return;
         };
+        self.apply_layer_reorder(core_id, to_index, cx);
+        cx.notify();
+    }
+
+    fn apply_layer_reorder(&mut self, core_id: String, to_index: usize, cx: &mut Context<Self>) {
         let selected_core = core_id.clone();
         let result = self.active_doc_id().and_then(|doc_id| {
             self.apply_core_command(
@@ -464,7 +460,6 @@ impl App {
             }
             Err(error) => self.set_status_error(Some(format!("Reorder: {error}")), cx),
         }
-        cx.notify();
     }
 
     pub(crate) fn active_doc_id(&self) -> Result<String, String> {
@@ -474,22 +469,36 @@ impl App {
             .ok_or_else(|| "no active document".to_string())
     }
 
-    pub(crate) fn active_document_size(&self) -> Result<(f64, f64), String> {
+    pub(crate) fn active_loaded(&self) -> Result<(String, &LoadedDocument), String> {
         let doc_id = self.active_doc_id()?;
         let loaded = self
             .sessions
             .get(&doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document();
+        Ok((doc_id, loaded))
+    }
+
+    pub(crate) fn active_content(&self) -> Result<(String, PtzDocumentContent), String> {
+        let (doc_id, loaded) = self.active_loaded()?;
+        let content = loaded
+            .content_snapshot()
+            .ok_or_else(|| "loaded content is missing".to_string())?
+            .clone();
+        Ok((doc_id, content))
+    }
+
+    pub(crate) fn active_document_size(&self) -> Result<(f64, f64), String> {
+        let (_, loaded) = self.active_loaded()?;
         let content = loaded
             .content_snapshot()
             .ok_or_else(|| "loaded content is missing".to_string())?;
         Ok((content.width, content.height))
     }
 
-    /// One live rotation of the committed pixel selection about its centre.
-    /// The rectangle stays fixed; only the angle moves
-    /// until the pointer is released, which commits one `SetSelection`.
+    /// One live rotation of the committed pixel selection about its centre: the
+    /// rectangle stays fixed and only the angle moves until release commits one
+    /// `SetSelection`.
     pub(crate) fn committed_selection(&self) -> Option<SelectionState> {
         let doc_id = self
             .active_document
@@ -501,24 +510,11 @@ impl App {
             .and_then(|content| content.selection.clone())
     }
 
-    /// The document layer selected in the Layers panel.
-    ///
-    /// Falls back to the first raster layer when the rows are not projected
-    /// (demo/seed state). A projected selection names one concrete core layer.
+    /// The document layer selected in the Layers panel, or the first raster layer when
+    /// the rows are not projected (demo/seed state); a projected selection names one
+    /// concrete core layer.
     pub(crate) fn selected_layer(&self, cx: &Context<Self>) -> Result<(String, PtzLayer), String> {
-        let doc_id = self
-            .active_document
-            .as_ref()
-            .map(|document| document.doc_id.clone())
-            .ok_or_else(|| "no active document".to_string())?;
-        let loaded = self
-            .sessions
-            .get(&doc_id)
-            .ok_or_else(|| "active session is missing".to_string())?
-            .loaded_document();
-        let content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let (doc_id, content) = self.active_content()?;
         let state = self.state.read(cx);
         if state.selected_layers.is_empty() && state.layers.iter().any(|row| row.core_id.is_some())
         {
@@ -674,19 +670,7 @@ impl App {
         allow_locked: bool,
         cx: &Context<Self>,
     ) -> Result<(String, PtzLayer), String> {
-        let doc_id = self
-            .active_document
-            .as_ref()
-            .map(|document| document.doc_id.clone())
-            .ok_or_else(|| "no active document".to_string())?;
-        let loaded = self
-            .sessions
-            .get(&doc_id)
-            .ok_or_else(|| "active session is missing".to_string())?
-            .loaded_document();
-        let content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let (doc_id, content) = self.active_content()?;
         let state = self.state.read(cx);
         let primary_core = state
             .layers
@@ -721,9 +705,9 @@ impl App {
         Ok((doc_id, layer))
     }
 
-    /// The raster layer a brush stroke targets. Unlike [`App::active_paint_target`]
-    /// this copies no pixels: the preview reads the canonical crop and the
-    /// commit reads the store.
+    /// The raster layer a brush stroke targets: unlike [`App::active_paint_target`] it
+    /// copies no pixels, because the preview reads the canonical crop and the commit
+    /// reads the store.
     fn active_brush_target(
         &self,
         display_scale: f64,
@@ -749,9 +733,9 @@ impl App {
         })
     }
 
-    /// The selected raster layer as an owned base-pixel buffer, for the
-    /// non-brush pixel tools. `allow_locked` is true for the read-only
-    /// eyedropper; write tools pass false.
+    /// The selected raster layer as an owned base-pixel buffer for the non-brush pixel
+    /// tools; `allow_locked` is true for the read-only eyedropper, and write tools pass
+    /// false.
     fn active_paint_target(
         &self,
         allow_locked: bool,
@@ -807,11 +791,6 @@ pub(crate) fn crop_cursor_for_handle(
     }
 }
 
-/// The zoom the display currently applies to the document, clamped to the
-/// native-resolution ceiling. The live preview renders at this scale; the
-/// pointer-up commit stays full-resolution.
-/// Weighted ring-buffer smoothing: each
-/// move is averaged with recent points, newest weighted heaviest.
 fn cursor_for_handle(handle: crate::app::transform_geometry::Handle) -> CursorPolicy {
     use crate::app::transform_geometry::Handle;
     match handle {
@@ -912,8 +891,8 @@ pub(crate) fn display_scale(
     .unwrap_or(1.0)
 }
 
-/// Edge cap for one scaled preview raster. `PHOTREZ_PREVIEW_MAX_EDGE` allows
-/// the A/B sweep (128/256/384) without a rebuild.
+/// Edge cap for one scaled preview raster; `PHOTREZ_PREVIEW_MAX_EDGE` allows the
+/// A/B sweep (128/256/384) without a rebuild.
 fn preview_max_edge() -> u32 {
     std::env::var("PHOTREZ_PREVIEW_MAX_EDGE")
         .ok()
@@ -975,10 +954,8 @@ pub(crate) fn canvas_doc_coords(
     Some((x as f64, y as f64))
 }
 
-/// Window position to document coordinates without the page containment test.
-/// Pointer-following chrome (the paint cursor ring) stays visible over the
-/// pasteboard because it maps through the camera's screen-to-document transform
-/// without the page containment test.
+/// Window position to document coordinates without the page containment test, so
+/// pointer-following chrome (the paint cursor ring) stays visible over the pasteboard.
 pub(crate) fn canvas_doc_position(
     position: Point<Pixels>,
     bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,

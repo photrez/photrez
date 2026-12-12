@@ -1,7 +1,3 @@
-//! Slider input for every track host: click and drag map the pointer's x
-//! position over the laid-out track to a value, and the arrow keys step that
-//! value in its own units.
-
 use gpui_kit::{AppContext, Context, KeyDownEvent, Window};
 
 use crate::state::{SliderTarget, ToolId};
@@ -9,15 +5,46 @@ use crate::state::{SliderTarget, ToolId};
 use super::App;
 use super::brush_menu::paint_size_to_slider;
 
-/// A value waiting for the next frame: one adjustment channel or one opacity.
-/// The slider holds one drag at a time, so one slot is enough.
+/// A value waiting for the next frame: one adjustment channel or one opacity;
+/// the slider holds one drag at a time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PendingSliderUpdate {
     Adjustment { channel: u8, value: f64 },
     Opacity { value: f64 },
 }
 
+impl PendingSliderUpdate {
+    fn label(self) -> &'static str {
+        match self {
+            PendingSliderUpdate::Adjustment { .. } => "Adjust",
+            PendingSliderUpdate::Opacity { .. } => "Opacity",
+        }
+    }
+}
+
+impl SliderTarget {
+    fn adjustment_channel(self) -> u8 {
+        match self {
+            SliderTarget::AdjustmentContrast => 1,
+            SliderTarget::AdjustmentSaturation => 2,
+            _ => 0,
+        }
+    }
+}
+
 pub(crate) type PreviewLayers = Vec<(String, u32, u32, Vec<u8>)>;
+
+pub(super) fn adjustment_channel_mut(
+    adjustment: &mut photrez_core::document::content::BasicAdjustment,
+    channel: u8,
+) -> &mut f64 {
+    match channel {
+        0 => &mut adjustment.brightness,
+        1 => &mut adjustment.contrast,
+        _ => &mut adjustment.saturation,
+    }
+}
+
 pub(crate) type PreviewSnapshot = (
     String,
     String,
@@ -163,11 +190,9 @@ impl App {
             self.pending_slider_update = Some(update);
             return;
         }
-        // The first move of a frame applies now so the preview appears on
-        // the very next render; later moves that arrive before that render
-        // coalesce into one apply through the frame callback. A value an
-        // invalidated preview retained is older than this move, so the
-        // immediate apply supersedes it instead of committing it on release.
+        // The first move of a frame applies now so the preview appears on the next
+        // render; later moves coalesce through the frame callback, and an older
+        // retained value is superseded instead of committed on release.
         self.pending_slider_update = None;
         self.slider_frame_pending = true;
         let generation = self.slider_frame_generation;
@@ -194,14 +219,12 @@ impl App {
         self.slider_frame_generation = self.slider_frame_generation.wrapping_add(1);
     }
 
-    /// A live write to a layer the open opacity drag covers supersedes the
-    /// drag. Drop its queued value and preview so releasing the slider cannot
-    /// put back the value it held before the write.
+    /// A live write to a layer the open opacity drag covers supersedes the drag, so
+    /// releasing the slider cannot restore the value it held before the write.
     #[cfg(feature = "agent-bridge")]
     pub(crate) fn cancel_opacity_drag_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
-        // The drag commits to the primary selected layer, so a write to any
-        // other layer in a multi-selection must leave the drag alone. A
-        // brightness drag is unrelated even on the same layer.
+        // The drag commits to the primary selected layer, so a write to any other
+        // layer, or a brightness drag on the same layer, must leave it alone.
         let same_layer = self
             .selected_layer(cx)
             .is_ok_and(|(_, layer)| layer.id == layer_id);
@@ -211,9 +234,9 @@ impl App {
         self.discard_slider_drag(cx);
     }
 
-    /// A live adjustment write supersedes an open adjustment drag on the
-    /// same layer: the write sets every channel, so releasing the slider
-    /// afterwards would restore the drag's retained values over it.
+    /// A live adjustment write supersedes an open adjustment drag on the same layer:
+    /// the write sets every channel, so releasing the slider would restore the drag's
+    /// retained values over it.
     #[cfg(feature = "agent-bridge")]
     pub(crate) fn cancel_adjustment_drag_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
         let same_layer = self
@@ -225,10 +248,9 @@ impl App {
         self.discard_slider_drag(cx);
     }
 
-    /// A live write to a layer the preview stack captured makes an in-flight
-    /// preview composite stale: it holds pixels from before the write. Drop
-    /// only the preview. The drag stays, and its newest value moves into the
-    /// pending slot so the release still commits it.
+    /// A live write makes an in-flight preview composite stale: drop only the preview,
+    /// keep the drag, and move its newest value into the pending slot so the release
+    /// still commits it.
     #[cfg(any(feature = "agent-bridge", test))]
     pub(crate) fn invalidate_slider_preview_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
         let captured = self.slider_preview.as_ref().is_some_and(|preview| {
@@ -261,8 +283,8 @@ impl App {
             self.discard_slider_preview_patches(cx);
         }
         self.clear_queued_slider_update();
-        // The running job still holds the pre-write value. Invalidate it so
-        // a failed composite cannot apply that value to core.
+        // The running job still holds the pre-write value; invalidate it so a failed
+        // composite cannot apply that value to core.
         invalidate_slider_preview_job(
             &mut self.slider_preview_job_active,
             &mut self.slider_preview_job_generation,
@@ -278,18 +300,14 @@ impl App {
     }
 
     fn apply_core_slider_update(&mut self, update: PendingSliderUpdate, cx: &mut Context<Self>) {
-        let (label, result) = match update {
+        let label = update.label();
+        let result = match update {
             PendingSliderUpdate::Adjustment { channel, value } => {
-                ("Adjust", self.set_selected_adjustment(channel, value, cx))
+                self.set_selected_adjustment(channel, value, cx)
             }
-            PendingSliderUpdate::Opacity { value } => {
-                ("Opacity", self.set_selected_layer_opacity(value, cx))
-            }
+            PendingSliderUpdate::Opacity { value } => self.set_selected_layer_opacity(value, cx),
         };
-        match result {
-            Ok(()) => self.set_status_error(None, cx),
-            Err(error) => self.set_status_error(Some(format!("{label}: {error}")), cx),
-        }
+        self.report_slider_result(label, result, cx);
     }
 
     fn apply_core_slider_update_async(
@@ -297,16 +315,22 @@ impl App {
         update: PendingSliderUpdate,
         cx: &mut Context<Self>,
     ) {
+        let label = update.label();
         let result = match update {
             PendingSliderUpdate::Adjustment { channel, value } => {
                 self.apply_adjustment_async(channel, value, cx)
             }
             PendingSliderUpdate::Opacity { value } => self.apply_opacity_async(value, cx),
         };
-        let label = match update {
-            PendingSliderUpdate::Adjustment { .. } => "Adjust",
-            PendingSliderUpdate::Opacity { .. } => "Opacity",
-        };
+        self.report_slider_result(label, result, cx);
+    }
+
+    fn report_slider_result(
+        &mut self,
+        label: &str,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(()) => self.set_status_error(None, cx),
             Err(error) => self.set_status_error(Some(format!("{label}: {error}")), cx),
@@ -322,19 +346,11 @@ impl App {
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
         let mut adjustment = layer.basic_adjustment.clone().unwrap_or_default();
         let value = value.clamp(-100.0, 100.0);
-        let current = match channel {
-            0 => adjustment.brightness,
-            1 => adjustment.contrast,
-            _ => adjustment.saturation,
-        };
-        if current == value {
+        let channel_value = adjustment_channel_mut(&mut adjustment, channel);
+        if *channel_value == value {
             return Ok(());
         }
-        match channel {
-            0 => adjustment.brightness = value,
-            1 => adjustment.contrast = value,
-            _ => adjustment.saturation = value,
-        }
+        *channel_value = value;
         self.apply_slider_core_command(
             &doc_id,
             photrez_core::protocol::Command::SetAdjustment {
@@ -407,11 +423,7 @@ impl App {
         match update {
             PendingSliderUpdate::Adjustment { channel, value } => {
                 let mut adjustment = layer.basic_adjustment.clone().unwrap_or_default();
-                match channel {
-                    0 => adjustment.brightness = value.clamp(-100.0, 100.0),
-                    1 => adjustment.contrast = value.clamp(-100.0, 100.0),
-                    _ => adjustment.saturation = value.clamp(-100.0, 100.0),
-                }
+                *adjustment_channel_mut(&mut adjustment, channel) = value.clamp(-100.0, 100.0);
                 layer.has_adjustments = Some(
                     adjustment.brightness != 0.0
                         || adjustment.contrast != 0.0
@@ -565,10 +577,9 @@ impl App {
         cx.notify();
     }
 
-    /// Build the downscaled runnable preview stack on the first move of a
-    /// drag. Returns false when the drag must fall back to the full exact
-    /// path: no document or layer, any non-raster layer, or a pixel store
-    /// that cannot be read.
+    /// Build the downscaled preview stack on the first move of a drag; false means the
+    /// drag falls back to the exact path (no document or layer, a non-raster layer,
+    /// or an unreadable pixel store).
     fn ensure_slider_preview(
         &mut self,
         update: PendingSliderUpdate,
@@ -700,8 +711,8 @@ impl App {
         cx.notify();
     }
 
-    /// The keyboard path for a track. Each target reads its own current value
-    /// and writes through the setter the pointer path uses.
+    /// The keyboard path for a track: each target reads its own current value and
+    /// writes through the setter the pointer path uses.
     pub(crate) fn slider_key(
         &mut self,
         target: SliderTarget,
@@ -780,11 +791,7 @@ impl App {
             SliderTarget::AdjustmentBrightness
             | SliderTarget::AdjustmentContrast
             | SliderTarget::AdjustmentSaturation => {
-                let channel = match target {
-                    SliderTarget::AdjustmentBrightness => 0,
-                    SliderTarget::AdjustmentContrast => 1,
-                    _ => 2,
-                };
+                let channel = target.adjustment_channel();
                 let current = {
                     let state = self.state.read(cx);
                     match channel {
@@ -804,16 +811,7 @@ impl App {
                 let Some(value) = Self::stepped(current, key, 10.0, 400.0) else {
                     return false;
                 };
-                let percent = value.round() as u32;
-                let state = self.state.read(cx);
-                if state.print_scale_percent == percent && !state.print_scale_to_fit {
-                    return true;
-                }
-                self.state.update(cx, |state, _| {
-                    state.print_scale_percent = percent;
-                    state.print_scale_to_fit = false;
-                });
-                cx.notify();
+                self.set_print_scale_percent(value.round() as u32, cx);
             }
             SliderTarget::LayerOpacity => {
                 let current = self.state.read(cx).layer_opacity * 100.0;
@@ -860,6 +858,18 @@ impl App {
         }
     }
 
+    fn set_print_scale_percent(&mut self, percent: u32, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        if state.print_scale_percent == percent && !state.print_scale_to_fit {
+            return;
+        }
+        self.state.update(cx, |state, _| {
+            state.print_scale_percent = percent;
+            state.print_scale_to_fit = false;
+        });
+        cx.notify();
+    }
+
     fn set_slider_from_x(
         &mut self,
         target: SliderTarget,
@@ -892,17 +902,11 @@ impl App {
         match target {
             SliderTarget::Tolerance => {
                 let result = self.set_fill_tolerance((fraction * 255.0).round(), cx);
-                match result {
-                    Ok(()) => self.set_status_error(None, cx),
-                    Err(error) => self.set_status_error(Some(format!("Tolerance: {error}")), cx),
-                }
+                self.report_slider_write("Tolerance", result, cx);
             }
             SliderTarget::TextStrokeWidth => {
                 let result = self.set_text_stroke_width(1.0 + fraction * 99.0, cx);
-                match result {
-                    Ok(()) => self.set_status_error(None, cx),
-                    Err(error) => self.set_status_error(Some(format!("Text: {error}")), cx),
-                }
+                self.report_slider_write("Text", result, cx);
             }
             SliderTarget::BrushMenuSize
             | SliderTarget::BrushMenuHardness
@@ -921,25 +925,13 @@ impl App {
             SliderTarget::PrintScale => {
                 // The print scale field: min 10, max 400.
                 let pct = (10.0 + fraction * 390.0).round().clamp(10.0, 400.0) as u32;
-                let state = self.state.read(cx);
-                if state.print_scale_percent == pct && !state.print_scale_to_fit {
-                    return;
-                }
-                self.state.update(cx, |state, _| {
-                    state.print_scale_percent = pct;
-                    state.print_scale_to_fit = false;
-                });
-                cx.notify();
+                self.set_print_scale_percent(pct, cx);
             }
             SliderTarget::AdjustmentBrightness
             | SliderTarget::AdjustmentContrast
             | SliderTarget::AdjustmentSaturation => {
                 // Centre-origin track: 50% is 0, the ends are -100/+100.
-                let channel = match target {
-                    SliderTarget::AdjustmentBrightness => 0,
-                    SliderTarget::AdjustmentContrast => 1,
-                    _ => 2,
-                };
+                let channel = target.adjustment_channel();
                 let value = (fraction * 200.0 - 100.0).round();
                 self.queue_slider_update(
                     PendingSliderUpdate::Adjustment { channel, value },
@@ -962,15 +954,15 @@ impl App {
     }
 }
 
-/// A live write supersedes the drag only when both the property and the
-/// primary layer match. A brightness drag on the same layer keeps its value.
+/// A live write supersedes the drag only when the property and the primary layer
+/// both match; a brightness drag on the same layer keeps its value.
 #[cfg(any(feature = "agent-bridge", test))]
 fn opacity_drag_covers(drag_opacity: bool, same_layer: bool) -> bool {
     drag_opacity && same_layer
 }
 
-/// Drop the current preview job. The generation bump makes any in-flight
-/// completion stale, and clearing the flag lets the next update start a job.
+/// Drop the preview job: the generation bump makes any in-flight completion stale,
+/// and clearing the flag lets the next update start a job.
 fn invalidate_slider_preview_job(job_active: &mut bool, generation: &mut u64) {
     *job_active = false;
     *generation = generation.wrapping_add(1);

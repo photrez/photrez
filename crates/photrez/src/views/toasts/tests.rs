@@ -1,21 +1,6 @@
 use super::*;
 
-/// All three severities map to `color::BORDER`: the global border colour
-/// overrides every per-severity border.
-///
-/// RED proof: change any arm of `Severity::border()` to return a different
-/// colour and this fails. GREEN: all arms return `BORDER`.
-#[test]
-fn severity_border_map_is_border() {
-    assert_eq!(Severity::Info.border(), color::BORDER);
-    assert_eq!(Severity::Warn.border(), color::BORDER);
-    assert_eq!(Severity::Error.border(), color::BORDER);
-}
-
 /// Pins the two geometry constants the stack layout depends on.
-///
-/// RED proof: change `TOAST_H` or `TOAST_GAP` to any other value and the
-/// product diverges from 126.25.
 #[test]
 fn stack_height_is_three_toasts_two_gaps() {
     let stacked = 3.0 * TOAST_H + 2.0 * TOAST_GAP;

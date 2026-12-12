@@ -30,25 +30,16 @@ const GHOST_TILE: f32 = 20.0;
 const GHOST_TILE_RADIUS: f32 = 2.0;
 const GHOST_TILE_ICON: f32 = 12.0;
 
-/// The colour of the 1px rule closing every layer row.
-///
-/// DIVIDER at 10% over the row would name a 2/255 step a capture would never
-/// notice. The rule that reaches the screen is the app-wide border override
-/// ([`color::BORDER`]), so this is rgb(51,51,51): a 21/255 step over the
-/// rgb(30,30,30) panel, on the row's bottom edge. Kept as a function so the
-/// tier is assertable without a window; the width is a fixed 1px.
+/// The colour of the 1px rule closing every layer row: [`color::BORDER`],
+/// rgb(51,51,51), a 21/255 step over the rgb(30,30,30) panel.
+/// Kept as a function so the tier is assertable without a window.
 pub(super) fn row_hairline_colour() -> Hsla {
     color::BORDER
 }
 
-/// The row's own fill, in three branches: full `ROW_ACTIVE` on
-/// the active row, the same colour at 70% on a row selected without being
-/// active, and nothing on the rest.
-///
-/// The middle tier is a 5/255 step over the panel - the ratified pixel gate
-/// cannot see it, which is why this build does not paint it. A multi-selection
-/// therefore reads as one bright row plus a column of dimmed ones rather than
-/// a block of identical ones.
+/// The row's own fill in three branches: full `ROW_ACTIVE` on the active row,
+/// the same colour at 70% on a selected row, nothing otherwise. The middle tier
+/// is a 5/255 step the pixel gate cannot see, so this build does not paint it.
 pub(super) fn row_fill(active: bool, selected: bool) -> Hsla {
     if active {
         color::ROW_ACTIVE
@@ -65,11 +56,8 @@ pub(super) fn row_fill(active: bool, selected: bool) -> Hsla {
     }
 }
 
-/// White at 3%, the fill an unselected row takes while the pointer is on it.
-///
-/// Only the third branch asks for it, so a selected row keeps
-/// its own fill tier and never takes this one; the step it makes over the panel
-/// is 7/255.
+/// White at 3%: the fill an unselected row takes on hover. Only the third
+/// branch asks for it; the step over the panel is 7/255.
 pub(super) fn row_hover_fill() -> Hsla {
     Hsla {
         h: 0.0,
@@ -80,11 +68,9 @@ pub(super) fn row_hover_fill() -> Hsla {
 }
 
 /// The tile the drag ghost leads with, so a floating chip still reads as the
-/// layer it came from.
-///
-/// The design gives non-text layers a 20px dark tile carrying the layers glyph;
-/// its adjustment and text variants branch on the layer's type, which the
-/// projected rows do not carry.
+/// layer it came from. Non-text layers get a 20px dark tile with the layers
+/// glyph; the adjustment and text variants are unreachable because projected
+/// rows do not carry the layer type.
 fn ghost_tile() -> impl IntoElement {
     div()
         .id("layer-drag-ghost-tile")
@@ -98,8 +84,7 @@ fn ghost_tile() -> impl IntoElement {
         .rounded(px(GHOST_TILE_RADIUS))
         .border_1()
         .border_color(color::WHITE_10)
-        // Black at 50% has no token here (`BLACK_40` and `BLACK_55` flank it),
-        // so the tile names the alpha.
+        // Black at 50% has no token (`BLACK_40` and `BLACK_55` flank it).
         .bg(Hsla {
             h: 0.0,
             s: 0.0,
@@ -115,12 +100,8 @@ fn ghost_tile() -> impl IntoElement {
 }
 
 /// The layer stack: a scrollable column with a 6px reserved gutter, bordered
-/// top and bottom.
-///
-/// The right padding is the scrollbar gutter; see the module docs on why 254
-/// and 260 are both correct answers here. `border_y` is [`color::BORDER`] and
-/// not [`color::DIVIDER`]: the recorded frame reads `#333333` on both edges
-/// (y=164 and y=572).
+/// top and bottom. `border_y` is [`color::BORDER`], not [`color::DIVIDER`]:
+/// the recorded frame reads `#333333` on both edges (y=164 and y=572).
 pub(super) fn layer_list(
     layers: &[LayerRow],
     flags: &[crate::state::LayerFlags],
@@ -131,11 +112,8 @@ pub(super) fn layer_list(
     cx: &Context<crate::app::App>,
 ) -> Div {
     if layers.is_empty() {
-        // The empty state: a centred layers glyph with two localized
-        // lines, on the same bordered list box (mirrors the properties
-        // panel's no-document branch). The rhythm matches the presets
-        // stub's card: 12px from the glyph to the title, 4px from the
-        // title to its supporting line.
+        // The empty state mirrors the properties panel's no-document branch:
+        // 12px from the glyph to the title, 4px to the supporting line.
         return v_flex()
             .key_context("LayersPanel")
             .w_full()
@@ -224,24 +202,11 @@ struct RowView<'a> {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
-/// A 50px row with a 10px child gap and 14px side inset. Its fill and its
-/// inner edge follow three branches - see [`row_fill`], which is full
-/// `ROW_ACTIVE` and a 1px inset `ACCENT` ring at 40% alpha on the active row,
-/// the same fill at 70% and a 20% ring on a row selected without being
-/// active, and no fill plus white/3% on hover for the rest.
-///
-/// The ring is an overlay child with its own 1px border, not an inset shadow:
-/// the shadow shares its last pixel with the row's bottom rule and loses, so
-/// the ring reads open at the bottom, while the reference closes it on all
-/// four sides just inside the rule. The overlay's border box stops at the
-/// padding edge, so its bottom line sits directly above the rule.
-///
-/// The row's bottom rule is a real border, because a bottom-only border leaves
-/// the content 49px of 50 - the same box the row's own layout works in.
-///
-/// The id is the stable `layer-row-<id>` form: both the drag source and
-/// the drop target are this same element, and the mounted test addresses it by
-/// that string.
+/// A 50px row with a 10px child gap and 14px side inset. The ring is an overlay
+/// child with its own 1px border, not an inset shadow: the shadow shares its
+/// last pixel with the row's bottom rule and loses. The bottom rule is a real
+/// border, so content keeps 49px of the 50. The id is the stable
+/// `layer-row-<id>` form used by both the drag source and the drop target.
 fn layer_row(
     layer: &LayerRow,
     view: RowView<'_>,
@@ -274,9 +239,8 @@ fn layer_row(
               cx: &mut Context<crate::app::App>| {
             let modifiers = event.modifiers();
             let toggle = modifiers.control || modifiers.platform;
-            // Selecting another layer commits an open
-            // text session first (click-away), so the overlay never edits a
-            // layer the panel has stopped highlighting.
+            // Selecting another layer commits an open text session first, so the
+            // overlay never edits a layer the panel has stopped highlighting.
             let clicked_core = state_for_click
                 .read(cx)
                 .layers
@@ -347,9 +311,7 @@ fn layer_row(
                 s.layer_drag_active = true;
                 s.layer_drag_source = drag_source.clone();
             });
-            // The ghost is a fixed row-sized chip and does not track the pointer
-            // offset; anchor it to the grab point if the drag ever needs to feel
-            // attached to the cursor.
+            // The ghost is a fixed row-sized chip and does not track the pointer.
             cx.new(|_| LayerDragGhost {
                 name: ghost_name.clone(),
             })
@@ -379,11 +341,9 @@ fn layer_row(
         },
     );
 
-    // The inner edge, in two tiers: accent at 40% on the active row, at 20% on
-    // a row that is selected without being active, and nothing on the rest.
-    // Painted as an overlay ring (below), not an inset shadow: the shadow
-    // shares its last pixel with the row's bottom rule and loses, which reads
-    // as a ring open at the bottom; the reference closes it on all four sides.
+    // The inner edge in two tiers: accent at 40% on the active row, 20% on a
+    // selected one. An overlay ring, not an inset shadow, which loses its last
+    // pixel to the bottom rule.
     let accent = |alpha: f32| Hsla {
         h: color::ACCENT.h,
         s: color::ACCENT.s,
@@ -414,8 +374,7 @@ fn layer_row(
         .bg(row_fill(active, selected))
         .when(!selected, |el| el.hover(|s| s.bg(row_hover_fill())))
         .when(dragging_source, |el| {
-            // The reference dims the row the drag came from and announces
-            // the state; the floating ghost carries the readable content.
+            // The source row dims and announces its state; the ghost carries the content.
             el.opacity(0.35).aria_label("Dragging layer")
         })
         .on_click(on_click)
@@ -477,15 +436,8 @@ fn layer_row(
                 },
                 None,
                 cx,
-                div()
-                    .id(format!("layer-eye-{id}"))
+                row_icon_button(format!("layer-eye-{id}"))
                     .test_support()
-                    .w(px(ROW_BTN))
-                    .h(px(ROW_BTN))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
                     .on_click(
                         cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
@@ -515,11 +467,7 @@ fn layer_row(
                     .test_support()
                     .on_click(
                         cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
-                            let double = match event {
-                                gpui_kit::ClickEvent::Mouse(click) => click.up.click_count >= 2,
-                                _ => false,
-                            };
-                            if double {
+                            if is_double_click(event) {
                                 cx.stop_propagation();
                                 if let Some(core_id) = thumb_core.clone() {
                                     app.open_layer_row_double_click(core_id, window, cx);
@@ -546,11 +494,7 @@ fn layer_row(
                 // falls through to the row's select.
                 .on_click(
                     cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
-                        let double = match event {
-                            gpui_kit::ClickEvent::Mouse(click) => click.up.click_count >= 2,
-                            _ => false,
-                        };
-                        if double {
+                        if is_double_click(event) {
                             cx.stop_propagation();
                             if let Some(core_id) = rename_core.clone() {
                                 app.open_layer_row_double_click(core_id.clone(), window, cx);
@@ -614,15 +558,8 @@ fn layer_row(
         .when_some(layer.core_id.clone(), |el, core_id| {
             let lock_id = core_id.clone();
             el.child(
-                div()
-                    .id(format!("layer-lock-{id}"))
+                row_icon_button(format!("layer-lock-{id}"))
                     .test_support()
-                    .w(px(ROW_BTN))
-                    .h(px(ROW_BTN))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
                     .on_click(
                         cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
@@ -677,12 +614,10 @@ fn layer_row(
         })
 }
 
-/// One reorder chevron: hover-revealed by the row's group, and disabled with
-/// The indicator sits at 20% opacity when the row already sits at that end of
-/// the stack.
+/// One reorder chevron, hover-revealed by the row's group. It sits at 20%
+/// opacity when the row already sits at that end of the stack.
 ///
-/// The disabled button keeps its paint but gets no handler, which is what
-/// disabling does in the row as well.
+/// A disabled button keeps its paint but gets no handler, as elsewhere in the row.
 fn move_button(
     row_id: u64,
     direction: &'static str,
@@ -736,12 +671,9 @@ const ROW_BTN: f32 = 24.0;
 const ROW_EYE_ICON: f32 = 16.0;
 const ROW_LOCK_ICON: f32 = 14.0;
 
-/// The chip GPUI paints under the pointer while a row is dragged.
-///
-/// The ghost is the row itself floating above the list;
-/// this is the same 50px row minus the layer bitmap, drawn only mid-drag so the
-/// resting tree stays identical to the baseline. [`ghost_tile`] stands in for
-/// the thumbnail so the chip still names a layer.
+/// The chip GPUI paints under the pointer while a row is dragged: the same
+/// 50px row minus the bitmap, drawn only mid-drag so the resting tree matches
+/// the baseline. [`ghost_tile`] stands in for the thumbnail.
 struct LayerDragGhost {
     name: String,
 }
@@ -836,4 +768,22 @@ pub(crate) fn layer_thumb(
         );
     }
     frame
+}
+
+fn row_icon_button(id: String) -> gpui_kit::Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(ROW_BTN))
+        .h(px(ROW_BTN))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+}
+
+fn is_double_click(event: &gpui_kit::ClickEvent) -> bool {
+    match event {
+        gpui_kit::ClickEvent::Mouse(click) => click.up.click_count >= 2,
+        _ => false,
+    }
 }

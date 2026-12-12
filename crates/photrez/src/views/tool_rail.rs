@@ -1,30 +1,3 @@
-//! The left tool rail.
-//!
-//! The rail draws the per-tool active state from a per-tool `active_tool`
-//! input rather than a hardcoded resting state, so the per-tool `option-*`
-//! shots highlight the correct button.
-//!
-//! # Omitted (interaction only - cannot affect a static screenshot)
-//!
-//! * Tooltips (`placement="right"`, `shortcut`)
-//! * the selection-variant fly-out popover (right-click)
-//! * the disabled mode - half opacity, no pointer response, desaturated
-//! * the 100ms and 150ms transitions - GPUI has no declarative
-//!   per-element transition
-//!
-//! # Transcription notes
-//!
-//! * The recorded stack levels 10 and 20 need no equivalent: GPUI paints
-//!   siblings in tree order, and the element order already lists bg-swatch ->
-//!   fg-swatch -> swap button, so the stacking comes out identical.
-//! * The divider's auto top margin pins the swatch stack to the bottom.
-//!
-//! # `ToolId -> icon/active` mapping
-//!
-//! The button-to-icon/active mapping keys every button by the typed `ToolId`
-//! on the `Tool` struct and compares it against the `active_tool` argument,
-//! so the correct button is lit for the active tool.
-
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
@@ -34,30 +7,20 @@ use crate::icons;
 use crate::state::{AppState, SelectionShape, ToolId};
 use crate::tokens::{color, dim};
 
-/// One rail entry: a button plus its optional variant indicator. `has_variants`
-/// drives the bottom-right micro-indicator; only `selection` has variants.
 struct Tool {
-    /// `ToolId` - the typed tool the button represents. Compared against
-    /// `active_tool` in `tool_button`.
     tool_id: ToolId,
-    /// `id` - the tool's id string, reused as the GPUI `ElementId` so
-    /// buttons are hit-testable (gpui only hit-tests an element that has an
-    /// id).
+    /// Stable element id required for hit testing.
     id: &'static str,
-    /// The tooltip label key, already in the catalog.
     label_key: &'static str,
-    /// The shortcut letter the tooltip shows, matching the rail's own key bindings.
     shortcut: &'static str,
     icon: &'static [u8],
     has_variants: bool,
 }
 
-/// The rail entry's position in the column, for the tooltip overlay's origin.
 pub(crate) fn tool_index(id: &str) -> Option<usize> {
     TOOLS.iter().position(|tool| tool.id == id)
 }
 
-/// The tooltip label key and shortcut letter a rail entry publishes.
 pub(crate) fn tool_tooltip(id: &str) -> Option<(&'static str, &'static str)> {
     TOOLS
         .iter()
@@ -65,7 +28,7 @@ pub(crate) fn tool_tooltip(id: &str) -> Option<(&'static str, &'static str)> {
         .map(|tool| (tool.label_key, tool.shortcut))
 }
 
-/// The tool list, in the order the rail paints it, top to bottom.
+/// Tool entries in paint order; Selection is the only tool with variants.
 const TOOLS: &[Tool] = &[
     Tool {
         tool_id: ToolId::Move,
@@ -149,22 +112,9 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
-// The starting defaults (`#E15A17` foreground, `#FFFFFF`
-// background). `AppState::default` carries the same pair and is the live
-// source the swatches paint from, so no constant is needed here.
-
-/// The sub-variant triangle, drawn as inline `<svg>` -
-/// trace-exempt: that markup is the asset itself, copied verbatim into the const
-/// below. It is not a lucide icon but a raw `<polygon points="6,6 0,6 6,0">` on
-/// a 6x6 viewBox. `currentColor` becomes `#ffffff` - GPUI tints by alpha, see
-/// icons.rs.
 const VARIANT_INDICATOR: &[u8] =
     b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"5\" height=\"5\" viewBox=\"0 0 6 6\" fill=\"#ffffff\"><polygon points=\"6,6 0,6 6,0\" /></svg>";
 
-/// The two medium-shadow layers GPUI generates, spelled out so they can be
-/// composed with the outline ring below. They are byte-for-byte the upstream
-/// theme's medium-shadow preset, which is why gpui's `.shadow_md()` is safe to
-/// use elsewhere.
 fn shadow_md_layers() -> Vec<BoxShadow> {
     vec![
         BoxShadow::new(px(0.), px(4.), hsla(0., 0., 0., 0.1))
@@ -176,25 +126,13 @@ fn shadow_md_layers() -> Vec<BoxShadow> {
     ]
 }
 
-/// The rail is a 52px-wide flex column with centred items, a 2px gap between
-/// rows and 8px of vertical padding.
-///
-/// `state` is the live app-state entity the rail writes its selection back
-/// into; the active tool is read once here (it is `Copy`) and passed down so
-/// each button can light itself. No arguments otherwise: the fixed resting
-/// state this first shipped with is now read through this parameter.
 pub fn render(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl IntoElement {
-    // `Copy` the fields we branch on; the borrow of the state ends here.
     let (active_tool, fg_color, bg_color, has_document) = {
         let s = state.read(cx);
         (s.active_tool, s.fg_color, s.bg_color, s.has_document)
     };
-    // With no document open the rail paints at 50% and its buttons and
-    // swatches lose their clicks, the treatment the Layers panel uses for its
-    // own rows. Keyboard tool shortcuts stay live; only the pointer is gated.
-    // `flex_none()` keeps the rail at its 52px at any window width; the shell
-    // baselines were all captured at 1366 and a shrunken rail misplaces every
-    // button by a different amount.
+    // Without a document, dim the rail and disable pointer input; shortcuts stay active.
+    // Keep the rail at 52px because the shell baselines assume that width.
     let mut rail = v_flex()
         .w(px(dim::RAIL_W))
         .h_full()
@@ -221,11 +159,6 @@ pub fn render(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl I
     rail
 }
 
-/// The rail button's icon tint for its two visual states.
-///
-/// The active tool and a hovered inactive tool both use [`color::TEXT`], the
-/// colour an icon takes on hover. An inactive resting button keeps
-/// [`color::ICON`].
 fn tool_icon_tint(active: bool, hovered: bool) -> Hsla {
     if active || hovered {
         color::TEXT
@@ -234,15 +167,7 @@ fn tool_icon_tint(active: bool, hovered: bool) -> Hsla {
     }
 }
 
-/// A tool row: a 36px rounded square centring an 18px icon, plus the optional
-/// sub-variant triangle.
-///
-/// No fly-out popover is mounted here, so the positioning that a wrapper div
-/// would have carried moves onto the button itself, where it is needed for the
-/// absolute triangle.
-///
-/// The click handler writes this button's `ToolId` back into the live
-/// `AppState` and notifies the root so the shell repaints with the new tool.
+/// Match this button to its typed `ToolId` and anchor its optional variant marker.
 fn tool_button(
     tool: &Tool,
     active_tool: ToolId,
@@ -250,9 +175,7 @@ fn tool_button(
     state: &Entity<AppState>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    // `Icon` resolves its tint from its own `text_color` field or the theme
-    // foreground, never from an inherited hover style. So the tint is decided
-    // here, from the button's active and hover state held in `AppState`.
+    // Icon tint resolves before hover styles, so set it from app state.
     let active = tool.tool_id == active_tool;
     let (selection_shape, hovered) = {
         let s = state.read(cx);
@@ -287,15 +210,14 @@ fn tool_button(
                 true
             }
         });
-        // The tooltip itself is painted by the shell's overlay, because GPUI
-        // paints in tree order and a panel inside the rail is covered by the canvas
-        // it overlaps.
+        // The shell overlay keeps tooltips above the canvas.
         app.set_tooltip(hovered.then(|| tooltip_id.clone()), cx);
         if changed {
             cx.notify();
         }
     });
 
+    // GPUI has no per-element transition, so the 100ms button-state transition is static.
     let mut button = div()
         .id(tool.id)
         .test_support()
@@ -327,13 +249,8 @@ fn tool_button(
         .when(tool.has_variants, |el| el.child(variant_indicator()))
 }
 
-/// The selection tool's right-click sub-variant popover.
-///
-/// It is an overlay appended after the shell (GPUI has no stacking index): the
-/// measured origin is the selection row's right edge, 50px from the rail's
-/// left, 92px below the window top (46 title + 8 rail inset + one 36px row +
-/// 2 gap). Its measured layout is a 140px minimum width, 12px horizontal and
-/// 6px vertical padding, and 11px text.
+/// The selection overlay starts 50px from the rail and 92px below the window top.
+/// It is at least 140px wide with 12px horizontal, 6px vertical padding, and 11px text.
 pub fn render_flyout(
     state: &Entity<AppState>,
     active_shape: SelectionShape,
@@ -417,8 +334,7 @@ pub fn render_flyout(
         .child(popover)
 }
 
-/// Pinned 4px from the bottom and right edges: a 5px triangle in the dim text
-/// colour at 80% opacity.
+/// A 5px triangle pinned 4px from the bottom and right edges at 80% opacity.
 fn variant_indicator() -> impl IntoElement {
     Icon::default()
         .data(VARIANT_INDICATOR)
@@ -429,11 +345,7 @@ fn variant_indicator() -> impl IntoElement {
         .text_color(color::TEXT_DIM_80)
 }
 
-/// The divider: 1px tall, 24px wide, never squeezed, 4px of bottom margin, in
-/// the divider colour.
-///
-/// Its auto top margin is load-bearing: it is the only thing pushing the divider
-/// and the swatch stack to the bottom of the rail.
+/// The 1px by 24px divider uses auto top margin to pin the swatches to the bottom.
 fn divider() -> impl IntoElement {
     div()
         .mt_auto()
@@ -444,12 +356,7 @@ fn divider() -> impl IntoElement {
         .bg(color::DIVIDER)
 }
 
-/// The swatch box: a 38px positioned square, never squeezed, with 8px of
-/// vertical margin; nothing in it is text-selectable.
-///
-/// `.group("swatch")` is the direct equivalent of the upstream hover group, and
-/// the swap button below consumes it with `.group_hover("swatch", ..)` - i.e.
-/// the same parent-hover relationship, with no state on this view.
+/// The 38px swatch box is not text-selectable; group hover reveals the swap button.
 fn swatch_stack(
     fg: Hsla,
     bg: Hsla,
@@ -468,11 +375,6 @@ fn swatch_stack(
         .child(swap_button(enabled, cx))
 }
 
-/// The background swatch: a 28px circle flush to the box's bottom-right, stacked
-/// below the foreground one, with a 1px border (white at 20% intended), a medium
-/// shadow, and 5% larger on hover.
-///
-/// Rendered first so the foreground swatch overlaps it, by paint order.
 fn background_swatch(fill: Hsla, enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
     let mut swatch = div()
         .id("bg-swatch")
@@ -483,11 +385,7 @@ fn background_swatch(fill: Hsla, enabled: bool, cx: &Context<crate::app::App>) -
         .size(px(dim::SWATCH))
         .rounded_full()
         .border_1()
-        // The intended white-at-20% border does not survive: the global
-        // border colour covers every element, so this paints
-        // #333333 like every other border. See `color::BORDER` - and note this is
-        // why the rail's raw diff is 2.377% while its hard count is near zero:
-        // `classify()` buckets #333333 and #484848 as the same `active` class.
+        // The #333333 override causes a 2.377% raw diff; both border colors bucket as active, so hard count stays near zero.
         .border_color(color::BORDER)
         .bg(fill)
         .shadow_md();
@@ -500,23 +398,9 @@ fn background_swatch(fill: Hsla, enabled: bool, cx: &Context<crate::app::App>) -
     swatch
 }
 
-/// The foreground swatch: a 28px circle flush to the box's top-left, stacked
-/// above the rest, 1px border (white at 30%), 1px black-at-40% outer ring,
-/// medium shadow, 5% larger on hover.
-///
-/// ## The one real fidelity gap in this component
-///
-/// GPUI's `Styled` has no outline property. A browser outline is drawn
-/// *outside* the border box and does not consume layout, whereas a second
-/// `.border_1()` would shrink the 28px content box. A 1px-spread, 0-blur
-/// `BoxShadow` reproduces an outline's geometry exactly (outside the border,
-/// no layout effect), so the ring is composited into the same `.shadow()` call
-/// as the medium shadow layers rather than using the `.shadow_md()` shorthand.
+/// GPUI has no outline; a 1px-spread shadow adds the ring without shrinking the 28px box.
 fn foreground_swatch(fill: Hsla, enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
-    let mut shadows = vec![
-        // The 1px black-at-40% outer ring, the outline substitute
-        BoxShadow::new(px(0.), px(0.), color::BLACK_40).spread_radius(px(1.)),
-    ];
+    let mut shadows = vec![BoxShadow::new(px(0.), px(0.), color::BLACK_40).spread_radius(px(1.))];
     shadows.extend(shadow_md_layers());
 
     let mut swatch = div()
@@ -543,17 +427,8 @@ fn foreground_swatch(fill: Hsla, enabled: bool, cx: &Context<crate::app::App>) -
     swatch
 }
 
-/// The swap button: a 16px circle 6px past the box's top-right, stacked on top,
-/// in the toolbar colour with a 1px divider border and a small shadow, hidden at
-/// rest and shown - in the plain text colour - on the swatch box's hover.
-///
-/// Growing from nothing on hover is expressed as `opacity(0.)` /
-/// `group_hover(.., opacity(1.))`: `Styled` exposes no 2-D transform for `Div`
-/// (only `Svg` has `with_transformation`). For a screenshot the two are
-/// indistinguishable - invisible at rest, fully visible on hover. The missing
-/// piece is only the 150ms scale-*animation*.
-///
-/// Note this icon keeps `stroke-width` 2, unlike the tool button glyphs.
+/// The swap button appears on hover, but its 150ms scale animation is not implemented.
+/// Its icon keeps a 2px stroke, unlike the tool button glyphs.
 fn swap_button(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
     let mut button = div()
         .id("swap-colors")
@@ -581,10 +456,6 @@ fn swap_button(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement
         }));
     }
     button.child(
-        // This micro-button's rotate icon uses the default stroke width
-        // (2). `icons::ROTATE` and `icons::ROTATE_CW` are the same glyph, but
-        // `icons::ROTATE_CW` is drawn at 1.5 by the option bars, so it is a
-        // different constant and not the one used here.
         Icon::default()
             .data(icons::ROTATE)
             .size(px(dim::SWAP_ICON))
@@ -597,10 +468,6 @@ mod tests {
     use super::*;
     use crate::state::ToolId::*;
 
-    /// Pin the tint decision for the three button states.
-    ///
-    /// RED proof: drop `|| hovered` from `tool_icon_tint` and the
-    /// hovered-inactive assertion fails naming the lifted colour.
     #[test]
     fn tool_icon_tint_lifts_only_for_hovered_or_active() {
         assert_eq!(
@@ -621,11 +488,6 @@ mod tests {
         );
     }
 
-    /// Pin the `ToolId -> (id, icon, has_variants)` table.
-    ///
-    /// RED proof: swap any `tool_id` arm (e.g. `Crop` -> `Brush`) and this
-    /// fails. GREEN: every variant maps to its id + its rail icon, in
-    /// rail order, and only `Selection` carries the sub-variant indicator.
     #[test]
     fn tool_table_maps_each_toolid_its_id_and_icon() {
         assert_eq!(TOOLS.len(), 10);
@@ -651,8 +513,6 @@ mod tests {
             );
         }
 
-        // Only `selection` has variants - every other button must not render
-        // the sub-variant triangle.
         assert_eq!(
             TOOLS.iter().filter(|t| t.has_variants).count(),
             1,
@@ -666,12 +526,6 @@ mod tests {
         }
     }
 
-    /// `active_tool` selects the highlighted button: the matching `ToolId` is
-    /// lit, the rest are not.
-    ///
-    /// RED proof: make two rows share a `tool_id` and this fails - the render
-    /// path consumes the same `ToolId` equality, so this table is the single
-    /// source of truth for which button lights.
     #[test]
     fn active_tool_highlights_only_its_button() {
         let expect: [ToolId; 10] = [

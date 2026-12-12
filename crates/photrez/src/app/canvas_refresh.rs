@@ -1,8 +1,3 @@
-//! Display refresh policy for core edits: the dirty-region path, the lazy
-//! exact-base barrier, and the viewport-resolution projection for large
-//! documents. Input handlers call into this module; they do not own the
-//! display strategy.
-
 use std::sync::Arc;
 
 use gpui_kit::{AppContext, Context};
@@ -58,9 +53,9 @@ impl From<crate::crop_geometry::CropSnapshot> for CropPreviewTransform {
     }
 }
 
-/// One raster layer's source pixels. A cache keeps the same shared buffer
-/// while the layer's pixel epoch is unchanged, so metadata edits never copy
-/// pixels on the window thread.
+/// One raster layer's source pixels; a cache keeps the same shared buffer while
+/// the layer's pixel epoch is unchanged, so metadata edits never copy pixels on
+/// the window thread.
 struct ProjectionLayer {
     id: String,
     width: u32,
@@ -88,14 +83,14 @@ impl photrez_core::render::RenderInput for ProjectionInput {
     }
 }
 
-/// At this size a full composite and tile rebuild no longer belong on the
-/// window thread. Smaller documents keep the synchronous seam so their edits
-/// paint in the same frame.
+/// At this size a full composite and tile rebuild no longer belong on the window
+/// thread; smaller documents keep the synchronous seam so their edits paint in the
+/// same frame.
 const LARGE_CANVAS_PIXELS: u64 = 2_500_000;
 
-/// The region path composites on the window thread. The measured compositor
-/// rate is about 8 ms per megapixel, so 2 MP stays near 16 ms before the tile
-/// copy; a larger edit takes the projection path instead.
+/// The region path composites on the window thread: the measured compositor rate is
+/// about 8 ms per megapixel, so 2 MP stays near 16 ms before the tile copy; a larger
+/// edit takes the projection path instead.
 const MAX_REGION_REFRESH_PIXELS: u64 = 2_000_000;
 
 /// A command that advances the document version without changing pixels
@@ -353,10 +348,9 @@ enum EditRefresh {
     Full,
 }
 
-/// Composite the visible page region at display scale. The layer sources stay
-/// full-resolution; only their transforms are scaled, so the compositor
-/// samples the source at the output resolution instead of materializing a
-/// second full-document buffer.
+/// Composite the visible page region at display scale: layer sources stay
+/// full-resolution and only their transforms are scaled, so the compositor samples
+/// at the output resolution instead of materializing a second full-document buffer.
 fn projection_work(
     mut content: photrez_core::document::content::PtzDocumentContent,
     input: Arc<ProjectionInput>,
@@ -647,9 +641,6 @@ impl App {
                 .map_err(|error| format!("{}: {}", error.code, error.message))?;
         }
         if unchanged_pixels_replace_pending_refresh(pixels_unchanged, self.canvas_refresh_active) {
-            // A selection bump advances document_version without changing
-            // pixels, so replace the in-flight composite at the new version
-            // instead of letting the completion discard itself as stale.
             let _ = self.refresh_active_canvas_async(cx);
         }
         if mark_dirty {
@@ -674,8 +665,8 @@ impl App {
         Ok(())
     }
 
-    /// Classify a command by the display work it needs. Layer-local metadata
-    /// edits recomposite only the union of the old and new layer bounds.
+    /// Classify a command by the display work it needs; layer-local metadata edits
+    /// recomposite only the union of the old and new layer bounds.
     fn command_edit_refresh(&self, doc_id: &str, command: &Command) -> EditRefresh {
         let id: &String = match command {
             Command::SetLocked { .. }
@@ -738,9 +729,9 @@ impl App {
             })
     }
 
-    /// Recomposite only the changed layer bounds and replace the intersecting
-    /// display tiles. Returns `false` when the region is too large or cannot be
-    /// patched, so the caller can fall back to the full refresh seam.
+    /// Recomposite only the changed layer bounds and replace the intersecting display
+    /// tiles; false means the region is too large or cannot be patched, so the caller
+    /// falls back to the full refresh seam.
     fn refresh_region_after_edit(
         &mut self,
         doc_id: &str,
@@ -828,9 +819,9 @@ impl App {
         }
     }
 
-    /// Full refresh for a normal edit. Large documents keep the base tiles stale
-    /// and paint a viewport-resolution projection instead; the exact base is
-    /// rebuilt only when a reader asks for it.
+    /// Full refresh for a normal edit: large documents keep the base tiles stale and
+    /// paint a viewport-resolution projection instead, and the exact base is rebuilt
+    /// only when a reader asks for it.
     pub(crate) fn refresh_after_edit(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let (large, dims_match) = self
             .active_document
@@ -873,9 +864,9 @@ impl App {
         }
     }
 
-    /// Build or reuse the full-resolution source cache for a projection.
-    /// Buffers are keyed by layer epoch; an edit that leaves a layer's pixels
-    /// untouched reuses the shared buffer instead of copying it.
+    /// Build or reuse the full-resolution source cache for a projection; buffers are
+    /// keyed by layer epoch, so an edit that leaves a layer's pixels untouched reuses
+    /// the shared buffer instead of copying it.
     fn projection_cache_for(&mut self, doc_id: &str, version: u64) -> Option<Arc<ProjectionCache>> {
         if let Some(cache) = &self.projection_cache
             && cache.doc_id == doc_id
@@ -953,8 +944,8 @@ impl App {
         }
     }
 
-    /// Queue one viewport-resolution composite for the current camera and
-    /// document version. The full-resolution base stays untouched.
+    /// Queue one viewport-resolution composite for the current camera and document
+    /// version; the full-resolution base stays untouched.
     pub(crate) fn maybe_schedule_viewport_projection(&mut self, cx: &mut Context<Self>) {
         let Some(active) = self.active_document.as_ref() else {
             return;
@@ -1032,8 +1023,8 @@ impl App {
         .detach();
     }
 
-    /// Bring the exact base tiles up to date. Projection-only edits leave the
-    /// base stale; tools that read its pixels call this first.
+    /// Bring the exact base tiles up to date; projection-only edits leave the base
+    /// stale, so tools that read its pixels call this first.
     pub(crate) fn ensure_canvas_current(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         if self
             .active_document
@@ -1053,17 +1044,8 @@ impl App {
         self.projection_key = None;
         #[cfg(test)]
         self.full_composites.set(self.full_composites.get() + 1);
-        let doc_id = self
-            .active_document
-            .as_ref()
-            .map(|document| document.doc_id.clone())
-            .ok_or_else(|| "no active document".to_string())?;
+        let (_, loaded) = self.active_loaded()?;
         let composite = {
-            let loaded = self
-                .sessions
-                .get(&doc_id)
-                .ok_or_else(|| "active session is missing".to_string())?
-                .loaded_document();
             let content = loaded
                 .content_snapshot()
                 .ok_or_else(|| "loaded content is missing".to_string())?;
@@ -1087,24 +1069,15 @@ impl App {
         Ok(())
     }
 
-    /// Composite the active document on a background executor, then swap the
-    /// canvas on the foreground. Stale completions are ignored when the
-    /// document or history version moves.
+    /// Composite the active document on a background executor, then swap the canvas on
+    /// the foreground; stale completions are ignored when the document or history
+    /// version moves.
     pub(crate) fn refresh_active_canvas_async(
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let doc_id = self
-            .active_document
-            .as_ref()
-            .map(|document| document.doc_id.clone())
-            .ok_or_else(|| "no active document".to_string())?;
+        let (doc_id, loaded) = self.active_loaded()?;
         let (content, pixels, version) = {
-            let session = self
-                .sessions
-                .get(&doc_id)
-                .ok_or_else(|| "active session is missing".to_string())?;
-            let loaded = session.loaded_document();
             let content = loaded
                 .content_snapshot()
                 .ok_or_else(|| "loaded content is missing".to_string())?
@@ -1134,8 +1107,8 @@ impl App {
         };
         self.canvas_refresh_generation = self.canvas_refresh_generation.wrapping_add(1);
         self.canvas_refresh_active = true;
-        // The base still holds the pre-resize pixels. A reader that runs before
-        // this composite lands must rebuild the base, not read that stale one.
+        // The base still holds the pre-resize pixels, so a reader that runs before this
+        // composite lands must rebuild the base, not read the stale one.
         if let Some(active) = self.active_document.as_mut()
             && active.doc_id == doc_id
         {
@@ -1173,8 +1146,8 @@ impl App {
         result: Result<CanvasImage, String>,
         cx: &mut Context<Self>,
     ) {
-        // A stale completion must not clear the flag for the refresh that
-        // replaced it; only the current generation owns it.
+        // A stale completion must not clear the flag for the refresh that replaced it;
+        // only the current generation owns it.
         if generation != self.canvas_refresh_generation {
             return;
         }
@@ -1269,8 +1242,7 @@ mod tests {
         (content, input)
     }
 
-    /// Half of a 6 MP page is 3 MP on the window thread. The old page-share
-    /// rule allowed it; the pixel budget rejects it.
+    /// Half of a 6 MP page is 3 MP on the window thread, which the pixel budget rejects.
     #[test]
     fn region_refresh_budget_rejects_large_window_thread_composites() {
         assert!(region_refresh_fits(2_000_000));
@@ -1284,10 +1256,6 @@ mod tests {
 
     #[test]
     fn a_selection_bump_replaces_an_in_flight_refresh() {
-        // RED before fix: a selection-only command advanced document_version,
-        // so the pending composite discarded itself as stale and the canvas
-        // stayed behind. Green: the pending refresh is replaced at the new
-        // version, while a pixel edit or an idle refresh leaves the path alone.
         assert!(unchanged_pixels_replace_pending_refresh(true, true));
         assert!(!unchanged_pixels_replace_pending_refresh(false, true));
         assert!(!unchanged_pixels_replace_pending_refresh(true, false));

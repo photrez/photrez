@@ -1,12 +1,11 @@
-//! Pixel selection commands and the app-local selection clipboard.
-//!
-//! The core owns the selection rectangle/ellipse and the canonical pixels.
-//! These actions only read/write through core commands and the pixel store;
-//! they never keep a second document state. The clipboard is an in-memory
-//! image buffer owned by the app, not the OS clipboard.
+//! Pixel selection commands and the app-local selection clipboard: actions go
+//! through core commands and the pixel store, never a second document state.
+//! The clipboard is an in-memory image buffer, not the OS clipboard.
 
 use gpui_kit::Context;
-use photrez_core::document::content::{LayerType, SelectionShape, SelectionState, Transform2D};
+use photrez_core::document::content::{
+    LayerType, PtzLayer, SelectionShape, SelectionState, Transform2D,
+};
 use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
 
 use super::App;
@@ -20,8 +19,13 @@ pub(crate) struct ClipboardImage {
     pub pixels: Vec<u8>,
 }
 
-/// A selection resolved into layer-local pixel space: the rounded box the
-/// command iterates plus the float box the ellipse test uses.
+struct SelectionTarget<'a> {
+    doc_id: String,
+    layer: PtzLayer,
+    canonical: &'a photrez_core::raster::layer::PixelLayer,
+    mask: SelectionMask,
+}
+
 #[derive(Debug)]
 struct SelectionMask {
     x0: u32,
@@ -37,9 +41,8 @@ struct SelectionMask {
 }
 
 impl SelectionMask {
-    /// The pixels the command iterates: the layer box for an inverted
-    /// selection (whose excluded region is the mask box), the mask box
-    /// otherwise.
+    /// Pixels the command iterates: the layer box for an inverted selection,
+    /// the mask box otherwise.
     fn window(&self, layer_w: u32, layer_h: u32) -> (u32, u32, u32, u32) {
         if self.inverted {
             (0, 0, layer_w, layer_h)
@@ -118,9 +121,9 @@ impl App {
         self.run_selection_action(result, cx);
     }
 
-    /// Ctrl+T: toggle the handles/rotate-pin transform
-    /// mode. It needs the Selection tool and a committed selection, and it is
-    /// cleared by deselect, invert, Escape and a tool switch.
+    /// Ctrl+T: toggle the handles/rotate-pin transform mode. Needs the Selection
+    /// tool and a committed selection; deselect, invert, Escape, and a tool
+    /// switch clear it.
     pub(crate) fn toggle_selection_edit_mode_action(
         &mut self,
         _: &ToggleSelectionEditModeAction,
@@ -135,9 +138,8 @@ impl App {
         cx.notify();
     }
 
-    /// Cut/copy enablement: a committed pixel
-    /// selection and an active layer that owns pixels. Enforced at the command
-    /// entry so keyboard shortcuts cannot bypass the menus' disabled rows.
+    /// Cut/copy need a committed pixel selection and a layer that owns pixels;
+    /// enforced here so shortcuts cannot bypass disabled menu rows.
     fn copy_cut_enabled(&self, cx: &Context<Self>) -> bool {
         self.pixel_selection_present() && self.active_layer_has_bitmap(cx)
     }
@@ -236,12 +238,7 @@ impl App {
     }
 
     fn selection_state(&self) -> Result<(String, SelectionState), String> {
-        let doc_id = self.active_doc_id()?;
-        let content = self
-            .sessions
-            .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let (doc_id, content) = self.active_content()?;
         let selection = content
             .selection
             .clone()
@@ -249,12 +246,42 @@ impl App {
         Ok((doc_id, selection))
     }
 
+    fn selection_target(
+        &mut self,
+        allow_locked: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<SelectionTarget<'_>, String> {
+        let (doc_id, selection) = self.selection_state()?;
+        let (_, layer) = self.selected_paint_layer(allow_locked, cx)?;
+        let canonical = self
+            .sessions
+            .get(&doc_id)
+            .and_then(|session| {
+                session
+                    .loaded_document()
+                    .registry
+                    .get_layer(&doc_id, &layer.id)
+            })
+            .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
+        let mask = Self::selection_mask(
+            &layer.transform,
+            layer.width,
+            layer.height,
+            canonical.width,
+            canonical.height,
+            &selection,
+        )?;
+        Ok(SelectionTarget {
+            doc_id,
+            layer,
+            canonical,
+            mask,
+        })
+    }
+
     /// The selection bar's X/Y/W/H/R fields submit one `SetSelection` that
-    /// replaces a single dimension of the committed selection. Width and
-    /// height ignore non-positive input, the same `n > 0` guard the fields
-    /// use, and
-    /// the rewritten selection takes the tool's current marquee shape. The
-    /// committed state itself is read through `App::committed_selection`.
+    /// replaces one dimension; width and height ignore non-positive input, and
+    /// the result takes the tool's current marquee shape.
     pub(crate) fn set_selection_field(
         &mut self,
         id: &'static str,
@@ -321,15 +348,9 @@ impl App {
         self.selection_edit_mode
     }
 
-    /// Resolve a document-space selection onto the layer-local pixel grid the
-    /// pixel commands write to.
-    ///
-    /// A rotated selection addresses the axis-aligned bounding box of its
-    /// rotated corners (the selection clears the box, not the rotated
-    /// quad); an ellipse marquee addresses the ellipse inscribed in the same
-    /// box; an inverted selection addresses the layer minus that box. The
-    /// mapping runs through the layer transform because the selection is
-    /// stored in document space while the bitmap is layer-local.
+    /// Resolve a document-space selection onto the layer-local pixel grid through
+    /// the layer transform: a rotated selection addresses the box of its rotated
+    /// corners, an ellipse the inscribed ellipse, an inverted one the layer minus that box.
     fn selection_mask(
         transform: &Transform2D,
         layer_w: f64,
@@ -387,28 +408,10 @@ impl App {
         })
     }
 
-    /// Copy the selected pixels into the app-local clipboard.
     pub(crate) fn copy_selection(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        let (doc_id, selection) = self.selection_state()?;
-        let (_, layer) = self.selected_paint_layer(true, cx)?;
-        let canonical = self
-            .sessions
-            .get(&doc_id)
-            .and_then(|session| {
-                session
-                    .loaded_document()
-                    .registry
-                    .get_layer(&doc_id, &layer.id)
-            })
-            .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
-        let mask = Self::selection_mask(
-            &layer.transform,
-            layer.width,
-            layer.height,
-            canonical.width,
-            canonical.height,
-            &selection,
-        )?;
+        let SelectionTarget {
+            canonical, mask, ..
+        } = self.selection_target(true, cx)?;
         let doc_w = canonical.width as usize;
         let doc_h = canonical.height as usize;
         let (x0, y0, x1, y1) = mask.window(canonical.width, canonical.height);
@@ -437,9 +440,8 @@ impl App {
         if !any {
             return Err("the selection contains no pixels".to_string());
         }
-        // Copying trims transparent edges for a plain marquee only:
-        // an inverted copy is the whole layer minus the marquee, and an
-        // ellipse copy keeps its box so the mask survives the paste.
+        // Only a plain marquee copy trims transparent edges; an inverted copy is
+        // the layer minus the marquee, an ellipse copy keeps its box for the paste.
         let (clip_w, clip_h, pixels) = if mask.inverted || mask.ellipse {
             (crop_w as u32, crop_h as u32, crop)
         } else {
@@ -465,26 +467,12 @@ impl App {
     }
 
     fn clear_selection_pixels(&mut self, cut: bool, cx: &mut Context<Self>) -> Result<(), String> {
-        let (doc_id, selection) = self.selection_state()?;
-        let (_, layer) = self.selected_paint_layer(false, cx)?;
-        let canonical = self
-            .sessions
-            .get(&doc_id)
-            .and_then(|session| {
-                session
-                    .loaded_document()
-                    .registry
-                    .get_layer(&doc_id, &layer.id)
-            })
-            .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
-        let mask = Self::selection_mask(
-            &layer.transform,
-            layer.width,
-            layer.height,
-            canonical.width,
-            canonical.height,
-            &selection,
-        )?;
+        let SelectionTarget {
+            doc_id,
+            layer,
+            canonical,
+            mask,
+        } = self.selection_target(false, cx)?;
         let width = canonical.width as usize;
         let height = canonical.height as usize;
         let (x0, y0, x1, y1) = mask.window(canonical.width, canonical.height);
@@ -527,7 +515,6 @@ impl App {
         Ok(())
     }
 
-    /// Paste the clipboard as a new raster layer at the selection origin.
     pub(crate) fn paste_selection(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(clip) = self.clipboard.clone() else {
             return Err("the clipboard is empty".to_string());
@@ -624,13 +611,11 @@ impl App {
             .is_some_and(|content| content.selection.is_some())
     }
 
-    /// Whether the app-local selection clipboard holds an image.
     pub(crate) fn selection_clipboard_present(&self) -> bool {
         self.clipboard.is_some()
     }
 
-    /// Whether the active layer owns a pixel store (cut and copy
-    /// also need the layer's own bitmap).
+    /// Whether the active layer owns a pixel store (cut and copy need its bitmap).
     pub(crate) fn active_layer_has_bitmap(&self, cx: &Context<Self>) -> bool {
         let Some(doc_id) = self.active_document.as_ref().map(|doc| doc.doc_id.clone()) else {
             return false;
@@ -662,8 +647,7 @@ impl App {
     }
 }
 
-/// Crop transparent padding from a straight-RGBA crop. The selection
-/// copy trims to the non-transparent bounds before placing the clipboard.
+/// Crop transparent padding from a straight-RGBA crop before it enters the clipboard.
 fn trim_transparent(width: usize, height: usize, pixels: &[u8]) -> (u32, u32, Vec<u8>) {
     let mut min_x = width;
     let mut min_y = height;
