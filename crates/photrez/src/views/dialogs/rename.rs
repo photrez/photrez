@@ -15,7 +15,7 @@ pub(super) fn rename_body(
         .map(|session| session.content.clone())
         .unwrap_or_default();
     // The prompt's one text field carries its own handle, so Tab lands on it.
-    let field_focus = state.read(cx).rename_field_focus.clone();
+    let field_focus = state.read(cx).focus.rename_field.clone();
     let cancel_state = state.clone();
     v_flex()
         .p(px(16.0))

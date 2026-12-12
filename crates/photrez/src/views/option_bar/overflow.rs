@@ -88,7 +88,7 @@ pub(super) fn more_dropdown_overflow(
             .child(panel_body);
         wrapper = wrapper.child(gpui_kit::deferred(SelectPanelSurface::new(
             panel,
-            state.read(cx).more_panel_bounds.clone(),
+            state.read(cx).bounds.more_panel.clone(),
         )));
     }
     wrapper

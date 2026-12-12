@@ -353,10 +353,7 @@ fn multi_layer_shape_text_save_reload_preserves_composite_and_params() {
         .find(|layer| layer.id == "shape")
         .expect("shape layer survives");
     assert_eq!(
-        shape_layer
-            .shape_params
-            .as_ref()
-            .map(|params| params.kind.clone()),
+        shape_layer.shape_params.as_ref().map(|params| params.kind),
         Some(ShapeKind::Ellipse)
     );
     let text_layer = content

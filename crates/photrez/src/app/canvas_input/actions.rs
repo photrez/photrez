@@ -168,25 +168,25 @@ impl App {
             let eraser = tool == ToolId::Eraser;
             if size_direction != 0.0 {
                 let current = if eraser {
-                    state.eraser_size
+                    state.eraser.size
                 } else {
-                    state.brush_size
+                    state.brush.size
                 };
                 let step = (current * 0.1).round().max(1.0);
                 let next = (current + size_direction * step).clamp(1.0, 2000.0);
                 if eraser {
-                    state.eraser_size = next;
+                    state.eraser.size = next;
                 } else {
-                    state.brush_size = next;
+                    state.brush.size = next;
                 }
             }
             if hardness_direction != 0.0 {
                 if eraser {
-                    state.eraser_hardness =
-                        (state.eraser_hardness + hardness_direction * 0.1).clamp(0.0, 1.0);
+                    state.eraser.hardness =
+                        (state.eraser.hardness + hardness_direction * 0.1).clamp(0.0, 1.0);
                 } else {
-                    state.brush_hardness =
-                        (state.brush_hardness + hardness_direction * 0.1).clamp(0.0, 1.0);
+                    state.brush.hardness =
+                        (state.brush.hardness + hardness_direction * 0.1).clamp(0.0, 1.0);
                 }
             }
         });
@@ -208,7 +208,7 @@ impl App {
         self.selection_edit_mode = false;
         // Entering Crop with no pending frame opens the default frame
         // over the whole page (the crop overlay renders as soon as the tool arms).
-        let seed_crop = if tool == ToolId::Crop && self.state.read(cx).crop_rect.is_none() {
+        let seed_crop = if tool == ToolId::Crop && self.state.read(cx).crop.rect.is_none() {
             self.active_document_size().ok()
         } else {
             None
@@ -219,19 +219,19 @@ impl App {
                 state.selection_shape = SelectionShape::Rect;
             }
             if tool != ToolId::Crop {
-                state.crop_rect = None;
-                state.crop_hidden_preview = None;
-                state.crop_history.clear();
-                state.crop_redo.clear();
-                state.crop_offset = (0.0, 0.0);
-                state.crop_rotation = 0.0;
+                state.crop.rect = None;
+                state.crop.hidden_preview = None;
+                state.crop.history.clear();
+                state.crop.redo.clear();
+                state.crop.offset = (0.0, 0.0);
+                state.crop.rotation = 0.0;
             } else if let Some((doc_w, doc_h)) = seed_crop {
-                state.crop_rect = Some([0.0, 0.0, doc_w, doc_h]);
-                state.crop_hidden_preview = None;
-                state.crop_history.clear();
-                state.crop_redo.clear();
-                state.crop_offset = (0.0, 0.0);
-                state.crop_rotation = 0.0;
+                state.crop.rect = Some([0.0, 0.0, doc_w, doc_h]);
+                state.crop.hidden_preview = None;
+                state.crop.history.clear();
+                state.crop.redo.clear();
+                state.crop.offset = (0.0, 0.0);
+                state.crop.rotation = 0.0;
             }
             state.selection_drag = None;
         });

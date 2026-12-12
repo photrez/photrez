@@ -195,17 +195,7 @@ impl App {
                         data.font_style,
                         photrez_core::document::layer_params::TextFontStyle::Italic
                     );
-                    state.selected_text_align = match data.align {
-                        photrez_core::document::layer_params::TextAlign::Left => {
-                            crate::state::TextAlignTool::Left
-                        }
-                        photrez_core::document::layer_params::TextAlign::Center => {
-                            crate::state::TextAlignTool::Center
-                        }
-                        photrez_core::document::layer_params::TextAlign::Right => {
-                            crate::state::TextAlignTool::Right
-                        }
-                    };
+                    state.selected_text_align = data.align;
                     state.selected_text_underline = data.underline.unwrap_or(false);
                     state.selected_text_strikethrough = data.strikethrough.unwrap_or(false);
                     state.selected_text_uppercase = data.uppercase.unwrap_or(false);

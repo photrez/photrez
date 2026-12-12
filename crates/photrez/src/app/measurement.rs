@@ -219,7 +219,7 @@ impl App {
 
     /// Sets the Brush size for measurement runs; measurement-only.
     pub fn set_input_measurement_brush_size(&mut self, size: f64, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, _| state.brush_size = size);
+        self.state.update(cx, |state, _| state.brush.size = size);
         cx.notify();
     }
 
@@ -299,7 +299,7 @@ mod tests {
         cx.update_entity(content, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Brush;
-                state.brush_size = 2.0;
+                state.brush.size = 2.0;
                 state.fg_color = [0, 0, 0, 255];
             });
         });

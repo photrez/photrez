@@ -32,7 +32,7 @@ pub(super) fn printer_setup(
         move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
             cx.stop_propagation();
             toggle_state.update(cx, |state, _| {
-                state.print_printer_open = !state.print_printer_open
+                state.print.printer_open = !state.print.printer_open
             });
             cx.notify();
         },
@@ -95,8 +95,8 @@ pub(super) fn printer_setup(
                         cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
                             pick.update(cx, |state, _| {
-                                state.print_printer = index;
-                                state.print_printer_open = false;
+                                state.print.printer = index;
+                                state.print.printer_open = false;
                             });
                             // A different printer has a different driver, so the
                             // paper list the dialog quotes has to be asked again.
@@ -202,7 +202,7 @@ pub(super) fn printer_setup(
                 cx,
                 move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                     cx.stop_propagation();
-                    portrait_state.update(cx, |state, _| state.print_landscape = false);
+                    portrait_state.update(cx, |state, _| state.print.landscape = false);
                     cx.notify();
                 },
             ))
@@ -214,7 +214,7 @@ pub(super) fn printer_setup(
                 cx,
                 move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                     cx.stop_propagation();
-                    landscape_state.update(cx, |state, _| state.print_landscape = true);
+                    landscape_state.update(cx, |state, _| state.print.landscape = true);
                     cx.notify();
                 },
             )),

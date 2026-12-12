@@ -26,9 +26,9 @@ pub(super) fn open_print_dialog(
     content.update(cx, |app, cx| {
         app.print_document_action(&crate::app::PrintDocument, cx);
         app.state_for_test().update(cx, |state, _| {
-            state.printers = vec!["First printer".to_string(), "Second printer".to_string()];
-            state.print_error = None;
-            state.print_printer = 0;
+            state.print.printers = vec!["First printer".to_string(), "Second printer".to_string()];
+            state.print.error = None;
+            state.print.printer = 0;
         });
     });
     window.render_frame(cx);
@@ -54,14 +54,14 @@ fn print_cancel_with_paper_list_open_starts_closed_on_reopen(cx: &mut gpui_kit::
             "the paper list opens"
         );
         assert!(
-            content.read(cx).state_for_test().read(cx).print_paper_open,
+            content.read(cx).state_for_test().read(cx).print.paper_open,
             "the paper flag must be open before dismiss"
         );
         window.click("print-cancel", cx);
         window.render_frame(cx);
         open_print_dialog(&content, window, cx);
         let state = content.read(cx).state_for_test().read(cx);
-        assert!(!state.print_paper_open);
+        assert!(!state.print.paper_open);
         assert!(
             window.try_find("print-paper-1").is_none(),
             "reopened Print must not show the previous paper list"
@@ -85,7 +85,7 @@ fn opening_print_dialog_reports_printer_enumeration_failure(cx: &mut gpui_kit::T
         {
             let state = content.read(cx).state_for_test().read(cx);
             assert_eq!(state.active_dialog, Some(crate::state::DialogId::Print));
-            assert!(state.print_error.is_some());
+            assert!(state.print.error.is_some());
         }
         assert!(window.try_find("print-error").is_some());
         content.update(cx, |app, cx| {
@@ -96,7 +96,8 @@ fn opening_print_dialog_reports_printer_enumeration_failure(cx: &mut gpui_kit::T
                 .read(cx)
                 .state_for_test()
                 .read(cx)
-                .print_error
+                .print
+                .error
                 .is_none(),
             "a successful enumeration clears the prior failure"
         );
@@ -138,25 +139,25 @@ fn print_dialog_controls_paper_orientation_and_copies(cx: &mut gpui_kit::TestApp
         window.render_frame(cx);
         {
             let state = content.read(cx).state_for_test().read(cx);
-            assert_eq!(state.print_paper, 1);
-            assert!(state.print_landscape);
-            assert_eq!(state.print_copies, 3, "typing 3 commits three copies");
-            assert_eq!(state.print_unit, "cm");
+            assert_eq!(state.print.paper, 1);
+            assert!(state.print.landscape);
+            assert_eq!(state.print.copies, 3, "typing 3 commits three copies");
+            assert_eq!(state.print.unit, "cm");
             // This test failed once under full parallel load with no clue about why.
             // The row's own frame travels with the message so the next occurrence says
             // whether the click landed where the row actually was.
             assert!(
-                !state.print_center_on_page,
+                !state.print.center_on_page,
                 "Center on Page toggles; row frame {:?}",
                 row_frame(window, "print-center")
             );
             assert!(
-                !state.print_scale_to_fit,
+                !state.print.scale_to_fit,
                 "Scale to Fit toggles; row frame {:?}",
                 row_frame(window, "print-scale-fit")
             );
             assert!(
-                !state.print_show_paper_white,
+                !state.print.show_paper_white,
                 "Show Paper White toggles; row frame {:?}",
                 row_frame(window, "print-paper-white")
             );
@@ -183,7 +184,8 @@ fn print_scale_track_writes_the_percentage(cx: &mut gpui_kit::TestAppContext) {
             .read(cx)
             .state_for_test()
             .read(cx)
-            .print_scale_slider_bounds
+            .bounds
+            .print_scale_slider
             .get()
             .expect("the Scale track is laid out");
         let x = bounds.origin.x + gpui_kit::px(f32::from(bounds.size.width) * 0.5);
@@ -215,13 +217,13 @@ fn print_scale_track_writes_the_percentage(cx: &mut gpui_kit::TestAppContext) {
         );
         window.render_frame(cx);
         let state = content.read(cx).state_for_test();
-        let scale = state.read(cx).print_scale_percent;
+        let scale = state.read(cx).print.scale_percent;
         assert!(
             (295..=310).contains(&scale),
             "a captured move to three quarters into the track is about 303 %, got {scale}"
         );
         assert!(
-            !state.read(cx).print_scale_to_fit,
+            !state.read(cx).print.scale_to_fit,
             "dragging the Scale track clears Scale to Fit"
         );
     })
@@ -251,7 +253,8 @@ fn the_print_scale_track_answers_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
             .read(cx)
             .state_for_test()
             .read(cx)
-            .print_scale_percent;
+            .print
+            .scale_percent;
         assert!(
             (195..=215).contains(&centre),
             "the click that focuses the track maps to about 205 %, got {centre}"
@@ -264,7 +267,8 @@ fn the_print_scale_track_answers_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
                 .read(cx)
                 .state_for_test()
                 .read(cx)
-                .print_scale_percent,
+                .print
+                .scale_percent,
             centre + 2,
             "arrows step the scale up one percent each"
         );
@@ -274,19 +278,20 @@ fn the_print_scale_track_answers_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
                 .read(cx)
                 .state_for_test()
                 .read(cx)
-                .print_scale_percent,
+                .print
+                .scale_percent,
             10,
             "Home reaches the track's 10 % floor"
         );
         window.press("end", cx);
         let state = content.read(cx).state_for_test();
         assert_eq!(
-            state.read(cx).print_scale_percent,
+            state.read(cx).print.scale_percent,
             400,
             "End reaches the track's 400 % ceiling"
         );
         assert!(
-            !state.read(cx).print_scale_to_fit,
+            !state.read(cx).print.scale_to_fit,
             "keyboard steps leave Fit cleared, as a drag does"
         );
     })
@@ -353,7 +358,7 @@ fn the_copies_row_is_a_typed_field_not_a_stepper(cx: &mut gpui_kit::TestAppConte
         }
         window.press("enter", cx);
         window.render_frame(cx);
-        let typed = content.read(cx).state_for_test().read(cx).print_copies;
+        let typed = content.read(cx).state_for_test().read(cx).print.copies;
         assert_eq!(typed, 12, "typing 12 commits twelve copies");
 
         // Over the ceiling: the field clamps to 99 rather than accepting 999.
@@ -363,7 +368,7 @@ fn the_copies_row_is_a_typed_field_not_a_stepper(cx: &mut gpui_kit::TestAppConte
         }
         window.press("enter", cx);
         window.render_frame(cx);
-        let ceiling = content.read(cx).state_for_test().read(cx).print_copies;
+        let ceiling = content.read(cx).state_for_test().read(cx).print.copies;
         assert_eq!(ceiling, 99, "the typed count keeps the 99-copy ceiling");
 
         // Under the floor: a zero commits one copy, not zero.
@@ -371,7 +376,7 @@ fn the_copies_row_is_a_typed_field_not_a_stepper(cx: &mut gpui_kit::TestAppConte
         window.press("0", cx);
         window.press("enter", cx);
         window.render_frame(cx);
-        let floor = content.read(cx).state_for_test().read(cx).print_copies;
+        let floor = content.read(cx).state_for_test().read(cx).print.copies;
         assert_eq!(floor, 1, "the typed count keeps the 1-copy floor");
     })
     .expect("test window remains open");
@@ -410,7 +415,7 @@ fn the_orientation_buttons_draw_a_page_shape(cx: &mut gpui_kit::TestAppContext) 
 
         window.click("print-orientation-landscape", cx);
         window.render_frame(cx);
-        let landscape_on = content.read(cx).state_for_test().read(cx).print_landscape;
+        let landscape_on = content.read(cx).state_for_test().read(cx).print.landscape;
         assert!(
             landscape_on,
             "the landscape button still drives the orientation the dialog prints with"
@@ -429,7 +434,7 @@ fn the_printed_size_fields_edit_the_scale(cx: &mut gpui_kit::TestAppContext) {
         open_print_dialog(&content, window, cx);
         let state = content.read(cx).state_for_test();
         assert!(
-            state.read(cx).print_scale_to_fit,
+            state.read(cx).print.scale_to_fit,
             "the dialog starts in Scale to Fit, so the percentage is not yet the driver"
         );
 
@@ -470,12 +475,12 @@ fn the_printed_size_fields_edit_the_scale(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         let state = content.read(cx).state_for_test();
         assert_eq!(
-            state.read(cx).print_scale_percent,
+            state.read(cx).print.scale_percent,
             expected,
             "a typed Width sets the scale the dialog prints with"
         );
         assert!(
-            !state.read(cx).print_scale_to_fit,
+            !state.read(cx).print.scale_to_fit,
             "an edited size leaves Scale to Fit"
         );
     })
@@ -492,8 +497,8 @@ fn set_driver_papers(
 ) {
     content.update(cx, |app, cx| {
         app.state_for_test().update(cx, |state, _| {
-            state.print_papers = papers;
-            state.print_papers_error = error;
+            state.print.papers = papers;
+            state.print.papers_error = error;
         });
     });
     window.render_frame(cx);
@@ -572,8 +577,8 @@ fn picking_a_printer_asks_its_driver_for_its_paper_sizes(cx: &mut gpui_kit::Test
         open_print_dialog(&content, window, cx);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.print_papers = None;
-                state.print_papers_error = None;
+                state.print.papers = None;
+                state.print.papers_error = None;
             });
         });
         window.render_frame(cx);
@@ -585,11 +590,11 @@ fn picking_a_printer_asks_its_driver_for_its_paper_sizes(cx: &mut gpui_kit::Test
 
         let state = content.read(cx).state_for_test().read(cx);
         assert_eq!(
-            state.print_printer, 1,
+            state.print.printer, 1,
             "the pick selects the second printer"
         );
         assert!(
-            state.print_papers.is_some() || state.print_papers_error.is_some(),
+            state.print.papers.is_some() || state.print.papers_error.is_some(),
             "the pick enumerates the new printer's papers, or records why it could not"
         );
     })

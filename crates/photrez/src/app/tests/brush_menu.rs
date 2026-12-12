@@ -136,12 +136,12 @@ fn brush_menu_sliders_drive_size_hardness_and_strength(cx: &mut gpui_kit::TestAp
         window.render_frame(cx);
 
         // 50 % of the track: round(1 + 499 * 50/75) = 334 px.
-        let size = surface_bounds(&content, cx, |state| state.brush_menu_size_bounds.get());
+        let size = surface_bounds(&content, cx, |state| state.bounds.brush_menu_size.get());
         click_track(window, size, 0.5, cx);
         window.render_frame(cx);
         {
             let state = content.read(cx).state_for_test().read(cx);
-            assert_eq!(state.brush_size, 334.0);
+            assert_eq!(state.brush.size, 334.0);
             assert_eq!(
                 state.brush_preset_index,
                 usize::MAX,
@@ -149,16 +149,16 @@ fn brush_menu_sliders_drive_size_hardness_and_strength(cx: &mut gpui_kit::TestAp
             );
         }
 
-        let hardness = surface_bounds(&content, cx, |state| state.brush_menu_hardness_bounds.get());
+        let hardness = surface_bounds(&content, cx, |state| state.bounds.brush_menu_hardness.get());
         click_track(window, hardness, 0.5, cx);
         window.render_frame(cx);
-        assert!((content.read(cx).state_for_test().read(cx).brush_hardness - 0.5).abs() < 0.03);
+        assert!((content.read(cx).state_for_test().read(cx).brush.hardness - 0.5).abs() < 0.03);
 
-        let strength = surface_bounds(&content, cx, |state| state.brush_menu_strength_bounds.get());
+        let strength = surface_bounds(&content, cx, |state| state.bounds.brush_menu_strength.get());
         click_track(window, strength, 0.5, cx);
         window.render_frame(cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).brush_opacity,
+            content.read(cx).state_for_test().read(cx).brush.opacity,
             0.5
         );
         assert!(
@@ -183,11 +183,11 @@ fn brush_menu_preset_applies_every_value_and_closes(cx: &mut gpui_kit::TestAppCo
         window.render_frame(cx);
         {
             let state = content.read(cx).state_for_test().read(cx);
-            assert_eq!(state.brush_size, 40.0);
-            assert!((state.brush_hardness - 0.15).abs() < 1e-9);
-            assert_eq!(state.brush_opacity, 1.0);
-            assert_eq!(state.brush_flow, 1.0);
-            assert_eq!(state.brush_smoothing, 0.0);
+            assert_eq!(state.brush.size, 40.0);
+            assert!((state.brush.hardness - 0.15).abs() < 1e-9);
+            assert_eq!(state.brush.opacity, 1.0);
+            assert_eq!(state.brush.flow, 1.0);
+            assert_eq!(state.brush.smoothing, 0.0);
             assert_eq!(state.brush_preset_index, 1);
         }
         assert!(content.read(cx).brush_menu_for_test(cx).is_none());
@@ -209,11 +209,11 @@ fn brush_menu_reset_restores_the_tool_defaults_and_closes(cx: &mut gpui_kit::Tes
         window.render_frame(cx);
         {
             let state = content.read(cx).state_for_test().read(cx);
-            assert_eq!(state.eraser_size, 32.0);
-            assert_eq!(state.eraser_hardness, 1.0);
-            assert_eq!(state.eraser_opacity, 1.0);
-            assert_eq!(state.eraser_flow, 1.0);
-            assert_eq!(state.eraser_smoothing, 0.0);
+            assert_eq!(state.eraser.size, 32.0);
+            assert_eq!(state.eraser.hardness, 1.0);
+            assert_eq!(state.eraser.opacity, 1.0);
+            assert_eq!(state.eraser.flow, 1.0);
+            assert_eq!(state.eraser.smoothing, 0.0);
             assert_eq!(state.brush_preset_index, usize::MAX);
         }
         assert!(content.read(cx).brush_menu_for_test(cx).is_none());
@@ -276,7 +276,7 @@ fn the_brush_menu_tracks_answer_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
             cx,
         );
         window.render_frame(cx);
-        let middle = content.read(cx).state_for_test().read(cx).brush_size;
+        let middle = content.read(cx).state_for_test().read(cx).brush.size;
         assert!(
             (300.0..=370.0).contains(&middle),
             "halfway along the Size track is the curve's 334 px, got {middle}"
@@ -284,19 +284,19 @@ fn the_brush_menu_tracks_answer_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
 
         window.press("home", cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).brush_size,
+            content.read(cx).state_for_test().read(cx).brush.size,
             1.0,
             "Home shrinks the brush to its smallest dab"
         );
         window.press("right", cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).brush_size,
+            content.read(cx).state_for_test().read(cx).brush.size,
             8.0,
             "one arrow off the low end widens the dab to the curve's next point"
         );
         window.press("end", cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).brush_size,
+            content.read(cx).state_for_test().read(cx).brush.size,
             2000.0,
             "End gives the full 2000 px the drag path can set"
         );
@@ -314,12 +314,12 @@ fn the_brush_menu_tracks_answer_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
         window.press("home", cx);
         let state = content.read(cx).state_for_test();
         assert_eq!(
-            state.read(cx).brush_hardness,
+            state.read(cx).brush.hardness,
             0.0,
             "the hardness track has its own handle and reaches its low end"
         );
         assert_eq!(
-            state.read(cx).brush_size,
+            state.read(cx).brush.size,
             2000.0,
             "stepping Hardness leaves the Size the keyboard set"
         );

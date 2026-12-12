@@ -41,42 +41,42 @@ pub(crate) enum CropPointerTarget {
 
 pub(crate) fn crop_snapshot(state: &AppState) -> Option<CropSnapshot> {
     Some(CropSnapshot {
-        frame: state.crop_rect?,
-        offset: state.crop_offset,
-        rotation: state.crop_rotation,
+        frame: state.crop.rect?,
+        offset: state.crop.offset,
+        rotation: state.crop.rotation,
     })
 }
 
 pub(crate) fn restore_crop_snapshot(state: &mut AppState, snapshot: CropSnapshot) {
-    state.crop_rect = Some(snapshot.frame);
-    state.crop_offset = snapshot.offset;
-    state.crop_rotation = snapshot.rotation;
+    state.crop.rect = Some(snapshot.frame);
+    state.crop.offset = snapshot.offset;
+    state.crop.rotation = snapshot.rotation;
 }
 
 pub(crate) fn push_crop_history(state: &mut AppState) {
     if let Some(snapshot) = crop_snapshot(state) {
-        state.crop_history.push(snapshot);
-        state.crop_redo.clear();
+        state.crop.history.push(snapshot);
+        state.crop.redo.clear();
     }
 }
 
 fn reset_crop_frame(state: &mut AppState) {
-    state.crop_rect = None;
-    state.crop_hidden_preview = None;
-    state.crop_offset = (0.0, 0.0);
-    state.crop_rotation = 0.0;
+    state.crop.rect = None;
+    state.crop.hidden_preview = None;
+    state.crop.offset = (0.0, 0.0);
+    state.crop.rotation = 0.0;
     state.selection_drag = None;
 }
 
 fn clear_crop_history(state: &mut AppState) {
-    state.crop_history.clear();
-    state.crop_redo.clear();
+    state.crop.history.clear();
+    state.crop.redo.clear();
 }
 
 fn commit_fitted_crop(state: &mut AppState, rect: Option<[f64; 4]>) {
     if let Some(rect) = rect {
         push_crop_history(state);
-        state.crop_rect = Some(rect);
+        state.crop.rect = Some(rect);
     }
 }
 
@@ -87,13 +87,13 @@ enum CropStep {
 }
 
 pub(crate) fn crop_resize_ratio(state: &AppState) -> Option<f64> {
-    (state.crop_interaction == crate::crop_geometry::CropInteraction::Modern
-        || state.crop_mode == crate::crop_aspect::CropMode::Ratio)
+    (state.crop.interaction == crate::crop_geometry::CropInteraction::Modern
+        || state.crop.mode == crate::crop_aspect::CropMode::Ratio)
         .then(|| {
             crate::crop_geometry::locked_ratio(
-                state.crop_mode,
-                state.crop_aspect,
-                state.crop_size_target,
+                state.crop.mode,
+                state.crop.aspect,
+                state.crop.size_target,
             )
         })
         .flatten()
@@ -340,10 +340,10 @@ impl App {
         let (mode, aspect, size_target, rotation) = {
             let state = self.state.read(cx);
             (
-                state.crop_mode,
-                state.crop_aspect,
-                state.crop_size_target,
-                state.crop_rotation,
+                state.crop.mode,
+                state.crop.aspect,
+                state.crop.size_target,
+                state.crop.rotation,
             )
         };
         let snapshot =
@@ -364,7 +364,7 @@ impl App {
             });
         self.state.update(cx, |state, _| {
             restore_crop_snapshot(state, snapshot);
-            state.crop_hidden_preview = None;
+            state.crop.hidden_preview = None;
         });
         cx.notify();
         Ok(())
@@ -391,10 +391,10 @@ impl App {
         .ok_or_else(|| "the crop viewport is unavailable".to_string())?;
         let aspect = {
             let state = self.state.read(cx);
-            match state.crop_mode {
+            match state.crop.mode {
                 crate::crop_aspect::CropMode::Free => None,
-                crate::crop_aspect::CropMode::Ratio => state.crop_aspect,
-                crate::crop_aspect::CropMode::Size => state.crop_size_target,
+                crate::crop_aspect::CropMode::Ratio => state.crop.aspect,
+                crate::crop_aspect::CropMode::Size => state.crop.size_target,
             }
         };
         let frame = crate::crop_geometry::default_modern_crop_frame(
@@ -406,10 +406,10 @@ impl App {
         );
         self.set_camera(camera, cx);
         self.state.update(cx, |state, _| {
-            state.crop_rect = Some(frame);
-            state.crop_hidden_preview = None;
-            state.crop_offset = (0.0, 0.0);
-            state.crop_rotation = 0.0;
+            state.crop.rect = Some(frame);
+            state.crop.hidden_preview = None;
+            state.crop.offset = (0.0, 0.0);
+            state.crop.rotation = 0.0;
         });
         cx.notify();
         Ok(())
@@ -418,7 +418,7 @@ impl App {
     /// Crop bar `Delete`: discard cropped-away pixels on Apply.
     pub(crate) fn toggle_crop_delete(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
-            state.crop_delete_pixels = !state.crop_delete_pixels;
+            state.crop.delete_pixels = !state.crop.delete_pixels;
         });
         cx.notify();
     }
@@ -426,7 +426,7 @@ impl App {
     /// Crop bar `Fill BG`: bake the background colour under the crop on Apply.
     pub(crate) fn toggle_crop_fill(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
-            state.crop_fill_background = !state.crop_fill_background;
+            state.crop.fill_background = !state.crop.fill_background;
         });
         cx.notify();
     }
@@ -437,7 +437,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |state, _| {
-            state.crop_interaction = interaction;
+            state.crop.interaction = interaction;
         });
         cx.notify();
     }
@@ -447,15 +447,15 @@ impl App {
             return;
         }
         let changed = self.state.update(cx, |state, _| {
-            if state.crop_rotation == rotation {
+            if state.crop.rotation == rotation {
                 return false;
             }
-            if state.crop_rect.is_some() {
+            if state.crop.rect.is_some() {
                 push_crop_history(state);
             } else {
-                state.crop_redo.clear();
+                state.crop.redo.clear();
             }
-            state.crop_rotation = rotation;
+            state.crop.rotation = rotation;
             true
         });
         if changed {
@@ -464,7 +464,7 @@ impl App {
     }
 
     pub(crate) fn nudge_crop_rotation(&mut self, delta: f64, cx: &mut Context<Self>) {
-        let current = self.state.read(cx).crop_rotation;
+        let current = self.state.read(cx).crop.rotation;
         if !current.is_finite() || !delta.is_finite() {
             return;
         }
@@ -477,13 +477,13 @@ impl App {
             return;
         }
         let changed = self.state.update(cx, |state, _| {
-            let rotation = state.crop_rotation + delta;
+            let rotation = state.crop.rotation + delta;
             if !rotation.is_finite() {
                 return false;
             }
 
-            let frame = state.crop_rect;
-            let next_frame = match (state.crop_interaction, frame) {
+            let frame = state.crop.rect;
+            let next_frame = match (state.crop.interaction, frame) {
                 (crate::crop_geometry::CropInteraction::Classic, Some([x, y, w, h])) => {
                     let center_x = x + w / 2.0;
                     let center_y = y + h / 2.0;
@@ -499,10 +499,10 @@ impl App {
             if frame.is_some() {
                 push_crop_history(state);
             } else {
-                state.crop_redo.clear();
+                state.crop.redo.clear();
             }
-            state.crop_rect = next_frame;
-            state.crop_rotation = rotation;
+            state.crop.rect = next_frame;
+            state.crop.rotation = rotation;
             true
         });
         if changed {
@@ -537,13 +537,14 @@ impl App {
             let state = self.state.read(cx);
             (
                 state
-                    .crop_rect
+                    .crop
+                    .rect
                     .ok_or_else(|| "there is no crop rectangle".to_string())?,
-                state.crop_interaction,
-                state.crop_offset,
-                state.crop_rotation,
-                state.crop_mode,
-                state.crop_size_target,
+                state.crop.interaction,
+                state.crop.offset,
+                state.crop.rotation,
+                state.crop.mode,
+                state.crop.size_target,
             )
         };
         let target = if mode == crate::crop_aspect::CropMode::Size {
@@ -583,8 +584,8 @@ impl App {
         let (delete_pixels, fill_background) = {
             let state = self.state.read(cx);
             (
-                state.crop_delete_pixels,
-                if state.crop_fill_background {
+                state.crop.delete_pixels,
+                if state.crop.fill_background {
                     Some(state.bg_color)
                 } else {
                     None
@@ -608,7 +609,7 @@ impl App {
         };
         #[cfg(test)]
         self.state.update(cx, |state, _| {
-            state.last_crop_flags = Some((delete_pixels, fill_background));
+            state.crop.last_flags = Some((delete_pixels, fill_background));
         });
         self.apply_core_command(
             &doc_id,
@@ -640,12 +641,12 @@ impl App {
             state.selected_layers.clear();
             state.selected_layer = 0;
             state.multi_bounds = None;
-            state.crop_rect = None;
-            state.crop_hidden_preview = None;
-            state.crop_history.clear();
-            state.crop_redo.clear();
-            state.crop_offset = (0.0, 0.0);
-            state.crop_rotation = 0.0;
+            state.crop.rect = None;
+            state.crop.hidden_preview = None;
+            state.crop.history.clear();
+            state.crop.redo.clear();
+            state.crop.offset = (0.0, 0.0);
+            state.crop.rotation = 0.0;
             state.selection_drag = None;
             state.active_tool = ToolId::Move;
         });
@@ -743,16 +744,16 @@ impl App {
     fn crop_step(&mut self, direction: CropStep, cx: &mut Context<Self>) -> bool {
         let updated = self.state.update(cx, |state, _| {
             let snapshot = match direction {
-                CropStep::Undo => state.crop_history.pop(),
-                CropStep::Redo => state.crop_redo.pop(),
+                CropStep::Undo => state.crop.history.pop(),
+                CropStep::Redo => state.crop.redo.pop(),
             };
             let Some(snapshot) = snapshot else {
                 return false;
             };
             if let Some(current) = crop_snapshot(state) {
                 match direction {
-                    CropStep::Undo => state.crop_redo.push(current),
-                    CropStep::Redo => state.crop_history.push(current),
+                    CropStep::Undo => state.crop.redo.push(current),
+                    CropStep::Redo => state.crop.history.push(current),
                 }
             }
             restore_crop_snapshot(state, snapshot);
@@ -885,7 +886,7 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn crop_rect_for_test(&self, cx: &gpui_kit::App) -> Option<[f64; 4]> {
-        self.state.read(cx).crop_rect
+        self.state.read(cx).crop.rect
     }
 
     /// Arrow keys move the pending crop frame, clamped to the document (step 1,
@@ -903,7 +904,7 @@ impl App {
         if tool != ToolId::Crop {
             return;
         }
-        let Some(rect) = self.state.read(cx).crop_rect else {
+        let Some(rect) = self.state.read(cx).crop.rect else {
             return;
         };
         let Ok((doc_w, doc_h)) = self.active_document_size() else {
@@ -919,7 +920,7 @@ impl App {
         ];
         self.state.update(cx, |state, _| {
             push_crop_history(state);
-            state.crop_rect = Some(next);
+            state.crop.rect = Some(next);
         });
         cx.notify();
     }
@@ -930,7 +931,7 @@ impl App {
     /// because a deferred popup inside a canvas overlay never receives hits.
     pub(crate) fn toggle_crop_ratio(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
-            state.crop_ratio_open = !state.crop_ratio_open;
+            state.crop.ratio_open = !state.crop.ratio_open;
         });
         cx.notify();
     }
@@ -938,9 +939,9 @@ impl App {
     /// Free mode: the frame stops following a ratio; its rect stays.
     pub(crate) fn crop_choose_free(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
-            state.crop_mode = crate::crop_aspect::CropMode::Free;
-            state.crop_aspect = None;
-            state.crop_ratio_open = false;
+            state.crop.mode = crate::crop_aspect::CropMode::Free;
+            state.crop.aspect = None;
+            state.crop.ratio_open = false;
         });
         cx.notify();
     }
@@ -953,10 +954,10 @@ impl App {
         }
         let fitted = self.fitted_crop_rect(aspect);
         self.state.update(cx, |state, _| {
-            state.crop_mode = crate::crop_aspect::CropMode::Ratio;
-            state.crop_aspect = Some(aspect);
-            state.crop_ratio_open = false;
-            push_recent(&mut state.recent_crop_ratios, aspect);
+            state.crop.mode = crate::crop_aspect::CropMode::Ratio;
+            state.crop.aspect = Some(aspect);
+            state.crop.ratio_open = false;
+            push_recent(&mut state.crop.recent_ratios, aspect);
             commit_fitted_crop(state, fitted);
         });
         cx.notify();
@@ -973,17 +974,17 @@ impl App {
         let (target, unit) = {
             let state = self.state.read(cx);
             (
-                state.crop_size_target.unwrap_or((800, 600)),
-                state.crop_size_unit,
+                state.crop.size_target.unwrap_or((800, 600)),
+                state.crop.size_unit,
             )
         };
         let fitted = self.fitted_crop_rect(target);
         self.state.update(cx, |state, _| {
-            state.crop_mode = crate::crop_aspect::CropMode::Size;
-            state.crop_size_target = Some(target);
-            state.crop_size_w = format_unit(target.0, unit);
-            state.crop_size_h = format_unit(target.1, unit);
-            state.crop_ratio_open = false;
+            state.crop.mode = crate::crop_aspect::CropMode::Size;
+            state.crop.size_target = Some(target);
+            state.crop.size_w = format_unit(target.0, unit);
+            state.crop.size_h = format_unit(target.1, unit);
+            state.crop.ratio_open = false;
             commit_fitted_crop(state, fitted);
         });
         cx.notify();
@@ -993,7 +994,7 @@ impl App {
     pub(crate) fn crop_lock_shape(&mut self, cx: &mut Context<Self>) {
         let (rect, mode) = {
             let state = self.state.read(cx);
-            (state.crop_rect, state.crop_mode)
+            (state.crop.rect, state.crop.mode)
         };
         if mode != crate::crop_aspect::CropMode::Free {
             return;
@@ -1015,10 +1016,10 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |state, _| {
-            state.crop_size_unit = unit;
-            if let Some((w, h)) = state.crop_size_target {
-                state.crop_size_w = format_unit(w, unit);
-                state.crop_size_h = format_unit(h, unit);
+            state.crop.size_unit = unit;
+            if let Some((w, h)) = state.crop.size_target {
+                state.crop.size_w = format_unit(w, unit);
+                state.crop.size_h = format_unit(h, unit);
             }
         });
         cx.notify();
@@ -1037,8 +1038,8 @@ impl App {
         let (unit, mut target) = {
             let state = self.state.read(cx);
             (
-                state.crop_size_unit,
-                state.crop_size_target.unwrap_or((800, 600)),
+                state.crop.size_unit,
+                state.crop.size_target.unwrap_or((800, 600)),
             )
         };
         let px = unit.to_pixels(parsed).round().max(1.0) as u32;
@@ -1049,12 +1050,12 @@ impl App {
         }
         let fitted = self.fitted_crop_rect(target);
         self.state.update(cx, |state, _| {
-            state.crop_size_target = Some(target);
-            state.crop_size_field = field.min(1);
+            state.crop.size_target = Some(target);
+            state.crop.size_field = field.min(1);
             if field == 0 {
-                state.crop_size_w = text.trim().to_string();
+                state.crop.size_w = text.trim().to_string();
             } else {
-                state.crop_size_h = text.trim().to_string();
+                state.crop.size_h = text.trim().to_string();
             }
             commit_fitted_crop(state, fitted);
         });
@@ -1066,17 +1067,17 @@ impl App {
         let (mut target, w_text, h_text) = {
             let state = self.state.read(cx);
             (
-                state.crop_size_target.unwrap_or((800, 600)),
-                state.crop_size_w.clone(),
-                state.crop_size_h.clone(),
+                state.crop.size_target.unwrap_or((800, 600)),
+                state.crop.size_w.clone(),
+                state.crop.size_h.clone(),
             )
         };
         target = (target.1, target.0);
         let fitted = self.fitted_crop_rect(target);
         self.state.update(cx, |state, _| {
-            state.crop_size_target = Some(target);
-            state.crop_size_w = h_text;
-            state.crop_size_h = w_text;
+            state.crop.size_target = Some(target);
+            state.crop.size_w = h_text;
+            state.crop.size_h = w_text;
             commit_fitted_crop(state, fitted);
         });
         cx.notify();
@@ -1089,13 +1090,13 @@ impl App {
         // The edit buffer starts empty, so the first typed digit replaces the
         // shown value rather than appending to it.
         self.state.update(cx, |state, _| {
-            state.crop_edit = Some(String::new());
-            state.crop_edit_field = if custom {
+            state.crop.edit = Some(String::new());
+            state.crop.edit_field = if custom {
                 crate::crop_geometry::CropField::Custom
             } else {
                 crate::crop_geometry::CropField::Size
             };
-            state.crop_size_field = field.min(1);
+            state.crop.size_field = field.min(1);
         });
         cx.notify();
     }
@@ -1111,33 +1112,33 @@ impl App {
         let (unit, custom) = {
             let state = self.state.read(cx);
             (
-                state.crop_size_unit,
-                state.crop_edit_field == crate::crop_geometry::CropField::Custom,
+                state.crop.size_unit,
+                state.crop.edit_field == crate::crop_geometry::CropField::Custom,
             )
         };
-        let Some(mut buffer) = self.state.read(cx).crop_edit.clone() else {
+        let Some(mut buffer) = self.state.read(cx).crop.edit.clone() else {
             return false;
         };
         match key {
             "enter" => {
-                self.state.update(cx, |state, _| state.crop_edit = None);
+                self.state.update(cx, |state, _| state.crop.edit = None);
                 cx.notify();
                 true
             }
             "escape" => {
-                self.state.update(cx, |state, _| state.crop_edit = None);
+                self.state.update(cx, |state, _| state.crop.edit = None);
                 cx.notify();
                 true
             }
             "backspace" => {
                 buffer.pop();
                 self.state
-                    .update(cx, |state, _| state.crop_edit = Some(buffer));
+                    .update(cx, |state, _| state.crop.edit = Some(buffer));
                 cx.notify();
                 true
             }
             "tab" => {
-                let next = 1 - self.state.read(cx).crop_size_field.min(1);
+                let next = 1 - self.state.read(cx).crop.size_field.min(1);
                 self.crop_begin_edit(next, custom, cx);
                 true
             }
@@ -1156,8 +1157,8 @@ impl App {
                 }
                 buffer.push_str(&text);
                 self.state
-                    .update(cx, |state, _| state.crop_edit = Some(buffer.clone()));
-                let field = self.state.read(cx).crop_size_field;
+                    .update(cx, |state, _| state.crop.edit = Some(buffer.clone()));
+                let field = self.state.read(cx).crop.size_field;
                 if custom {
                     self.crop_set_custom_value(field, &buffer, cx);
                 } else {
@@ -1182,7 +1183,7 @@ impl App {
         if value == 0 {
             return;
         }
-        let current = self.state.read(cx).crop_aspect.unwrap_or((1, 1));
+        let current = self.state.read(cx).crop.aspect.unwrap_or((1, 1));
         let aspect = if field == 0 {
             (value, current.1)
         } else {
@@ -1196,24 +1197,25 @@ impl App {
     /// `Custom...` row: stay in Ratio mode and open the W:H field pair.
     pub(crate) fn crop_choose_custom(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
-            state.crop_mode = crate::crop_aspect::CropMode::Ratio;
-            state.crop_aspect = state.crop_aspect.or(Some((1, 1)));
-            state.crop_ratio_open = false;
-            state.crop_edit = Some(
+            state.crop.mode = crate::crop_aspect::CropMode::Ratio;
+            state.crop.aspect = state.crop.aspect.or(Some((1, 1)));
+            state.crop.ratio_open = false;
+            state.crop.edit = Some(
                 state
-                    .crop_aspect
+                    .crop
+                    .aspect
                     .map(|(w, _)| w.to_string())
                     .unwrap_or_else(|| "1".to_string()),
             );
-            state.crop_edit_field = crate::crop_geometry::CropField::Custom;
-            state.crop_size_field = 0;
+            state.crop.edit_field = crate::crop_geometry::CropField::Custom;
+            state.crop.size_field = 0;
         });
         cx.notify();
     }
 
     pub(crate) fn toggle_crop_unit(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
-            state.crop_unit_open = !state.crop_unit_open;
+            state.crop.unit_open = !state.crop.unit_open;
         });
         cx.notify();
     }

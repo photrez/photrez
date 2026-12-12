@@ -46,7 +46,7 @@ pub(crate) fn begin_crop_angle_field(
     window: &mut Window,
     cx: &mut Context<App>,
 ) {
-    let rotation = app.state.read(cx).crop_rotation;
+    let rotation = app.state.read(cx).crop.rotation;
     app.begin_num_field(id, rotation, window, cx);
 }
 
@@ -230,17 +230,13 @@ impl App {
     ) {
         let eraser = self.state.read(cx).active_tool == crate::state::ToolId::Eraser;
         let state = self.state.read(cx);
-        let value = match (id, eraser) {
-            ("opt-brush-size", false) => state.brush_size,
-            ("opt-brush-size", true) => state.eraser_size,
-            ("opt-brush-hardness", false) => state.brush_hardness * 100.0,
-            ("opt-brush-hardness", true) => state.eraser_hardness * 100.0,
-            ("opt-brush-opacity", false) => state.brush_opacity * 100.0,
-            ("opt-brush-opacity", true) => state.eraser_opacity * 100.0,
-            ("opt-brush-flow", false) => state.brush_flow * 100.0,
-            ("opt-brush-flow", true) => state.eraser_flow * 100.0,
-            ("opt-brush-smoothing", false) => state.brush_smoothing,
-            ("opt-brush-smoothing", true) => state.eraser_smoothing,
+        let settings = if eraser { state.eraser } else { state.brush };
+        let value = match id {
+            "opt-brush-size" => settings.size,
+            "opt-brush-hardness" => settings.hardness * 100.0,
+            "opt-brush-opacity" => settings.opacity * 100.0,
+            "opt-brush-flow" => settings.flow * 100.0,
+            "opt-brush-smoothing" => settings.smoothing,
             _ => return,
         };
         self.begin_num_field(id, value, window, cx);
@@ -258,7 +254,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |state, _| {
-            state.print_size_basis = Some(basis);
+            state.print.size_basis = Some(basis);
         });
         self.begin_num_field(id, value, window, cx);
     }
@@ -267,7 +263,7 @@ impl App {
     /// already drives. A size is a scale question here, not a second paper
     /// authority, so the row keeps one owner.
     fn set_print_size(&mut self, width_axis: bool, value: f64, cx: &mut Context<Self>) {
-        let basis = match (width_axis, self.state.read(cx).print_size_basis) {
+        let basis = match (width_axis, self.state.read(cx).print.size_basis) {
             (_, None) => return,
             (true, Some((basis, _))) => basis,
             (false, Some((_, basis))) => basis,
@@ -277,8 +273,8 @@ impl App {
         }
         let percent = (value / basis * 100.0).round().clamp(10.0, 400.0) as u32;
         self.state.update(cx, |state, _| {
-            state.print_scale_to_fit = false;
-            state.print_scale_percent = percent;
+            state.print.scale_to_fit = false;
+            state.print.scale_percent = percent;
         });
     }
 
@@ -382,7 +378,7 @@ impl App {
             "print-copies" => {
                 let copies = value.round().clamp(1.0, 99.0) as u32;
                 self.state
-                    .update(cx, |state, _| state.print_copies = copies);
+                    .update(cx, |state, _| state.print.copies = copies);
                 Ok(())
             }
             "print-width" => {

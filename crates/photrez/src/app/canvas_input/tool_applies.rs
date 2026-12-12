@@ -3,19 +3,18 @@
 
 use super::*;
 use crate::app::tool_settings::shape_gradient_from_paint;
-use crate::state::ShapeFillMode;
-use photrez_core::document::layer_params::ShapeGradient;
+use photrez_core::document::layer_params::{ShapeFillKind, ShapeGradient};
 
 /// A Line has no interior, so a gradient has nothing to paint. Keep the
 /// foreground fallback there; closed shapes keep the requested gradient.
 fn shape_fill_for_kind(
     kind: &ShapeKind,
-    mode: ShapeFillMode,
+    mode: ShapeFillKind,
     fill_enabled: bool,
     gradient: Option<ShapeGradient>,
     color: String,
 ) -> ShapeFill {
-    if mode == ShapeFillMode::Gradient
+    if mode == ShapeFillKind::Gradient
         && kind != &ShapeKind::Line
         && let Some(gradient) = gradient
     {
@@ -165,7 +164,7 @@ impl App {
         ) = {
             let state = self.state.read(cx);
             (
-                shape_tool_kind(state.shape_kind),
+                state.shape_kind,
                 state.shape_fill_mode,
                 state.shape_fill,
                 state.shape_stroke,
@@ -176,7 +175,7 @@ impl App {
                 hex_color(state.fg_color),
             )
         };
-        let gradient = if fill_mode == ShapeFillMode::Gradient && kind != ShapeKind::Line {
+        let gradient = if fill_mode == ShapeFillKind::Gradient && kind != ShapeKind::Line {
             Some(shape_gradient_from_paint(
                 self.state.read(cx),
                 width,
@@ -258,17 +257,7 @@ impl App {
             } else {
                 photrez_core::document::layer_params::TextFontStyle::Normal
             },
-            align: match align {
-                crate::state::TextAlignTool::Left => {
-                    photrez_core::document::layer_params::TextAlign::Left
-                }
-                crate::state::TextAlignTool::Center => {
-                    photrez_core::document::layer_params::TextAlign::Center
-                }
-                crate::state::TextAlignTool::Right => {
-                    photrez_core::document::layer_params::TextAlign::Right
-                }
-            },
+            align,
             color,
             stroke,
             ..Default::default()
@@ -535,13 +524,9 @@ mod tests {
 
     #[test]
     fn line_shape_keeps_the_foreground_fill_instead_of_a_gradient() {
-        // RED before fix: Gradient mode stored ShapeFillKind::Gradient on a
-        // Line, which the shape rasterizer cannot paint.
-        // GREEN: a Line keeps the foreground solid fill; closed shapes keep
-        // the gradient and its first stop color.
         let line = shape_fill_for_kind(
             &ShapeKind::Line,
-            ShapeFillMode::Gradient,
+            ShapeFillKind::Gradient,
             true,
             Some(gradient()),
             "#abcdef".to_owned(),
@@ -552,7 +537,7 @@ mod tests {
 
         let rect = shape_fill_for_kind(
             &ShapeKind::Rect,
-            ShapeFillMode::Gradient,
+            ShapeFillKind::Gradient,
             true,
             Some(gradient()),
             "#abcdef".to_owned(),

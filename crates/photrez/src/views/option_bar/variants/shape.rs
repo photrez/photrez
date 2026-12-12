@@ -3,8 +3,7 @@
 use rust_i18n::t;
 
 use super::*;
-use crate::state::ShapeFillMode;
-use photrez_core::document::layer_params::{ShapeGradientKind, ShapeParams};
+use photrez_core::document::layer_params::{ShapeFillKind, ShapeGradientKind, ShapeParams};
 
 pub(super) const SHAPE_KIND_OPTIONS: [&str; 10] = [
     "Rect", "Ellipse", "Line", "Triangle", "Star", "Arrow", "Heart", "Diamond", "Bubble", "Hexagon",
@@ -114,27 +113,27 @@ fn fill_mode_option_labels(locale: crate::i18n::Locale) -> &'static [&'static st
         crate::i18n::Locale::Bjn => (&BJN, crate::i18n::Locale::Bjn),
         crate::i18n::Locale::Catalog(_) => (&EN, crate::i18n::Locale::En),
     };
-    // ponytail: live_select requires static labels, so cache at most nine
-    // translated strings for the three embedded locales.
+    // live_select requires static labels, so cache at most nine translated
+    // strings for the three embedded locales.
     cache.get_or_init(|| {
         FILL_MODE_OPTIONS
             .map(|key| Box::leak(crate::i18n::t_in(locale, key).into_boxed_str()) as &'static str)
     })
 }
 
-fn fill_mode_index(mode: ShapeFillMode) -> usize {
+fn fill_mode_index(mode: ShapeFillKind) -> usize {
     match mode {
-        ShapeFillMode::Solid => 0,
-        ShapeFillMode::Gradient => 1,
-        ShapeFillMode::None => 2,
+        ShapeFillKind::Solid => 0,
+        ShapeFillKind::Gradient => 1,
+        ShapeFillKind::None => 2,
     }
 }
 
-fn fill_mode_label(mode: ShapeFillMode) -> String {
+fn fill_mode_label(mode: ShapeFillKind) -> String {
     match mode {
-        ShapeFillMode::Solid => String::from(t!("tools.fill")),
-        ShapeFillMode::Gradient => String::from(t!("tools.gradient")),
-        ShapeFillMode::None => String::from(t!("tools.options.none")),
+        ShapeFillKind::Solid => String::from(t!("tools.fill")),
+        ShapeFillKind::Gradient => String::from(t!("tools.gradient")),
+        ShapeFillKind::None => String::from(t!("tools.options.none")),
     }
 }
 
@@ -213,33 +212,33 @@ fn shape_preview_endpoints(
         .unwrap_or_else(|| shape_preview_from_paint(fg, bg, fg_transparent, reverse))
 }
 
-pub(super) fn shape_label(kind: ShapeTool) -> &'static str {
+pub(super) fn shape_label(kind: ShapeKind) -> &'static str {
     match kind {
-        ShapeTool::Rect => "Rect",
-        ShapeTool::Ellipse => "Ellipse",
-        ShapeTool::Line => "Line",
-        ShapeTool::Triangle => "Triangle",
-        ShapeTool::Star => "Star",
-        ShapeTool::BlockArrow => "Arrow",
-        ShapeTool::Heart => "Heart",
-        ShapeTool::Diamond => "Diamond",
-        ShapeTool::SpeechBubble => "Bubble",
-        ShapeTool::Hexagon => "Hexagon",
+        ShapeKind::Rect => "Rect",
+        ShapeKind::Ellipse => "Ellipse",
+        ShapeKind::Line => "Line",
+        ShapeKind::Triangle => "Triangle",
+        ShapeKind::Star => "Star",
+        ShapeKind::BlockArrow => "Arrow",
+        ShapeKind::Heart => "Heart",
+        ShapeKind::Diamond => "Diamond",
+        ShapeKind::SpeechBubble => "Bubble",
+        ShapeKind::Hexagon => "Hexagon",
     }
 }
 
-pub(super) fn shape_kind_index(kind: ShapeTool) -> usize {
+pub(super) fn shape_kind_index(kind: ShapeKind) -> usize {
     match kind {
-        ShapeTool::Rect => 0,
-        ShapeTool::Ellipse => 1,
-        ShapeTool::Line => 2,
-        ShapeTool::Triangle => 3,
-        ShapeTool::Star => 4,
-        ShapeTool::BlockArrow => 5,
-        ShapeTool::Heart => 6,
-        ShapeTool::Diamond => 7,
-        ShapeTool::SpeechBubble => 8,
-        ShapeTool::Hexagon => 9,
+        ShapeKind::Rect => 0,
+        ShapeKind::Ellipse => 1,
+        ShapeKind::Line => 2,
+        ShapeKind::Triangle => 3,
+        ShapeKind::Star => 4,
+        ShapeKind::BlockArrow => 5,
+        ShapeKind::Heart => 6,
+        ShapeKind::Diamond => 7,
+        ShapeKind::SpeechBubble => 8,
+        ShapeKind::Hexagon => 9,
     }
 }
 
@@ -251,8 +250,6 @@ pub(super) fn shape_items(
     cx: &Context<crate::app::App>,
     more: &mut Option<Div>,
 ) -> Div {
-    use photrez_core::document::layer_params::ShapeFillKind;
-
     let (
         kind,
         open,
@@ -278,16 +275,10 @@ pub(super) fn shape_items(
         let s = state.read(cx);
         let layer = s.selected_shape.as_ref();
         (
-            layer.map_or(s.shape_kind, |params| {
-                crate::app::tool_settings::shape_tool_for_kind(&params.kind)
-            }),
+            layer.map_or(s.shape_kind, |params| params.kind),
             s.open_select,
             s.select_cursor,
-            layer.map_or(s.shape_fill_mode, |params| match params.fill.kind {
-                ShapeFillKind::Gradient => ShapeFillMode::Gradient,
-                ShapeFillKind::Solid => ShapeFillMode::Solid,
-                ShapeFillKind::None => ShapeFillMode::None,
-            }),
+            layer.map_or(s.shape_fill_mode, |params| params.fill.kind),
             layer
                 .and_then(|params| crate::palette::parse_hex(&params.fill.color))
                 .unwrap_or(s.fg_color),
@@ -307,7 +298,7 @@ pub(super) fn shape_items(
                 .as_ref()
                 .filter(|field| field.id == "opt-stroke-width")
                 .map(|field| field.buffer.clone()),
-            s.stroke_panel_bounds.clone(),
+            s.bounds.stroke_panel.clone(),
             layer.map_or(s.shape_radius, |params| params.radius),
             layer.map_or(s.shape_arrow_head, |params| params.arrow_head),
             s.num_field
@@ -350,7 +341,7 @@ pub(super) fn shape_items(
                 "opt-shape-kind",
                 Some(icons::RECTANGLE),
                 None,
-                if kind == ShapeTool::Rect {
+                if kind == ShapeKind::Rect {
                     String::from(t!("tools.options.shapes.rect"))
                 } else {
                     shape_label(kind).to_string()
@@ -362,7 +353,7 @@ pub(super) fn shape_items(
                     shape_kind_index(kind)
                 },
                 open == Some("opt-shape-kind"),
-                state.read(cx).select_panel_bounds.clone(),
+                state.read(cx).bounds.select_panel.clone(),
                 cx,
             ),
         ))
@@ -385,11 +376,11 @@ pub(super) fn shape_items(
                     fill_mode_index(fill_mode)
                 },
                 open == Some("opt-fill-mode"),
-                state.read(cx).select_panel_bounds.clone(),
+                state.read(cx).bounds.select_panel.clone(),
                 cx,
             ),
         ))
-        .when(fill_mode == ShapeFillMode::Solid, |el| {
+        .when(fill_mode == ShapeFillKind::Solid, |el| {
             el.child(tooltip(
                 state,
                 "opt-fill-color",
@@ -399,7 +390,7 @@ pub(super) fn shape_items(
                 fill_swatch(fill_color, cx),
             ))
         })
-        .when(fill_mode == ShapeFillMode::Gradient, |el| {
+        .when(fill_mode == ShapeFillKind::Gradient, |el| {
             el.child(divider())
                 .child(live_select(
                     "opt-gradient-type",
@@ -419,7 +410,7 @@ pub(super) fn shape_items(
                         0
                     },
                     open == Some("opt-gradient-type"),
-                    state.read(cx).select_panel_bounds.clone(),
+                    state.read(cx).bounds.select_panel.clone(),
                     cx,
                 ))
                 .child(live_select(
@@ -434,7 +425,7 @@ pub(super) fn shape_items(
                         gradient_preset_index
                     },
                     open == Some("opt-gradient-preset"),
-                    state.read(cx).select_panel_bounds.clone(),
+                    state.read(cx).bounds.select_panel.clone(),
                     cx,
                 ))
                 .child(
@@ -467,7 +458,7 @@ pub(super) fn shape_items(
                 cx,
             ),
         ))
-        .when(kind == ShapeTool::Rect, |el| {
+        .when(kind == ShapeKind::Rect, |el| {
             el.child(divider()).child(radius_field(
                 radius,
                 editing,
@@ -475,10 +466,10 @@ pub(super) fn shape_items(
                 cx,
             ))
         })
-        .when(kind == ShapeTool::Line, |el| {
+        .when(kind == ShapeKind::Line, |el| {
             el.child(divider()).child(shape_arrow_toggle(arrow, cx))
         });
-    if show_more_dropdown() && fill_mode == ShapeFillMode::Gradient {
+    if show_more_dropdown() && fill_mode == ShapeFillKind::Gradient {
         // The inline row is clipped at the reference width; Reverse stays
         // reachable through the same More surface other variants use.
         *more = Some(more_dropdown_overflow(
@@ -491,10 +482,6 @@ pub(super) fn shape_items(
     row
 }
 
-/// RED proof: the preview used to pass the tool's default swatches to
-/// `gradient_preview` even in edit mode, so a selected shape with its own
-/// gradient showed the wrong strip. Make the selected-stops branch unreachable
-/// and the first test below fails.
 #[cfg(test)]
 mod shape_preview_tests {
     use super::*;

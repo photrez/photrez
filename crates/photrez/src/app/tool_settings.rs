@@ -1,13 +1,13 @@
 use gpui_kit::Context;
 use photrez_core::document::layer_params::{
     BasicAdjustment, ShapeFillKind, ShapeGradient, ShapeGradientKind, ShapeGradientStop, ShapeKind,
-    ShapeParams,
+    ShapeParams, TextAlign,
 };
 use photrez_core::protocol::{Command, TransformPatch};
 
 use super::App;
 use super::slider::adjustment_channel_mut;
-use crate::state::{ShapeFillMode, ToolId};
+use crate::state::{BrushSettings, ToolId};
 
 pub(crate) const TEXT_WEIGHTS: [f64; 7] = [100.0, 300.0, 400.0, 500.0, 600.0, 700.0, 900.0];
 
@@ -63,40 +63,6 @@ pub(crate) enum ToolFlag {
     GradientReverse,
     AutoCopyHex,
     ShapeArrowHead,
-}
-
-/// The core shape enum a bar preset maps to, for write-through edits.
-pub(crate) fn shape_kind_for_tool(tool: crate::state::ShapeTool) -> ShapeKind {
-    use crate::state::ShapeTool;
-    match tool {
-        ShapeTool::Rect => ShapeKind::Rect,
-        ShapeTool::Ellipse => ShapeKind::Ellipse,
-        ShapeTool::Line => ShapeKind::Line,
-        ShapeTool::Triangle => ShapeKind::Triangle,
-        ShapeTool::Star => ShapeKind::Star,
-        ShapeTool::BlockArrow => ShapeKind::BlockArrow,
-        ShapeTool::Heart => ShapeKind::Heart,
-        ShapeTool::Diamond => ShapeKind::Diamond,
-        ShapeTool::SpeechBubble => ShapeKind::SpeechBubble,
-        ShapeTool::Hexagon => ShapeKind::Hexagon,
-    }
-}
-
-/// The bar preset a selected layer's kind shows, for the projected read.
-pub(crate) fn shape_tool_for_kind(kind: &ShapeKind) -> crate::state::ShapeTool {
-    use crate::state::ShapeTool;
-    match kind {
-        ShapeKind::Rect => ShapeTool::Rect,
-        ShapeKind::Ellipse => ShapeTool::Ellipse,
-        ShapeKind::Line => ShapeTool::Line,
-        ShapeKind::Triangle => ShapeTool::Triangle,
-        ShapeKind::Star => ShapeTool::Star,
-        ShapeKind::BlockArrow => ShapeTool::BlockArrow,
-        ShapeKind::Heart => ShapeTool::Heart,
-        ShapeKind::Diamond => ShapeTool::Diamond,
-        ShapeKind::SpeechBubble => ShapeTool::SpeechBubble,
-        ShapeKind::Hexagon => ShapeTool::Hexagon,
-    }
 }
 
 /// `to_hex` drops alpha; a transparent stop needs the four-byte form.
@@ -363,12 +329,8 @@ impl App {
     fn sync_shape_defaults(&mut self, params: &ShapeParams, cx: &mut Context<Self>) {
         let color = crate::palette::parse_hex(&params.stroke.color);
         self.state.update(cx, |state, _| {
-            state.shape_kind = shape_tool_for_kind(&params.kind);
-            state.shape_fill_mode = match params.fill.kind {
-                ShapeFillKind::Gradient => ShapeFillMode::Gradient,
-                ShapeFillKind::Solid => ShapeFillMode::Solid,
-                ShapeFillKind::None => ShapeFillMode::None,
-            };
+            state.shape_kind = params.kind;
+            state.shape_fill_mode = params.fill.kind;
             state.shape_fill = params.fill.kind != ShapeFillKind::None;
             if let Some(gradient) = params.fill.gradient.as_ref() {
                 state.gradient_radial = gradient.kind == ShapeGradientKind::Radial;
@@ -384,29 +346,29 @@ impl App {
     }
 
     /// Fill cannot leave with stroke: the last paint stays.
-    pub(crate) fn set_shape_fill_mode(&mut self, mode: ShapeFillMode, cx: &mut Context<Self>) {
+    pub(crate) fn set_shape_fill_mode(&mut self, mode: ShapeFillKind, cx: &mut Context<Self>) {
         let (_, stroke) = self.effective_shape_paint(cx);
-        if mode == ShapeFillMode::None && !stroke {
+        if mode == ShapeFillKind::None && !stroke {
             return;
         }
         self.state.update(cx, |state, _| {
             state.shape_fill_mode = mode;
-            state.shape_fill = mode != ShapeFillMode::None;
+            state.shape_fill = mode != ShapeFillKind::None;
         });
         // Read params from the target layer inside the mutation, not the lagging
         // selected_shape projection; re-selecting Gradient keeps its stored stops.
         let paint_state = self.state.read(cx).clone();
         self.apply_shape_edit(cx, |params| match mode {
-            ShapeFillMode::Solid => {
+            ShapeFillKind::Solid => {
                 params.fill.kind = ShapeFillKind::Solid;
                 params.fill.gradient = None;
             }
-            ShapeFillMode::Gradient if params.kind == ShapeKind::Line => {
+            ShapeFillKind::Gradient if params.kind == ShapeKind::Line => {
                 // Line strokes have no gradient fill; keep the foreground.
                 params.fill.kind = ShapeFillKind::Solid;
                 params.fill.gradient = None;
             }
-            ShapeFillMode::Gradient => {
+            ShapeFillKind::Gradient => {
                 let gradient = match params.fill.gradient.as_ref() {
                     Some(existing) => {
                         shape_gradient_from_stored(&paint_state, existing, GradientEdit::SelectMode)
@@ -421,7 +383,7 @@ impl App {
                 params.fill.kind = ShapeFillKind::Gradient;
                 params.fill.gradient = Some(gradient);
             }
-            ShapeFillMode::None => {
+            ShapeFillKind::None => {
                 params.fill.kind = ShapeFillKind::None;
                 params.fill.gradient = None;
             }
@@ -517,7 +479,7 @@ impl App {
         self.state.update(cx, |state, _| {
             state.fg_color = color;
             state.shape_fill = true;
-            state.shape_fill_mode = ShapeFillMode::Solid;
+            state.shape_fill_mode = ShapeFillKind::Solid;
         });
         self.apply_shape_edit(cx, |params| {
             set_shape_fill_color_params(params, hex);
@@ -574,20 +536,19 @@ impl App {
         if eraser_only && !eraser {
             return;
         }
+        let preset = BrushSettings {
+            size,
+            hardness,
+            opacity,
+            flow,
+            smoothing,
+        };
         self.state.update(cx, |state, _| {
             state.brush_preset_index = index;
             if eraser {
-                state.eraser_size = size;
-                state.eraser_hardness = hardness;
-                state.eraser_opacity = opacity;
-                state.eraser_flow = flow;
-                state.eraser_smoothing = smoothing;
+                state.eraser = preset;
             } else {
-                state.brush_size = size;
-                state.brush_hardness = hardness;
-                state.brush_opacity = opacity;
-                state.brush_flow = flow;
-                state.brush_smoothing = smoothing;
+                state.brush = preset;
             }
         });
         cx.notify();
@@ -768,17 +729,7 @@ impl App {
             state.text_font_weight = data.font_weight;
             state.text_italic =
                 data.font_style == photrez_core::document::layer_params::TextFontStyle::Italic;
-            state.text_align = match data.align {
-                photrez_core::document::layer_params::TextAlign::Left => {
-                    crate::state::TextAlignTool::Left
-                }
-                photrez_core::document::layer_params::TextAlign::Center => {
-                    crate::state::TextAlignTool::Center
-                }
-                photrez_core::document::layer_params::TextAlign::Right => {
-                    crate::state::TextAlignTool::Right
-                }
-            };
+            state.text_align = data.align;
             state.text_underline = data.underline.unwrap_or(false);
             state.text_strikethrough = data.strikethrough.unwrap_or(false);
             state.text_uppercase = data.uppercase.unwrap_or(false);
@@ -796,9 +747,9 @@ impl App {
     /// Hardness, strength and flow to 100 %, preset cleared to Custom.
     pub(crate) fn eraser_full_strength(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
-            state.eraser_hardness = 1.0;
-            state.eraser_opacity = 1.0;
-            state.eraser_flow = 1.0;
+            state.eraser.hardness = 1.0;
+            state.eraser.opacity = 1.0;
+            state.eraser.flow = 1.0;
             state.brush_preset_index = usize::MAX;
         });
         cx.notify();
@@ -814,25 +765,17 @@ impl App {
         let eraser = self.state.read(cx).active_tool == crate::state::ToolId::Eraser;
         self.state.update(cx, |state, _| {
             state.brush_preset_index = usize::MAX;
-            match (field, eraser) {
-                (BrushField::Size, false) => state.brush_size = value.clamp(1.0, 2000.0),
-                (BrushField::Size, true) => state.eraser_size = value.clamp(1.0, 2000.0),
-                (BrushField::Hardness, false) => {
-                    state.brush_hardness = (value / 100.0).clamp(0.0, 1.0)
-                }
-                (BrushField::Hardness, true) => {
-                    state.eraser_hardness = (value / 100.0).clamp(0.0, 1.0)
-                }
-                (BrushField::Opacity, false) => {
-                    state.brush_opacity = (value / 100.0).clamp(0.0, 1.0)
-                }
-                (BrushField::Opacity, true) => {
-                    state.eraser_opacity = (value / 100.0).clamp(0.0, 1.0)
-                }
-                (BrushField::Flow, false) => state.brush_flow = (value / 100.0).clamp(0.0, 1.0),
-                (BrushField::Flow, true) => state.eraser_flow = (value / 100.0).clamp(0.0, 1.0),
-                (BrushField::Smoothing, false) => state.brush_smoothing = value.clamp(0.0, 100.0),
-                (BrushField::Smoothing, true) => state.eraser_smoothing = value.clamp(0.0, 100.0),
+            let settings = if eraser {
+                &mut state.eraser
+            } else {
+                &mut state.brush
+            };
+            match field {
+                BrushField::Size => settings.size = value.clamp(1.0, 2000.0),
+                BrushField::Hardness => settings.hardness = (value / 100.0).clamp(0.0, 1.0),
+                BrushField::Opacity => settings.opacity = (value / 100.0).clamp(0.0, 1.0),
+                BrushField::Flow => settings.flow = (value / 100.0).clamp(0.0, 1.0),
+                BrushField::Smoothing => settings.smoothing = value.clamp(0.0, 100.0),
             }
         });
         cx.notify();
@@ -892,7 +835,7 @@ impl App {
 
     pub(crate) fn set_text_align(
         &mut self,
-        align: crate::state::TextAlignTool,
+        align: TextAlign,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if !self.is_text_layer_selected(cx) {
@@ -901,17 +844,7 @@ impl App {
             return Ok(());
         }
         self.edit_selected_text(cx, |data| {
-            data.align = match align {
-                crate::state::TextAlignTool::Left => {
-                    photrez_core::document::layer_params::TextAlign::Left
-                }
-                crate::state::TextAlignTool::Center => {
-                    photrez_core::document::layer_params::TextAlign::Center
-                }
-                crate::state::TextAlignTool::Right => {
-                    photrez_core::document::layer_params::TextAlign::Right
-                }
-            };
+            data.align = align;
         })
     }
 

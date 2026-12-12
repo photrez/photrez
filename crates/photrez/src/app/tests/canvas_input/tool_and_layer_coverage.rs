@@ -59,7 +59,7 @@ fn all_ten_tools_round_trip_in_both_directions(cx: &mut gpui_kit::TestAppContext
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
                 state.active_tool = ToolId::Brush;
-                state.brush_size = 2.0;
+                state.brush.size = 2.0;
             });
         });
         let (w, h, before) = pixels(&content, cx);

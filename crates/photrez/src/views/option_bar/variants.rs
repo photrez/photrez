@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::tool_settings::ToolFlag;
-use crate::state::ShapeTool;
 use gpui_kit::TestSupportExt;
+use photrez_core::document::layer_params::ShapeKind;
 use rust_i18n::t;
 
 mod brush;
@@ -82,9 +82,9 @@ fn move_items(
     let (snap_focus, auto_select_focus, transform_focus, more_open) = {
         let s = state.read(cx);
         (
-            s.move_snap_focus.clone(),
-            s.move_auto_select_focus.clone(),
-            s.move_transform_focus.clone(),
+            s.focus.move_snap.clone(),
+            s.focus.move_auto_select.clone(),
+            s.focus.move_transform.clone(),
             s.more_open,
         )
     };
@@ -342,7 +342,7 @@ fn selection_items(
                 0
             },
             open == Some("opt-select-shape"),
-            state.read(cx).select_panel_bounds.clone(),
+            state.read(cx).bounds.select_panel.clone(),
             cx,
         ))
         .child(divider())

@@ -614,8 +614,8 @@ impl Runner {
                 .update(cx, |app, app_cx| {
                     let state = app.state.read(app_cx);
                     match self.config.case {
-                        Case::SliderOpacity => state.opacity_slider_bounds.get(),
-                        _ => state.adjustment_slider_bounds[0].get(),
+                        Case::SliderOpacity => state.bounds.opacity_slider.get(),
+                        _ => state.bounds.adjustment_sliders[0].get(),
                     }
                 })
                 .map_err(|error| format!("App closed while reading slider bounds: {error:?}"))?;

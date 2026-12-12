@@ -1,6 +1,7 @@
 //! Typed application state for the native shell.
 
 use crate::units::DimensionUnit;
+use photrez_core::document::layer_params::{ShapeFillKind, ShapeKind, TextAlign};
 
 mod defaults;
 mod new_document;
@@ -65,41 +66,6 @@ pub enum SelectionShape {
     #[default]
     Rect,
     Ellipse,
-}
-
-/// Text alignment for newly created text layers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum TextAlignTool {
-    #[default]
-    Left,
-    Center,
-    Right,
-}
-
-/// Shape fill mode shown by the Shape option bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum ShapeFillMode {
-    #[default]
-    Solid,
-    Gradient,
-    None,
-}
-
-/// The ten shape variants the Shape option bar exposes
-/// The shape the Move-tool transform HUD takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum ShapeTool {
-    #[default]
-    Rect,
-    Ellipse,
-    Line,
-    Triangle,
-    Star,
-    BlockArrow,
-    Heart,
-    Diamond,
-    SpeechBubble,
-    Hexagon,
 }
 
 /// A top-level application menu.
@@ -288,6 +254,273 @@ pub struct NewDocPreset {
     pub height: u32,
 }
 
+// ── state clusters ───────────────────────────────────────────────────────────
+
+/// A laid-out element rectangle, shared so pointer math reads one cell.
+pub type BoundsCell = std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>;
+/// A pointer capture held across renders while a drag is in flight.
+pub type CaptureCell = std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>;
+
+/// The five settings the brush and the eraser each own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BrushSettings {
+    /// Diameter in document pixels.
+    pub size: f64,
+    /// Edge hardness in `0..=1`.
+    pub hardness: f64,
+    /// Stroke alpha multiplier (`opacity * flow`).
+    pub opacity: f64,
+    pub flow: f64,
+    /// Smoothing strength in `0..=70` (`PaintSmoother` window).
+    pub smoothing: f64,
+}
+
+impl Default for BrushSettings {
+    fn default() -> Self {
+        Self {
+            size: 20.0,
+            hardness: 0.8,
+            opacity: 1.0,
+            flow: 1.0,
+            smoothing: 0.0,
+        }
+    }
+}
+
+/// The crop tool's pending frame, bar options and inline field buffers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CropState {
+    /// The pending rectangle in document space (x, y, w, h).
+    pub rect: Option<[f64; 4]>,
+    /// A Classic frame hidden on the pasteboard for later restoration.
+    pub hidden_preview: Option<crate::crop_geometry::CropSnapshot>,
+    /// Mini undo/redo for the crop frame.
+    pub history: Vec<crate::crop_geometry::CropSnapshot>,
+    pub redo: Vec<crate::crop_geometry::CropSnapshot>,
+    /// Modern moves the image under a fixed frame; Classic moves the frame.
+    pub interaction: crate::crop_geometry::CropInteraction,
+    /// The Modern image offset in logical screen pixels.
+    pub offset: (f64, f64),
+    /// Rotation in degrees for the crop preview.
+    pub rotation: f64,
+    /// The active crop composition guide.
+    pub guides: crate::crop_geometry::CropGuides,
+    /// The bar mode: the frame follows the drag, a ratio, or a size target.
+    pub mode: crate::crop_aspect::CropMode,
+    /// The active ratio when `mode` is `Ratio`.
+    pub aspect: Option<(u32, u32)>,
+    /// The three most recent ratios, newest first.
+    pub recent_ratios: Vec<(u32, u32)>,
+    /// The pixel target the Size mode writes.
+    pub size_target: Option<(u32, u32)>,
+    pub size_unit: crate::crop_aspect::CropSizeUnit,
+    /// Display buffers for the Size fields, kept in the chosen unit so a
+    /// round-trip does not drift.
+    pub size_w: String,
+    pub size_h: String,
+    pub size_field: usize,
+    /// The field buffer while a Size/Custom value is being typed.
+    pub edit: Option<String>,
+    pub edit_field: crate::crop_geometry::CropField,
+    pub ratio_open: bool,
+    pub unit_open: bool,
+    /// `Delete`: discard pixels outside the crop (on by default).
+    pub delete_pixels: bool,
+    /// `Fill BG`: bake the background colour under the crop.
+    pub fill_background: bool,
+    /// Test seam: the flags actually sent to core on the last Apply.
+    #[cfg(test)]
+    pub last_flags: Option<(bool, Option<[u8; 4]>)>,
+}
+
+impl Default for CropState {
+    fn default() -> Self {
+        Self {
+            rect: None,
+            hidden_preview: None,
+            history: Vec::new(),
+            redo: Vec::new(),
+            interaction: crate::crop_geometry::CropInteraction::Modern,
+            offset: (0.0, 0.0),
+            rotation: 0.0,
+            guides: crate::crop_geometry::CropGuides::Thirds,
+            mode: crate::crop_aspect::CropMode::Free,
+            aspect: None,
+            recent_ratios: Vec::new(),
+            size_target: None,
+            size_unit: crate::crop_aspect::CropSizeUnit::Px,
+            size_w: "800".to_string(),
+            size_h: "600".to_string(),
+            size_field: 0,
+            edit: None,
+            edit_field: crate::crop_geometry::CropField::Size,
+            ratio_open: false,
+            unit_open: false,
+            delete_pixels: true,
+            fill_background: true,
+            #[cfg(test)]
+            last_flags: None,
+        }
+    }
+}
+
+/// The Print dialog's options, driver data and layout controls.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrintState {
+    pub copies: u32,
+    pub landscape: bool,
+    pub paper: usize,
+    pub printers: Vec<String>,
+    /// Why the printer list could not be read. The dialog reports the failure
+    /// instead of showing an empty list, because an unreadable spool and no
+    /// installed printers look identical otherwise.
+    pub error: Option<String>,
+    pub printer: usize,
+    /// Print layout options driven by the PrintInspector.
+    pub margins_mm: f64,
+    pub center_on_page: bool,
+    pub scale_to_fit: bool,
+    pub scale_percent: u32,
+    pub unit: String,
+    pub show_paper_white: bool,
+    pub color_open: bool,
+    pub position_open: bool,
+    pub paper_open: bool,
+    pub unit_open: bool,
+    pub printer_open: bool,
+    /// Each paper size the selected printer's driver reports, as its name with
+    /// its millimetre width and height. `None` means no enumeration has run,
+    /// which on macOS and Linux is also the permanent answer, so the dialog
+    /// makes no listing claim from it.
+    pub papers: Option<Vec<(String, f64, f64)>>,
+    /// Why the driver refused to list its paper sizes. The dialog prints the
+    /// reason instead of showing an empty list, as the printer row does.
+    pub papers_error: Option<String>,
+    /// The dialog's printed Width and Height at 100 % scale, measured in the
+    /// unit the dialog shows. A typed size edit divides by this basis to get
+    /// the scale percentage, so the edit needs no inverse unit conversion.
+    pub size_basis: Option<(f64, f64)>,
+}
+
+impl Default for PrintState {
+    fn default() -> Self {
+        Self {
+            copies: 1,
+            landscape: false,
+            paper: 0,
+            printers: Vec::new(),
+            error: None,
+            printer: 0,
+            margins_mm: 5.0,
+            center_on_page: true,
+            scale_to_fit: true,
+            scale_percent: 100,
+            unit: "mm".to_string(),
+            show_paper_white: true,
+            color_open: false,
+            position_open: true,
+            paper_open: false,
+            unit_open: false,
+            printer_open: false,
+            papers: None,
+            papers_error: None,
+            size_basis: None,
+        }
+    }
+}
+
+/// Tabbable focus handles, installed at App construction.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FocusHandles {
+    /// One handle per inline numeric field, in `NUM_FIELD_IDS` order.
+    pub num_fields: Vec<gpui_kit::FocusHandle>,
+    /// One handle per slider track, indexed by `SliderTarget::index`.
+    pub sliders: Vec<gpui_kit::FocusHandle>,
+    /// The Move bar toggles.
+    pub move_snap: Option<gpui_kit::FocusHandle>,
+    pub move_auto_select: Option<gpui_kit::FocusHandle>,
+    pub move_transform: Option<gpui_kit::FocusHandle>,
+    /// One handle per New Document text field, indexed by
+    /// `AppState::new_document_field_index`.
+    pub new_document_fields: Vec<gpui_kit::FocusHandle>,
+    /// One handle per Resize Canvas size field (0 width, 1 height).
+    pub resize_fields: Vec<gpui_kit::FocusHandle>,
+    /// The Rename prompt's text field.
+    pub rename_field: Option<gpui_kit::FocusHandle>,
+    /// Holds the open dialog's subtree in the keyboard cycle, so Tab cannot
+    /// reach the shell behind a modal.
+    pub dialog_trap: Option<gpui_kit::FocusHandle>,
+}
+
+/// Laid-out rectangles and pointer captures, refreshed as the UI lays out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeasuredBounds {
+    pub export_quality_slider: BoundsCell,
+    pub print_scale_slider: BoundsCell,
+    /// The Adjustments panel's Bright/Contrast/Saturate tracks, in that order.
+    pub adjustment_sliders: [BoundsCell; 3],
+    /// The Navigator's zoom track, for pointer-to-zoom math.
+    pub nav_zoom_track: BoundsCell,
+    /// The Navigator zoom track's pointer capture, held across renders so a
+    /// drag started on the track keeps routing move and release events.
+    pub nav_zoom_capture: CaptureCell,
+    /// The crop ratio and size-unit triggers, so their lists paint in the
+    /// overlay layer instead of inside the fixed-height bar.
+    pub crop_ratio: BoundsCell,
+    pub crop_unit: BoundsCell,
+    /// The Crop bar's straighten track.
+    pub crop_straighten_slider: BoundsCell,
+    /// The Paint Bucket tolerance slider.
+    pub tolerance_slider: BoundsCell,
+    /// The Properties panel's opacity track.
+    pub opacity_slider: BoundsCell,
+    /// Pointer capture held by the bar slider while dragging.
+    pub slider_capture: CaptureCell,
+    /// The open option-bar dropdown panel (click-away).
+    pub select_panel: BoundsCell,
+    /// The overflow panel itself (click-away), held apart from the dropdown
+    /// cell because a preset list opens inside the overflow.
+    pub more_panel: BoundsCell,
+    /// The shape bar's stroke popover (click-away).
+    pub stroke_panel: BoundsCell,
+    /// The text bar's stroke popover and width slider.
+    pub text_stroke_panel: BoundsCell,
+    pub text_stroke_slider: BoundsCell,
+    /// The brush/eraser right-click menu's sliders.
+    pub brush_menu_size: BoundsCell,
+    pub brush_menu_hardness: BoundsCell,
+    pub brush_menu_strength: BoundsCell,
+    /// Pointer capture held by a brush-menu slider while dragging.
+    pub brush_menu_capture: CaptureCell,
+}
+
+impl Default for MeasuredBounds {
+    fn default() -> Self {
+        Self {
+            export_quality_slider: BoundsCell::default(),
+            print_scale_slider: BoundsCell::default(),
+            adjustment_sliders: std::array::from_fn(|_| BoundsCell::default()),
+            nav_zoom_track: BoundsCell::default(),
+            nav_zoom_capture: CaptureCell::default(),
+            crop_ratio: BoundsCell::default(),
+            crop_unit: BoundsCell::default(),
+            crop_straighten_slider: BoundsCell::default(),
+            tolerance_slider: BoundsCell::default(),
+            opacity_slider: BoundsCell::default(),
+            slider_capture: CaptureCell::default(),
+            select_panel: BoundsCell::default(),
+            more_panel: BoundsCell::default(),
+            stroke_panel: BoundsCell::default(),
+            text_stroke_panel: BoundsCell::default(),
+            text_stroke_slider: BoundsCell::default(),
+            brush_menu_size: BoundsCell::default(),
+            brush_menu_hardness: BoundsCell::default(),
+            brush_menu_strength: BoundsCell::default(),
+            brush_menu_capture: CaptureCell::default(),
+        }
+    }
+}
+
 // ── AppState ──────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug, PartialEq)]
@@ -296,7 +529,6 @@ pub struct AppState {
     pub inspector_tab: InspectorTab,
     pub layer_tab: LayerTab,
     pub dock_open: bool,
-    /// The right dock's arrangement: side-by-side (default) or stacked.
     pub right_dock_layout: RightDockLayout,
     pub has_document: bool,
     /// Layer rows shown in the Layers panel, top of the stack first.
@@ -320,7 +552,6 @@ pub struct AppState {
     pub status_error: Option<String>,
     /// The live toast stack, oldest first, capped at three.
     pub toasts: Vec<Toast>,
-    /// Next toast id.
     pub next_toast_id: u64,
     /// The active document's display name and id, projected for the tab strip.
     pub document_name: String,
@@ -328,18 +559,15 @@ pub struct AppState {
     /// Projected open-document tabs and the active one.
     pub tabs: Vec<TabRow>,
     pub active_tab: Option<String>,
-    /// The selection tool's chosen sub-variant.
     pub selection_shape: SelectionShape,
     /// The right-click sub-variant popover is open.
     pub selection_flyout_open: bool,
-    /// The open top-level menu, if any.
     pub open_menu: Option<MenuId>,
     /// The canvas context menu's window position, if open.
     pub context_menu: Option<(f32, f32)>,
     /// The Layers row context menu: window position and the core id of the
     /// clicked row. The menu resolves its items from live state at render.
     pub layer_context_menu: Option<(f32, f32, String)>,
-    /// The mounted shell dialog, if any.
     pub active_dialog: Option<DialogId>,
     /// The open-document loading overlay; `None` at rest.
     pub loading: Option<LoadingState>,
@@ -357,81 +585,21 @@ pub struct AppState {
     pub export_quality: u8,
     /// The Export dialog's format list is open.
     pub export_format_open: bool,
-    /// Laid-out bounds of the Export dialog's quality slider.
-    pub export_quality_slider_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    /// Print dialog state.
-    pub print_copies: u32,
-    pub print_landscape: bool,
-    pub print_paper: usize,
-    pub printers: Vec<String>,
-    /// Why the printer list could not be read. The dialog reports the failure
-    /// instead of showing an empty list, because an unreadable spool and no
-    /// installed printers look identical otherwise.
-    pub print_error: Option<String>,
-    pub print_printer: usize,
-    /// Print layout options driven by the PrintInspector.
-    pub print_margins_mm: f64,
-    pub print_center_on_page: bool,
-    pub print_scale_to_fit: bool,
-    pub print_scale_percent: u32,
-    pub print_unit: String,
-    pub print_show_paper_white: bool,
-    pub print_color_open: bool,
-    pub print_position_open: bool,
-    pub print_paper_open: bool,
-    pub print_unit_open: bool,
-    pub print_printer_open: bool,
-    /// Each paper size the selected printer's driver reports, as its name with
-    /// its millimetre width and height. `None` means no enumeration has run,
-    /// which on macOS and Linux is also the permanent answer, so the dialog
-    /// makes no listing claim from it.
-    pub print_papers: Option<Vec<(String, f64, f64)>>,
-    /// Why the driver refused to list its paper sizes. The dialog prints the
-    /// reason instead of showing an empty list, as the printer row does.
-    pub print_papers_error: Option<String>,
-    /// The dialog's printed Width and Height at 100 % scale, measured in the
-    /// unit the dialog shows. A typed size edit divides by this basis to get
-    /// the scale percentage, so the edit needs no inverse unit conversion.
-    pub print_size_basis: Option<(f64, f64)>,
-    /// Laid-out bounds of the Print dialog's Scale track.
-    pub print_scale_slider_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    pub print: PrintState,
     /// Foreground paint colour (RGBA), defaulting to the brand amber.
     pub fg_color: [u8; 4],
     /// Background colour (RGBA); the gradient's second stop and the fill
     /// source for background-filled areas.
     pub bg_color: [u8; 4],
-    /// Crop bar `Delete`: discard pixels outside the crop (on by default).
-    pub crop_delete_pixels: bool,
-    /// Crop bar `Fill BG`: bake the background colour under the crop.
-    pub crop_fill_background: bool,
-    /// Test seam: the crop flags actually sent to core on the last Apply.
-    #[cfg(test)]
-    pub last_crop_flags: Option<(bool, Option<[u8; 4]>)>,
     /// The open colour picker, if any.
     pub color_picker: Option<ColorPickerSession>,
-    /// Brush/eraser diameter in document pixels.
-    pub brush_size: f64,
-    /// Brush edge hardness in `0..=1`.
-    pub brush_hardness: f64,
-    /// Brush stroke alpha multiplier (`opacity * flow`).
-    pub brush_opacity: f64,
-    pub brush_flow: f64,
-    /// Smoothing strength in `0..=70` (`PaintSmoother` window).
-    pub brush_smoothing: f64,
+    /// The brush and the eraser each keep their own five settings.
+    pub brush: BrushSettings,
+    pub eraser: BrushSettings,
     /// Index into the brush preset cycle for the active paint tool.
     pub brush_preset_index: usize,
-    /// The eraser keeps its own size/hardness/opacity/flow/smoothing.
-    pub eraser_size: f64,
-    pub eraser_hardness: f64,
-    pub eraser_opacity: f64,
-    pub eraser_flow: f64,
-    pub eraser_smoothing: f64,
-    /// Paint bucket options: tolerance defaults to 32, contiguous on.
     pub fill_tolerance: u32,
     pub fill_contiguous: bool,
-    /// Gradient type and direction.
     pub gradient_radial: bool,
     pub gradient_reverse: bool,
     pub gradient_fg_transparent: bool,
@@ -439,10 +607,9 @@ pub struct AppState {
     pub text_font_size: f64,
     pub text_font_weight: f64,
     pub text_italic: bool,
-    pub text_align: TextAlignTool,
-    /// Shape tool options.
-    pub shape_kind: ShapeTool,
-    pub shape_fill_mode: ShapeFillMode,
+    pub text_align: TextAlign,
+    pub shape_kind: ShapeKind,
+    pub shape_fill_mode: ShapeFillKind,
     pub shape_fill: bool,
     pub shape_stroke: bool,
     pub shape_stroke_width: f64,
@@ -469,7 +636,7 @@ pub struct AppState {
     pub selected_text_letter_spacing: f64,
     pub selected_text_font_weight: f64,
     pub selected_text_italic: bool,
-    pub selected_text_align: crate::state::TextAlignTool,
+    pub selected_text_align: TextAlign,
     pub selected_text_underline: bool,
     pub selected_text_strikethrough: bool,
     pub selected_text_uppercase: bool,
@@ -499,10 +666,6 @@ pub struct AppState {
     /// Whether the selected layer owns a pixel store; drives the panel's
     /// no-pixels hint.
     pub active_layer_has_pixels: bool,
-    /// Laid-out bounds of the Adjustments panel's Bright/Contrast/Saturate
-    /// tracks, in that order.
-    pub adjustment_slider_bounds:
-        [std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>; 3],
     /// The on-canvas pointer HUD, `None` when no gesture needs one.
     pub hud: Option<HudInfo>,
     /// The gradient drag readout (distance/angle) while the guide line paints.
@@ -522,54 +685,7 @@ pub struct AppState {
     pub open_adjustment_sections: Vec<String>,
     /// Whether the Navigator section's body is collapsed to its header.
     pub navigator_collapsed: bool,
-    /// Laid-out bounds of the Navigator's zoom track, for pointer-to-zoom math.
-    pub nav_zoom_track_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    /// The Navigator zoom track's pointer capture, held across renders so a
-    /// drag started on the track keeps routing move and release events.
-    pub nav_zoom_capture: std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>,
-    /// The crop tool's pending rectangle in document space (x, y, w, h).
-    pub crop_rect: Option<[f64; 4]>,
-    /// A Classic crop frame hidden on the pasteboard for later restoration.
-    pub crop_hidden_preview: Option<crate::crop_geometry::CropSnapshot>,
-    /// Mini undo/redo for the crop frame.
-    pub crop_history: Vec<crate::crop_geometry::CropSnapshot>,
-    pub crop_redo: Vec<crate::crop_geometry::CropSnapshot>,
-    /// Modern moves the image under a fixed frame; Classic moves the frame.
-    pub crop_interaction: crate::crop_geometry::CropInteraction,
-    /// The Modern image offset in logical screen pixels.
-    pub crop_offset: (f64, f64),
-    /// Rotation in degrees for the crop preview.
-    pub crop_rotation: f64,
-    /// The active crop composition guide.
-    pub crop_guides: crate::crop_geometry::CropGuides,
-    /// Crop bar mode (`cropMode`): the frame follows the drag, a ratio, or a
-    /// physical size target.
-    pub crop_mode: crate::crop_aspect::CropMode,
-    /// The active ratio when `crop_mode` is `Ratio`.
-    pub crop_aspect: Option<(u32, u32)>,
-    /// The three most recent crop ratios, newest first.
-    pub recent_crop_ratios: Vec<(u32, u32)>,
-    /// The pixel target the Size mode writes.
-    pub crop_size_target: Option<(u32, u32)>,
-    pub crop_size_unit: crate::crop_aspect::CropSizeUnit,
-    /// The display buffers for the Size fields, kept in the chosen unit so a
-    /// round-trip does not drift.
-    pub crop_size_w: String,
-    pub crop_size_h: String,
-    pub crop_size_field: usize,
-    /// The field buffer while a Size/Custom value is being typed.
-    pub crop_edit: Option<String>,
-    pub crop_edit_field: crate::crop_geometry::CropField,
-    /// The ratio dropdown panel.
-    pub crop_ratio_open: bool,
-    /// The Size unit list panel.
-    pub crop_unit_open: bool,
-    /// Window bounds of the ratio trigger and the unit trigger, so their lists
-    /// can paint in the overlay layer (a list inside the fixed-height bar would
-    /// be centred on the row and land over the tab strip).
-    pub crop_ratio_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    pub crop_unit_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    pub crop: CropState,
     /// The live selection marquee while a drag is in flight; the committed
     /// selection lives in core and is projected through the overlay builder.
     pub selection_drag: Option<[f64; 4]>,
@@ -579,45 +695,8 @@ pub struct AppState {
     pub rename_layer: Option<RenameSession>,
     /// The open inline numeric edit, if any.
     pub num_field: Option<NumFieldSession>,
-    /// One tabbable focus handle per inline numeric field, in the order of
-    /// `NUM_FIELD_IDS`, and installed at App construction.
-    pub num_field_foci: Vec<gpui_kit::FocusHandle>,
-    /// One tabbable focus handle per slider track, indexed by
-    /// `SliderTarget::index` and installed at App construction.
-    pub slider_foci: Vec<gpui_kit::FocusHandle>,
-    /// Focus targets for the Move bar toggles, installed at App construction.
-    pub move_snap_focus: Option<gpui_kit::FocusHandle>,
-    pub move_auto_select_focus: Option<gpui_kit::FocusHandle>,
-    pub move_transform_focus: Option<gpui_kit::FocusHandle>,
-    /// One tabbable focus handle per New Document text field, indexed by
-    /// `new_document_field_index` and installed at App construction.
-    pub new_document_field_foci: Vec<gpui_kit::FocusHandle>,
-    /// One tabbable focus handle per Resize Canvas size field, indexed by the
-    /// session's `field` value (0 width, 1 height).
-    pub resize_field_foci: Vec<gpui_kit::FocusHandle>,
-    /// Tabbable focus handle for the Rename prompt's text field.
-    pub rename_field_focus: Option<gpui_kit::FocusHandle>,
-    /// The handle that holds the open dialog's subtree in the keyboard cycle,
-    /// so Tab cannot reach the shell behind a modal.
-    pub dialog_trap_focus: Option<gpui_kit::FocusHandle>,
-    /// Laid-out bounds of the Paint Bucket tolerance slider (pointer mapping).
-    pub tolerance_slider_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    /// Laid-out bounds of the Crop bar's straighten track, for pointer mapping.
-    pub crop_straighten_slider_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    /// Laid-out bounds of the Properties panel's opacity track (pointer mapping).
-    pub opacity_slider_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    /// Pointer capture held by the bar slider while dragging.
-    pub slider_capture: std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>,
-    /// Laid-out bounds of the open option-bar dropdown panel (click-away).
-    pub select_panel_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    /// Laid-out bounds of the overflow panel itself (click-away). Held apart
-    /// from the dropdown cell because a preset list opens inside the overflow
-    /// and would otherwise leave a stale rect behind to judge the panel with.
-    pub more_panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    pub focus: FocusHandles,
+    pub bounds: MeasuredBounds,
     /// The option-bar dropdown currently open, if any.
     pub open_select: Option<&'static str>,
     /// The option bar's overflow (`MoreDropdown`) panel, independent of
@@ -635,29 +714,12 @@ pub struct AppState {
     pub layer_drag_hover_tab: Option<String>,
     pub select_cursor: usize,
     pub select_count: usize,
-    /// Laid-out bounds of the shape bar's stroke popover (click-away).
-    pub stroke_panel_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     /// The shape bar's stroke popover is open.
     pub stroke_popover_open: bool,
-    /// Laid-out bounds of the text bar's stroke popover (click-away).
-    pub text_stroke_panel_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    /// Laid-out bounds of the text stroke width slider.
-    pub text_stroke_slider_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     /// The text bar's stroke popover is open.
     pub text_stroke_popover_open: bool,
     /// The brush/eraser right-click menu's anchor in window pixels, if open.
     pub brush_menu: Option<(f32, f32)>,
-    pub brush_menu_size_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    pub brush_menu_hardness_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    pub brush_menu_strength_bounds:
-        std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    /// Pointer capture held by a brush-menu slider while dragging.
-    pub brush_menu_capture: std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>,
     /// Control whose tooltip is showing, if any. A `String` because layer-row
     /// tooltips carry the row's numeric id, which no static key can encode.
     /// The id arrives on hover enter; the overlay paints it only once the
@@ -678,9 +740,9 @@ impl AppState {
     /// every terminal path so overlay ownership and the next open start closed.
     pub(crate) fn clear_dialog_transient_selectors(&mut self) {
         self.export_format_open = false;
-        self.print_paper_open = false;
-        self.print_unit_open = false;
-        self.print_printer_open = false;
+        self.print.paper_open = false;
+        self.print.unit_open = false;
+        self.print.printer_open = false;
     }
     /// An overlay owns the pointer, so the canvas must not keep a hover cursor
     /// after the pointer stops moving.
@@ -692,14 +754,14 @@ impl AppState {
             || self.brush_menu.is_some()
             || self.color_picker.is_some()
             || self.selection_flyout_open
-            || self.crop_ratio_open
+            || self.crop.ratio_open
             || self.export_format_open
             || self.loading.is_some()
     }
 
     /// The handle a track takes so it can be tabbed to and stepped with arrows.
     pub fn slider_focus_for(&self, target: SliderTarget) -> Option<gpui_kit::FocusHandle> {
-        self.slider_foci.get(target.index()).cloned()
+        self.focus.sliders.get(target.index()).cloned()
     }
 
     /// How many New Document text fields exist, so the focus table is built
@@ -721,14 +783,15 @@ impl AppState {
 
     /// The handle a New Document field takes so Tab can reach it.
     pub fn new_document_field_focus(&self, field: NewDocField) -> Option<gpui_kit::FocusHandle> {
-        self.new_document_field_foci
+        self.focus
+            .new_document_fields
             .get(Self::new_document_field_index(field))
             .cloned()
     }
 
     /// The handle a Resize Canvas size field takes so Tab can reach it.
     pub fn resize_field_focus(&self, index: u8) -> Option<gpui_kit::FocusHandle> {
-        self.resize_field_foci.get(usize::from(index)).cloned()
+        self.focus.resize_fields.get(usize::from(index)).cloned()
     }
 
     /// The handle one inline numeric field takes so Tab can reach it. The id is
@@ -740,7 +803,7 @@ impl AppState {
         crate::app::num_field::NUM_FIELD_IDS
             .iter()
             .position(|entry| *entry == id)
-            .and_then(|index| self.num_field_foci.get(index))
+            .and_then(|index| self.focus.num_fields.get(index))
             .cloned()
     }
 

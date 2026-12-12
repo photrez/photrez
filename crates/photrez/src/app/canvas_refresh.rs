@@ -447,7 +447,7 @@ impl App {
     fn crop_preview_key(&self, cx: &Context<Self>) -> Option<CropPreviewKey> {
         let state = self.state.read(cx);
         if state.active_tool != crate::state::ToolId::Crop
-            || state.crop_interaction != crate::crop_geometry::CropInteraction::Modern
+            || state.crop.interaction != crate::crop_geometry::CropInteraction::Modern
         {
             return None;
         }
@@ -458,14 +458,14 @@ impl App {
         let frame = if creating_frame {
             None
         } else {
-            state.crop_rect
+            state.crop.rect
         };
         let rotation = if frame.is_some() {
-            state.crop_rotation
+            state.crop.rotation
         } else {
             0.0
         };
-        if state.crop_offset == (0.0, 0.0) && rotation == 0.0 {
+        if state.crop.offset == (0.0, 0.0) && rotation == 0.0 {
             return None;
         }
         let document = self.active_document.as_ref()?;
@@ -496,7 +496,7 @@ impl App {
                 camera.zoom.to_bits(),
             ),
             frame: frame.map(|frame| frame.map(f64::to_bits)),
-            offset: [state.crop_offset.0.to_bits(), state.crop_offset.1.to_bits()],
+            offset: [state.crop.offset.0.to_bits(), state.crop.offset.1.to_bits()],
             rotation: rotation.to_bits(),
         })
     }

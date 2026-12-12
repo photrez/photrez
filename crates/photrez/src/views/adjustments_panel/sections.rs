@@ -235,8 +235,8 @@ fn slider_row(
             _ => 2,
         };
         (
-            s.slider_capture.clone(),
-            s.adjustment_slider_bounds[channel].clone(),
+            s.bounds.slider_capture.clone(),
+            s.bounds.adjustment_sliders[channel].clone(),
             s.slider_focus_for(target),
         )
     };

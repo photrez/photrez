@@ -522,7 +522,7 @@ pub fn render_dialog(
                 .left(px(offset_x))
                 .top(px(offset_y))
                 .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-                .child(match state.read(cx).dialog_trap_focus.clone() {
+                .child(match state.read(cx).focus.dialog_trap.clone() {
                     Some(trap) => div()
                         .child(framed)
                         .focus_trap("dialog-trap", &trap)

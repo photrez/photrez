@@ -24,22 +24,22 @@ pub(super) fn brush_items(
         let s = state.read(cx);
         if eraser {
             (
-                s.eraser_size,
-                s.eraser_hardness,
-                s.eraser_opacity,
-                s.eraser_flow,
-                s.eraser_smoothing,
+                s.eraser.size,
+                s.eraser.hardness,
+                s.eraser.opacity,
+                s.eraser.flow,
+                s.eraser.smoothing,
                 s.brush_preset_index,
                 s.open_select,
                 s.select_cursor,
             )
         } else {
             (
-                s.brush_size,
-                s.brush_hardness,
-                s.brush_opacity,
-                s.brush_flow,
-                s.brush_smoothing,
+                s.brush.size,
+                s.brush.hardness,
+                s.brush.opacity,
+                s.brush.flow,
+                s.brush.smoothing,
                 s.brush_preset_index,
                 s.open_select,
                 s.select_cursor,
@@ -140,7 +140,7 @@ pub(super) fn brush_items(
                             preset_active
                         },
                         open == Some("opt-brush-preset"),
-                        state.read(cx).select_panel_bounds.clone(),
+                        state.read(cx).bounds.select_panel.clone(),
                         cx,
                     ),
                 ))
@@ -239,7 +239,7 @@ pub(super) fn brush_more_dropdown(
                     labels,
                     if preset_open { cursor } else { preset_active },
                     preset_open,
-                    state.read(cx).select_panel_bounds.clone(),
+                    state.read(cx).bounds.select_panel.clone(),
                     cx,
                 ),
             ));

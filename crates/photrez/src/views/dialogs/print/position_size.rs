@@ -46,7 +46,7 @@ pub(super) fn position_size(
             cx.listener(move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
                 position_state.update(cx, |state, _| {
-                    state.print_position_open = !state.print_position_open
+                    state.print.position_open = !state.print.position_open
                 });
                 cx.notify();
             }),
@@ -78,7 +78,7 @@ pub(super) fn position_size(
                     move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
                         unit_state.update(cx, |state, _| {
-                            state.print_unit_open = !state.print_unit_open
+                            state.print.unit_open = !state.print.unit_open
                         });
                         cx.notify();
                     },
@@ -112,8 +112,8 @@ pub(super) fn position_size(
                             move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                                 cx.stop_propagation();
                                 pick.update(cx, |state, _| {
-                                    state.print_unit = code.to_string();
-                                    state.print_unit_open = false;
+                                    state.print.unit = code.to_string();
+                                    state.print.unit_open = false;
                                 });
                                 cx.notify();
                             },
@@ -139,7 +139,7 @@ pub(super) fn position_size(
                     move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
                         paper_state.update(cx, |state, _| {
-                            state.print_paper_open = !state.print_paper_open
+                            state.print.paper_open = !state.print.paper_open
                         });
                         cx.notify();
                     },
@@ -210,8 +210,8 @@ pub(super) fn position_size(
                             move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                                 cx.stop_propagation();
                                 pick.update(cx, |state, _| {
-                                    state.print_paper = index;
-                                    state.print_paper_open = false;
+                                    state.print.paper = index;
+                                    state.print.paper_open = false;
                                 });
                                 cx.notify();
                             },
@@ -259,7 +259,7 @@ pub(super) fn position_size(
             move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
                 center_state.update(cx, |state, _| {
-                    state.print_center_on_page = !state.print_center_on_page
+                    state.print.center_on_page = !state.print.center_on_page
                 });
                 cx.notify();
             },
@@ -288,7 +288,7 @@ pub(super) fn position_size(
                         move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
                             fit_state.update(cx, |state, _| {
-                                state.print_scale_to_fit = !state.print_scale_to_fit
+                                state.print.scale_to_fit = !state.print.scale_to_fit
                             });
                             cx.notify();
                         },

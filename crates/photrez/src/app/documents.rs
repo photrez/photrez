@@ -129,18 +129,18 @@ impl App {
             .map(|document| document.canvas.dimensions())
         else {
             self.state
-                .update(cx, |state, _| state.crop_hidden_preview = None);
+                .update(cx, |state, _| state.crop.hidden_preview = None);
             return;
         };
         let crop_active = self.state.read(cx).active_tool == crate::state::ToolId::Crop;
         self.state.update(cx, |state, _| {
-            state.crop_rect =
+            state.crop.rect =
                 crop_active.then_some([0.0, 0.0, f64::from(width), f64::from(height)]);
-            state.crop_hidden_preview = None;
-            state.crop_history.clear();
-            state.crop_redo.clear();
-            state.crop_offset = (0.0, 0.0);
-            state.crop_rotation = 0.0;
+            state.crop.hidden_preview = None;
+            state.crop.history.clear();
+            state.crop.redo.clear();
+            state.crop.offset = (0.0, 0.0);
+            state.crop.rotation = 0.0;
             state.selection_drag = None;
             state.hud = None;
         });

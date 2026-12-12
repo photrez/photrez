@@ -108,9 +108,9 @@ pub(super) fn text_items(
                 .as_ref()
                 .filter(|field| field.id == "opt-text-stroke-width")
                 .map(|field| field.buffer.clone()),
-            s.text_stroke_panel_bounds.clone(),
-            s.text_stroke_slider_bounds.clone(),
-            s.slider_capture.clone(),
+            s.bounds.text_stroke_panel.clone(),
+            s.bounds.text_stroke_slider.clone(),
+            s.bounds.slider_capture.clone(),
             s.slider_focus_for(crate::state::SliderTarget::TextStrokeWidth),
         )
     };
@@ -145,7 +145,7 @@ pub(super) fn text_items(
                 text_weight_index(weight)
             },
             open == Some("opt-weight"),
-            state.read(cx).select_panel_bounds.clone(),
+            state.read(cx).bounds.select_panel.clone(),
             cx,
         ),
     ))
@@ -244,10 +244,13 @@ pub(super) fn text_items(
                 text_icon_action(
                     "opt-align-left",
                     icons::ALIGN_TEXT_LEFT,
-                    align == crate::state::TextAlignTool::Left,
+                    align == photrez_core::document::layer_params::TextAlign::Left,
                     cx,
                     |app, cx| {
-                        let _ = app.set_text_align(crate::state::TextAlignTool::Left, cx);
+                        let _ = app.set_text_align(
+                            photrez_core::document::layer_params::TextAlign::Left,
+                            cx,
+                        );
                     },
                 ),
             ))
@@ -260,10 +263,13 @@ pub(super) fn text_items(
                 text_icon_action(
                     "opt-align-center",
                     icons::ALIGN_TEXT_CENTER,
-                    align == crate::state::TextAlignTool::Center,
+                    align == photrez_core::document::layer_params::TextAlign::Center,
                     cx,
                     |app, cx| {
-                        let _ = app.set_text_align(crate::state::TextAlignTool::Center, cx);
+                        let _ = app.set_text_align(
+                            photrez_core::document::layer_params::TextAlign::Center,
+                            cx,
+                        );
                     },
                 ),
             ))
@@ -276,10 +282,13 @@ pub(super) fn text_items(
                 text_icon_action(
                     "opt-align-right",
                     icons::ALIGN_TEXT_RIGHT,
-                    align == crate::state::TextAlignTool::Right,
+                    align == photrez_core::document::layer_params::TextAlign::Right,
                     cx,
                     |app, cx| {
-                        let _ = app.set_text_align(crate::state::TextAlignTool::Right, cx);
+                        let _ = app.set_text_align(
+                            photrez_core::document::layer_params::TextAlign::Right,
+                            cx,
+                        );
                     },
                 ),
             )),

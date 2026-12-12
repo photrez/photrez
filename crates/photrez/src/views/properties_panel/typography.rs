@@ -10,7 +10,7 @@ pub(super) fn typography_section(
     state: &gpui_kit::Entity<crate::state::AppState>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    use crate::state::TextAlignTool;
+    use photrez_core::document::layer_params::TextAlign;
 
     let (
         font_size,
@@ -47,7 +47,7 @@ pub(super) fn typography_section(
     };
     let align_button = |id: &'static str,
                         icon: &'static [u8],
-                        target: TextAlignTool,
+                        target: TextAlign,
                         active: bool,
                         cx: &Context<crate::app::App>| {
         div()
@@ -188,22 +188,22 @@ pub(super) fn typography_section(
                         .child(align_button(
                             "prop-text-align-left",
                             icons::ALIGN_TEXT_LEFT,
-                            TextAlignTool::Left,
-                            align == TextAlignTool::Left,
+                            TextAlign::Left,
+                            align == TextAlign::Left,
                             cx,
                         ))
                         .child(align_button(
                             "prop-text-align-center",
                             icons::ALIGN_TEXT_CENTER,
-                            TextAlignTool::Center,
-                            align == TextAlignTool::Center,
+                            TextAlign::Center,
+                            align == TextAlign::Center,
                             cx,
                         ))
                         .child(align_button(
                             "prop-text-align-right",
                             icons::ALIGN_TEXT_RIGHT,
-                            TextAlignTool::Right,
-                            align == TextAlignTool::Right,
+                            TextAlign::Right,
+                            align == TextAlign::Right,
                             cx,
                         )),
                 )

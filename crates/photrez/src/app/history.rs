@@ -54,7 +54,7 @@ impl App {
 
     fn crop_mini_undos_active(&self, cx: &Context<Self>) -> bool {
         let state = self.state.read(cx);
-        state.active_tool == crate::state::ToolId::Crop && state.crop_rect.is_some()
+        state.active_tool == crate::state::ToolId::Crop && state.crop.rect.is_some()
     }
 
     /// Undo enablement: a live
@@ -64,7 +64,7 @@ impl App {
         if self.transform_drag.is_some() || self.group_transform_drag.is_some() {
             return true;
         }
-        if state.active_tool == crate::state::ToolId::Crop && !state.crop_history.is_empty() {
+        if state.active_tool == crate::state::ToolId::Crop && !state.crop.history.is_empty() {
             return true;
         }
         self.history_cursor().is_some_and(|(cursor, _)| cursor > 0)
@@ -76,7 +76,7 @@ impl App {
         if self.transform_drag.is_some() || self.group_transform_drag.is_some() {
             return true;
         }
-        if state.active_tool == crate::state::ToolId::Crop && !state.crop_redo.is_empty() {
+        if state.active_tool == crate::state::ToolId::Crop && !state.crop.redo.is_empty() {
             return true;
         }
         self.history_cursor()

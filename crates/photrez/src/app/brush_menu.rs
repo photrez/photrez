@@ -66,23 +66,23 @@ impl App {
                 crate::state::SliderTarget::BrushMenuSize => {
                     let size = slider_to_paint_size(fraction * 100.0);
                     if eraser {
-                        state.eraser_size = size;
+                        state.eraser.size = size;
                     } else {
-                        state.brush_size = size;
+                        state.brush.size = size;
                     }
                 }
                 crate::state::SliderTarget::BrushMenuHardness => {
                     if eraser {
-                        state.eraser_hardness = fraction;
+                        state.eraser.hardness = fraction;
                     } else {
-                        state.brush_hardness = fraction;
+                        state.brush.hardness = fraction;
                     }
                 }
                 crate::state::SliderTarget::BrushMenuStrength => {
                     if eraser {
-                        state.eraser_opacity = fraction;
+                        state.eraser.opacity = fraction;
                     } else {
-                        state.brush_opacity = fraction;
+                        state.brush.opacity = fraction;
                     }
                 }
                 _ => {}
@@ -113,17 +113,17 @@ impl App {
         self.state.update(cx, |state, _| {
             state.brush_preset_index = usize::MAX;
             if state.active_tool == ToolId::Eraser {
-                state.eraser_size = 32.0;
-                state.eraser_hardness = 1.0;
-                state.eraser_opacity = 1.0;
-                state.eraser_flow = 1.0;
-                state.eraser_smoothing = 0.0;
+                state.eraser.size = 32.0;
+                state.eraser.hardness = 1.0;
+                state.eraser.opacity = 1.0;
+                state.eraser.flow = 1.0;
+                state.eraser.smoothing = 0.0;
             } else {
-                state.brush_size = 20.0;
-                state.brush_hardness = 0.8;
-                state.brush_opacity = 1.0;
-                state.brush_flow = 1.0;
-                state.brush_smoothing = 0.0;
+                state.brush.size = 20.0;
+                state.brush.hardness = 0.8;
+                state.brush.opacity = 1.0;
+                state.brush.flow = 1.0;
+                state.brush.smoothing = 0.0;
             }
             state.brush_menu = None;
         });

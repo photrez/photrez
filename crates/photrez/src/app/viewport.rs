@@ -155,7 +155,7 @@ impl App {
     /// slider range and apply it. The fraction matches the shared slider
     /// visual, whose thumb centre rides `fraction * width`.
     pub(crate) fn set_zoom_from_x(&mut self, x: f32, cx: &mut Context<Self>) {
-        let Some(bounds) = self.state.read(cx).nav_zoom_track_bounds.get() else {
+        let Some(bounds) = self.state.read(cx).bounds.nav_zoom_track.get() else {
             return;
         };
         let width = f32::from(bounds.size.width).max(1.);
@@ -326,7 +326,7 @@ impl App {
         if self.state.read(cx).text_edit.is_some() && self.text_edit_key(event, cx) {
             return;
         }
-        if self.state.read(cx).crop_edit.is_some() && self.crop_edit_key(event, cx) {
+        if self.state.read(cx).crop.edit.is_some() && self.crop_edit_key(event, cx) {
             return;
         }
         if self.state.read(cx).open_select.is_some() {

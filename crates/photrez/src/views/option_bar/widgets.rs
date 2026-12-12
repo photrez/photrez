@@ -278,8 +278,8 @@ pub(super) fn tolerance_slider(
         let s = state.read(cx);
         (
             (s.fill_tolerance as f32 / 255.0) * 100.0,
-            s.tolerance_slider_bounds.clone(),
-            s.slider_capture.clone(),
+            s.bounds.tolerance_slider.clone(),
+            s.bounds.slider_capture.clone(),
             s.slider_focus_for(crate::state::SliderTarget::Tolerance),
         )
     };
