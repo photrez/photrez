@@ -144,41 +144,12 @@ impl PrintSettings {
         self.copies = copies.max(1);
     }
 
-    pub(crate) fn set_scale_to_fit(&mut self, enabled: bool) {
-        self.scale_to_fit = enabled;
-    }
-
     pub(crate) fn set_scale_percent(&mut self, percent: f64) {
         self.scale_percent = percent.clamp(1.0, 1000.0);
     }
 
-    pub(crate) fn set_center_image(&mut self, center: bool) {
-        self.center_image = center;
-    }
-
-    pub(crate) fn set_offsets_mm(&mut self, left_mm: f64, top_mm: f64) {
-        self.left_offset_mm = left_mm;
-        self.top_offset_mm = top_mm;
-    }
-
     pub(crate) fn set_unit(&mut self, unit: &str) {
         self.unit = unit.to_owned();
-    }
-
-    pub(crate) fn set_show_paper_white(&mut self, show: bool) {
-        self.show_paper_white = show;
-    }
-
-    pub(crate) fn set_color_handling(&mut self, handling: &str) {
-        self.color_handling = handling.to_owned();
-    }
-
-    pub(crate) fn set_rendering_intent(&mut self, intent: &str) {
-        self.rendering_intent = intent.to_owned();
-    }
-
-    pub(crate) fn set_black_point_compensation(&mut self, enabled: bool) {
-        self.black_point_compensation = enabled;
     }
 
     pub(crate) fn set_selected_printer(&mut self, printer: Option<String>) {

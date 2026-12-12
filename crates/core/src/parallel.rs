@@ -1,6 +1,5 @@
-// Parallel batch helpers over rayon: hit-test and transform over a whole point
-// buffer in one call, so a large selection pays one dispatch instead of one per
-// point.
+// Parallel batch helpers over rayon: hit-test over a whole point buffer in one
+// call, so a large selection pays one dispatch instead of one per point.
 use rayon::prelude::*;
 
 pub fn batch_hit_test_parallel(points: &[[f64; 2]], rects: &[[f64; 4]]) -> Vec<u8> {
@@ -17,57 +16,9 @@ pub fn batch_hit_test_parallel(points: &[[f64; 2]], rects: &[[f64; 4]]) -> Vec<u
         })
         .collect()
 }
-pub fn batch_transform_parallel(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    points
-        .par_iter()
-        .map(|p| {
-            [
-                1.2 * p[0] - 0.1 * p[1] + 50.0,
-                0.1 * p[0] + 1.2 * p[1] - 30.0,
-            ]
-        })
-        .collect()
-}
-pub fn batch_snap_parallel(points: &[[f64; 2]], targets: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    points
-        .par_iter()
-        .map(|p| {
-            let (mut x, mut y) = (p[0], p[1]);
-            let (mut bd_x, mut bd_y) = (9.0, 9.0);
-            let (mut sx, mut sy) = (x, y);
-            for t in targets {
-                let dx = (x - t[0]).abs();
-                let dy = (y - t[1]).abs();
-                if dx < bd_x && dx <= 8.0 {
-                    bd_x = dx;
-                    sx = t[0];
-                }
-                if dy < bd_y && dy <= 8.0 {
-                    bd_y = dy;
-                    sy = t[1];
-                }
-            }
-            if bd_x <= 8.0 {
-                x = sx;
-            }
-            if bd_y <= 8.0 {
-                y = sy;
-            }
-            [x, y]
-        })
-        .collect()
-}
-pub fn invert_parallel(data: &mut [u8]) {
-    data.par_chunks_mut(4).for_each(|px| {
-        px[0] = 255 - px[0];
-        px[1] = 255 - px[1];
-        px[2] = 255 - px[2];
-    });
-}
 pub fn composite_parallel(tiles: &[Vec<u8>]) -> Vec<u8> {
     let total: usize = tiles.iter().map(|t| t.len()).sum();
     let mut out = vec![0u8; total];
-    // parallel copy
     let mut offset = 0;
     for tile in tiles {
         let len = tile.len();
@@ -88,8 +39,6 @@ mod tests {
 
     #[test]
     fn composite_parallel_returns_owned_w_h_4() {
-        // Owned-RGBA return path: the composite result's
-        // length is exactly width x height x 4 bytes (one 3x2 frame here).
         let out = composite_parallel(&[vec![7u8; 3 * 2 * 4]]);
         assert_eq!(out.len(), 3 * 2 * 4);
     }

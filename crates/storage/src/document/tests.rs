@@ -713,10 +713,6 @@ fn text_layers_render_through_the_production_loader() {
 
 #[test]
 fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
-    // RED before fix: the hidden layer's invalid color was never parsed, so
-    // the save reported success and the file failed to reopen once visible.
-    // GREEN: the no-replace save refuses before publishing, hidden or not;
-    // a parseable color still saves.
     let background = png_rgba(30, 30, &[0, 0, 255, 255].repeat(900));
     let load_with_color = |color: &str, font_size: f64| {
         let mut text = typed_layer(
@@ -1032,42 +1028,4 @@ fn blank_document_is_800x600_opaque_white() {
     let (width, height, rgba) = super::blank_white_document();
     assert_eq!((width, height), (800, 600));
     assert_eq!(rgba, vec![255u8; 800 * 600 * 4]);
-}
-
-/// Manual probe for the UI-thread refresh cost on a large single-layer
-/// document. Run with `--ignored --nocapture`.
-#[test]
-#[ignore = "manual large-image refresh probe"]
-fn large_image_refresh_cost_probe() {
-    use std::time::Instant;
-
-    for (width, height) in [(3000u32, 2000u32), (4000, 3000)] {
-        let rgba = vec![255u8; width as usize * height as usize * 4];
-        let start = Instant::now();
-        let loaded = LoadedDocument::imported_image(
-            format!("probe-{width}x{height}"),
-            "probe".to_string(),
-            width,
-            height,
-            rgba.clone(),
-        )
-        .expect("probe document seeds");
-        let seed = start.elapsed();
-
-        let content = loaded.content_snapshot().expect("probe content");
-        let start = Instant::now();
-        let composite = photrez_core::render::compositor::composite_layers_with_font_data(
-            content,
-            &loaded.registry,
-            Some(photrez_core::INTER),
-        )
-        .expect("probe composite");
-        let composite_time = start.elapsed();
-
-        println!(
-            "probe {width}x{height}: seed {seed:?}, composite {composite_time:?}, output {}x{}",
-            composite.width, composite.height
-        );
-        drop(rgba);
-    }
 }

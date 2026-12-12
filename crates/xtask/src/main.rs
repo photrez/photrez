@@ -14,9 +14,6 @@
 //! xtask dev-ui [-- <app args>]
 //!     Same as dev, with the dev-ui profile (app crate at opt-level 0).
 //!
-//! xtask mingw-dir
-//!     Print the MinGW directory the windows-gnu toolchain needs.
-//!
 //! xtask watch [bacon job]
 //!     Rebuild and restart on save through bacon (default job: run).
 //!
@@ -49,7 +46,6 @@ fn main() {
         }
         Some("ci") => ci::run_ci(),
         Some("doctor") => run::doctor(),
-        Some("mingw-dir") => dev::print_mingw_dir(),
         Some("watch") => run::watch(&args[1..]),
         Some("dev") => dev::run(&args[1..]),
         Some("dev-ui") => dev::run_ui(&args[1..]),
@@ -75,8 +71,6 @@ fn print_help() {
          \x20     child PATH.\n\
          \x20 xtask dev-ui [-- <app args>]\n\
          \x20     Same as dev, with the dev-ui profile.\n\
-         \x20 xtask mingw-dir\n\
-         \x20     Print the MinGW directory the windows-gnu toolchain needs.\n\
          \x20 xtask watch [bacon job]\n\
          \x20     Rebuild and restart on save through bacon (job: run).\n\
          \x20 xtask set-version <semver>\n\

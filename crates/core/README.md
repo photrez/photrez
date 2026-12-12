@@ -64,7 +64,7 @@ application imports.
 
 ## Invariants
 
-- The tile edge is 256 (`raster::tile_store::TILE`).
+- The tile edge is 256 (`raster::state_node::TILE`).
 - The row-major `PixelLayer` is the canonical byte source. Do not move pixel
   reads onto the packed tile store or the state-node seam.
 - `.ptz` field names, command envelopes, and error codes do not change.

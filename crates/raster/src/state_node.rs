@@ -1,6 +1,3 @@
-//! Persistent pixel ownership: immutable `StateNode`s over packed tile-major
-//! `Arc<[u8]>` buffers, honoring invariants I1 through I9.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
@@ -159,7 +156,7 @@ impl Drop for StateNode {
 }
 
 /// Weak index of live states. History, the layer base and the current state
-/// own the strong `Arc`s, so eviction and layer drop reclaim states (I6, I7).
+/// own the strong `Arc`s, so eviction and layer drop reclaim states.
 pub struct Arena {
     map: HashMap<StateNodeId, Weak<StateNode>>,
     next_id: StateNodeId,
@@ -197,7 +194,7 @@ impl Default for Arena {
 /// Byte-free seam over the current canonical `StateNode`; pixel bytes stay in
 /// the shared `Arc<[u8]>` buffers.
 pub struct LayerState {
-    /// Scopes the state to one layer (I8). No reader yet; kept so two layers'
+    /// Scopes the state to one layer. No reader yet; kept so two layers'
     /// states cannot be mixed without a visible identity.
     #[allow(dead_code)]
     layer_id: String,

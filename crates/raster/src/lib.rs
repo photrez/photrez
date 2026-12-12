@@ -15,8 +15,6 @@ pub mod layer;
 pub mod paint;
 pub mod tile;
 
-pub(crate) mod tile_store;
-
 // The per-layer canonical COW seam is always compiled in (no feature gate): the
 // StateNode/TileRef/LayerState data model and the packed `TileStore` are
 // production modules used by the document engine (Arc<StateNode> pixel history).
