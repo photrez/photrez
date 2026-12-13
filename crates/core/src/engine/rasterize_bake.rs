@@ -1,4 +1,4 @@
-//! Pixel half of `RasterizeLayer`, drained by `DocumentPixelStore` right
+//! Pixel half of `RasterizeLayer`, drained by `Document` right
 //! after the command applies — the same seam `CropBakePlan` uses for the
 //! destructive crop. The engine owns no pixel buffer, so `apply_rasterize`
 //! can only describe the buffer to materialize: the host-rendered bitmap

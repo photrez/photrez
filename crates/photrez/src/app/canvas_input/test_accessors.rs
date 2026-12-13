@@ -62,7 +62,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         content
             .layers
             .iter()
@@ -76,7 +76,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         content.layers.iter().find_map(|layer| {
             layer.shape_params.as_ref().map(|params| {
                 (
@@ -92,10 +92,10 @@ impl App {
     pub(crate) fn active_composite_pixel_for_test(&self, x: u32, y: u32) -> Option<[u8; 4]> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let loaded = self.sessions.get(&doc_id)?.loaded_document();
-        let content = loaded.content_snapshot()?;
+        let content = loaded.content_snapshot();
         let composite = photrez_core::render::compositor::composite_view_with_font_data(
             content,
-            &loaded.registry,
+            &loaded.document,
             Some(crate::INTER),
         )
         .ok()?;
@@ -113,7 +113,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         Some((content.width as u32, content.height as u32))
     }
 
@@ -131,12 +131,12 @@ impl App {
     pub(crate) fn active_core_pixels_for_test(&self) -> Option<(u32, u32, Vec<u8>)> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let loaded = self.sessions.get(&doc_id)?.loaded_document();
-        let content = loaded.content_snapshot()?;
+        let content = loaded.content_snapshot();
         let layer = content
             .layers
             .iter()
             .find(|layer| matches!(layer.layer_type, LayerType::Raster))?;
-        let canonical = loaded.registry.get_layer(&doc_id, &layer.id)?;
+        let canonical = loaded.document.get_layer(&layer.id)?;
         Some((canonical.width, canonical.height, canonical.pixels.clone()))
     }
 
@@ -147,7 +147,7 @@ impl App {
         };
         self.sessions
             .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .map(|content| {
                 content
                     .layers
@@ -167,7 +167,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         content
             .layers
             .iter()
@@ -182,7 +182,7 @@ impl App {
         };
         self.sessions
             .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .map(|content| {
                 content
                     .layers
@@ -201,8 +201,8 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .registry
-            .get_layer(&doc_id, layer_id)?;
+            .document
+            .get_layer(layer_id)?;
         Some((layer.width, layer.height, layer.pixels.clone()))
     }
 
@@ -210,7 +210,7 @@ impl App {
     pub(crate) fn active_core_layer_count_for_test(&self) -> Option<usize> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let loaded = self.sessions.get(&doc_id)?.loaded_document();
-        Some(loaded.content_snapshot()?.layers.len())
+        Some(loaded.content_snapshot().layers.len())
     }
 
     #[cfg(test)]
@@ -219,7 +219,7 @@ impl App {
         let loaded = self.sessions.get(&doc_id)?.loaded_document();
         Some(
             loaded
-                .content_snapshot()?
+                .content_snapshot()
                 .layers
                 .iter()
                 .map(|layer| layer.layer_type.clone())
@@ -231,14 +231,14 @@ impl App {
     pub(crate) fn active_core_selection_for_test(&self) -> Option<SelectionState> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let loaded = self.sessions.get(&doc_id)?.loaded_document();
-        loaded.content_snapshot()?.selection.cloned()
+        loaded.content_snapshot().selection.cloned()
     }
 
     #[cfg(test)]
     pub(crate) fn active_core_transform_for_test(&self) -> Option<(f64, f64)> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let loaded = self.sessions.get(&doc_id)?.loaded_document();
-        let content = loaded.content_snapshot()?;
+        let content = loaded.content_snapshot();
         let layer = content
             .layers
             .iter()
@@ -249,20 +249,24 @@ impl App {
     #[cfg(test)]
     pub(crate) fn active_core_history_version_for_test(&self) -> Option<u64> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
-        self.sessions
-            .get(&doc_id)?
-            .loaded_document()
-            .registry
-            .get_history_version(&doc_id)
+        Some(
+            self.sessions
+                .get(&doc_id)?
+                .loaded_document()
+                .document
+                .history_version(),
+        )
     }
 
     #[cfg(test)]
     pub(crate) fn active_core_history_cursor_for_test(&self) -> Option<usize> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
-        self.sessions
-            .get(&doc_id)?
-            .loaded_document()
-            .registry
-            .get_history_cursor(&doc_id)
+        Some(
+            self.sessions
+                .get(&doc_id)?
+                .loaded_document()
+                .document
+                .history_cursor(),
+        )
     }
 }

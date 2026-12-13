@@ -10,7 +10,7 @@ application uses.
 - The canonical per-layer pixel buffers, tile patches, and copy-on-write state.
 - One history stream per document, including the metadata and pixel halves of a
   step.
-- Command dispatch, structural and canvas operations, and the pixel registry.
+- Command dispatch, structural and canvas operations, and the pixel document owner.
 - One CPU compositing call path: this crate calls `photrez-render` and implements
   its `RenderInput`. The paint rasterizer and brush geometry the tool path uses
   are `photrez-raster` modules.
@@ -39,20 +39,19 @@ application imports.
   compute kernels, and the paint and brush geometry. It uses no `engine`,
   `document`, `pixel`, `wire`, or `protocol` type, and an inherent method of a
   raster type lives in `raster`.
-- `pixel` holds the registry, the document store, and the test-only byte
-  accounting. It may use `raster`, never the reverse, and it re-exports
+- `pixel` holds the standalone document owner, `Document`, and the test-only
+  byte accounting. It may use `raster`, never the reverse, and it re-exports
   `photrez-format`'s `export` so the host's save path keeps one entry point.
-- `wire` may use `document` and `raster::tile`. It must not use `pixel::store`,
+- `wire` may use `document` and `raster::tile`. It must not use `pixel` or
   `engine`, or `ptz`.
 - `engine` may use `raster::tile`, `raster::state_node`, `wire`, and `ptz`. It
-  must not use `pixel::store` or `pixel::document_store`.
-- `pixel::document_store` is the only pixel module allowed to use `engine`.
-- `pixel::store` may use `pixel::document_store`, never the reverse.
+  must not use `pixel`.
+- `pixel::document` is the only pixel module allowed to use `engine`.
 - `pixel::byte_accounting` is test-only and reads `EntryPayload`; it does not
   reach `engine::state`.
 - `render` is its own package (`photrez-render`) and composites through
-  `render::input::RenderInput`, which `pixel::store::PixelStoreRegistry` implements
-  here. Compositing must not gain a registry, store, or history import: that would
+  `render::input::RenderInput`, which `pixel::Document` implements here.
+  Compositing must not gain a document, store, or history import: that would
   put the canonical mutable buffer inside the render package.
 - `protocol` may use `engine` and `document`; neither may use `protocol`.
 - `engine` may use `document`, `raster`, `pixel`, `render`, and `wire`. `ptz` is a
@@ -91,9 +90,9 @@ application imports.
   write path. `PixelLayer` itself is still nameable by the host through this crate
   and carries public `pixels`, so the gate limits the package edge, not every
   method on a re-exported type.
-- The raw process-global registry is test-only. Do not re-export new functions
-  from it.
-- `pixel::store -> raster::paint::raster` is a real composition edge. Do not
+- `Document` keeps its layer map, history and state canon private. Add a typed
+  method instead of widening a field.
+- `pixel::document -> raster::paint::raster` is a real composition edge. Do not
   extend it.
 
 ## Test

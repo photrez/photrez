@@ -89,8 +89,8 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .registry
-            .history_query(&doc_id)?;
+            .document
+            .history_query();
         Some((query.cursor as usize, query.entries.len()))
     }
 
@@ -115,8 +115,8 @@ impl App {
                     .sessions
                     .get(&document.doc_id)?
                     .loaded_document()
-                    .registry
-                    .history_query(&document.doc_id)?;
+                    .document
+                    .history_query();
                 let cursor = query.cursor as usize;
                 let mut rows = Vec::with_capacity(query.entries.len() + 1);
                 rows.push(crate::state::HistoryRow {
@@ -144,12 +144,7 @@ impl App {
             let cursor = |app: &Self| {
                 app.sessions
                     .get(&doc_id)
-                    .and_then(|session| {
-                        session
-                            .loaded_document()
-                            .registry
-                            .get_history_cursor(&doc_id)
-                    })
+                    .map(|session| session.loaded_document().document.history_cursor())
                     .unwrap_or(0) as u64
             };
             let mut guard = 0usize;
@@ -203,29 +198,21 @@ impl App {
                 .sessions
                 .get_mut(&doc_id)
                 .ok_or_else(|| "active session is missing".to_string())?;
-            let registry = &mut session.loaded_document_mut().registry;
-            let cursor = registry.get_history_cursor(&doc_id).unwrap_or(0);
-            let result = registry
-                .apply_command(
-                    &doc_id,
-                    CommandEnvelope {
-                        contract_version: CONTRACT_VERSION,
-                        expected_version: None,
-                        command,
-                    },
-                )
+            let document = &mut session.loaded_document_mut().document;
+            let cursor = document.history_cursor();
+            let result = document
+                .apply_command(CommandEnvelope {
+                    contract_version: CONTRACT_VERSION,
+                    expected_version: None,
+                    command,
+                })
                 .map_err(|error| format!("{}: {}", error.code, error.message))?;
             (cursor, result)
         };
         let cursor_after = self
             .sessions
             .get(&doc_id)
-            .and_then(|session| {
-                session
-                    .loaded_document()
-                    .registry
-                    .get_history_cursor(&doc_id)
-            })
+            .map(|session| session.loaded_document().document.history_cursor())
             .unwrap_or(cursor_before);
         if cursor_after == cursor_before {
             return Ok(false);

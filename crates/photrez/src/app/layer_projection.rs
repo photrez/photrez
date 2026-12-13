@@ -31,7 +31,7 @@ impl App {
         let layers = self
             .sessions
             .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .map(|content| content.layers.to_vec())
             .unwrap_or_default();
         self.state.update(cx, |state, _| {
@@ -243,7 +243,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         let state = self.state.read(cx);
         let selected_ids: Vec<String> = state
             .layers
@@ -318,25 +318,16 @@ impl App {
         let mut thumbs = Vec::new();
         if let Some(session) = self.sessions.get(doc_id) {
             let loaded = session.loaded_document();
-            if let Some(content) = loaded.content_snapshot() {
-                for layer in content.layers {
-                    let image = if matches!(layer.layer_type, LayerType::Raster) {
-                        loaded
-                            .registry
-                            .get_layer(doc_id, &layer.id)
-                            .and_then(|canonical| {
-                                thumbnail_image(
-                                    canonical.width,
-                                    canonical.height,
-                                    &canonical.pixels,
-                                    34,
-                                )
-                            })
-                    } else {
-                        None
-                    };
-                    thumbs.push(image);
-                }
+            let content = loaded.content_snapshot();
+            for layer in content.layers {
+                let image = if matches!(layer.layer_type, LayerType::Raster) {
+                    loaded.document.get_layer(&layer.id).and_then(|canonical| {
+                        thumbnail_image(canonical.width, canonical.height, &canonical.pixels, 34)
+                    })
+                } else {
+                    None
+                };
+                thumbs.push(image);
             }
         }
         self.layer_thumbs = thumbs;

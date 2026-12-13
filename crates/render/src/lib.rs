@@ -3,7 +3,7 @@
 //!
 //! `compositor` is the single entry point a host calls; shape and text stay
 //! implementation details. The package reads pixels through [`RenderInput`] and
-//! never names a pixel registry, a document store, or a history type, so it holds
+//! never names a document owner or a history type, so it holds
 //! no document state: `photrez-core` owns that and implements the input for its
 //! registry. It depends only on `photrez-document` and `photrez-raster`.
 

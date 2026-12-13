@@ -131,7 +131,7 @@ fn identity_transform() -> Transform2D {
     }
 }
 
-fn seed(registry: &mut MapInput, doc_id: &str, id: &str, width: u32, height: u32, color: [u8; 4]) {
+fn seed(registry: &mut MapInput, id: &str, width: u32, height: u32, color: [u8; 4]) {
     let pixels = color
         .iter()
         .copied()
@@ -139,17 +139,15 @@ fn seed(registry: &mut MapInput, doc_id: &str, id: &str, width: u32, height: u32
         .take(width as usize * height as usize * 4)
         .collect();
     registry
-        .add_layer(doc_id, id, width, height, pixels)
+        .add_layer(id, width, height, pixels)
         .expect("test layer seeds");
 }
 
 #[test]
 fn region_composite_matches_full_output_across_transform_paths() {
     let mut registry = MapInput::default();
-    registry.open_document("composite-order");
     registry
         .add_layer(
-            "composite-order",
             "top-pattern",
             2,
             2,
@@ -158,14 +156,7 @@ fn region_composite_matches_full_output_across_transform_paths() {
             ],
         )
         .expect("pattern layer seeds");
-    seed(
-        &mut registry,
-        "composite-order",
-        "bottom",
-        4,
-        4,
-        [30, 80, 150, 192],
-    );
+    seed(&mut registry, "bottom", 4, 4, [30, 80, 150, 192]);
 
     let transforms = [
         Transform2D {
@@ -253,15 +244,7 @@ fn region_composite_matches_full_output_across_transform_paths() {
 #[test]
 fn shape_layer_composites_its_bitmap_at_the_transform() {
     let mut registry = MapInput::default();
-    registry.open_document("composite-shape");
-    seed(
-        &mut registry,
-        "composite-shape",
-        "background",
-        8,
-        8,
-        [0, 0, 255, 255],
-    );
+    seed(&mut registry, "background", 8, 8, [0, 0, 255, 255]);
 
     let shape = PtzLayer {
         id: "shape".to_owned(),
@@ -375,15 +358,7 @@ fn text_layer_composites_its_bitmap_at_the_transform() {
     };
 
     let mut text_registry = MapInput::default();
-    text_registry.open_document("composite-text");
-    seed(
-        &mut text_registry,
-        "composite-text",
-        "background",
-        30,
-        30,
-        [0, 0, 255, 255],
-    );
+    seed(&mut text_registry, "background", 30, 30, [0, 0, 255, 255]);
     let text_content = PtzDocumentContent {
         id: "composite-text".to_owned(),
         name: "composite-text".to_owned(),
@@ -397,18 +372,9 @@ fn text_layer_composites_its_bitmap_at_the_transform() {
     };
 
     let mut raster_registry = MapInput::default();
-    raster_registry.open_document("composite-raster-twin");
-    seed(
-        &mut raster_registry,
-        "composite-raster-twin",
-        "background",
-        30,
-        30,
-        [0, 0, 255, 255],
-    );
+    seed(&mut raster_registry, "background", 30, 30, [0, 0, 255, 255]);
     raster_registry
         .add_layer(
-            "composite-raster-twin",
             "text-raster",
             bitmap.width,
             bitmap.height,
@@ -443,7 +409,6 @@ fn text_layer_composites_its_bitmap_at_the_transform() {
 #[cfg(windows)]
 fn multilayer_fixture() -> (MapInput, PtzDocumentContent) {
     let mut registry = MapInput::default();
-    registry.open_document("composite-multilayer");
     let mut pattern = Vec::with_capacity(40 * 40 * 4);
     for y in 0..40 {
         for x in 0..40 {
@@ -451,34 +416,16 @@ fn multilayer_fixture() -> (MapInput, PtzDocumentContent) {
         }
     }
     registry
-        .add_layer("composite-multilayer", "a", 40, 40, pattern)
+        .add_layer("a", 40, 40, pattern)
         .expect("bottom raster seeds");
     registry
-        .add_layer(
-            "composite-multilayer",
-            "b",
-            8,
-            8,
-            [0, 0, 255, 255].repeat(64),
-        )
+        .add_layer("b", 8, 8, [0, 0, 255, 255].repeat(64))
         .expect("blend raster seeds");
     registry
-        .add_layer(
-            "composite-multilayer",
-            "hidden",
-            8,
-            8,
-            [0, 255, 0, 255].repeat(64),
-        )
+        .add_layer("hidden", 8, 8, [0, 255, 0, 255].repeat(64))
         .expect("hidden raster seeds");
     registry
-        .add_layer(
-            "composite-multilayer",
-            "zero",
-            8,
-            8,
-            [255, 0, 255, 255].repeat(64),
-        )
+        .add_layer("zero", 8, 8, [255, 0, 255, 255].repeat(64))
         .expect("zero-opacity raster seeds");
 
     let text_data = TextData {
@@ -632,15 +579,7 @@ fn multilayer_document_matches_pinned_font_golden() {
 #[test]
 fn visible_unsupported_layers_are_rejected() {
     let mut registry = MapInput::default();
-    registry.open_document("composite-order");
-    seed(
-        &mut registry,
-        "composite-order",
-        "layer",
-        4,
-        4,
-        [1, 2, 3, 255],
-    );
+    seed(&mut registry, "layer", 4, 4, [1, 2, 3, 255]);
 
     let mut text = raster_layer("layer", 4.0, 4.0, 1.0, true);
     text.layer_type = LayerType::Text;

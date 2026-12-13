@@ -352,7 +352,7 @@ pub struct App {
     /// without disabling the window.
     settings: Option<FileSettings>,
     /// The open document lives here, not in the view state: the session owns
-    /// the loaded core registry and its save/dirty lifecycle.
+    /// the loaded core document and its save/dirty lifecycle.
     pub(crate) sessions: SessionRegistry,
     /// Last accessibility snapshot: ((document id, instance generation,
     /// selection key) at capture, tree JSON). The selection key changes
@@ -586,10 +586,7 @@ impl App {
             let _ = self.commit_text_edit(cx);
         }
         let doc_id = loaded.document_id().to_owned();
-        let display_name = loaded
-            .content_snapshot()
-            .map(|content| content.name.to_owned())
-            .ok_or_else(|| "loaded document content is missing".to_owned())?;
+        let display_name = loaded.content_snapshot().name.to_owned();
         let display_name_for_tab = display_name.clone();
         let active_id = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
         let recent_path = source_path.clone();
@@ -865,8 +862,8 @@ impl Render for App {
                 .sessions
                 .get(&document.doc_id)?
                 .loaded_document()
-                .registry
-                .get_history_version(&document.doc_id)?;
+                .document
+                .history_version();
             Some((document.doc_id.clone(), version))
         });
         #[cfg(feature = "input-measurement")]
@@ -975,10 +972,9 @@ mod tests;
 mod a11y_capture_tests {
     use super::{a11y_frame_snapshot, a11y_snapshot_needs_frame};
 
-    /// RED: the tree from the old frame was labeled with the document opening
-    /// now, so its controls were served under the new document id. GREEN: the
-    /// switch frame publishes no tree and the next frame pairs the new tree
-    /// with the new document.
+    /// A tree is published only with the frame identity that built it: a
+    /// document switch publishes no tree until a frame painted with the new
+    /// document lands.
     #[test]
     fn a11y_tree_is_labeled_with_the_frame_that_built_it() {
         let old = Some(("doc-a".to_owned(), 0, (1, None)));
@@ -995,10 +991,8 @@ mod a11y_capture_tests {
             ),
             Some((current.clone(), "tree-b".to_owned()))
         );
-        // RED before the selection key joined the owner: selecting another
-        // layer changed no document identity, so the previous layer's tree
-        // was served beside the new active_layer_id. GREEN: a selection
-        // change publishes no tree until a frame painted with it lands.
+        // A selection change is part of the frame identity: it publishes no
+        // tree until a frame painted with it lands.
         let reselected = Some(("doc-b".to_owned(), 0, (2, None)));
         assert_eq!(
             a11y_frame_snapshot(reselected.clone(), Some(current), Some("tree-b".to_owned())),
@@ -1006,11 +1000,9 @@ mod a11y_capture_tests {
         );
     }
 
-    /// RED: a clean project replaced by a different `.ptz` with the same
-    /// document id kept the previous instance's tree, so the bridge served old
-    /// controls with the new active layer. GREEN: the generation distinguishes
-    /// same-id instances and the switch frame publishes no controls until a
-    /// tree for the new instance lands.
+    /// A same-id replacement is a new instance: the generation distinguishes
+    /// them, and the switch frame publishes no controls until a tree for the
+    /// new instance lands.
     #[test]
     fn a11y_tree_is_dropped_when_the_document_instance_is_replaced() {
         assert_eq!(
@@ -1039,10 +1031,8 @@ mod a11y_capture_tests {
         );
     }
 
-    /// RED: a cached empty-workspace frame looked like a missing cache, so the
-    /// prior document tree could be accepted as a no-document snapshot. GREEN:
-    /// the identity change publishes an empty transition frame, then captures
-    /// the next empty-workspace tree.
+    /// Closing the last document publishes an empty transition frame, then
+    /// captures the next empty-workspace tree.
     #[test]
     fn a11y_tree_is_cleared_when_the_last_document_closes() {
         let previous_doc = Some(("doc-a".to_owned(), 0, (1, None)));
@@ -1060,9 +1050,7 @@ mod a11y_capture_tests {
         );
     }
 
-    /// RED: an unknown tree owner was treated as a match, so a tree captured
-    /// before the bridge was enabled was served as the active instance's tree.
-    /// GREEN: unknown and stale owners publish no controls; only a tree from a
+    /// Unknown and stale tree owners publish no controls; only a tree from a
     /// frame rendered for the active instance is published.
     #[test]
     fn a11y_tree_waits_for_a_tree_from_the_active_instance() {
@@ -1090,9 +1078,8 @@ mod a11y_capture_tests {
         );
     }
 
-    /// RED: a missing capture and a transition marker did not request another
-    /// draw, leaving the bridge unavailable while the window idled. GREEN:
-    /// both states request the next frame; a captured tree stops the requests.
+    /// A missing capture and a transition marker request another draw; a
+    /// captured tree stops the requests.
     #[test]
     fn a11y_capture_requests_frames_until_a_tree_is_cached() {
         assert!(a11y_snapshot_needs_frame(None));
@@ -1121,9 +1108,8 @@ mod a11y_capture_tests {
         assert!(dialog.contains("window.request_animation_frame();"));
     }
 
-    /// RED: render captured the accessibility tree on every frame, even with
-    /// no bridge to read it. GREEN: capture is gated on a live bridge and the
-    /// cached tree is cleared when the bridge stops.
+    /// Capture is gated on a live bridge, and the cached tree is cleared when
+    /// the bridge stops.
     #[test]
     fn a11y_snapshot_is_captured_only_for_a_live_bridge() {
         let source = include_str!("app.rs");

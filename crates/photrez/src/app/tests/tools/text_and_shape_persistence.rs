@@ -535,7 +535,7 @@ fn switching_tabs_commits_an_open_text_session_to_its_document(cx: &mut gpui_kit
             .read(cx)
             .sessions
             .get(&first_doc)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .and_then(|content| content.layers.iter().find(|layer| layer.id == layer_id))
             .and_then(|layer| layer.text_data.as_ref())
             .map(|data| data.content.clone());

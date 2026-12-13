@@ -105,7 +105,7 @@ pub(crate) fn crop_snap_targets(app: &App) -> Option<crate::crop_geometry::CropS
         .sessions
         .get(&document.doc_id)?
         .loaded_document()
-        .content_snapshot()?;
+        .content_snapshot();
     let layer_bounds = content
         .layers
         .iter()
@@ -697,7 +697,7 @@ impl App {
             && let Some((doc_x, doc_y)) = self
                 .sessions
                 .get(&doc_id)
-                .and_then(|session| session.loaded_document().content_snapshot())
+                .map(|session| session.loaded_document().content_snapshot())
                 .and_then(|content| {
                     content
                         .layers

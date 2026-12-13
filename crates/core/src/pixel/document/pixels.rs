@@ -1,4 +1,4 @@
-use super::PixelStoreRegistry;
+use super::Document;
 #[cfg(test)]
 use crate::raster::paint::raster::raster_shadow;
 use crate::raster::paint::raster::{RasterDab, RasterTip, rasterize_dabs};
@@ -34,27 +34,25 @@ fn premul(buf: &[u8], i: usize) -> [u8; 4] {
     ]
 }
 
-impl PixelStoreRegistry {
+impl Document {
     // Unified pixel history: one cursor shared with metadata history, bounded
-    // by `max_depth`. Locking is external (the process-lifetime `REGISTRY` Mutex).
+    // by `max_depth`.
 
     /// Commit a brush/baked-pixel op as one `Pixel` entry: write `after`, bump
     /// epoch, and return `(after_tiles, epoch, version)`.
     pub fn apply_pixel_patch(
         &mut self,
-        doc_id: &str,
         layer_id: &str,
         after: Vec<TilePatch>,
     ) -> Option<(Vec<TilePatch>, u64, u64)> {
-        let doc = self.docs.get_mut(doc_id)?;
         // Validate the layer exists BEFORE opening a history entry, so a failed
         // commit (missing layer) does NOT leave a phantom cursor movement.
-        let epoch = doc.layers.get(layer_id)?.epoch();
+        let epoch = self.layers.get(layer_id)?.epoch();
         // COW the change regions into the per-layer canon; the caller's
         // pre/post tile-patch args stay byte-identical to the host surface.
-        let (before_arc, after_arc) = doc.cow_tiles(layer_id, &after, epoch)?;
-        let layer = doc.layers.get_mut(layer_id)?;
-        let version = doc
+        let (before_arc, after_arc) = self.cow_tiles(layer_id, &after, epoch)?;
+        let layer = self.layers.get_mut(layer_id)?;
+        let version = self
             .history
             .apply_pixel_patch(layer_id, before_arc, after_arc);
         for t in &after {
@@ -69,7 +67,6 @@ impl PixelStoreRegistry {
     #[allow(clippy::too_many_arguments)] // flat args mirror the pixel-write command struct
     pub fn write_region(
         &mut self,
-        doc_id: &str,
         layer_id: &str,
         x: i64,
         y: i64,
@@ -92,7 +89,7 @@ impl PixelStoreRegistry {
         }
 
         let (lw, lh) = {
-            let layer = self.docs.get(doc_id)?.layers.get(layer_id)?;
+            let layer = self.layers.get(layer_id)?;
             (layer.width as i64, layer.height as i64)
         };
         if x_end > lw || y_end > lh {
@@ -117,7 +114,7 @@ impl PixelStoreRegistry {
                 // AFTER = the canonical pre-image with the region span replaced
                 // by `rgba`, so a partially covered tile keeps its other pixels.
                 let mut a_data = {
-                    let layer = self.docs.get(doc_id)?.layers.get(layer_id)?;
+                    let layer = self.layers.get(layer_id)?;
                     layer.snapshot_region(tile_x, tile_y, tile_w, tile_h)
                 };
                 let rx0 = x.max(tile_x);
@@ -143,13 +140,12 @@ impl PixelStoreRegistry {
                 });
             }
         }
-        self.apply_pixel_patch(doc_id, layer_id, after)
+        self.apply_pixel_patch(layer_id, after)
     }
 
     #[allow(clippy::too_many_arguments)] // flat args mirror the compute-commit command struct
     fn compute_commit_inner(
         &self,
-        doc_id: &str,
         layer_id: &str,
         w: usize,
         h: usize,
@@ -160,7 +156,7 @@ impl PixelStoreRegistry {
         include_tiles: bool,
         phases: &mut CommitPhases,
     ) -> Option<Vec<TilePatch>> {
-        let layer = self.docs.get(doc_id)?.layers.get(layer_id)?;
+        let layer = self.layers.get(layer_id)?;
         if dabs.is_empty() {
             return Some(Vec::new());
         }
@@ -219,7 +215,6 @@ impl PixelStoreRegistry {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn compute_commit_full(
         &self,
-        doc_id: &str,
         layer_id: &str,
         w: usize,
         h: usize,
@@ -229,7 +224,7 @@ impl PixelStoreRegistry {
         tip: &RasterTip,
         include_tiles: bool,
     ) -> Option<Vec<TilePatch>> {
-        let layer = self.docs.get(doc_id)?.layers.get(layer_id)?;
+        let layer = self.layers.get(layer_id)?;
         let mut base_premult = Vec::with_capacity(layer.pixels.len());
         let mut i = 0;
         while i < layer.pixels.len() {
@@ -270,7 +265,6 @@ impl PixelStoreRegistry {
     #[allow(clippy::too_many_arguments)] // flat args mirror the commit-pixels command struct
     pub fn commit_pixels(
         &mut self,
-        doc_id: &str,
         layer_id: &str,
         bytes: Vec<u8>,
         w: usize,
@@ -282,7 +276,6 @@ impl PixelStoreRegistry {
         include_tiles: bool,
     ) -> Option<(Vec<TilePatch>, u64, u64)> {
         self.commit_pixels_with_phases(
-            doc_id,
             layer_id,
             bytes,
             w,
@@ -301,7 +294,6 @@ impl PixelStoreRegistry {
     #[allow(clippy::too_many_arguments)] // mirror of `commit_pixels`
     pub fn commit_pixels_with_phases(
         &mut self,
-        doc_id: &str,
         layer_id: &str,
         bytes: Vec<u8>,
         w: usize,
@@ -314,9 +306,8 @@ impl PixelStoreRegistry {
         phases: Option<&mut CommitPhases>,
     ) -> Option<(Vec<TilePatch>, u64, u64)> {
         // Ensure-if-absent: Rust is the single source of truth for existence.
-        if self.get_layer(doc_id, layer_id).is_none() {
-            self.add_layer(doc_id, layer_id, w as u32, h as u32, bytes)
-                .ok()?;
+        if self.get_layer(layer_id).is_none() {
+            self.add_layer(layer_id, w as u32, h as u32, bytes).ok()?;
         }
         let mut fallback = CommitPhases::default();
         let phases = match phases {
@@ -324,7 +315,6 @@ impl PixelStoreRegistry {
             None => &mut fallback,
         };
         let after = self.compute_commit_inner(
-            doc_id,
             layer_id,
             w,
             h,
@@ -336,7 +326,7 @@ impl PixelStoreRegistry {
             phases,
         )?;
         let started = Instant::now();
-        let (after, epoch, version) = self.apply_pixel_patch(doc_id, layer_id, after)?;
+        let (after, epoch, version) = self.apply_pixel_patch(layer_id, after)?;
         phases.apply_us = micros(started);
         Some((after, epoch, version))
     }
@@ -344,20 +334,19 @@ impl PixelStoreRegistry {
     /// Undo via the unified stream, returning `(layer_id, tiles, epoch,
     /// version)`. The undone node is re-anchored for the next commit.
     #[cfg(test)]
-    pub fn undo_pixel(&mut self, doc_id: &str) -> Option<(String, Vec<TilePatch>, u64, u64)> {
-        let doc = self.docs.get_mut(doc_id)?;
-        let res = doc.history.undo_pixel().ok()?;
+    pub fn undo_pixel(&mut self) -> Option<(String, Vec<TilePatch>, u64, u64)> {
+        let res = self.history.undo_pixel().ok()?;
         match res {
             (Some(layer_id), Some(tiles), Some(node)) => {
-                let layer = doc.layers.get_mut(&layer_id)?;
+                let layer = self.layers.get_mut(&layer_id)?;
                 for t in &tiles {
                     layer.write_tile(t);
                 }
                 let epoch_after = layer.bump_epoch();
-                if let Some(ls) = doc.state_nodes.get_mut(&layer_id) {
+                if let Some(ls) = self.state_nodes.get_mut(&layer_id) {
                     ls.set_current(node);
                 }
-                Some((layer_id, tiles, epoch_after, doc.history.version()))
+                Some((layer_id, tiles, epoch_after, self.history.version()))
             }
             _ => None,
         }
@@ -365,20 +354,19 @@ impl PixelStoreRegistry {
 
     /// Redo via the unified stream. Symmetric to `undo_pixel`.
     #[cfg(test)]
-    pub fn redo_pixel(&mut self, doc_id: &str) -> Option<(String, Vec<TilePatch>, u64, u64)> {
-        let doc = self.docs.get_mut(doc_id)?;
-        let res = doc.history.redo_pixel().ok()?;
+    pub fn redo_pixel(&mut self) -> Option<(String, Vec<TilePatch>, u64, u64)> {
+        let res = self.history.redo_pixel().ok()?;
         match res {
             (Some(layer_id), Some(tiles), Some(node)) => {
-                let layer = doc.layers.get_mut(&layer_id)?;
+                let layer = self.layers.get_mut(&layer_id)?;
                 for t in &tiles {
                     layer.write_tile(t);
                 }
                 let epoch_after = layer.bump_epoch();
-                if let Some(ls) = doc.state_nodes.get_mut(&layer_id) {
+                if let Some(ls) = self.state_nodes.get_mut(&layer_id) {
                     ls.set_current(node);
                 }
-                Some((layer_id, tiles, epoch_after, doc.history.version()))
+                Some((layer_id, tiles, epoch_after, self.history.version()))
             }
             _ => None,
         }

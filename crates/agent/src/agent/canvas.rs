@@ -53,9 +53,7 @@ impl Agent {
         write_export_new_target(&target, &png).map_err(|error| {
             map_error_with_output(&error, "render_document", "write_failed", output_path)
         })?;
-        let version = document
-            .registry
-            .get_history_version(document.document_id());
+        let version = document.document.history_version();
         Ok(json!({
             "operation": "render_document",
             "ok": true,
@@ -97,11 +95,7 @@ impl Agent {
             });
         }
         let (_, document) = load(&self.files, path, OP)?;
-        let content = document.content_snapshot().ok_or_else(|| OperationError {
-            code: "internal",
-            message: format!("{OP}: canonical content is missing"),
-            next_action: next_action("internal"),
-        })?;
+        let content = document.content_snapshot();
         if (content.width - width).abs() < f64::EPSILON
             && (content.height - height).abs() < f64::EPSILON
         {
@@ -151,11 +145,7 @@ impl Agent {
             });
         }
         let (_, document) = load(&self.files, path, OP)?;
-        let content = document.content_snapshot().ok_or_else(|| OperationError {
-            code: "internal",
-            message: format!("{OP}: canonical content is missing"),
-            next_action: next_action("internal"),
-        })?;
+        let content = document.content_snapshot();
         if x == 0.0
             && y == 0.0
             && (content.width - width).abs() < f64::EPSILON
@@ -254,11 +244,7 @@ impl Agent {
         // the canvas. Route every request through core, as the live bridge
         // does; only core can decide whether the document actually changes.
         let (_, document) = load(&self.files, path, OP)?;
-        let content = document.content_snapshot().ok_or_else(|| OperationError {
-            code: "internal",
-            message: format!("{OP}: canonical content is missing"),
-            next_action: next_action("internal"),
-        })?;
+        let content = document.content_snapshot();
         let destructive = delete_cropped_pixels.unwrap_or(true);
         let adds_background = fill.is_some()
             && !content
@@ -682,9 +668,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let base = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let base = document.content_snapshot().layers[0].as_ref().clone();
         let at_limit: Vec<PtzLayer> = (0..200).map(|_| base.clone()).collect();
         assert!(validate_crop_layer_count(&at_limit, false, "test").is_ok());
         assert_eq!(
@@ -711,9 +695,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let background = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let background = document.content_snapshot().layers[0].as_ref().clone();
         let mut raster = background.clone();
         raster.is_background = Some(false);
         raster.width = 8_192.0;
@@ -761,9 +743,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let first = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let first = document.content_snapshot().layers[0].as_ref().clone();
         assert_eq!(first.is_background, Some(true));
         let mut second = first.clone();
         second.width = 8_192.0;
@@ -823,7 +803,6 @@ mod tests {
         .unwrap();
         let mut layers: Vec<PtzLayer> = document
             .content_snapshot()
-            .unwrap()
             .layers
             .iter()
             .map(|layer| layer.as_ref().clone())
@@ -868,9 +847,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut shape = document.content_snapshot().layers[0].as_ref().clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 2.0,
@@ -950,9 +927,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut shape = document.content_snapshot().layers[0].as_ref().clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 16.0,
@@ -1013,9 +988,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut shape = document.content_snapshot().layers[0].as_ref().clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 16.0,
@@ -1058,9 +1031,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut raster = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut raster = document.content_snapshot().layers[0].as_ref().clone();
         raster.width = 64.0;
         raster.height = 64.0;
         raster.locked = true;
@@ -1139,9 +1110,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut shape = document.content_snapshot().layers[0].as_ref().clone();
         shape.layer_type = LayerType::Shape;
         let params = ShapeParams {
             width: 1.0,
@@ -1188,9 +1157,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut shape = document.content_snapshot().layers[0].as_ref().clone();
         shape.layer_type = LayerType::Shape;
         let params = ShapeParams {
             width: 8.0,
@@ -1248,9 +1215,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut shape = document.content_snapshot().layers[0].as_ref().clone();
         shape.layer_type = LayerType::Shape;
         shape.width = 16.0;
         shape.height = 8.0;
@@ -1317,9 +1282,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut shape = document.content_snapshot().layers[0].as_ref().clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 1.0,
@@ -1367,9 +1330,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut shape = document.content_snapshot().layers[0].as_ref().clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 8.0,
@@ -1431,9 +1392,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut shape = document.content_snapshot().layers[0].as_ref().clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 1.0,
@@ -1501,9 +1460,7 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let mut shape = document.content_snapshot().unwrap().layers[0]
-            .as_ref()
-            .clone();
+        let mut shape = document.content_snapshot().layers[0].as_ref().clone();
         shape.layer_type = LayerType::Shape;
         shape.shape_params = Some(ShapeParams {
             width: 2.0,

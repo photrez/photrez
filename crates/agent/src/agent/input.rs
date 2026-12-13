@@ -55,7 +55,9 @@ pub(super) fn envelope(command: Command) -> CommandEnvelope {
 pub(super) fn layer_by_id<'a>(document: &'a LoadedDocument, id: &str) -> Option<&'a PtzLayer> {
     document
         .content_snapshot()
-        .and_then(|content| content.layers.iter().find(|layer| layer.id == id))
+        .layers
+        .iter()
+        .find(|layer| layer.id == id)
         .map(|layer| layer.as_ref())
 }
 
@@ -64,11 +66,7 @@ pub(super) fn composite_subset(
     layers: Vec<PtzLayer>,
     operation: &str,
 ) -> Result<(u32, u32, Vec<u8>), OperationError> {
-    let content = document.content_snapshot().ok_or_else(|| OperationError {
-        code: "internal",
-        message: format!("{operation}: canonical content is missing"),
-        next_action: next_action("internal"),
-    })?;
+    let content = document.content_snapshot();
     let subset_layers: Vec<Arc<PtzLayer>> = layers.into_iter().map(Arc::new).collect();
     let subset = DocumentView {
         layers: &subset_layers,
@@ -76,7 +74,7 @@ pub(super) fn composite_subset(
     };
     let composite = photrez_core::render::compositor::composite_view_with_font_data(
         subset,
-        &document.registry,
+        &document.document,
         Some(photrez_core::INTER),
     )
     .map_err(|error| OperationError {
@@ -95,10 +93,9 @@ pub(super) fn seed_pixels(
     pixels: Vec<u8>,
     operation: &str,
 ) -> Result<(), OperationError> {
-    let document_id = document.document_id().to_owned();
     document
-        .registry
-        .add_layer(&document_id, layer_id, width, height, pixels)
+        .document
+        .add_layer(layer_id, width, height, pixels)
         .map_err(|error| OperationError {
             code: "internal",
             message: format!("{operation}: cannot seed merged pixels: {error}"),

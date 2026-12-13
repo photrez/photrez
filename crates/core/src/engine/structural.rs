@@ -358,7 +358,7 @@ impl DocumentCore {
     /// no-op.
     ///
     /// `pixels` is the host-rendered bitmap that materializes the canonical
-    /// buffer, drained by `DocumentPixelStore` through `pending_rasterize`.
+    /// buffer, drained by `Document` through `pending_rasterize`.
     pub(crate) fn apply_rasterize(
         &mut self,
         id: &str,

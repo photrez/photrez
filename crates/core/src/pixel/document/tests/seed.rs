@@ -1,7 +1,7 @@
 use super::{reg, tile};
 use crate::document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D};
+use crate::pixel::Document;
 use crate::pixel::PixelStoreBytes;
-use crate::pixel::store::PixelStoreRegistry;
 
 fn seed_content(doc_id: &str, layer_id: &str, width: f64, height: f64) -> PtzDocumentContent {
     PtzDocumentContent {
@@ -121,53 +121,46 @@ struct ObservedLayer {
 #[derive(Debug, PartialEq)]
 struct SeedSnapshot {
     layers: Vec<ObservedLayer>,
-    store_bytes: Option<PixelStoreBytes>,
-    cursor: Option<usize>,
-    version: Option<u64>,
-    history_len: Option<usize>,
-    content: Option<PtzDocumentContent>,
+    store_bytes: PixelStoreBytes,
+    cursor: usize,
+    version: u64,
+    history_len: usize,
+    content: PtzDocumentContent,
 }
 
-fn snapshot(r: &PixelStoreRegistry, layer_ids: &[&str]) -> SeedSnapshot {
-    const DOC: &str = "seed-regression";
+fn snapshot(r: &Document, layer_ids: &[&str]) -> SeedSnapshot {
     SeedSnapshot {
         layers: layer_ids
             .iter()
             .map(|id| {
-                let layer = r.get_layer(DOC, id).expect("observed layer exists");
+                let layer = r.get_layer(id).expect("observed layer exists");
                 ObservedLayer {
                     id: (*id).to_string(),
                     width: layer.width,
                     height: layer.height,
                     pixels: layer.pixels.clone(),
-                    epoch: r.get_epoch(DOC, id).expect("observed epoch exists"),
+                    epoch: r.get_epoch(id).expect("observed epoch exists"),
                 }
             })
             .collect(),
-        store_bytes: r.get_store_bytes(DOC),
-        cursor: r.get_history_cursor(DOC),
-        version: r.get_history_version(DOC),
-        history_len: r.docs.get(DOC).map(|d| d.history.entries.len()),
-        content: r.document_content(DOC).map(|view| view.to_ptz_content()),
+        store_bytes: r.get_store_bytes(),
+        cursor: r.history_cursor(),
+        version: r.history_version(),
+        history_len: r.history.entries.len(),
+        content: r.view().to_ptz_content(),
     }
 }
 
-fn seeded_nondefault_baseline() -> (PixelStoreRegistry, PtzDocumentContent) {
+fn seeded_nondefault_baseline() -> (Document, PtzDocumentContent) {
     const DOC: &str = "seed-regression";
     let mut r = reg();
-    r.add_layer(DOC, "pixels", 2, 1, vec![0; 8])
+    r.add_layer("pixels", 2, 1, vec![0; 8])
         .expect("candidate pixels");
     let content = nondefault_content(DOC);
-    r.seed_document(DOC, content.clone())
-        .expect("nondefault baseline seed");
-    assert_nondefault_metadata(
-        &r.document_content(DOC)
-            .expect("seeded content")
-            .to_ptz_content(),
-        DOC,
-    );
+    r.seed(content.clone()).expect("nondefault baseline seed");
+    assert_nondefault_metadata(&r.view().to_ptz_content(), DOC);
     assert!(
-        r.apply_pixel_patch(DOC, "pixels", vec![tile(0, 0, 2, 1, 9)],)
+        r.apply_pixel_patch("pixels", vec![tile(0, 0, 2, 1, 9)],)
             .is_some()
     );
     (r, content)
@@ -176,36 +169,39 @@ fn seeded_nondefault_baseline() -> (PixelStoreRegistry, PtzDocumentContent) {
 #[test]
 fn seed_document_succeeds_for_pristine_empty_layer_candidate() {
     let mut r = reg();
-    r.add_layer("empty-doc", "empty-layer", 0, 0, Vec::new())
-        .unwrap();
+    r.add_layer("empty-layer", 0, 0, Vec::new()).unwrap();
     let content = seed_content("empty-doc", "empty-layer", 0.0, 0.0);
 
-    r.seed_document("empty-doc", content.clone()).unwrap();
+    r.seed(content.clone()).unwrap();
 
-    assert_eq!(r.get_history_cursor("empty-doc"), Some(0));
-    let readback = r.document_content("empty-doc").unwrap();
+    assert_eq!(r.history_cursor(), 0);
+    let readback = r.view();
     assert_eq!(readback.id, content.id);
     assert_eq!(readback.layers[0].id, content.layers[0].id);
     assert_eq!(readback.layers[0].width, 0.0);
-    let pixels = r.get_layer("empty-doc", "empty-layer").unwrap();
+    let pixels = r.get_layer("empty-layer").unwrap();
     assert_eq!((pixels.width, pixels.height), (0, 0));
     assert!(pixels.pixels.is_empty());
 }
 
 #[test]
-fn seed_document_rejects_id_and_dimension_mismatches_without_mutation() {
+fn seed_rejects_id_and_dimension_mismatches_without_mutation() {
     let mut r = reg();
-    r.add_layer("seed-doc", "pixels", 2, 1, vec![0; 8]).unwrap();
+    r.add_layer("pixels", 2, 1, vec![0; 8]).unwrap();
     assert!(
-        r.apply_pixel_patch("seed-doc", "pixels", vec![tile(0, 0, 2, 1, 7)],)
+        r.apply_pixel_patch("pixels", vec![tile(0, 0, 2, 1, 7)],)
             .is_some()
     );
+    // The document keeps the identity of its first seed; a later seed with a
+    // different id is the mismatch checked below.
+    r.seed(seed_content("seed-doc", "pixels", 2.0, 1.0))
+        .expect("baseline seed");
 
-    let before_pixels = r.get_layer("seed-doc", "pixels").unwrap().pixels.clone();
-    let before_cursor = r.get_history_cursor("seed-doc");
-    let before_version = r.get_history_version("seed-doc");
-    let before_entries = r.docs.get("seed-doc").map(|d| d.history.entries.len());
-    let before_bytes = r.get_store_bytes("seed-doc").unwrap();
+    let before_pixels = r.get_layer("pixels").unwrap().pixels.clone();
+    let before_cursor = r.history_cursor();
+    let before_version = r.history_version();
+    let before_entries = r.history.entries.len();
+    let before_bytes = r.get_store_bytes();
     let mut wrong_layer_id = seed_content("seed-doc", "pixels", 2.0, 1.0);
     wrong_layer_id.layers[0].id = "other-layer".to_string();
     let mut wrong_dimensions = seed_content("seed-doc", "pixels", 2.0, 1.0);
@@ -214,34 +210,28 @@ fn seed_document_rejects_id_and_dimension_mismatches_without_mutation() {
     wrong_document_id.id = "other-doc".to_string();
 
     for invalid in [wrong_layer_id, wrong_dimensions, wrong_document_id] {
-        assert!(r.seed_document("seed-doc", invalid).is_err());
-        assert_eq!(
-            r.get_layer("seed-doc", "pixels").unwrap().pixels,
-            before_pixels
-        );
-        assert_eq!(r.get_history_cursor("seed-doc"), before_cursor);
-        assert_eq!(r.get_history_version("seed-doc"), before_version);
-        assert_eq!(
-            r.docs.get("seed-doc").map(|d| d.history.entries.len()),
-            before_entries
-        );
-        assert_eq!(r.get_store_bytes("seed-doc"), Some(before_bytes.clone()));
-        // No replica exists to be absent: an unseeded engine reads as an empty view.
-        let content = r.document_content("seed-doc").expect("namespace is open");
-        assert!(content.id.is_empty() && content.layers.is_empty());
+        assert!(r.seed(invalid).is_err());
+        assert_eq!(r.get_layer("pixels").unwrap().pixels, before_pixels);
+        assert_eq!(r.history_cursor(), before_cursor);
+        assert_eq!(r.history_version(), before_version);
+        assert_eq!(r.history.entries.len(), before_entries);
+        assert_eq!(r.get_store_bytes(), before_bytes);
+        // The refused candidates leave the seeded view intact.
+        let content = r.view();
+        assert_eq!(content.id, "seed-doc");
+        assert_eq!(content.layers.len(), 1);
     }
 }
 
 #[test]
-fn document_content_reads_back_typed_seed() {
+fn view_reads_back_typed_seed() {
     let mut r = reg();
-    r.add_layer("readback-doc", "raster", 2, 1, vec![3; 8])
-        .unwrap();
+    r.add_layer("raster", 2, 1, vec![3; 8]).unwrap();
     let content = seed_content("readback-doc", "raster", 2.0, 1.0);
 
-    r.seed_document("readback-doc", content.clone()).unwrap();
+    r.seed(content.clone()).unwrap();
 
-    let readback = r.document_content("readback-doc").unwrap();
+    let readback = r.view();
     assert_eq!(readback.id, content.id);
     assert_eq!(readback.name, content.name);
     assert_eq!(readback.layers[0].id, content.layers[0].id);
@@ -251,50 +241,42 @@ fn document_content_reads_back_typed_seed() {
 
 #[test]
 fn seed_document_rejects_duplicate_ids_without_mutating_seeded_metadata() {
-    const DOC: &str = "seed-regression";
     let (mut r, mut duplicate) = seeded_nondefault_baseline();
     duplicate.layers.push(duplicate.layers[0].clone());
     let before = snapshot(&r, &["pixels"]);
 
-    assert!(r.seed_document(DOC, duplicate).is_err());
+    assert!(r.seed(duplicate).is_err());
 
     assert_eq!(snapshot(&r, &["pixels"]), before);
 }
 
 #[test]
 fn seed_document_rejects_extra_pixel_membership_without_mutating_seeded_metadata() {
-    const DOC: &str = "seed-regression";
     let (mut r, content) = seeded_nondefault_baseline();
-    r.add_layer(DOC, "orphan", 1, 1, vec![4; 4])
+    r.add_layer("orphan", 1, 1, vec![4; 4])
         .expect("extra pixel layer");
     let before = snapshot(&r, &["pixels", "orphan"]);
 
-    assert!(r.seed_document(DOC, content).is_err());
+    assert!(r.seed(content).is_err());
 
     assert_eq!(snapshot(&r, &["pixels", "orphan"]), before);
 }
 
 #[test]
 fn seed_document_rejects_non_raster_pixel_membership_without_mutating_seeded_metadata() {
-    const DOC: &str = "seed-regression";
     let (mut r, content) = seeded_nondefault_baseline();
-    r.add_layer(DOC, "group", 1, 1, vec![4; 4])
+    r.add_layer("group", 1, 1, vec![4; 4])
         .expect("non-raster pixel layer");
     let before = snapshot(&r, &["pixels", "group"]);
 
-    assert!(r.seed_document(DOC, content).is_err());
+    assert!(r.seed(content).is_err());
 
     assert_eq!(snapshot(&r, &["pixels", "group"]), before);
 }
 
 #[test]
-fn document_content_round_trips_nondefault_metadata() {
+fn view_round_trips_nondefault_metadata() {
     let (r, _) = seeded_nondefault_baseline();
 
-    assert_nondefault_metadata(
-        &r.document_content("seed-regression")
-            .expect("nondefault content readback")
-            .to_ptz_content(),
-        "seed-regression",
-    );
+    assert_nondefault_metadata(&r.view().to_ptz_content(), "seed-regression");
 }

@@ -1,17 +1,17 @@
 //! Proof-of-convergence for the pixel-path adjustment-bake family.
 //!
-//! Under native authority the command engine IS `DocumentPixelStore.history`
-//! (the shared `DocumentCore`). An adjustment bake converges as a COMPOSITION
+//! The command engine IS `Document.history` (the document's own
+//! `DocumentCore`). An adjustment bake converges as a COMPOSITION
 //! on that engine, not as a new command variant:
 //!   1. the host bakes pixels -> `write_region` replaces the whole layer (one
 //!      `Pixel` entry, unified cursor),
 //!   2. the existing `SetAdjustment { id, adjustment: None }` arm clears the
 //!      metadata (one `Native` entry).
 //!
-//! A compute-arm cannot reach the registry from inside `apply()` (ownership
+//! A compute-arm cannot reach the pixel owner from inside `apply()` (ownership
 //! inversion), and a metadata-only `Bake` arm would merely duplicate
-//! `SetAdjustment None`. This drives that two-step sequence end-to-end on the
-//! SHARED registry instance and pins the engine-stream contract.
+//! `SetAdjustment None`. This drives that two-step sequence end-to-end on one
+//! local `Document` instance and pins the engine-stream contract.
 
 use crate::document::content::{
     BasicAdjustment, BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
@@ -19,8 +19,7 @@ use crate::document::content::{
 use crate::pixel::*;
 use crate::protocol::{Command, CommandEnvelope, CommandResult, PayloadKind};
 
-// The global REGISTRY is process-global and tests run in parallel, so a
-// collision-free key is required (never reuse a sibling test's key).
+// Ids the fixture content carries.
 const BAKE_DOC: &str = "composition_bake_doc_9f3a";
 const BAKE_LAYER: &str = "bake-layer-9f3a";
 
@@ -43,9 +42,7 @@ fn seeded_adjustment() -> BasicAdjustment {
 
 #[test]
 fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
-    let mut g = registry();
-    let reg = g.get_or_insert_with(Default::default);
-    reg.open_document(BAKE_DOC);
+    let mut reg = Document::new();
 
     let w: usize = 8;
     let h: usize = 8;
@@ -53,14 +50,13 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
     let baked: Vec<u8> = vec![200u8; w * h * 4];
 
     // Seed the canonical pixel buffer for the layer.
-    reg.add_layer(BAKE_DOC, BAKE_LAYER, w as u32, h as u32, initial.clone())
+    reg.add_layer(BAKE_LAYER, w as u32, h as u32, initial.clone())
         .expect("add_layer must succeed");
 
     // Seed the engine view: one layer carrying a basic adjustment + a canonical
     // shadow carrying the same adjustment.
     {
-        let doc = reg.docs.get_mut(BAKE_DOC).unwrap();
-        doc.history.seed_ptz(PtzDocumentContent {
+        reg.history.seed_ptz(PtzDocumentContent {
             id: BAKE_DOC.to_string(),
             name: "n".to_string(),
             width: w as f64,
@@ -100,15 +96,12 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
 
     // (a) Host bake: write the whole layer with the baked bytes. One Pixel entry.
     let (_after, _epoch, v1) = reg
-        .write_region(BAKE_DOC, BAKE_LAYER, 0, 0, w, h, baked.clone())
+        .write_region(BAKE_LAYER, 0, 0, w, h, baked.clone())
         .expect("write_region must succeed");
     assert_eq!(v1, 1, "write_region advances version to v1");
 
     // (b) Apply a REAL serde-envelope SetAdjustment None through the shared engine.
     let res: CommandResult = reg
-        .docs
-        .get_mut(BAKE_DOC)
-        .unwrap()
         .history
         .apply(envelope(Command::SetAdjustment {
             id: BAKE_LAYER.to_string(),
@@ -121,7 +114,7 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
     );
 
     // Engine stream must be exactly [Pixel, Native] in order.
-    let q = reg.docs.get(BAKE_DOC).unwrap().history.history_query();
+    let q = reg.history.history_query();
     assert_eq!(q.entries.len(), 2, "two entries");
     assert_eq!(q.entries[0].payload_kind, Some(PayloadKind::Pixel));
     assert_eq!(q.entries[1].payload_kind, Some(PayloadKind::Metadata));
@@ -131,9 +124,6 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
 
     // Authoritative engine-layer metadata is cleared.
     let l = reg
-        .docs
-        .get(BAKE_DOC)
-        .unwrap()
         .history
         .view()
         .layers
@@ -147,20 +137,12 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
     assert_eq!(l.has_adjustments, Some(false), "has_adjustments false");
 
     // Pixels remain the baked bytes (composition did not touch pixel content).
-    let px = reg
-        .docs
-        .get(BAKE_DOC)
-        .unwrap()
-        .layers
-        .get(BAKE_LAYER)
-        .unwrap()
-        .pixels
-        .clone();
+    let px = reg.layers.get(BAKE_LAYER).unwrap().pixels.clone();
     assert_eq!(px, baked, "pixels are the baked region");
 
     // The engine layer is the document: the explicit `has_adjustments:
     // Some(false)` is a real clear, so the adjustment is gone with it.
-    let canon = reg.docs.get(BAKE_DOC).unwrap().history.view();
+    let canon = reg.history.view();
     let cl = canon
         .layers
         .iter()
@@ -179,17 +161,11 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
     // (c) Undo the Native entry (the metadata walker). Restores the adjustment
     // flag WITHOUT touching pixel bytes.
     let undo_native = reg
-        .docs
-        .get_mut(BAKE_DOC)
-        .unwrap()
         .history
         .apply(envelope(Command::Undo))
         .expect("undo Native");
     assert_eq!(undo_native.document_version, 3, "undo Native bumps version");
     let l = reg
-        .docs
-        .get(BAKE_DOC)
-        .unwrap()
         .history
         .view()
         .layers
@@ -202,15 +178,7 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
         "adjustment restored"
     );
     assert_eq!(l.has_adjustments, Some(true), "has_adjustments restored");
-    let px = reg
-        .docs
-        .get(BAKE_DOC)
-        .unwrap()
-        .layers
-        .get(BAKE_LAYER)
-        .unwrap()
-        .pixels
-        .clone();
+    let px = reg.layers.get(BAKE_LAYER).unwrap().pixels.clone();
     assert_eq!(px, baked, "pixels untouched by Native undo");
 
     // (d) The host history presents ONE user step; the engine stream is two entries
@@ -218,29 +186,16 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
     // entry sits above the Pixel entry, so it is undone first (in (c)) before
     // undo_pixel can reach the Pixel entry below the cursor.
     let (_lid, _tiles, _epoch, v4) = reg
-        .undo_pixel(BAKE_DOC)
+        .undo_pixel()
         .expect("undo_pixel restores pre-bake tiles");
     assert_eq!(v4, 4, "undo_pixel bumps version");
-    let px = reg
-        .docs
-        .get(BAKE_DOC)
-        .unwrap()
-        .layers
-        .get(BAKE_LAYER)
-        .unwrap()
-        .pixels
-        .clone();
+    let px = reg.layers.get(BAKE_LAYER).unwrap().pixels.clone();
     assert_eq!(px, initial, "pre-bake tiles restored");
 
     // (e) Redo both entries, restoring the full (b) state.
-    let (_lid, _tiles, _epoch, v5) = reg
-        .redo_pixel(BAKE_DOC)
-        .expect("redo_pixel restores baked tiles");
+    let (_lid, _tiles, _epoch, v5) = reg.redo_pixel().expect("redo_pixel restores baked tiles");
     assert_eq!(v5, 5, "redo_pixel bumps version");
     let redo_native = reg
-        .docs
-        .get_mut(BAKE_DOC)
-        .unwrap()
         .history
         .apply(envelope(Command::Redo))
         .expect("redo Native");
@@ -248,9 +203,6 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
 
     // Final state equals (b).
     let l = reg
-        .docs
-        .get(BAKE_DOC)
-        .unwrap()
         .history
         .view()
         .layers
@@ -266,19 +218,10 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
         Some(false),
         "has_adjustments false after redo"
     );
-    let px = reg
-        .docs
-        .get(BAKE_DOC)
-        .unwrap()
-        .layers
-        .get(BAKE_LAYER)
-        .unwrap()
-        .pixels
-        .clone();
+    let px = reg.layers.get(BAKE_LAYER).unwrap().pixels.clone();
     assert_eq!(px, baked, "baked tiles restored after redo");
-    let q = reg.docs.get(BAKE_DOC).unwrap().history.history_query();
+    let q = reg.history.history_query();
     assert_eq!(q.cursor, 2, "cursor back at tip");
 
     // Cleanup: release the unique doc namespace so sibling tests are unaffected.
-    reg.close_document(BAKE_DOC);
 }

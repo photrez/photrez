@@ -497,7 +497,6 @@ fn crop_snap_targets_use_shape_bitmap_bounds(cx: &mut gpui_kit::TestAppContext) 
                 .expect("active session")
                 .loaded_document()
                 .content_snapshot()
-                .expect("document content")
                 .layers
                 .iter()
                 .find(|layer| layer.layer_type == photrez_core::document::content::LayerType::Shape)
@@ -4630,7 +4629,7 @@ fn size_mode_applies_the_requested_output_dimensions(cx: &mut gpui_kit::TestAppC
         .expect("saved path is approved");
     let saved = crate::services::document::load_document_candidate(&file_io, &source)
         .expect("the saved crop reloads");
-    let saved = saved.content_snapshot().expect("saved content is present");
+    let saved = saved.content_snapshot();
     assert_eq!((saved.width, saved.height), (3.0, 2.0));
 }
 

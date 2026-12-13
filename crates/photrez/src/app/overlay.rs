@@ -19,7 +19,7 @@ impl App {
             && let Some(selection) = self
                 .sessions
                 .get(&doc_id)
-                .and_then(|session| session.loaded_document().content_snapshot())
+                .map(|session| session.loaded_document().content_snapshot())
                 .and_then(|content| content.selection)
         {
             overlay.selection = Some(crate::display::canvas_bridge::SelectionOverlay {
@@ -371,7 +371,7 @@ impl App {
                     overlay.hover_highlight =
                         self.sessions
                             .get(&doc_id)
-                            .and_then(|session| session.loaded_document().content_snapshot())
+                            .map(|session| session.loaded_document().content_snapshot())
                             .and_then(|content| {
                                 content.layers.iter().find(|layer| layer.id == core_id).map(
                                     |layer| {

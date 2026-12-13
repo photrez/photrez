@@ -148,7 +148,9 @@ impl Agent {
         let (_, mut document) = load(&self.files, path, "set_layer_visibility")?;
         let current = document
             .content_snapshot()
-            .and_then(|content| content.layers.iter().find(|layer| layer.id == layer_id))
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
             .map(|layer| layer.visible)
             .ok_or_else(|| OperationError {
                 code: "unknown_layer",
@@ -157,7 +159,6 @@ impl Agent {
             })?;
 
         let changed = current != visible;
-        let document_id = document.document_id().to_owned();
         if changed {
             let envelope = CommandEnvelope {
                 contract_version: CONTRACT_VERSION,
@@ -168,17 +169,15 @@ impl Agent {
                 },
             };
             document
-                .registry
-                .apply_command(&document_id, envelope)
+                .document
+                .apply_command(envelope)
                 .map_err(|error| OperationError {
                     code: "internal",
                     message: format!("set_layer_visibility: core rejected the command: {error:?}"),
                     next_action: next_action("internal"),
                 })?;
         }
-        let version = document
-            .registry
-            .get_history_version(document.document_id());
+        let version = document.document.history_version();
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| {
@@ -299,11 +298,7 @@ impl Agent {
     ) -> Result<Value, OperationError> {
         const OP: &str = "reorder_layer";
         let (_, document) = load(&self.files, path, OP)?;
-        let content = document.content_snapshot().ok_or_else(|| OperationError {
-            code: "internal",
-            message: format!("{OP}: canonical content is missing"),
-            next_action: next_action("internal"),
-        })?;
+        let content = document.content_snapshot();
         if to >= content.layers.len() {
             return Err(OperationError {
                 code: "invalid_input",
@@ -790,30 +785,25 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let document_id = document.document_id().to_owned();
         for name in ["A", "B"] {
             document
-                .registry
-                .apply_command(
-                    &document_id,
-                    super::super::input::envelope(Command::AddLayer {
-                        id: name.to_owned(),
-                        name: name.to_owned(),
-                        width: 1.0,
-                        height: 1.0,
-                        index: 0,
-                        x: None,
-                        y: None,
-                        layer_type: None,
-                        shape_params: None,
-                        text_data: None,
-                    }),
-                )
+                .document
+                .apply_command(super::super::input::envelope(Command::AddLayer {
+                    id: name.to_owned(),
+                    name: name.to_owned(),
+                    width: 1.0,
+                    height: 1.0,
+                    index: 0,
+                    x: None,
+                    y: None,
+                    layer_type: None,
+                    shape_params: None,
+                    text_data: None,
+                }))
                 .unwrap();
         }
         document
             .content_snapshot()
-            .unwrap()
             .layers
             .iter()
             .map(|layer| layer.as_ref().clone())

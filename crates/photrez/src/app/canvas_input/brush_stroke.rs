@@ -149,9 +149,8 @@ impl App {
             {
                 session
                     .loaded_document_mut()
-                    .registry
+                    .document
                     .commit_pixels_with_phases(
-                        &doc_id,
                         &layer_id,
                         Vec::new(),
                         width as usize,
@@ -166,8 +165,7 @@ impl App {
             }
             #[cfg(not(feature = "input-measurement"))]
             {
-                session.loaded_document_mut().registry.commit_pixels(
-                    &doc_id,
+                session.loaded_document_mut().document.commit_pixels(
                     &layer_id,
                     Vec::new(),
                     width as usize,
@@ -266,8 +264,8 @@ impl App {
         if committed_ok && let Some(session) = self.sessions.get_mut(&doc_id) {
             session
                 .loaded_document_mut()
-                .registry
-                .set_history_label(&doc_id, if eraser { "Eraser" } else { "Brush" });
+                .document
+                .set_history_label(if eraser { "Eraser" } else { "Brush" });
         }
         self.project_history(cx);
         cx.notify();
@@ -293,7 +291,7 @@ impl App {
         let topmost_visible = self
             .sessions
             .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .and_then(|content| {
                 content
                     .layers
@@ -371,9 +369,7 @@ impl App {
         let Some(session) = self.sessions.get(doc_id) else {
             return false;
         };
-        let Some(content) = session.loaded_document().content_snapshot() else {
-            return false;
-        };
+        let content = session.loaded_document().content_snapshot();
         content.layers.len() == 1
             && matches!(
                 content.layers.first().map(|layer| &layer.layer_type),

@@ -106,7 +106,6 @@ pub fn composite_layers_with_font_data(
     font_data: Option<&[u8]>,
 ) -> Result<CompositedRgba, CompositeError> {
     composite_document_with_font_data(
-        &content.id,
         content.width,
         content.height,
         &content.layers,
@@ -121,18 +120,10 @@ pub fn composite_view_with_font_data(
     pixels: &dyn RenderInput,
     font_data: Option<&[u8]>,
 ) -> Result<CompositedRgba, CompositeError> {
-    composite_document_with_font_data(
-        view.id,
-        view.width,
-        view.height,
-        view.layers,
-        pixels,
-        font_data,
-    )
+    composite_document_with_font_data(view.width, view.height, view.layers, pixels, font_data)
 }
 
 fn composite_document_with_font_data<L: Borrow<PtzLayer>>(
-    content_id: &str,
     document_width: f64,
     document_height: f64,
     layers: &[L],
@@ -141,7 +132,6 @@ fn composite_document_with_font_data<L: Borrow<PtzLayer>>(
 ) -> Result<CompositedRgba, CompositeError> {
     let (width, height) = document_dimensions(document_width, document_height)?;
     let output = composite_document_in_region_with_font_data(
-        content_id,
         document_width,
         document_height,
         layers,
@@ -178,7 +168,6 @@ pub fn composite_layers_in_region_with_font_data(
     region: CompositeRegion,
 ) -> Result<CompositedRegionRgba, CompositeError> {
     composite_document_in_region_with_font_data(
-        &content.id,
         content.width,
         content.height,
         &content.layers,
@@ -196,7 +185,6 @@ pub fn composite_view_in_region_with_font_data(
     region: CompositeRegion,
 ) -> Result<CompositedRegionRgba, CompositeError> {
     composite_document_in_region_with_font_data(
-        view.id,
         view.width,
         view.height,
         view.layers,
@@ -207,7 +195,6 @@ pub fn composite_view_in_region_with_font_data(
 }
 
 fn composite_document_in_region_with_font_data<L: Borrow<PtzLayer>>(
-    content_id: &str,
     document_width: f64,
     document_height: f64,
     layers: &[L],
@@ -234,7 +221,6 @@ fn composite_document_in_region_with_font_data<L: Borrow<PtzLayer>>(
 
     if clipped.width > 0 && clipped.height > 0 {
         let context = CompositeRegionContext {
-            content_id,
             pixels,
             font_data,
             region: clipped,
@@ -253,7 +239,6 @@ fn composite_document_in_region_with_font_data<L: Borrow<PtzLayer>>(
 }
 
 struct CompositeRegionContext<'a> {
-    content_id: &'a str,
     pixels: &'a dyn RenderInput,
     font_data: Option<&'a [u8]>,
     region: CompositeRegion,
@@ -353,12 +338,11 @@ fn layer_pixels<'a>(
             if width == 0 && height == 0 {
                 return Ok((width, height, Cow::Borrowed(&[])));
             }
-            let source = context
-                .pixels
-                .layer_pixels(context.content_id, &layer.id)
-                .ok_or_else(|| CompositeError::MissingPixels {
+            let source = context.pixels.layer_pixels(&layer.id).ok_or_else(|| {
+                CompositeError::MissingPixels {
                     layer_id: layer.id.clone(),
-                })?;
+                }
+            })?;
             if source.width != width || source.height != height {
                 return Err(CompositeError::PixelDimensionMismatch {
                     layer_id: layer.id.clone(),

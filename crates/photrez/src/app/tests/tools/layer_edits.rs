@@ -635,22 +635,24 @@ fn text_rasterize_materializes_pixels_and_composites(cx: &mut gpui_kit::TestAppC
         let (layer_type, store_pixels) = content.update(cx, |app, cx| {
             let (_, layer) = app.selected_layer_for_cursor(cx).expect("selected layer");
             let layer_type = layer.layer_type;
-            let pixels = app
-                .active_document
-                .as_ref()
-                .and_then(|doc| app.sessions.get(&doc.doc_id))
-                .and_then(|session| {
-                    let loaded = session.loaded_document();
-                    loaded
-                        .content_snapshot()
-                        .and_then(|c| c.layers.iter().find(|l| l.id == layer.id).cloned())
-                        .and_then(|l| {
-                            loaded
-                                .registry
-                                .get_layer(loaded.document_id(), &l.id)
-                                .map(|px| (px.width, px.height, px.pixels.len(), l.width, l.height))
-                        })
-                });
+            let pixels =
+                app.active_document
+                    .as_ref()
+                    .and_then(|doc| app.sessions.get(&doc.doc_id))
+                    .and_then(|session| {
+                        let loaded = session.loaded_document();
+                        let content = loaded.content_snapshot();
+                        content
+                            .layers
+                            .iter()
+                            .find(|l| l.id == layer.id)
+                            .cloned()
+                            .and_then(|l| {
+                                loaded.document.get_layer(&l.id).map(|px| {
+                                    (px.width, px.height, px.pixels.len(), l.width, l.height)
+                                })
+                            })
+                    });
             (layer_type, pixels)
         });
         assert_eq!(

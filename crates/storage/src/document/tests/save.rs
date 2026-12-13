@@ -57,7 +57,7 @@ fn file_io(directory: &Path) -> LocalFileIo {
 
 /// The envelope a save writes for the live content and session fields.
 fn live_document(loaded: &LoadedDocument) -> PtzDocument {
-    let content = loaded.content_snapshot().expect("content is present");
+    let content = loaded.content_snapshot();
     let mut layers = content.to_ptz_content().layers;
     for layer in &mut layers {
         layer.resource_id = None;
@@ -87,8 +87,8 @@ fn save_roundtrips_fixture_with_canonical_v3_metadata_and_png_bytes() {
     assert_eq!(metadata["format"], "photrez-ptz");
     assert_eq!(metadata["version"], 3);
     let layer = loaded
-        .registry
-        .get_layer(loaded.document_id(), "layer-1")
+        .document
+        .get_layer("layer-1")
         .expect("canonical pixels are present");
     let rgba = layer.snapshot_region(0, 0, 1, 1);
     let expected_png = encode_image(1, 1, &rgba, "png", 100).expect("canonical PNG encodes");
@@ -151,21 +151,17 @@ fn multiple_raster_layers_save_and_reload_with_the_same_composite() {
 #[test]
 fn save_writes_live_content_that_no_longer_matches_the_file() {
     let mut loaded = load(single_raster_archive("layer-1", 1, 1, &PNG_1X1)).expect("fixture loads");
-    let mut content = loaded
-        .content_snapshot()
-        .expect("typed content is present")
-        .to_ptz_content();
+    let mut content = loaded.content_snapshot().to_ptz_content();
     content.layers.push(content.layers[0].clone());
-    let document_id = loaded.document_id().to_owned();
     let second_layer_id = "layer-2";
     loaded
-        .registry
-        .add_layer(&document_id, second_layer_id, 1, 1, vec![0; 4])
+        .document
+        .add_layer(second_layer_id, 1, 1, vec![0; 4])
         .expect("second layer pixels seed");
     content.layers[1].id = second_layer_id.into();
     loaded
-        .registry
-        .seed_document(&document_id, content.clone())
+        .document
+        .seed(content.clone())
         .expect("test content seeds");
 
     let directory = TestDir::new();
@@ -178,7 +174,7 @@ fn save_writes_live_content_that_no_longer_matches_the_file() {
         .expect("live canonical content saves");
 
     let saved = load(fs::read(&path).expect("saved bytes read")).expect("saved fixture reloads");
-    let saved_content = saved.content_snapshot().expect("saved content is present");
+    let saved_content = saved.content_snapshot();
     assert_eq!(
         saved_content.layers.len(),
         2,
@@ -188,10 +184,7 @@ fn save_writes_live_content_that_no_longer_matches_the_file() {
     assert_eq!(saved_content.layers[1].name, content.layers[1].name);
     assert_eq!(saved_content.selection.cloned(), content.selection);
     assert!(
-        saved
-            .registry
-            .get_layer(saved.document_id(), second_layer_id)
-            .is_some(),
+        saved.document.get_layer(second_layer_id).is_some(),
         "the added layer's pixels must round-trip"
     );
 }
@@ -367,7 +360,7 @@ fn multi_layer_shape_text_save_reload_preserves_composite_and_params() {
         expected.as_slice(),
         "save/reload must reproduce the composite byte for byte"
     );
-    let content = reloaded.content_snapshot().expect("content exists");
+    let content = reloaded.content_snapshot();
     assert_eq!(content.layers.len(), 3);
     let shape_layer = content
         .layers

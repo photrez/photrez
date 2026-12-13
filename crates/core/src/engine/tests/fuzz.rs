@@ -64,7 +64,7 @@ fn seeded_engine() -> DocumentCore {
     e
 }
 
-// -- deterministic RNG (same xorshift32 shape as pixel/store/tests.rs) ------
+// -- deterministic RNG (same xorshift32 shape as pixel/document/tests.rs) ------
 
 fn next_u32(rng: &mut u32) -> u32 {
     let mut s = *rng;

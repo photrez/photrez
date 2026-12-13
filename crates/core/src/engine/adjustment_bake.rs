@@ -7,7 +7,7 @@
 //! restores metadata AND pixels.
 //!
 //! The engine owns no pixel buffer: the plan produced here is drained by
-//! `DocumentPixelStore` right after the command is applied.
+//! `Document` right after the command is applied.
 
 /// What the store needs to materialize one adjustment bake.
 #[derive(Clone, Debug)]

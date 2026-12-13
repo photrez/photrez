@@ -22,7 +22,6 @@ fn content(app: &Entity<App>, cx: &gpui_kit::App, doc_id: &str) -> PtzDocumentCo
         .expect("the document is open")
         .loaded_document()
         .content_snapshot()
-        .expect("the document has content")
         .to_ptz_content()
 }
 

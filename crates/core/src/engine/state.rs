@@ -30,9 +30,9 @@ pub struct DocumentCore {
     pub(crate) max_depth: usize, // Bound the pixel-only history stream (FIFO eviction of the oldest entry).
     pub(crate) max_entries: usize, // Bound metadata entries so renames cannot grow the stream forever.
     // Set by the Undo/Redo walker for a `Pixel` entry, then drained by
-    // `DocumentPixelStore` right after `apply()`: the engine owns no pixels.
+    // `Document` right after `apply()`: the engine owns no pixels.
     pub(crate) pending_pixels: Vec<(String, Vec<TilePatch>, Arc<StateNode>)>,
-    /// Pixel half of a destructive crop, drained by `DocumentPixelStore` right
+    /// Pixel half of a destructive crop, drained by `Document` right
     /// after the command. The engine owns no pixels, so it only describes them.
     pub(crate) pending_crop_bake: Option<crate::engine::crop_bake::CropBakePlan>,
     /// Pixel half of a parametric rasterize, drained like `pending_crop_bake`:
@@ -88,16 +88,6 @@ impl DocumentCore {
             layers: self.layers.as_slice(),
             selection: self.selection.as_ref(),
         }
-    }
-
-    /// Same borrowed view under the content-model name.
-    pub fn document_content(&self) -> DocumentView<'_> {
-        self.view()
-    }
-
-    /// Same borrowed view under the snapshot name.
-    pub fn content_snapshot(&self) -> DocumentView<'_> {
-        self.view()
     }
 
     /// The shared layer pointers in document order.

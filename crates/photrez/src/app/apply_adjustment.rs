@@ -26,12 +26,7 @@ impl App {
             let canonical = self
                 .sessions
                 .get(&doc_id)
-                .and_then(|session| {
-                    session
-                        .loaded_document()
-                        .registry
-                        .get_layer(&doc_id, &layer.id)
-                })
+                .and_then(|session| session.loaded_document().document.get_layer(&layer.id))
                 .ok_or_else(|| "the selected layer has no raster store".to_string())?;
             Some(RasterizePixels {
                 width: f64::from(canonical.width),

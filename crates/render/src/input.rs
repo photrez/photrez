@@ -1,7 +1,7 @@
 //! The read-only pixel source the compositor draws from.
 //!
-//! `photrez-core` implements [`RenderInput`] for its pixel registry. Compositing
-//! takes this instead of the registry so the render path holds no document store,
+//! `photrez-core` implements [`RenderInput`] for its document owner. Compositing
+//! takes this instead of the owner so the render path holds no document store,
 //! no history, and no way to mutate a canonical buffer.
 
 /// One layer's canonical pixels, as the compositor reads them.
@@ -16,5 +16,5 @@ pub struct RenderLayerPixels<'a> {
 pub trait RenderInput {
     /// The committed pixels of one layer, or `None` when that layer has no
     /// raster buffer.
-    fn layer_pixels(&self, document_id: &str, layer_id: &str) -> Option<RenderLayerPixels<'_>>;
+    fn layer_pixels(&self, layer_id: &str) -> Option<RenderLayerPixels<'_>>;
 }

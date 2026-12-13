@@ -210,7 +210,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         let selection = content.selection.as_ref()?;
         Some((
             selection.x as f32,

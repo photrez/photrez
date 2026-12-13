@@ -54,7 +54,7 @@ use std::sync::Arc;
 
 use crate::engine::history::EntryPayload;
 
-use super::{DocumentPixelStore, PixelStoreRegistry};
+use super::Document;
 use crate::raster::PixelLayer;
 
 /// Pixel bytes retained by the tile graph, split by how many committed states
@@ -112,7 +112,7 @@ pub struct TileByteReport {
 }
 
 /// One document's byte footprint, as read by the read-only
-/// `PixelStoreRegistry::get_store_bytes` diagnostic probe.
+/// `Document::get_store_bytes` diagnostic probe.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PixelStoreBytes {
     /// Layers holding a row-major buffer in this document.
@@ -173,7 +173,7 @@ struct TileTally {
     owners: HashSet<usize>,
 }
 
-impl DocumentPixelStore {
+impl Document {
     /// Layers whose packed canon does not exist yet, and the bytes it will cost
     /// when it is built: `width*height*4` each.
     ///
@@ -234,7 +234,7 @@ impl DocumentPixelStore {
     /// and current `Arc<StateNode>`, then each `Pixel` entry's before/after pair.
     /// The `Arena` holds only `Weak`, so it retains nothing and is not walked.
     /// `pending_pixel` is drained by `take()` inside the command that fills it
-    /// (`DocumentPixelStore::apply_command`), so it is `None` whenever this walk
+    /// (`Document::apply_command`), so it is `None` whenever this walk
     /// can run. Its `Vec<TilePatch>` half holds row-major bytes that no walked
     /// state references, and is likewise not resident here.
     pub fn history_tile_bytes(&self) -> TileByteReport {
@@ -299,7 +299,7 @@ impl DocumentPixelStore {
     }
 }
 
-impl PixelStoreRegistry {
+impl Document {
     /// Read-only byte footprint for one document: the row-major mirror summed
     /// from each layer's buffer length, plus the tile graph counted once per
     /// distinct tile, plus what the tile graph still OWES for layers whose canon
@@ -307,27 +307,24 @@ impl PixelStoreRegistry {
     ///
     /// `&self` only - no buffer write, epoch bump, cursor move, `version()` bump
     /// or `Arc<StateNode>` mutation - and no pixel bytes are returned, so two
-    /// calls on an unchanged document are byte-identical. `None` for a document
-    /// this registry does not hold, so an unknown id can never read as a
-    /// zero-byte document.
+    /// calls on an unchanged document are byte-identical.
     ///
     /// Consumers: only this crate's byte-accounting tests, which drive
     /// `get_store_bytes` directly. Nothing in the shipping UI, and no production
     /// command, reads this - the probe is a diagnostic, so its cost never lands on
     /// a paint or undo path.
-    pub fn get_store_bytes(&self, doc_id: &str) -> Option<PixelStoreBytes> {
-        let doc = self.docs.get(doc_id)?;
-        let row_major_bytes = doc.row_major_bytes();
-        let tile_graph = doc.history_tile_bytes();
-        let (owed_anchor_bytes, owed_anchor_layer_count) = doc.owed_anchor();
-        Some(PixelStoreBytes {
-            layer_count: doc.layers.len() as u64,
+    pub fn get_store_bytes(&self) -> PixelStoreBytes {
+        let row_major_bytes = self.row_major_bytes();
+        let tile_graph = self.history_tile_bytes();
+        let (owed_anchor_bytes, owed_anchor_layer_count) = self.owed_anchor();
+        PixelStoreBytes {
+            layer_count: self.layers.len() as u64,
             row_major_bytes,
             total_bytes: row_major_bytes.saturating_add(tile_graph.total_bytes),
             owed_anchor_bytes,
             owed_anchor_layer_count,
             tile_graph,
-        })
+        }
     }
 }
 

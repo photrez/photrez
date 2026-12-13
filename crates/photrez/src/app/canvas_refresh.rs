@@ -69,11 +69,7 @@ struct ProjectionInput {
 }
 
 impl photrez_core::render::RenderInput for ProjectionInput {
-    fn layer_pixels(
-        &self,
-        _document_id: &str,
-        layer_id: &str,
-    ) -> Option<photrez_core::render::RenderLayerPixels<'_>> {
+    fn layer_pixels(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerPixels<'_>> {
         let layer = self.layers.iter().find(|layer| layer.id == layer_id)?;
         Some(photrez_core::render::RenderLayerPixels {
             width: layer.width,
@@ -473,8 +469,8 @@ impl App {
             .sessions
             .get(&document.doc_id)?
             .loaded_document()
-            .registry
-            .get_history_version(&document.doc_id)?;
+            .document
+            .history_version();
         let bounds = self.canvas_bounds.get()?;
         let viewport = (bounds.size.width.into(), bounds.size.height.into());
         viewport_edge(viewport.0)?;
@@ -636,8 +632,8 @@ impl App {
                 .ok_or_else(|| "active session is missing".to_string())?;
             session
                 .loaded_document_mut()
-                .registry
-                .apply_command(doc_id, envelope)
+                .document
+                .apply_command(envelope)
                 .map_err(|error| format!("{}: {}", error.code, error.message))?;
         }
         if unchanged_pixels_replace_pending_refresh(pixels_unchanged, self.canvas_refresh_active) {
@@ -710,7 +706,7 @@ impl App {
             .sessions
             .get(doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         let layer = content.layers.iter().find(|layer| layer.id == layer_id)?;
         let (width, height) = crate::app::transform_geometry::layer_frame_size(layer);
         let (x, y, width, height) =
@@ -750,9 +746,7 @@ impl App {
             return false;
         };
         let loaded = session.loaded_document();
-        let Some(content) = loaded.content_snapshot() else {
-            return false;
-        };
+        let content = loaded.content_snapshot();
         let new = self.layer_doc_rect(doc_id, layer_id);
         let union = match new {
             Some(new) => old.union(new),
@@ -782,7 +776,7 @@ impl App {
         let Ok(composite) =
             photrez_core::render::compositor::composite_view_in_region_with_font_data(
                 content,
-                &loaded.registry,
+                &loaded.document,
                 Some(crate::INTER),
                 region,
             )
@@ -831,7 +825,7 @@ impl App {
                 let core_dims = self
                     .sessions
                     .get(&document.doc_id)
-                    .and_then(|session| session.loaded_document().content_snapshot())
+                    .map(|session| session.loaded_document().content_snapshot())
                     .map(|content| (content.width as u32, content.height as u32));
                 let display_pixels = u64::from(width) * u64::from(height);
                 // A resize chooses its rebuild path by the target it is moving
@@ -876,7 +870,7 @@ impl App {
         }
         let session = self.sessions.get(doc_id)?;
         let loaded = session.loaded_document();
-        let content = loaded.content_snapshot()?;
+        let content = loaded.content_snapshot();
         let previous = self
             .projection_cache
             .as_ref()
@@ -887,8 +881,8 @@ impl App {
             .iter()
             .filter(|layer| layer.layer_type == LayerType::Raster)
         {
-            let canonical = loaded.registry.get_layer(doc_id, &layer.id)?;
-            let epoch = loaded.registry.get_epoch(doc_id, &layer.id).ok()?;
+            let canonical = loaded.document.get_layer(&layer.id)?;
+            let epoch = loaded.document.get_epoch(&layer.id).ok()?;
             let reused = previous
                 .and_then(|cache| {
                     cache
@@ -960,12 +954,11 @@ impl App {
             return;
         };
         let doc_id = active.doc_id.clone();
-        let Some(version) = self.sessions.get(&doc_id).and_then(|session| {
-            session
-                .loaded_document()
-                .registry
-                .get_history_version(&doc_id)
-        }) else {
+        let Some(version) = self
+            .sessions
+            .get(&doc_id)
+            .map(|session| session.loaded_document().document.history_version())
+        else {
             return;
         };
         let width: f32 = bounds.size.width.into();
@@ -1046,12 +1039,10 @@ impl App {
         self.full_composites.set(self.full_composites.get() + 1);
         let (_, loaded) = self.active_loaded()?;
         let composite = {
-            let content = loaded
-                .content_snapshot()
-                .ok_or_else(|| "loaded content is missing".to_string())?;
+            let content = loaded.content_snapshot();
             photrez_core::render::compositor::composite_view_with_font_data(
                 content,
-                &loaded.registry,
+                &loaded.document,
                 Some(crate::INTER),
             )
             .map_err(|error| error.to_string())?
@@ -1078,14 +1069,8 @@ impl App {
     ) -> Result<(), String> {
         let (doc_id, loaded) = self.active_loaded()?;
         let (content, pixels, version) = {
-            let content = loaded
-                .content_snapshot()
-                .ok_or_else(|| "loaded content is missing".to_string())?
-                .to_ptz_content();
-            let version = loaded
-                .registry
-                .get_history_version(&doc_id)
-                .ok_or_else(|| "history version is missing".to_string())?;
+            let content = loaded.content_snapshot().to_ptz_content();
+            let version = loaded.document.history_version();
             let mut pixels = Vec::with_capacity(content.layers.len());
             for layer in content
                 .layers
@@ -1093,8 +1078,8 @@ impl App {
                 .filter(|layer| layer.layer_type == LayerType::Raster)
             {
                 let canonical = loaded
-                    .registry
-                    .get_layer(&doc_id, &layer.id)
+                    .document
+                    .get_layer(&layer.id)
                     .ok_or_else(|| "loaded layer pixels are missing".to_string())?;
                 pixels.push((
                     layer.id.clone(),
@@ -1156,12 +1141,11 @@ impl App {
             Some(active) if active.doc_id == doc_id => active,
             _ => return,
         };
-        if self.sessions.get(doc_id).and_then(|session| {
-            session
-                .loaded_document()
-                .registry
-                .get_history_version(doc_id)
-        }) != Some(version)
+        if self
+            .sessions
+            .get(doc_id)
+            .map(|session| session.loaded_document().document.history_version())
+            != Some(version)
         {
             return;
         }

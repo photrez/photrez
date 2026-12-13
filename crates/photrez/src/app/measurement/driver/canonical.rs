@@ -80,9 +80,7 @@ pub(super) fn inspect_canonical(
         .get(&doc_id)
         .ok_or_else(|| "active document session is missing".to_owned())?;
     let loaded = session.loaded_document();
-    let content = loaded
-        .content_snapshot()
-        .ok_or_else(|| "loaded document content is missing".to_owned())?;
+    let content = loaded.content_snapshot();
     let layer_id = content
         .layers
         .iter()
@@ -90,17 +88,14 @@ pub(super) fn inspect_canonical(
         .map(|layer| layer.id.clone())
         .ok_or_else(|| "fixture has no raster layer".to_owned())?;
     let layer = loaded
-        .registry
-        .get_layer(&doc_id, &layer_id)
+        .document
+        .get_layer(&layer_id)
         .ok_or_else(|| "canonical raster pixels are missing".to_owned())?;
     let epoch = loaded
-        .registry
-        .get_epoch(&doc_id, &layer_id)
+        .document
+        .get_epoch(&layer_id)
         .map_err(|error| format!("cannot read canonical epoch: {error}"))?;
-    let version = loaded
-        .registry
-        .get_history_version(&doc_id)
-        .ok_or_else(|| "canonical history version is missing".to_owned())?;
+    let version = loaded.document.history_version();
     Ok(CanonicalState {
         doc_id,
         layer_id,

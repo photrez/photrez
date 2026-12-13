@@ -481,18 +481,13 @@ impl App {
 
     pub(crate) fn active_content(&self) -> Result<(String, PtzDocumentContent), String> {
         let (doc_id, loaded) = self.active_loaded()?;
-        let content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?
-            .to_ptz_content();
+        let content = loaded.content_snapshot().to_ptz_content();
         Ok((doc_id, content))
     }
 
     pub(crate) fn active_document_size(&self) -> Result<(f64, f64), String> {
         let (_, loaded) = self.active_loaded()?;
-        let content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let content = loaded.content_snapshot();
         Ok((content.width, content.height))
     }
 
@@ -506,7 +501,7 @@ impl App {
             .map(|doc| doc.doc_id.clone())?;
         self.sessions
             .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .and_then(|content| content.selection.cloned())
     }
 
@@ -515,9 +510,7 @@ impl App {
     /// concrete core layer.
     pub(crate) fn selected_layer(&self, cx: &Context<Self>) -> Result<(String, PtzLayer), String> {
         let (doc_id, loaded) = self.active_loaded()?;
-        let content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let content = loaded.content_snapshot();
         let state = self.state.read(cx);
         if state.selected_layers.is_empty() && state.layers.iter().any(|row| row.core_id.is_some())
         {
@@ -674,9 +667,7 @@ impl App {
         cx: &Context<Self>,
     ) -> Result<(String, PtzLayer), String> {
         let (doc_id, loaded) = self.active_loaded()?;
-        let content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let content = loaded.content_snapshot();
         let state = self.state.read(cx);
         let primary_core = state
             .layers
@@ -727,8 +718,8 @@ impl App {
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document();
         let canonical = loaded
-            .registry
-            .get_layer(&doc_id, &layer.id)
+            .document
+            .get_layer(&layer.id)
             .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
         Ok(BrushTarget {
             doc_id,
@@ -755,8 +746,8 @@ impl App {
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document();
         let canonical = loaded
-            .registry
-            .get_layer(&doc_id, &layer.id)
+            .document
+            .get_layer(&layer.id)
             .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
         Ok(PaintTarget {
             doc_id,

@@ -133,7 +133,7 @@ impl DocumentCore {
                         EntryPayload::Pixel { .. } => {
                             // Pixel entries live in this same stream, so the
                             // walker is their executor: step the cursor here and
-                            // hand the tiles to the enclosing DocumentPixelStore
+                            // hand the tiles to the enclosing Document
                             // via `pending_pixels`.
                             if let Some((layer_id, tiles, node)) =
                                 self.pixel_step_at(self.cursor - 1, false)

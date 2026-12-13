@@ -8,24 +8,72 @@ use crate::raster::tile::TilePatch;
 
 use crate::engine::history::PixelDelta;
 
-/// Per-document pixel store: one `PixelLayer` per raster layer id plus the
-/// document's authoritative history stream, owned by `PixelStoreRegistry`.
-#[derive(Default)]
-pub struct DocumentPixelStore {
-    pub layers: HashMap<String, PixelLayer>,
+/// Standalone document owner: one `PixelLayer` per raster layer id plus the
+/// document's authoritative history stream.
+///
+/// The raw layer map, the history engine and the per-layer state canon stay
+/// inaccessible outside this crate.
+///
+/// ```compile_fail,E0616
+/// use photrez_core::pixel::Document;
+/// fn main() {
+///     let document = Document::new();
+///     let _ = document.layers;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// use photrez_core::pixel::Document;
+/// fn main() {
+///     let document = Document::new();
+///     let _ = document.history;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// use photrez_core::pixel::Document;
+/// fn main() {
+///     let document = Document::new();
+///     let _ = document.state_nodes;
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use photrez_core::pixel::Document;
+/// fn main() {
+///     let mut document = Document::new();
+///     let _ = document.get_layer_mut("layer");
+/// }
+/// ```
+pub struct Document {
+    pub(crate) layers: HashMap<String, PixelLayer>,
     /// Single authoritative history cursor for this document. Pixel deltas are
     /// stored as `EntryPayload::Pixel` entries here.
-    pub history: DocumentCore,
+    pub(crate) history: DocumentCore,
     /// Per-layer immutable `StateNode` COW seam, kept in sync with `PixelLayer`
     /// and re-anchored on undo/redo.
-    pub state_nodes: HashMap<String, LayerState>,
+    pub(crate) state_nodes: HashMap<String, LayerState>,
 }
 
-impl DocumentPixelStore {
+impl Default for Document {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Document {
+    pub fn new() -> Self {
+        Self {
+            layers: HashMap::new(),
+            history: DocumentCore::new(),
+            state_nodes: HashMap::new(),
+        }
+    }
+
     /// Seed or replace the canonical buffer, which is how a failed commit
     /// recovers. A re-seed invalidates the StateNode canon and pixel history:
     /// cached before/after nodes would replay stale bytes.
-    pub fn init_layer(&mut self, layer_id: &str, w: u32, h: u32, bytes: Vec<u8>) {
+    fn init_layer(&mut self, layer_id: &str, w: u32, h: u32, bytes: Vec<u8>) {
         self.layers
             .insert(layer_id.to_string(), PixelLayer::new(w, h, bytes));
         self.state_nodes.remove(layer_id);
@@ -40,11 +88,19 @@ impl DocumentPixelStore {
 
     /// Resize: recreate the buffer and invalidate the StateNode canon and pixel
     /// history, since replaying a stale-dim node onto it is a real crash repro.
-    pub fn resize_layer(&mut self, layer_id: &str, w: u32, h: u32, bytes: Vec<u8>) {
+    pub fn resize_layer(
+        &mut self,
+        layer_id: &str,
+        w: u32,
+        h: u32,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        access::validate_layer_pixels(w, h, bytes.len())?;
         self.layers
             .insert(layer_id.to_string(), PixelLayer::new(w, h, bytes));
         self.state_nodes.remove(layer_id);
         self.history.invalidate_layer(layer_id);
+        Ok(())
     }
 
     /// Get-or-create the per-layer canon, seeded lazily from `PixelLayer` (the
@@ -79,7 +135,7 @@ impl DocumentPixelStore {
     /// `(before, after)` pair for a commit. Malformed patch geometry (zero w/h,
     /// OOB, or len != w*h*4) returns `None`, so the commit is skipped instead of
     /// tripping `cow_batch`'s asserts.
-    pub(crate) fn cow_tiles(
+    fn cow_tiles(
         &mut self,
         layer_id: &str,
         after: &[TilePatch],
@@ -353,3 +409,12 @@ impl DocumentPixelStore {
         }
     }
 }
+
+mod access;
+mod history;
+mod pixels;
+
+pub use pixels::CommitPhases;
+
+#[cfg(test)]
+mod tests;

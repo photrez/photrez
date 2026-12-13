@@ -153,7 +153,7 @@ impl DocumentCore {
         self.version
     }
     /// Fold a destructive step's pixel half into the metadata entry at `idx`.
-    /// The engine owns no pixel buffer; `DocumentPixelStore` computes the
+    /// The engine owns no pixel buffer; `Document` computes the
     /// before/after nodes while it bakes and hands them back here, so one
     /// command undoes metadata AND pixels as a single history step.
     pub(crate) fn attach_pixel_deltas(&mut self, idx: usize, deltas: Vec<PixelDelta>) {

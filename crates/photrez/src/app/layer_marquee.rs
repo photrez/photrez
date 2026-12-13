@@ -150,7 +150,7 @@ impl App {
         let Some(content) = self
             .sessions
             .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
         else {
             return (initial.to_vec(), None);
         };
@@ -216,7 +216,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         let state = self.state.read(cx);
         let mut bounds: Option<(f64, f64, f64, f64)> = None;
         for row in state.layers.iter().filter(|row| selected.contains(&row.id)) {

@@ -1,7 +1,7 @@
 //! Opt-in loopback bridge for live editor control.
 //!
 //! The bridge never writes files and never owns document state. Requests are
-//! executed against the open session's core registry on the UI thread, through
+//! executed against the open session's core document on the UI thread, through
 //! the same authority the application uses. No listener exists unless a live
 //! session is explicitly started.
 

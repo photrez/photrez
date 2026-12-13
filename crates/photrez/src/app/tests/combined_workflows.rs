@@ -127,7 +127,7 @@ fn transform_of(content: &Entity<App>, cx: &mut gpui_kit::App, core_id: &str) ->
         .get(&doc_id)
         .expect("session open")
         .loaded_document();
-    let snapshot = loaded.content_snapshot().expect("snapshot present");
+    let snapshot = loaded.content_snapshot();
     snapshot
         .layers
         .iter()
@@ -149,7 +149,6 @@ fn stack_core_ids(content: &Entity<App>, cx: &mut gpui_kit::App) -> Vec<String> 
         .loaded_document();
     loaded
         .content_snapshot()
-        .expect("snapshot present")
         .layers
         .iter()
         .map(|layer| layer.id.clone())
@@ -812,7 +811,6 @@ fn doc_stack_ids(content: &Entity<App>, cx: &gpui_kit::App, doc_id: &str) -> Vec
         .loaded_document();
     loaded
         .content_snapshot()
-        .expect("document content is present")
         .layers
         .iter()
         .map(|layer| layer.id.clone())

@@ -3,7 +3,7 @@
 //! identity type.
 //!
 //! This crate owns no active document state. `photrez-core` owns the engine,
-//! the history stream, the pixel registry, and command dispatch, and re-exports
+//! the history stream, the pixel document owner, and command dispatch, and re-exports
 //! these modules so callers keep one entry point. It has no dependency on any
 //! other package in the workspace.
 //!
