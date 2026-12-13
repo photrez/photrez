@@ -30,6 +30,14 @@ use crate::engine::history::PixelDelta;
 /// }
 /// ```
 ///
+/// ```compile_fail,E0616
+/// use photrez_core::pixel::Document;
+/// fn main() {
+///     let document = Document::new();
+///     let _ = document.state_nodes;
+/// }
+/// ```
+///
 /// ```compile_fail,E0599
 /// use photrez_core::pixel::Document;
 /// fn main() {
