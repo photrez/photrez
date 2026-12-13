@@ -70,11 +70,7 @@ pub(crate) struct PreviewInput {
 }
 
 impl photrez_core::render::RenderInput for PreviewInput {
-    fn layer_pixels(
-        &self,
-        _document_id: &str,
-        layer_id: &str,
-    ) -> Option<photrez_core::render::RenderLayerPixels<'_>> {
+    fn layer_pixels(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerPixels<'_>> {
         let entry = self
             .layers
             .iter()
@@ -605,9 +601,7 @@ impl App {
             return false;
         };
         let loaded = session.loaded_document();
-        let Some(snapshot) = loaded.content_snapshot() else {
-            return false;
-        };
+        let snapshot = loaded.content_snapshot();
         if snapshot.layers.is_empty()
             || snapshot
                 .layers
@@ -630,11 +624,9 @@ impl App {
         let mut scaled_pixels: Vec<(String, u32, u32, Vec<u8>)> =
             Vec::with_capacity(snapshot.layers.len());
         for layer in snapshot.layers {
-            let Some(canonical) = photrez_core::render::RenderInput::layer_pixels(
-                &loaded.registry,
-                &doc_id,
-                &layer.id,
-            ) else {
+            let Some(canonical) =
+                photrez_core::render::RenderInput::layer_pixels(&loaded.document, &layer.id)
+            else {
                 return false;
             };
             let pw = canonical.width;

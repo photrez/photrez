@@ -5,7 +5,7 @@ use photrez_core::document::content::{
     BlendMode, LayerType, PtzDocumentContent, PtzLayer, ShapeFill, ShapeFillKind, ShapeKind,
     ShapeParams, ShapeStroke, TextData, Transform2D,
 };
-use photrez_core::pixel::PixelStoreRegistry;
+use photrez_core::pixel::Document;
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 
@@ -217,23 +217,15 @@ fn valid_single_raster_loads_as_a_detached_candidate_with_canonical_rgba() {
     let loaded = load(single_raster_archive("layer-1", 1, 1, &PNG_1X1))
         .expect("single raster candidate loads");
     let layer = loaded
-        .registry
-        .get_layer(&loaded.document_id, "layer-1")
+        .document
+        .get_layer("layer-1")
         .expect("candidate owns its raster");
 
-    assert_eq!(loaded.document_id, "doc-1");
+    assert_eq!(loaded.document_id(), "doc-1");
     assert_eq!((loaded.display_width, loaded.display_height), (1, 1));
     assert_eq!(loaded.display_rgba.len(), 4);
     assert_eq!(loaded.display_rgba, layer.pixels);
-    assert_eq!(
-        loaded
-            .registry
-            .document_content(&loaded.document_id)
-            .expect("typed content was seeded")
-            .layers
-            .len(),
-        1
-    );
+    assert_eq!(loaded.document.view().layers.len(), 1);
 }
 
 #[test]
@@ -307,7 +299,7 @@ fn loaded_session_meta_preserves_active_layer_and_viewport() {
     assert_eq!(session.viewport.pan_y, -7.25);
     assert_eq!(session.viewport.zoom, 1.75);
     assert_eq!(session.viewport.rotation, 0.25);
-    let content = loaded.content_snapshot().expect("content is seeded");
+    let content = loaded.content_snapshot();
     assert_eq!(
         content.selection.map(|selection| selection.angle),
         Some(0.5)
@@ -608,20 +600,8 @@ fn multiple_raster_layers_composite_in_content_order() {
     let (width, height, rgba) = loaded.canonical_rgba();
     assert_eq!((width, height), (2, 1));
     assert_eq!(rgba, &[0, 0, 255, 255, 255, 0, 0, 255][..]);
-    assert_eq!(
-        loaded
-            .content_snapshot()
-            .expect("content is seeded")
-            .layers
-            .len(),
-        2
-    );
-    assert!(
-        loaded
-            .registry
-            .get_layer(&loaded.document_id, "layer-bottom")
-            .is_some()
-    );
+    assert_eq!(loaded.content_snapshot().layers.len(), 2);
+    assert!(loaded.document.get_layer("layer-bottom").is_some());
 }
 
 #[test]
@@ -840,11 +820,10 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
 }
 
 #[test]
-fn failed_candidate_load_does_not_mutate_a_caller_owned_registry() {
-    let mut active = PixelStoreRegistry::new();
-    active.open_document("active");
+fn failed_candidate_load_does_not_mutate_a_caller_owned_document() {
+    let mut active = Document::new();
     active
-        .add_layer("active", "active-layer", 1, 1, vec![1, 2, 3, 4])
+        .add_layer("active-layer", 1, 1, vec![1, 2, 3, 4])
         .expect("active pixels seed");
     let content = PtzDocumentContent::from_ptz_document_json(
         std::str::from_utf8(&document_json_for(
@@ -856,14 +835,10 @@ fn failed_candidate_load_does_not_mutate_a_caller_owned_registry() {
         .expect("metadata is UTF-8"),
     )
     .expect("active content parses");
-    active
-        .seed_document("active", content)
-        .expect("active document is seeded");
-    let content_before = active
-        .document_content("active")
-        .expect("active content exists");
+    active.seed(content).expect("active document is seeded");
+    let content_before = active.view().to_ptz_content();
     let pixels_before = active
-        .get_layer("active", "active-layer")
+        .get_layer("active-layer")
         .expect("active layer exists")
         .pixels
         .clone();
@@ -872,10 +847,10 @@ fn failed_candidate_load_does_not_mutate_a_caller_owned_registry() {
         load(b"cancel-like rejection".to_vec()),
         "candidate is rejected",
     ));
-    assert_eq!(active.document_content("active"), Some(content_before));
+    assert_eq!(active.view().to_ptz_content(), content_before);
     assert_eq!(
         active
-            .get_layer("active", "active-layer")
+            .get_layer("active-layer")
             .expect("active layer remains")
             .pixels,
         pixels_before
@@ -895,9 +870,7 @@ fn imported_image_builds_a_background_layer_document() {
 
     assert_eq!(loaded.document_id(), "import-1");
     assert_eq!(loaded.canonical_rgba(), (1, 1, &[1, 2, 3, 255][..]));
-    let content = loaded
-        .content_snapshot()
-        .expect("imported content is seeded");
+    let content = loaded.content_snapshot();
     assert_eq!(content.name, "photo.png");
     assert_eq!(content.layers.len(), 1);
     assert_eq!(content.layers[0].id, "background");
@@ -958,8 +931,8 @@ fn zero_by_zero_empty_raster_is_preserved_without_a_png_entry() {
     let loaded = load(archive(&[("document.json", &metadata)]))
         .expect("core accepts a zero-sized empty raster");
     let layer = loaded
-        .registry
-        .get_layer(&loaded.document_id, "empty")
+        .document
+        .get_layer("empty")
         .expect("empty canonical layer exists");
 
     assert_eq!((layer.width, layer.height), (0, 0));

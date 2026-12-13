@@ -8,7 +8,7 @@
 //! pixel delta so one undo step restores them.
 //!
 //! The engine owns no pixel buffer: the plan produced here is drained by
-//! `DocumentPixelStore` right after the command is applied.
+//! `Document` right after the command is applied.
 
 /// Layer placement after the crop, in the compositor's own convention
 /// (`render::compositor::composite_transformed`).

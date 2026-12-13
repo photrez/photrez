@@ -51,7 +51,7 @@ pub(crate) enum EntryPayload {
         // Pixel half of the same step, for destructive arms that bake pixels
         // (Apply Crop with `delete_cropped_pixels`). Empty for every metadata-
         // only arm. Filled by `attach_pixel_deltas` right after the arm runs,
-        // because the pixel buffers live in `DocumentPixelStore`, not in the
+        // because the pixel buffers live in `Document`, not in the
         // engine.
         pixel_deltas: Vec<PixelDelta>,
     },

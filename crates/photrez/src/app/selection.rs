@@ -230,8 +230,8 @@ impl App {
             .get_mut(&doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document_mut()
-            .registry
-            .apply_command(&doc_id, envelope)
+            .document
+            .apply_command(envelope)
             .map_err(|error| format!("{}: {}", error.code, error.message))?;
         cx.notify();
         Ok(())
@@ -239,9 +239,7 @@ impl App {
 
     fn selection_state(&self) -> Result<(String, SelectionState), String> {
         let (doc_id, loaded) = self.active_loaded()?;
-        let content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let content = loaded.content_snapshot();
         let selection = content
             .selection
             .cloned()
@@ -259,12 +257,7 @@ impl App {
         let canonical = self
             .sessions
             .get(&doc_id)
-            .and_then(|session| {
-                session
-                    .loaded_document()
-                    .registry
-                    .get_layer(&doc_id, &layer.id)
-            })
+            .and_then(|session| session.loaded_document().document.get_layer(&layer.id))
             .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
         let mask = Self::selection_mask(
             &layer.transform,
@@ -501,8 +494,8 @@ impl App {
             .get_mut(&doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document_mut()
-            .registry
-            .write_region(&doc_id, &layer.id, 0, 0, width, height, pixels)
+            .document
+            .write_region(&layer.id, 0, 0, width, height, pixels)
             .ok_or_else(|| "pixel region write was refused".to_string())?;
         let _ = written;
         self.sessions
@@ -511,8 +504,8 @@ impl App {
         if let Some(session) = self.sessions.get_mut(&doc_id) {
             session
                 .loaded_document_mut()
-                .registry
-                .set_history_label(&doc_id, if cut { "Cut" } else { "Delete Selection" });
+                .document
+                .set_history_label(if cut { "Cut" } else { "Delete Selection" });
         }
         self.refresh_after_edit(cx)?;
         Ok(())
@@ -537,8 +530,8 @@ impl App {
             .get_mut(&doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document_mut()
-            .registry
-            .add_layer(&doc_id, &new_id, clip.width, clip.height, clip.pixels)
+            .document
+            .add_layer(&new_id, clip.width, clip.height, clip.pixels)
             .map_err(|error| format!("cannot seed the pasted layer: {error}"))?;
         let envelope = CommandEnvelope {
             contract_version: CONTRACT_VERSION,
@@ -561,15 +554,13 @@ impl App {
             .get_mut(&doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document_mut()
-            .registry
-            .apply_command(&doc_id, envelope);
+            .document
+            .apply_command(envelope);
         if let Err(error) = applied {
-            let _ = self.sessions.get_mut(&doc_id).map(|session| {
-                session
-                    .loaded_document_mut()
-                    .registry
-                    .remove_layer(&doc_id, &new_id)
-            });
+            let _ = self
+                .sessions
+                .get_mut(&doc_id)
+                .map(|session| session.loaded_document_mut().document.remove_layer(&new_id));
             return Err(format!("{}: {}", error.code, error.message));
         }
         self.sessions
@@ -578,8 +569,8 @@ impl App {
         if let Some(session) = self.sessions.get_mut(&doc_id) {
             session
                 .loaded_document_mut()
-                .registry
-                .set_history_label(&doc_id, "Paste");
+                .document
+                .set_history_label("Paste");
         }
         self.project_layers(cx);
         self.state.update(cx, |state, _| {
@@ -610,7 +601,7 @@ impl App {
         self.active_document
             .as_ref()
             .and_then(|doc| self.sessions.get(&doc.doc_id))
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .is_some_and(|content| content.selection.is_some())
     }
 
@@ -637,8 +628,8 @@ impl App {
         };
         session
             .loaded_document()
-            .registry
-            .get_layer(&doc_id, &core_id)
+            .document
+            .get_layer(&core_id)
             .is_some()
     }
 

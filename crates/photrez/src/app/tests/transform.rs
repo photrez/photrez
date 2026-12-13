@@ -224,10 +224,7 @@ fn transform_drag_previews_before_commit_and_undo_restores(cx: &mut gpui_kit::Te
                 .get(&active.doc_id)
                 .expect("active session")
                 .loaded_document();
-            let mut expected_content = loaded
-                .content_snapshot()
-                .expect("canonical document content")
-                .to_ptz_content();
+            let mut expected_content = loaded.content_snapshot().to_ptz_content();
             let drag = app.transform_drag_for_test().expect("live drag");
             let layer = expected_content
                 .layers
@@ -241,7 +238,7 @@ fn transform_drag_previews_before_commit_and_undo_restores(cx: &mut gpui_kit::Te
             layer.transform = preview.clone();
             let expected = photrez_core::render::compositor::composite_layers_with_font_data(
                 &expected_content,
-                &loaded.registry,
+                &loaded.document,
                 Some(crate::INTER),
             )
             .expect("composite canonical preview");
@@ -440,8 +437,7 @@ fn multi_selection_drag_moves_every_selected_layer(cx: &mut gpui_kit::TestAppCon
                 .get(&doc_id)
                 .unwrap()
                 .loaded_document()
-                .content_snapshot()
-                .unwrap();
+                .content_snapshot();
             content
                 .layers
                 .iter()
@@ -456,8 +452,7 @@ fn multi_selection_drag_moves_every_selected_layer(cx: &mut gpui_kit::TestAppCon
                 .get(&doc_id)
                 .unwrap()
                 .loaded_document()
-                .content_snapshot()
-                .unwrap();
+                .content_snapshot();
             assert_eq!(content.layers.len(), 2);
             for (id, x, y) in before {
                 let layer = content.layers.iter().find(|layer| layer.id == id).unwrap();

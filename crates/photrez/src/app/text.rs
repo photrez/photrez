@@ -44,7 +44,7 @@ impl App {
         let text_layer = self.active_doc_id().ok().and_then(|doc_id| {
             self.sessions
                 .get(&doc_id)
-                .and_then(|session| session.loaded_document().content_snapshot())
+                .map(|session| session.loaded_document().content_snapshot())
                 .and_then(|content| content.layers.iter().find(|layer| layer.id == core_id))
                 .and_then(|layer| {
                     if !matches!(layer.layer_type, LayerType::Text)
@@ -277,7 +277,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         content
             .layers
             .iter()
@@ -294,7 +294,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         content
             .layers
             .iter()
@@ -308,7 +308,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         content
             .layers
             .iter()

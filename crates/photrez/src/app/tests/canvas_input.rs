@@ -47,7 +47,7 @@ pub(super) fn unlock_background_transform(content: &Entity<App>, cx: &mut gpui_k
         let Some(layer) = app
             .sessions
             .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .and_then(|content| {
                 content
                     .layers
@@ -663,7 +663,7 @@ fn save_after_move_persists_the_live_transform(cx: &mut gpui_kit::TestAppContext
     file_io.approve_path(&source).expect("saved path approved");
     let loaded = crate::services::document::load_document_candidate(&file_io, &source)
         .expect("the saved document reloads");
-    let saved = loaded.content_snapshot().expect("saved content is present");
+    let saved = loaded.content_snapshot();
     assert_eq!(
         (saved.layers[0].transform.x, saved.layers[0].transform.y),
         moved,
@@ -785,10 +785,8 @@ fn large_documents_paint_a_viewport_projection(cx: &mut gpui_kit::TestAppContext
     .expect("test window remains open");
 }
 
-/// RED: a resize from a small canvas to one above the large-canvas threshold
-/// rebuilt the full composite on the edit path, because only the display size
-/// was checked. GREEN: the target size routes the resize through the
-/// large-canvas path, so no inline full composite runs.
+/// A resize above the large-canvas threshold routes through the large-canvas
+/// path, so no inline full composite runs.
 #[gpui_kit::test]
 fn resize_to_a_large_canvas_does_not_composite_inline(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -824,10 +822,8 @@ fn resize_to_a_large_canvas_does_not_composite_inline(cx: &mut gpui_kit::TestApp
     .expect("test window remains open");
 }
 
-/// RED: a stale completion cleared `canvas_refresh_active` before the
-/// generation check, so a later selection command could not replace the
-/// refresh that was still running. GREEN: only the current generation clears
-/// the flag.
+/// Only the current generation clears `canvas_refresh_active`, so a stale
+/// completion keeps the running refresh replaceable.
 #[gpui_kit::test]
 fn stale_canvas_completion_keeps_the_current_refresh_active(cx: &mut gpui_kit::TestAppContext) {
     use crate::display::canvas_bridge::CanvasImage;

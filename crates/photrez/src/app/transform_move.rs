@@ -213,7 +213,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         let state = self.state.read(cx);
         let selected = state
             .layers
@@ -303,7 +303,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         let state = self.state.read(cx);
         let selected_ids: Vec<String> = state
             .layers
@@ -751,7 +751,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .content_snapshot()?;
+            .content_snapshot();
         let dragged = content.layers.iter().find(|layer| layer.id == layer_id)?;
         let (dragged_w, dragged_h) = crate::app::transform_geometry::layer_frame_size(dragged);
         let (left, top, width, height) =

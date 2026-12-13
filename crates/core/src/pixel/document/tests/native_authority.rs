@@ -1,8 +1,8 @@
 //! Native authority command surface: the per-document native `DocumentCore`
-//! serves the AUTHORITY methods through the REAL `PixelStoreRegistry`.
+//! serves the AUTHORITY methods through the real `Document`.
 
 use super::tile;
-use crate::pixel::store::{PixelStoreRegistry, registry};
+use crate::pixel::Document;
 use crate::protocol::{Command, CommandEnvelope, CommandResult, DocumentCore, HistoryQuery};
 
 fn envelope(cmd: Command) -> CommandEnvelope {
@@ -13,22 +13,16 @@ fn envelope(cmd: Command) -> CommandEnvelope {
     }
 }
 
-/// Get the per-doc `DocumentCore` exactly as the native command's REAL path
-/// expects: the doc must already be OPEN (the host loader opens it via
-/// `PixelStoreRegistry::open_document` before issuing protocol commands), then
-/// `get_mut` returns it. This mirrors the command (`open_document` precedes
-/// `get_mut`) and
-/// does NOT silently create an unopened doc - a missing doc is the command's error
-/// contract, exercised separately below.
-fn engine_for<'a>(reg: &'a mut PixelStoreRegistry, doc_id: &str) -> &'a mut DocumentCore {
-    reg.open_document(doc_id);
-    &mut reg.docs.get_mut(doc_id).unwrap().history
+/// The document's own engine: the pixel owner and the history owner are one
+/// object, so there is no namespace lookup and no missing-document branch.
+fn engine_for(reg: &mut Document) -> &mut DocumentCore {
+    &mut reg.history
 }
 
 #[test]
 fn native_apply_add_layer_records_entry_and_bumps_version_and_snapshot() {
-    let mut reg = PixelStoreRegistry::new();
-    let res: CommandResult = engine_for(&mut reg, "doc1")
+    let mut reg = Document::new();
+    let res: CommandResult = engine_for(&mut reg)
         .apply(envelope(Command::AddLayer {
             id: "bg-id".to_string(),
             name: "bg".to_string(),
@@ -46,20 +40,20 @@ fn native_apply_add_layer_records_entry_and_bumps_version_and_snapshot() {
     assert_eq!(res.document_version, 1, "version advanced on apply");
 
     // history_query shows the single applied entry at the tip.
-    let q: HistoryQuery = reg.docs.get("doc1").unwrap().history.history_query();
+    let q: HistoryQuery = reg.history.history_query();
     assert_eq!(q.entries.len(), 1, "one history entry");
     assert_eq!(q.cursor, 1, "cursor at tip");
 
-    // snapshot() reflects the applied layer.
-    let snap = reg.docs.get("doc1").unwrap().history.view();
+    // view() reflects the applied layer.
+    let snap = reg.history.view();
     assert_eq!(snap.layers.len(), 1);
     assert_eq!(snap.layers[0].name, "bg");
 }
 
 #[test]
 fn native_metadata_undo_redo_steps_cursor() {
-    let mut reg = PixelStoreRegistry::new();
-    engine_for(&mut reg, "d")
+    let mut reg = Document::new();
+    engine_for(&mut reg)
         .apply(envelope(Command::AddLayer {
             id: "L-id".to_string(),
             name: "L".to_string(),
@@ -75,17 +69,17 @@ fn native_metadata_undo_redo_steps_cursor() {
         .expect("apply"); // v1, cursor 1
 
     // Undo: cursor steps back one; DocumentVersion advances one step.
-    engine_for(&mut reg, "d")
+    engine_for(&mut reg)
         .apply(envelope(Command::Undo))
         .expect("undo");
-    let q1: HistoryQuery = reg.docs.get("d").unwrap().history.history_query();
+    let q1: HistoryQuery = reg.history.history_query();
     assert_eq!(q1.cursor, 0, "undo moved cursor to 0");
 
     // Redo: cursor steps forward again.
-    engine_for(&mut reg, "d")
+    engine_for(&mut reg)
         .apply(envelope(Command::Redo))
         .expect("redo");
-    let q2: HistoryQuery = reg.docs.get("d").unwrap().history.history_query();
+    let q2: HistoryQuery = reg.history.history_query();
     assert_eq!(q2.cursor, 1, "redo moved cursor back to tip");
 }
 
@@ -96,23 +90,19 @@ fn native_metadata_undo_redo_steps_cursor() {
 /// the payload kind at the call site instead of on a contract.
 #[test]
 fn undo_command_steps_the_pixel_cursor_and_returns_the_before_tiles() {
-    let mut reg = PixelStoreRegistry::new();
-    reg.open_document("d");
-    reg.add_layer("d", "L1", 8, 8, vec![0; 8 * 8 * 4]).unwrap();
+    let mut reg = Document::new();
+    reg.add_layer("L1", 8, 8, vec![0; 8 * 8 * 4]).unwrap();
     // One stroke: all-zero tile -> all-10 tile.
-    reg.apply_pixel_patch("d", "L1", vec![tile(0, 0, 8, 8, 10)]);
-    assert_eq!(reg.get_history_cursor("d"), Some(1), "stroke recorded");
+    reg.apply_pixel_patch("L1", vec![tile(0, 0, 8, 8, 10)]);
+    assert_eq!(reg.history_cursor(), 1, "stroke recorded");
 
     let res: CommandResult = reg
-        .docs
-        .get_mut("d")
-        .unwrap()
         .apply_command(envelope(Command::Undo))
         .expect("undo onto a pixel entry");
 
     assert_eq!(
-        reg.get_history_cursor("d"),
-        Some(0),
+        reg.history_cursor(),
+        0,
         "Command::Undo must step the pixel cursor by exactly 1"
     );
 
@@ -130,23 +120,20 @@ fn undo_command_steps_the_pixel_cursor_and_returns_the_before_tiles() {
     );
     assert_eq!(
         handoff.epoch,
-        reg.get_epoch("d", "L1").unwrap(),
+        reg.get_epoch("L1").unwrap(),
         "handoff epoch names the canonical state the tiles belong to"
     );
     assert_eq!(
         handoff.version,
-        reg.get_history_version("d").unwrap(),
+        reg.history_version(),
         "handoff version names the cursor the step landed on"
     );
 
     // Redo is symmetric and returns the after bytes.
     let res: CommandResult = reg
-        .docs
-        .get_mut("d")
-        .unwrap()
         .apply_command(envelope(Command::Redo))
         .expect("redo onto a pixel entry");
-    assert_eq!(reg.get_history_cursor("d"), Some(1), "redo steps forward");
+    assert_eq!(reg.history_cursor(), 1, "redo steps forward");
     let handoff = &res.pixel_patches.as_ref().expect("redo hands tiles back")[0];
     assert_eq!(handoff.tiles.len(), 1);
     assert!(
@@ -160,16 +147,10 @@ fn undo_command_steps_the_pixel_cursor_and_returns_the_before_tiles() {
 /// stay green while the real caller reads nothing.
 #[test]
 fn pixel_handoff_serializes_to_the_keys_the_host_parses() {
-    let mut reg = PixelStoreRegistry::new();
-    reg.open_document("d");
-    reg.add_layer("d", "L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
-    reg.apply_pixel_patch("d", "L1", vec![tile(0, 0, 1, 1, 7)]);
-    let res: CommandResult = reg
-        .docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::Undo))
-        .expect("undo");
+    let mut reg = Document::new();
+    reg.add_layer("L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
+    reg.apply_pixel_patch("L1", vec![tile(0, 0, 1, 1, 7)]);
+    let res: CommandResult = reg.apply_command(envelope(Command::Undo)).expect("undo");
     let v: serde_json::Value = serde_json::to_value(&res).expect("serialize");
     let p = &v["pixelPatches"];
     assert!(!p.is_null(), "pixelPatches must be present on the wire");
@@ -192,27 +173,21 @@ fn pixel_handoff_serializes_to_the_keys_the_host_parses() {
 
     // A metadata step must OMIT the key entirely (skip_serializing_if), so
     // the host can tell "no pixel step" from "a pixel step with no tiles".
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::AddLayer {
-            id: "L2-id".to_string(),
-            name: "L2".to_string(),
-            width: 10.0,
-            height: 10.0,
-            index: 0,
-            x: None,
-            y: None,
-            layer_type: None,
-            shape_params: None,
-            text_data: None,
-        }))
-        .expect("AddLayer");
+    reg.apply_command(envelope(Command::AddLayer {
+        id: "L2-id".to_string(),
+        name: "L2".to_string(),
+        width: 10.0,
+        height: 10.0,
+        index: 0,
+        x: None,
+        y: None,
+        layer_type: None,
+        shape_params: None,
+        text_data: None,
+    }))
+    .expect("AddLayer");
     let meta: serde_json::Value = serde_json::to_value(
-        reg.docs
-            .get_mut("d")
-            .unwrap()
-            .apply_command(envelope(Command::Undo))
+        reg.apply_command(envelope(Command::Undo))
             .expect("undo metadata"),
     )
     .expect("serialize");
@@ -227,38 +202,27 @@ fn pixel_handoff_serializes_to_the_keys_the_host_parses() {
 /// the pixels do not, which is a silent no-op undo.
 #[test]
 fn undo_command_writes_the_before_pixels_into_the_canonical_buffer() {
-    let mut reg = PixelStoreRegistry::new();
-    reg.open_document("d");
-    reg.add_layer("d", "L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
-    reg.apply_pixel_patch("d", "L1", vec![tile(0, 0, 1, 1, 11)]);
-    assert_eq!(reg.get_layer("d", "L1").unwrap().pixels[0], 11);
+    let mut reg = Document::new();
+    reg.add_layer("L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
+    reg.apply_pixel_patch("L1", vec![tile(0, 0, 1, 1, 11)]);
+    assert_eq!(reg.get_layer("L1").unwrap().pixels[0], 11);
 
-    let res: CommandResult = reg
-        .docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::Undo))
-        .expect("undo");
+    let res: CommandResult = reg.apply_command(envelope(Command::Undo)).expect("undo");
     assert!(res.pixel_patches.is_some(), "tiles handed back");
     assert_eq!(
-        reg.get_layer("d", "L1").unwrap().pixels[0],
+        reg.get_layer("L1").unwrap().pixels[0],
         0,
         "canonical buffer must carry the restored pixels"
     );
 
-    let epoch_after_undo = reg.get_epoch("d", "L1").unwrap();
-    let _: CommandResult = reg
-        .docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::Redo))
-        .expect("redo");
+    let epoch_after_undo = reg.get_epoch("L1").unwrap();
+    let _: CommandResult = reg.apply_command(envelope(Command::Redo)).expect("redo");
     assert_eq!(
-        reg.get_epoch("d", "L1").unwrap(),
+        reg.get_epoch("L1").unwrap(),
         epoch_after_undo + 1,
         "each pixel step bumps the layer epoch so the host cache re-reads"
     );
-    assert_eq!(reg.get_layer("d", "L1").unwrap().pixels[0], 11);
+    assert_eq!(reg.get_layer("L1").unwrap().pixels[0], 11);
 }
 
 /// A metadata tip keeps the existing walker behaviour: no pixel handoff at
@@ -266,8 +230,8 @@ fn undo_command_writes_the_before_pixels_into_the_canonical_buffer() {
 /// restored pixels".
 #[test]
 fn undo_command_on_a_metadata_entry_returns_no_pixel_handoff() {
-    let mut reg = PixelStoreRegistry::new();
-    let eng = engine_for(&mut reg, "d");
+    let mut reg = Document::new();
+    let eng = engine_for(&mut reg);
     eng.apply(envelope(Command::AddLayer {
         id: "L-id".to_string(),
         name: "L".to_string(),
@@ -283,9 +247,6 @@ fn undo_command_on_a_metadata_entry_returns_no_pixel_handoff() {
     .expect("apply AddLayer");
 
     let res: CommandResult = reg
-        .docs
-        .get_mut("d")
-        .unwrap()
         .apply_command(envelope(Command::Undo))
         .expect("undo onto metadata");
     assert!(
@@ -296,10 +257,11 @@ fn undo_command_on_a_metadata_entry_returns_no_pixel_handoff() {
 
 #[test]
 fn native_engines_are_isolated_per_document() {
-    let mut reg = PixelStoreRegistry::new();
+    let mut a = Document::new();
+    let mut b = Document::new();
 
-    // Per-doc isolation: each engine owns its own history.
-    engine_for(&mut reg, "docA")
+    // Two owners have two independent histories.
+    engine_for(&mut a)
         .apply(envelope(Command::AddLayer {
             id: "A-id".to_string(),
             name: "A".to_string(),
@@ -313,7 +275,7 @@ fn native_engines_are_isolated_per_document() {
             text_data: None,
         }))
         .expect("apply A");
-    engine_for(&mut reg, "docB")
+    engine_for(&mut b)
         .apply(envelope(Command::AddLayer {
             id: "B-id".to_string(),
             name: "B".to_string(),
@@ -328,46 +290,21 @@ fn native_engines_are_isolated_per_document() {
         }))
         .expect("apply B");
 
-    let qa: HistoryQuery = reg.docs.get("docA").unwrap().history.history_query();
-    let qb: HistoryQuery = reg.docs.get("docB").unwrap().history.history_query();
+    let qa: HistoryQuery = a.history.history_query();
+    let qb: HistoryQuery = b.history.history_query();
     assert_eq!(qa.entries.len(), 1);
     assert_eq!(qb.entries.len(), 1);
-    assert_eq!(
-        reg.docs.get("docA").unwrap().history.view().layers[0].name,
-        "A"
-    );
-    assert_eq!(
-        reg.docs.get("docB").unwrap().history.view().layers[0].name,
-        "B"
-    );
-    // Cross-check: docA's engine has no knowledge of docB's layer.
-    assert!(
-        reg.docs
-            .get("docA")
-            .unwrap()
-            .history
-            .view()
-            .layers
-            .iter()
-            .all(|l| l.name == "A")
-    );
+    assert_eq!(a.history.view().layers[0].name, "A");
+    assert_eq!(b.history.view().layers[0].name, "B");
+    // Cross-check: A's engine has no knowledge of B's layer.
+    assert!(a.history.view().layers.iter().all(|l| l.name == "A"));
 }
 
 #[test]
-fn native_authority_command_path_uses_global_registry_and_json_envelope() {
-    // Mirrors the EXACT production path of the protocol module's apply command:
-    // the REAL global `pixel_store::registry()` (NOT a local
-    // `PixelStoreRegistry::new()`), a serde JSON in/out envelope, the
-    // missing-doc error contract, and the "CODE: message" apply-error
-    // formatting that command returns to its caller.
-
-    // Open the doc exactly as production does: `PixelStoreRegistry::open_document`
-    // precedes the protocol command, so the command's get_mut finds an
-    // already-open doc (the native authority does NOT implicitly create one).
-    {
-        let mut g = registry();
-        g.get_or_insert_with(Default::default).open_document("docX");
-    }
+fn native_authority_command_path_round_trips_json_envelope() {
+    // Mirrors the production protocol path: a serde JSON in/out envelope and
+    // the "CODE: message" apply-error formatting the command returns.
+    let mut reg = Document::new();
 
     // JSON-in: a real CommandEnvelope round-trips through serde, exactly what
     // the command receives from the frontend.
@@ -386,52 +323,29 @@ fn native_authority_command_path_uses_global_registry_and_json_envelope() {
     .unwrap();
     let parsed: CommandEnvelope = serde_json::from_str(&env_json).unwrap();
 
-    // Drive the same engine method the command calls, through the global registry.
-    let res_json = {
-        let mut g = registry();
-        let reg = g.get_or_insert_with(Default::default);
-        let engine = reg.docs.get_mut("docX").expect("doc open");
-        serde_json::to_string(&engine.history.apply(parsed).unwrap()).unwrap()
-    };
+    // Drive the same engine method the command calls.
+    let res_json = serde_json::to_string(&reg.history.apply(parsed).unwrap()).unwrap();
     let res: CommandResult = serde_json::from_str(&res_json).unwrap();
     assert_eq!(res.document_version, 1, "apply advanced version");
-
-    // Missing-doc path: an unopened doc is an ERROR (not an implicit create) -
-    // the exact contract the command returns. Mirrors
-    // `get_mut(...).ok_or("document not open")`.
-    let missing = {
-        let mut g = registry();
-        let reg = g.get_or_insert_with(Default::default);
-        match reg.docs.get_mut("never_opened") {
-            Some(_) => String::new(),
-            None => "document not open: never_opened".to_string(),
-        }
-    };
-    assert_eq!(missing, "document not open: never_opened");
 
     // Apply-error formatting: a contract-version mismatch yields a ProtocolError
     // whose code the command formats as the bare "CODE: message" string - the
     // shape the raw command boundary returns to the host.
-    let code_msg = {
-        let mut g = registry();
-        let reg = g.get_or_insert_with(Default::default);
-        let engine = reg.docs.get_mut("docX").expect("doc open");
-        let mut bad = envelope(Command::AddLayer {
-            id: "x-id".to_string(),
-            name: "x".to_string(),
-            width: 100.0,
-            height: 100.0,
-            index: 0,
-            x: None,
-            y: None,
-            layer_type: None,
-            shape_params: None,
-            text_data: None,
-        });
-        bad.contract_version = u32::MAX; // force E_CONTRACT_VERSION
-        let err = engine.history.apply(bad).unwrap_err();
-        format!("{}: {}", err.code, err.message)
-    };
+    let mut bad = envelope(Command::AddLayer {
+        id: "x-id".to_string(),
+        name: "x".to_string(),
+        width: 100.0,
+        height: 100.0,
+        index: 0,
+        x: None,
+        y: None,
+        layer_type: None,
+        shape_params: None,
+        text_data: None,
+    });
+    bad.contract_version = u32::MAX; // force E_CONTRACT_VERSION
+    let err = reg.history.apply(bad).unwrap_err();
+    let code_msg = format!("{}: {}", err.code, err.message);
     assert!(
         code_msg.starts_with("E_CONTRACT_VERSION:"),
         "raw invoke error shape is CODE: message, got {code_msg}"

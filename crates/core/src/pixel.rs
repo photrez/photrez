@@ -1,20 +1,18 @@
-//! Pixel ownership: the document-namespaced registry and what binds pixels to a
+//! Pixel ownership: the standalone document owner and what binds pixels to a
 //! document.
 //!
-//! `pixel::store` is the registry the host drives through its pixel lifecycle
-//! commands. `pixel::document_store` is the only place that binds the pixel
-//! buffers to a document's history stream, so the composition edge between the
-//! two subsystems stays one-way. The test-only `pixel::byte_accounting` prices a
-//! store against its history payloads, and `pixel::export` encodes and decodes
-//! the image payloads the host saves.
+//! `pixel::document` is the only place that owns a document's pixel buffers
+//! together with its history stream, so the composition edge between the two
+//! subsystems stays one-way. The test-only `pixel::byte_accounting` prices a
+//! document against its history payloads, and `pixel::export` encodes and
+//! decodes the image payloads the host saves.
 //!
 //! The buffer, tile, state-node, and kernel types these modules read are the
 //! raster primitives in `crate::raster`.
 
 #[cfg(test)]
 pub mod byte_accounting;
-pub(crate) mod document_store;
-pub mod store;
+mod document;
 
 // The image payload codecs are owned by `photrez-format`; they work on byte
 // slices and hold no document state.
@@ -22,11 +20,7 @@ pub use photrez_format::export;
 
 #[cfg(test)]
 pub use byte_accounting::{PixelStoreBytes, TileByteReport};
-pub(crate) use document_store::DocumentPixelStore;
-pub use store::CommitPhases;
-pub use store::PixelStoreRegistry;
-#[cfg(test)]
-pub(crate) use store::registry;
+pub use document::{CommitPhases, Document};
 
 #[cfg(test)]
 mod tests;

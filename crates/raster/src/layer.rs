@@ -32,7 +32,7 @@ impl PixelLayer {
         }
     }
 
-    /// Write one tile into the canonical buffer. The core pixel registry is the
+    /// Write one tile into the canonical buffer. The core document owner is the
     /// only caller: a host outside `photrez-core` must not hold a mutable
     /// canonical buffer, and the boundary guard keeps `photrez` off this package.
     pub fn write_tile(&mut self, t: &TilePatch) {

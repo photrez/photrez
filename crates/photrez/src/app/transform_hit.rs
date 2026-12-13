@@ -24,10 +24,7 @@ impl App {
             .sessions
             .get(&doc_id)
             .ok_or_else(|| "active session is missing".to_string())?;
-        let content = session
-            .loaded_document()
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let content = session.loaded_document().content_snapshot();
         let state = self.state.read(cx);
         if state.selected_layers.is_empty() && state.layers.iter().any(|row| row.core_id.is_some())
         {
@@ -53,7 +50,7 @@ impl App {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let session = self.sessions.get(&doc_id)?;
         let loaded = session.loaded_document();
-        let content = loaded.content_snapshot()?;
+        let content = loaded.content_snapshot();
         for layer in content.layers {
             if !layer.visible || layer.opacity <= 0.0 || layer.is_background == Some(true) {
                 continue;
@@ -75,7 +72,7 @@ impl App {
                 continue;
             }
             let (lx, ly) = (local.x.floor() as usize, local.y.floor() as usize);
-            let Some(pixels) = loaded.registry.get_layer(&doc_id, &layer.id) else {
+            let Some(pixels) = loaded.document.get_layer(&layer.id) else {
                 continue;
             };
             if lx >= pixels.width as usize || ly >= pixels.height as usize {

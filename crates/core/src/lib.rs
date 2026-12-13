@@ -16,9 +16,8 @@ pub mod crop_limits;
 pub mod limits;
 // The refusal shape shared by the headless adapter and the editor bridge.
 pub mod operation;
-// Pixel ownership: the document-namespaced registry, the store that binds
-// buffers to a document's history, its byte accounting, and the image payload
-// codecs. The buffers, tiles, and kernels themselves are the raster primitives
+// Pixel ownership: the standalone document owner that binds buffers to a
+// document's history, its byte accounting, and the image payload codecs. The buffers, tiles, and kernels themselves are the raster primitives
 // in `raster`.
 pub mod pixel;
 pub mod protocol;

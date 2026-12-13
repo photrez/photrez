@@ -29,7 +29,7 @@ impl App {
         let doc_id = self.active_document.as_ref()?.doc_id.as_str();
         let session = self.sessions.get(doc_id)?;
         let loaded = session.loaded_document();
-        let canonical = loaded.registry.get_layer(doc_id, "layer-1")?;
+        let canonical = loaded.document.get_layer("layer-1")?;
         Some((canonical.pixels.len(), loaded.display_rgba.len()))
     }
 

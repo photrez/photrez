@@ -191,7 +191,7 @@ The archives are unsigned. Verify the checksum before you run them.
 | Crate | Owns |
 | --- | --- |
 | `crates/photrez` | GPUI shell, canvas display, input policy, views and GUI services |
-| `crates/core` | Engine, command dispatch, history, pixel registry and facade |
+| `crates/core` | Engine, command dispatch, history, pixel document owner and facade |
 | `crates/document` | Persisted content model, layer parameters and resource ids |
 | `crates/raster` | Pixel buffers, tiles, copy-on-write state and brush geometry |
 | `crates/format` | `.ptz` envelope, reader, writer and image codecs |

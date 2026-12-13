@@ -27,11 +27,7 @@ impl Agent {
     pub fn select_all(&self, path: &Path, output: &Path) -> Result<Value, OperationError> {
         const OP: &str = "select_all";
         let (_, document) = load(&self.files, path, OP)?;
-        let content = document.content_snapshot().ok_or_else(|| OperationError {
-            code: "internal",
-            message: format!("{OP}: canonical content is missing"),
-            next_action: next_action("internal"),
-        })?;
+        let content = document.content_snapshot();
         let full = content.selection.as_ref().is_some_and(|selection| {
             is_full_rect_selection(selection, content.width, content.height)
         });
@@ -45,9 +41,7 @@ impl Agent {
     pub fn clear_selection(&self, path: &Path, output: &Path) -> Result<Value, OperationError> {
         const OP: &str = "clear_selection";
         let (_, document) = load(&self.files, path, OP)?;
-        let current = document
-            .content_snapshot()
-            .and_then(|content| content.selection.cloned());
+        let current = document.content_snapshot().selection.cloned();
         if current.is_none() {
             return self.unchanged_loaded(OP, document, output, json!([]));
         }
@@ -94,9 +88,7 @@ impl Agent {
             inverted: None,
         };
         let (_, document) = load(&self.files, path, OP)?;
-        let current = document
-            .content_snapshot()
-            .and_then(|content| content.selection.cloned());
+        let current = document.content_snapshot().selection.cloned();
         // An absent inversion flag and `false` describe the same mask. An
         // inverted mask is a real difference: the command clears it.
         let same_mask = current.as_ref().is_some_and(|current| {
@@ -122,9 +114,7 @@ impl Agent {
         const OP: &str = "invert_selection";
         let (_, mut document) = load(&self.files, path, OP)?;
         let document_id = document.document_id().to_owned();
-        let current = document
-            .content_snapshot()
-            .and_then(|content| content.selection.cloned());
+        let current = document.content_snapshot().selection.cloned();
         // The load seeds the engine-local selection from the document
         // (seed_ptz), which is the field InvertSelection reads, so no
         // SetSelection replay is needed before inverting.
@@ -137,14 +127,14 @@ impl Agent {
             None => json!("all"),
         };
         document
-            .registry
-            .apply_command(&document_id, envelope(Command::InvertSelection))
+            .document
+            .apply_command(envelope(Command::InvertSelection))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, OP, "write_failed", output))?;

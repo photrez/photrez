@@ -64,15 +64,13 @@ pub(super) fn rasterize_decoded_total(
 }
 
 pub(super) fn render_bytes(loaded: &crate::services::document::LoadedDocument) -> Vec<Value> {
-    let Some(content) = loaded.content_snapshot() else {
-        return Vec::new();
-    };
+    let content = loaded.content_snapshot();
     if !preview_within_budget(content.width, content.height) {
         return Vec::new();
     }
     let Ok(rendered) = photrez_core::render::compositor::composite_view_with_font_data(
         content,
-        &loaded.registry,
+        &loaded.document,
         Some(crate::INTER),
     ) else {
         return Vec::new();
@@ -501,7 +499,7 @@ impl PhotrezApp {
             let layer_ids: Vec<String> = doc_id
                 .as_ref()
                 .and_then(|id| self.sessions.get(id))
-                .and_then(|session| session.loaded_document().content_snapshot())
+                .map(|session| session.loaded_document().content_snapshot())
                 .map(|content| {
                     content
                         .layers
@@ -550,10 +548,10 @@ impl PhotrezApp {
             (true, "")
         };
         let core_cursor = doc_id.as_ref().and_then(|id| {
-            self.sessions
-                .get(id)
-                .and_then(|session| session.loaded_document().registry.history_query(id))
-                .map(|query| (query.cursor, query.entries.len()))
+            self.sessions.get(id).map(|session| {
+                let query = session.loaded_document().document.history_query();
+                (query.cursor, query.entries.len())
+            })
         });
         let (can_undo, can_redo) =
             Self::ui_history_availability(history.0, text_edit_open, core_cursor);
@@ -604,7 +602,7 @@ impl PhotrezApp {
         let active_layer_type = doc_id.as_ref().and_then(|id| {
             self.sessions
                 .get(id)
-                .and_then(|session| session.loaded_document().content_snapshot())
+                .map(|session| session.loaded_document().content_snapshot())
                 .and_then(|content| {
                     content
                         .layers
@@ -692,13 +690,8 @@ impl PhotrezApp {
             .get(&doc_id)
             .ok_or_else(|| error("session_unknown", "The active session is missing"))?;
         let loaded = session.loaded_document();
-        let version = loaded.registry.get_history_version(&doc_id).unwrap_or(0);
-        let content = loaded.content_snapshot().ok_or_else(|| {
-            error(
-                "internal_error",
-                "The canonical document content is missing",
-            )
-        })?;
+        let version = loaded.document.history_version();
+        let content = loaded.content_snapshot();
         let layers: Vec<Value> = content
             .layers
             .iter()

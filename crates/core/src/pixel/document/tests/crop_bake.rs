@@ -1,7 +1,7 @@
 //! Destructive crop (`delete_cropped_pixels`) end to end: the metadata arm and
 //! the pixel bake land in ONE history entry, so a single undo restores both.
 
-use crate::pixel::store::PixelStoreRegistry;
+use crate::pixel::Document;
 use crate::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
 
 fn envelope(command: Command) -> CommandEnvelope {
@@ -30,12 +30,9 @@ fn crop(delete_cropped_pixels: bool) -> Command {
     crop_with(delete_cropped_pixels, None)
 }
 
-fn seeded_store_with(alpha: u8) -> PixelStoreRegistry {
-    let mut reg = PixelStoreRegistry::new();
-    reg.open_document("d");
-    let store = reg.docs.get_mut("d").expect("doc open");
-    store
-        .history
+fn seeded_store_with(alpha: u8) -> Document {
+    let mut reg = Document::new();
+    reg.history
         .apply(envelope(Command::AddLayer {
             id: "bg".to_string(),
             name: "bg".to_string(),
@@ -49,8 +46,7 @@ fn seeded_store_with(alpha: u8) -> PixelStoreRegistry {
             text_data: None,
         }))
         .expect("add layer");
-    store
-        .history
+    reg.history
         .apply(envelope(Command::SetBackgroundFlag {
             id: "bg".to_string(),
         }))
@@ -63,22 +59,18 @@ fn seeded_store_with(alpha: u8) -> PixelStoreRegistry {
         chunk[2] = 9;
         chunk[3] = alpha;
     }
-    store.init_layer("bg", 8, 8, pixels);
+    reg.init_layer("bg", 8, 8, pixels);
     // An opened document has a canvas size; the crop entry snapshots it so
     // undo can restore it.
-    store.history.doc_size = Some((8.0, 8.0));
+    reg.history.doc_size = Some((8.0, 8.0));
     reg
 }
 
 /// A background whose red channel is the pixel column, so a shifted bake is
 /// visible in the bytes.
-fn seeded_store_gradient() -> PixelStoreRegistry {
+fn seeded_store_gradient() -> Document {
     let mut reg = seeded_store_with(255);
-    let layer = reg
-        .docs
-        .get_mut("d")
-        .and_then(|s| s.layers.get_mut("bg"))
-        .expect("layer pixels");
+    let layer = reg.layers.get_mut("bg").expect("layer pixels");
     for x in 0..8u32 {
         for y in 0..8u32 {
             let at = ((y * 8 + x) * 4) as usize;
@@ -88,12 +80,8 @@ fn seeded_store_gradient() -> PixelStoreRegistry {
     reg
 }
 
-fn pixel_at(reg: &PixelStoreRegistry, x: u32, y: u32) -> [u8; 4] {
-    let layer = reg
-        .docs
-        .get("d")
-        .and_then(|s| s.layers.get("bg"))
-        .expect("layer pixels");
+fn pixel_at(reg: &Document, x: u32, y: u32) -> [u8; 4] {
+    let layer = reg.layers.get("bg").expect("layer pixels");
     let at = ((y * layer.width + x) * 4) as usize;
     [
         layer.pixels[at],
@@ -103,26 +91,19 @@ fn pixel_at(reg: &PixelStoreRegistry, x: u32, y: u32) -> [u8; 4] {
     ]
 }
 
-fn alpha_at(reg: &PixelStoreRegistry, x: u32, y: u32) -> u8 {
-    let layer = reg
-        .docs
-        .get("d")
-        .and_then(|s| s.layers.get("bg"))
-        .expect("layer pixels");
+fn alpha_at(reg: &Document, x: u32, y: u32) -> u8 {
+    let layer = reg.layers.get("bg").expect("layer pixels");
     layer.pixels[((y * layer.width + x) * 4) as usize + 3]
 }
 
 #[test]
 fn destructive_crop_discards_pixels_outside_the_new_document() {
     let mut reg = seeded_store_with(255);
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(crop(true)))
+    reg.apply_command(envelope(crop(true)))
         .expect("crop applies");
 
     assert_eq!(
-        reg.docs.get("d").unwrap().history.doc_size,
+        reg.history.doc_size,
         Some((4.0, 4.0)),
         "document shrank to the crop rect"
     );
@@ -143,19 +124,13 @@ fn destructive_crop_discards_pixels_outside_the_new_document() {
 #[test]
 fn one_undo_restores_the_metadata_and_the_discarded_pixels() {
     let mut reg = seeded_store_with(255);
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(crop(true)))
+    reg.apply_command(envelope(crop(true)))
         .expect("crop applies");
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::Undo))
+    reg.apply_command(envelope(Command::Undo))
         .expect("undo the crop");
 
     assert_eq!(
-        reg.docs.get("d").unwrap().history.doc_size,
+        reg.history.doc_size,
         Some((8.0, 8.0)),
         "undo restores the document size"
     );
@@ -165,13 +140,10 @@ fn one_undo_restores_the_metadata_and_the_discarded_pixels() {
         "undo restores the pixels the crop discarded"
     );
 
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::Redo))
+    reg.apply_command(envelope(Command::Redo))
         .expect("redo the crop");
     assert_eq!(
-        reg.docs.get("d").unwrap().history.doc_size,
+        reg.history.doc_size,
         Some((4.0, 4.0)),
         "redo re-applies the crop"
     );
@@ -181,14 +153,11 @@ fn one_undo_restores_the_metadata_and_the_discarded_pixels() {
 #[test]
 fn a_non_destructive_crop_keeps_every_pixel() {
     let mut reg = seeded_store_with(255);
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(crop(false)))
+    reg.apply_command(envelope(crop(false)))
         .expect("crop applies");
 
     assert_eq!(
-        reg.docs.get("d").unwrap().history.doc_size,
+        reg.history.doc_size,
         Some((4.0, 4.0)),
         "the document still shrinks"
     );
@@ -202,10 +171,7 @@ fn a_non_destructive_crop_keeps_every_pixel() {
 #[test]
 fn fill_background_is_invisible_under_an_opaque_background() {
     let mut reg = seeded_store_with(255);
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(crop_with(false, Some([255, 0, 0, 255]))))
+    reg.apply_command(envelope(crop_with(false, Some([255, 0, 0, 255]))))
         .expect("crop with fill");
 
     assert_eq!(
@@ -213,17 +179,14 @@ fn fill_background_is_invisible_under_an_opaque_background() {
         [9, 9, 9, 255],
         "opaque Background content stays on top of the fill"
     );
-    let layer = reg.docs.get("d").unwrap().layers.get("bg").unwrap();
+    let layer = reg.layers.get("bg").unwrap();
     assert_eq!((layer.width, layer.height), (4, 4), "baked to the new size");
 }
 
 #[test]
 fn fill_background_shows_through_a_transparent_background() {
     let mut reg = seeded_store_with(0);
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(crop_with(false, Some([255, 0, 0, 255]))))
+    reg.apply_command(envelope(crop_with(false, Some([255, 0, 0, 255]))))
         .expect("crop with fill");
 
     assert_eq!(
@@ -236,18 +199,12 @@ fn fill_background_shows_through_a_transparent_background() {
 #[test]
 fn undo_restores_the_background_size_and_bytes_after_a_fill() {
     let mut reg = seeded_store_with(0);
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(crop_with(false, Some([255, 0, 0, 255]))))
+    reg.apply_command(envelope(crop_with(false, Some([255, 0, 0, 255]))))
         .expect("crop with fill");
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::Undo))
+    reg.apply_command(envelope(Command::Undo))
         .expect("undo the fill crop");
 
-    let layer = reg.docs.get("d").unwrap().layers.get("bg").unwrap();
+    let layer = reg.layers.get("bg").unwrap();
     assert_eq!(
         (layer.width, layer.height),
         (8, 8),
@@ -265,21 +222,18 @@ fn undo_restores_the_background_size_and_bytes_after_a_fill() {
 #[test]
 fn the_fill_bake_keeps_the_content_at_the_cropped_columns() {
     let mut reg = seeded_store_gradient();
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::ApplyCrop {
-            x: 2.0,
-            y: 0.0,
-            width: 4.0,
-            height: 4.0,
-            rotation: None,
-            target_width: None,
-            target_height: None,
-            delete_cropped_pixels: false,
-            fill_background: Some([0, 0, 255, 255]),
-        }))
-        .expect("crop with fill");
+    reg.apply_command(envelope(Command::ApplyCrop {
+        x: 2.0,
+        y: 0.0,
+        width: 4.0,
+        height: 4.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: false,
+        fill_background: Some([0, 0, 255, 255]),
+    }))
+    .expect("crop with fill");
 
     // The crop took the columns 2..6 of the page, so the baked background
     // starts at the red value of column 2.
@@ -300,23 +254,20 @@ fn the_fill_bake_keeps_the_content_at_the_cropped_columns() {
 #[test]
 fn the_fill_bake_fills_the_area_past_the_page_edge() {
     let mut reg = seeded_store_gradient();
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::ApplyCrop {
-            x: -2.0,
-            y: 0.0,
-            width: 12.0,
-            height: 4.0,
-            rotation: None,
-            target_width: None,
-            target_height: None,
-            delete_cropped_pixels: false,
-            fill_background: Some([0, 0, 255, 255]),
-        }))
-        .expect("crop with fill");
+    reg.apply_command(envelope(Command::ApplyCrop {
+        x: -2.0,
+        y: 0.0,
+        width: 12.0,
+        height: 4.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: false,
+        fill_background: Some([0, 0, 255, 255]),
+    }))
+    .expect("crop with fill");
 
-    let layer = reg.docs.get("d").unwrap().layers.get("bg").unwrap();
+    let layer = reg.layers.get("bg").unwrap();
     assert_eq!((layer.width, layer.height), (12, 4), "the document grew");
     // The crop starts two columns before the page, so the first two columns
     // of the new document hold the fill colour and the page content follows.
@@ -344,17 +295,13 @@ fn the_fill_bake_fills_the_area_past_the_page_edge() {
 
 #[test]
 fn fill_background_creates_a_background_when_missing_and_round_trips_history() {
-    let mut reg = PixelStoreRegistry::new();
-    reg.open_document("d");
-    reg.docs.get_mut("d").expect("doc open").history.doc_size = Some((8.0, 8.0));
+    let mut reg = Document::new();
+    reg.history.doc_size = Some((8.0, 8.0));
 
-    reg.docs
-        .get_mut("d")
-        .expect("doc open")
-        .apply_command(envelope(crop_with(false, Some([255, 0, 0, 255]))))
+    reg.apply_command(envelope(crop_with(false, Some([255, 0, 0, 255]))))
         .expect("crop with fill");
 
-    let store = reg.docs.get("d").expect("doc open");
+    let store = &reg;
     assert_eq!(store.history.entries.len(), 1, "crop is one history step");
     assert_eq!(store.history.doc_size(), Some((4.0, 4.0)));
     let background = store.history.layers.get(0).expect("created Background");
@@ -375,21 +322,15 @@ fn fill_background_creates_a_background_when_missing_and_round_trips_history() {
             .all(|pixel| *pixel == [255, 0, 0, 255])
     );
 
-    reg.docs
-        .get_mut("d")
-        .expect("doc open")
-        .apply_command(envelope(Command::Undo))
+    reg.apply_command(envelope(Command::Undo))
         .expect("undo crop");
-    let store = reg.docs.get("d").expect("doc open");
+    let store = &reg;
     assert_eq!(store.history.doc_size(), Some((8.0, 8.0)));
     assert!(store.history.layers.get(0).is_none());
 
-    reg.docs
-        .get_mut("d")
-        .expect("doc open")
-        .apply_command(envelope(Command::Redo))
+    reg.apply_command(envelope(Command::Redo))
         .expect("redo crop");
-    let store = reg.docs.get("d").expect("doc open");
+    let store = &reg;
     let background = store.history.layers.get(0).expect("restored Background");
     assert_eq!(background.id, background_id);
     let pixels = store
@@ -409,9 +350,7 @@ fn fill_background_creates_a_background_when_missing_and_round_trips_history() {
 
 #[test]
 fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
-    let mut reg = PixelStoreRegistry::new();
-    reg.open_document("d");
-    let store = reg.docs.get_mut("d").expect("doc open");
+    let mut reg = Document::new();
     let normal_id = "crop-fill-background-2";
     let normal = crate::document::content::PtzLayer {
         id: normal_id.to_string(),
@@ -442,8 +381,7 @@ fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
         shape_params: None,
         text_data: None,
     };
-    store
-        .history
+    reg.history
         .seed_ptz(crate::document::content::PtzDocumentContent {
             id: "d".into(),
             name: "d".into(),
@@ -453,16 +391,13 @@ fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
             selection: None,
         });
     let normal_pixels = vec![73; 8 * 8 * 4];
-    store.init_layer(normal_id, 8, 8, normal_pixels.clone());
-    store.history.doc_size = Some((8.0, 8.0));
+    reg.init_layer(normal_id, 8, 8, normal_pixels.clone());
+    reg.history.doc_size = Some((8.0, 8.0));
 
-    reg.docs
-        .get_mut("d")
-        .expect("doc open")
-        .apply_command(envelope(crop_with(false, Some([255, 0, 0, 255]))))
+    reg.apply_command(envelope(crop_with(false, Some([255, 0, 0, 255]))))
         .expect("crop with fill");
 
-    let store = reg.docs.get("d").expect("doc open");
+    let store = &reg;
     assert_eq!(store.history.entries.len(), 1, "crop is one history step");
     assert_eq!(
         store.history.layers.get(0).expect("normal layer").id,
@@ -489,24 +424,18 @@ fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
         normal_pixels
     );
 
-    reg.write_region("d", &background_id, 1, 1, 1, 1, vec![0, 0, 255, 255])
+    reg.write_region(&background_id, 1, 1, 1, 1, vec![0, 0, 255, 255])
         .expect("edit the created Background");
-    reg.docs
-        .get_mut("d")
-        .expect("doc open")
-        .apply_command(envelope(Command::Undo))
+    reg.apply_command(envelope(Command::Undo))
         .expect("undo Background edit");
     assert_eq!(
-        &reg.docs.get("d").expect("doc open").layers[&background_id].pixels[20..24],
+        &reg.layers[&background_id].pixels[20..24],
         &[255, 0, 0, 255]
     );
 
-    reg.docs
-        .get_mut("d")
-        .expect("doc open")
-        .apply_command(envelope(Command::Undo))
+    reg.apply_command(envelope(Command::Undo))
         .expect("undo crop");
-    let store = reg.docs.get("d").expect("doc open");
+    let store = &reg;
     assert_eq!(store.history.doc_size(), Some((8.0, 8.0)));
     assert!(store.history.layers.get(1).is_none());
     assert_eq!(
@@ -514,16 +443,10 @@ fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
         normal_id
     );
 
-    reg.docs
-        .get_mut("d")
-        .expect("doc open")
-        .apply_command(envelope(Command::Redo))
+    reg.apply_command(envelope(Command::Redo))
         .expect("redo crop");
-    reg.docs
-        .get_mut("d")
-        .expect("doc open")
-        .apply_command(envelope(Command::Redo))
+    reg.apply_command(envelope(Command::Redo))
         .expect("redo Background edit");
-    let pixels = &reg.docs.get("d").expect("doc open").layers[&background_id].pixels;
+    let pixels = &reg.layers[&background_id].pixels;
     assert_eq!(&pixels[20..24], &[0, 0, 255, 255]);
 }

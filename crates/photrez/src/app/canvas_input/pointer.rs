@@ -250,7 +250,7 @@ impl App {
             let text_layer = self.active_document.as_ref().and_then(|document| {
                 self.sessions
                     .get(&document.doc_id)
-                    .and_then(|session| session.loaded_document().content_snapshot())
+                    .map(|session| session.loaded_document().content_snapshot())
                     .and_then(|content| {
                         content
                             .layers

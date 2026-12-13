@@ -174,12 +174,7 @@ impl App {
             let pixels = self
                 .sessions
                 .get(&payload.source_doc_id)
-                .and_then(|session| {
-                    session
-                        .loaded_document()
-                        .registry
-                        .get_layer(&payload.source_doc_id, core_id)
-                })
+                .and_then(|session| session.loaded_document().document.get_layer(core_id))
                 .map(|layer| (layer.width, layer.height, layer.pixels.clone()))
                 .ok_or_else(|| "the source layer has no pixel store".to_string())?;
             self.seed_layer(&target_doc_id, &new_id, pixels.0, pixels.1, pixels.2)?;
@@ -346,8 +341,8 @@ impl App {
             .get_mut(doc_id)
             .ok_or_else(|| "the document is not open".to_string())?
             .loaded_document_mut()
-            .registry
-            .apply_command(doc_id, envelope)
+            .document
+            .apply_command(envelope)
             .map_err(|error| format!("{}: {}", error.code, error.message))?;
         self.sessions
             .mark_history_dirty(doc_id)
@@ -369,7 +364,7 @@ impl App {
     fn doc_layers(&self, doc_id: &str) -> Result<Vec<PtzLayer>, String> {
         self.sessions
             .get(doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .map(|content| content.to_ptz_content().layers)
             .ok_or_else(|| "the document is not open".to_string())
     }
@@ -388,7 +383,7 @@ impl App {
     fn doc_size(&self, doc_id: &str) -> Result<(f64, f64), String> {
         self.sessions
             .get(doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .map(|content| (content.width, content.height))
             .ok_or_else(|| "the document is not open".to_string())
     }

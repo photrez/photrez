@@ -35,7 +35,7 @@ pub(super) fn success(
     document_id: &str,
     changed: bool,
     changes: Value,
-    version: Option<u64>,
+    version: u64,
     output: &Path,
 ) -> Value {
     json!({
@@ -59,7 +59,7 @@ pub(super) fn structural_success(
     document_id: &str,
     sources: &[String],
     new_id: &str,
-    version: Option<u64>,
+    version: u64,
     output: &Path,
 ) -> Value {
     let changes: Vec<Value> = sources
@@ -82,14 +82,8 @@ impl Agent {
     pub fn inspect(&self, path: &Path) -> Result<Value, OperationError> {
         let (_, document) = load(&self.files, path, "inspect_document")?;
         let (width, height, _) = document.canonical_rgba();
-        let version = document
-            .registry
-            .get_history_version(document.document_id());
-        let content = document.content_snapshot().ok_or_else(|| OperationError {
-            code: "internal",
-            message: "inspect_document: canonical content is missing".to_owned(),
-            next_action: next_action("internal"),
-        })?;
+        let version = document.document.history_version();
+        let content = document.content_snapshot();
         let layers: Vec<Value> = content
             .layers
             .iter()
@@ -144,14 +138,14 @@ impl Agent {
     ) -> Result<Value, OperationError> {
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(&document_id, envelope(command))
+            .document
+            .apply_command(envelope(command))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{operation}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, operation, "write_failed", output))?;
@@ -188,7 +182,7 @@ impl Agent {
         changes: Value,
     ) -> Result<Value, OperationError> {
         let document_id = document.document_id().to_owned();
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
             .map_err(|error| map_error_with_output(&error, operation, "write_failed", output))?;
@@ -211,9 +205,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn display_path_strips_windows_canonical_prefixes() {
-        // RED before fix: the same prefix stripping also ran on non-Windows
-        // hosts, where the prefix is ordinary text. GREEN: Windows keeps the
-        // existing conversion and shows the usable path.
         assert_eq!(
             display_path(Path::new(r"\\?\C:\work\a.ptz")),
             r"C:\work\a.ptz"
@@ -228,9 +219,6 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn display_path_keeps_unix_paths_unchanged() {
-        // RED before fix: drive and UNC stripping rewrote a Unix path that
-        // happened to begin with the same characters. GREEN: the path is
-        // returned unchanged off Windows.
         let prefixed = r"\\?\UNC\host\share\a.ptz";
         assert_eq!(display_path(Path::new(prefixed)), prefixed);
         assert_eq!(display_path(Path::new("/tmp/a.ptz")), "/tmp/a.ptz");

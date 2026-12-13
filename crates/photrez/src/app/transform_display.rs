@@ -92,7 +92,7 @@ impl App {
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document();
         let composite =
-            composite_preview(&content, &loaded.registry, region).map_err(|e| e.to_string())?;
+            composite_preview(&content, &loaded.document, region).map_err(|e| e.to_string())?;
         self.install_preview_composite(composite, cx)
     }
 
@@ -114,7 +114,7 @@ impl App {
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document();
         let composite =
-            composite_preview(&content, &loaded.registry, region).map_err(|e| e.to_string())?;
+            composite_preview(&content, &loaded.document, region).map_err(|e| e.to_string())?;
         self.install_preview_composite(composite, cx)
     }
 
@@ -210,9 +210,7 @@ impl App {
             return false;
         };
         let loaded = session.loaded_document();
-        let Some(snapshot) = loaded.content_snapshot() else {
-            return false;
-        };
+        let snapshot = loaded.content_snapshot();
         if snapshot
             .layers
             .iter()
@@ -230,11 +228,9 @@ impl App {
         .clamp(0.01, 1.0);
         let mut layers = Vec::with_capacity(snapshot.layers.len());
         for layer in snapshot.layers {
-            let Some(canonical) = photrez_core::render::RenderInput::layer_pixels(
-                &loaded.registry,
-                doc_id,
-                &layer.id,
-            ) else {
+            let Some(canonical) =
+                photrez_core::render::RenderInput::layer_pixels(&loaded.document, &layer.id)
+            else {
                 return false;
             };
             let pw = canonical.width;

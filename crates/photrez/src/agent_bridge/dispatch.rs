@@ -69,8 +69,8 @@ impl PhotrezApp {
             .and_then(|session| {
                 session
                     .loaded_document_mut()
-                    .registry
-                    .apply_command(doc_id, envelope)
+                    .document
+                    .apply_command(envelope)
                     .ok()
             })
             .is_some();
@@ -288,7 +288,7 @@ impl PhotrezApp {
                 let is_background = self
                     .sessions
                     .get(&doc_id)
-                    .and_then(|session| session.loaded_document().content_snapshot())
+                    .map(|session| session.loaded_document().content_snapshot())
                     .and_then(|content| {
                         content
                             .layers
@@ -302,7 +302,7 @@ impl PhotrezApp {
                     && let Some(content) = self
                         .sessions
                         .get(&doc_id)
-                        .and_then(|session| session.loaded_document().content_snapshot())
+                        .map(|session| session.loaded_document().content_snapshot())
                     && !rename_metadata_fits(&content.to_ptz_content(), layer_id, name)
                 {
                     return error(
@@ -401,7 +401,7 @@ impl PhotrezApp {
                 let background_id = self
                     .sessions
                     .get(&doc_id)
-                    .and_then(|session| session.loaded_document().content_snapshot())
+                    .map(|session| session.loaded_document().content_snapshot())
                     .and_then(|content| {
                         content
                             .layers
@@ -529,7 +529,7 @@ impl PhotrezApp {
                     return json!({"ok": true, "result": {"changed": false, "document_version": version}});
                 }
                 let rendered = self.sessions.get(&doc_id).and_then(|session| {
-                    let content = session.loaded_document().content_snapshot()?;
+                    let content = session.loaded_document().content_snapshot();
                     let source = content.layers.iter().find(|l| l.id == layer_id)?;
                     let current_bytes: u64 = content
                         .layers
@@ -741,7 +741,7 @@ impl PhotrezApp {
                 let Some(content) = self
                     .sessions
                     .get(&doc_id)
-                    .and_then(|session| session.loaded_document().content_snapshot())
+                    .map(|session| session.loaded_document().content_snapshot())
                 else {
                     return error(
                         "internal_error",
@@ -1106,12 +1106,9 @@ impl PhotrezApp {
                     return value;
                 }
                 let undo = method == "undo";
-                let core_cursor = self.sessions.get(&doc_id).and_then(|session| {
-                    session
-                        .loaded_document()
-                        .registry
-                        .history_query(&doc_id)
-                        .map(|query| (query.cursor, query.entries.len()))
+                let core_cursor = self.sessions.get(&doc_id).map(|session| {
+                    let query = session.loaded_document().document.history_query();
+                    (query.cursor, query.entries.len())
                 });
                 if !Self::core_history_can_step(core_cursor, undo) {
                     // The cursor cannot move, so do not call step_history: it

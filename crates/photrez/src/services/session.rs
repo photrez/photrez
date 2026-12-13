@@ -86,17 +86,15 @@ impl DocumentSession {
     }
 
     fn current_marker(&self) -> Option<HistoryMarker> {
-        self.loaded
-            .registry
-            .history_query(&self.doc_id)
-            .map(|query| HistoryMarker {
-                cursor: query.cursor,
-                tip_seq: query
-                    .cursor
-                    .checked_sub(1)
-                    .and_then(|index| query.entries.get(index as usize))
-                    .map(|entry| entry.seq),
-            })
+        let query = self.loaded.document.history_query();
+        Some(HistoryMarker {
+            cursor: query.cursor,
+            tip_seq: query
+                .cursor
+                .checked_sub(1)
+                .and_then(|index| query.entries.get(index as usize))
+                .map(|entry| entry.seq),
+        })
     }
 
     /// A history step that lands back on the saved marker is clean; every

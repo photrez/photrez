@@ -185,12 +185,7 @@ impl App {
             let canonical = self
                 .sessions
                 .get(&doc_id)
-                .and_then(|session| {
-                    session
-                        .loaded_document()
-                        .registry
-                        .get_layer(&doc_id, &layer.id)
-                })
+                .and_then(|session| session.loaded_document().document.get_layer(&layer.id))
                 .ok_or_else(|| "a selected layer has no pixel store".to_string())?;
             self.seed_layer(
                 &doc_id,
@@ -424,7 +419,7 @@ impl App {
     fn content(&self, doc_id: &str) -> Result<PtzDocumentContent, String> {
         self.sessions
             .get(doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .map(|content| content.to_ptz_content())
             .ok_or_else(|| "loaded content is missing".to_string())
     }
@@ -442,7 +437,7 @@ impl App {
             .get(doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document();
-        composite_layers_with_font_data(&subset, &loaded.registry, Some(crate::INTER))
+        composite_layers_with_font_data(&subset, &loaded.document, Some(crate::INTER))
             .map_err(|error| error.to_string())
     }
 
@@ -458,8 +453,8 @@ impl App {
             .get_mut(doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document_mut()
-            .registry
-            .add_layer(doc_id, layer_id, width, height, pixels)
+            .document
+            .add_layer(layer_id, width, height, pixels)
             .map_err(|error| format!("cannot seed the new layer: {error}"))
     }
 
@@ -480,8 +475,8 @@ impl App {
             .get_mut(doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document_mut()
-            .registry
-            .apply_command(doc_id, envelope);
+            .document
+            .apply_command(envelope);
         if let Err(error) = applied {
             return Err(format!("{}: {}", error.code, error.message));
         }
@@ -550,8 +545,7 @@ impl App {
             .get(&doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document()
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+            .content_snapshot();
         let layer = content
             .layers
             .iter()
@@ -709,7 +703,7 @@ impl App {
             let backgrounds = self
                 .sessions
                 .get(&doc_id)
-                .and_then(|session| session.loaded_document().content_snapshot())
+                .map(|session| session.loaded_document().content_snapshot())
                 .map(|content| {
                     content
                         .layers
@@ -731,7 +725,7 @@ impl App {
                 let count = self
                     .sessions
                     .get(&doc_id)
-                    .and_then(|session| session.loaded_document().content_snapshot())
+                    .map(|session| session.loaded_document().content_snapshot())
                     .map(|content| content.layers.len())
                     .unwrap_or(usize::MAX);
                 if count != 1 {
@@ -781,7 +775,7 @@ impl App {
             // Locked members answer nothing; the primary was refused above.
             self.sessions
                 .get(&doc_id)
-                .and_then(|session| session.loaded_document().content_snapshot())
+                .map(|session| session.loaded_document().content_snapshot())
                 .map(|content| {
                     content
                         .layers

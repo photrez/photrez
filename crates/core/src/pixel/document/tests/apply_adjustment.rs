@@ -2,7 +2,7 @@
 //! land in ONE history entry, so a single undo restores both.
 
 use crate::document::content::BasicAdjustment;
-use crate::pixel::store::PixelStoreRegistry;
+use crate::pixel::Document;
 use crate::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
 use crate::wire::command::RasterizePixels;
 
@@ -14,12 +14,9 @@ fn envelope(command: Command) -> CommandEnvelope {
     }
 }
 
-fn seeded_store_with(pixels: &[u8]) -> PixelStoreRegistry {
-    let mut reg = PixelStoreRegistry::new();
-    reg.open_document("d");
-    let store = reg.docs.get_mut("d").expect("doc open");
-    store
-        .history
+fn seeded_store_with(pixels: &[u8]) -> Document {
+    let mut reg = Document::new();
+    reg.history
         .apply(envelope(Command::AddLayer {
             id: "layer-1".to_string(),
             name: "layer-1".to_string(),
@@ -33,9 +30,8 @@ fn seeded_store_with(pixels: &[u8]) -> PixelStoreRegistry {
             text_data: None,
         }))
         .expect("add layer");
-    store.init_layer("layer-1", 2, 1, pixels.to_vec());
-    store
-        .history
+    reg.init_layer("layer-1", 2, 1, pixels.to_vec());
+    reg.history
         .apply(envelope(Command::SetAdjustment {
             id: "layer-1".to_string(),
             adjustment: Some(BasicAdjustment {
@@ -54,28 +50,25 @@ const BAKED: [u8; 8] = [90, 200, 255, 255, 100, 220, 255, 255];
 #[test]
 fn baked_adjustment_replaces_canonical_pixels_and_one_undo_restores_both() {
     let mut reg = seeded_store_with(&PRE_BAKE);
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::ApplyBasicAdjustment {
-            id: "layer-1".to_string(),
-            pixels: Some(RasterizePixels {
-                width: 2.0,
-                height: 1.0,
-                rgba: BAKED.to_vec(),
-            }),
-        }))
-        .expect("apply adjustment");
+    reg.apply_command(envelope(Command::ApplyBasicAdjustment {
+        id: "layer-1".to_string(),
+        pixels: Some(RasterizePixels {
+            width: 2.0,
+            height: 1.0,
+            rgba: BAKED.to_vec(),
+        }),
+    }))
+    .expect("apply adjustment");
 
     {
-        let layer = &reg.docs.get("d").unwrap().layers["layer-1"];
+        let layer = &reg.layers["layer-1"];
         assert_eq!(
             layer.pixels, BAKED,
             "the bake replaces the canonical buffer"
         );
     }
     {
-        let metas = &reg.docs.get("d").unwrap().history.view().layers;
+        let metas = &reg.history.view().layers;
         assert!(
             metas[0].basic_adjustment.is_none(),
             "bake drops the metadata"
@@ -83,18 +76,15 @@ fn baked_adjustment_replaces_canonical_pixels_and_one_undo_restores_both() {
         assert_eq!(metas[0].has_adjustments, Some(false));
     }
 
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::Undo))
+    reg.apply_command(envelope(Command::Undo))
         .expect("undo the bake");
 
-    let layer = &reg.docs.get("d").unwrap().layers["layer-1"];
+    let layer = &reg.layers["layer-1"];
     assert_eq!(
         layer.pixels, PRE_BAKE,
         "one undo restores the pre-bake pixels"
     );
-    let metas = &reg.docs.get("d").unwrap().history.view().layers;
+    let metas = &reg.history.view().layers;
     assert!(
         metas[0].basic_adjustment.is_some(),
         "one undo restores the adjustment metadata too"
@@ -105,9 +95,7 @@ fn baked_adjustment_replaces_canonical_pixels_and_one_undo_restores_both() {
 fn apply_basic_adjustment_with_zero_adjustment_drops_metadata_without_touching_pixels() {
     let mut reg = seeded_store_with(&PRE_BAKE);
     {
-        let store = reg.docs.get_mut("d").unwrap();
-        store
-            .history
+        reg.history
             .apply(envelope(Command::SetAdjustment {
                 id: "layer-1".to_string(),
                 adjustment: Some(BasicAdjustment {
@@ -118,20 +106,17 @@ fn apply_basic_adjustment_with_zero_adjustment_drops_metadata_without_touching_p
             }))
             .expect("zero adjustment set");
     }
-    reg.docs
-        .get_mut("d")
-        .unwrap()
-        .apply_command(envelope(Command::ApplyBasicAdjustment {
-            id: "layer-1".to_string(),
-            pixels: None,
-        }))
-        .expect("apply zero adjustment");
-    let layer = &reg.docs.get("d").unwrap().layers["layer-1"];
+    reg.apply_command(envelope(Command::ApplyBasicAdjustment {
+        id: "layer-1".to_string(),
+        pixels: None,
+    }))
+    .expect("apply zero adjustment");
+    let layer = &reg.layers["layer-1"];
     assert_eq!(
         layer.pixels, PRE_BAKE,
         "a zero-adjustment bake writes no pixels"
     );
-    let metas = &reg.docs.get("d").unwrap().history.view().layers;
+    let metas = &reg.history.view().layers;
     assert!(metas[0].basic_adjustment.is_none());
     assert_eq!(metas[0].has_adjustments, Some(false));
 }

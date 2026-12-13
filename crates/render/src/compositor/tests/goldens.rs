@@ -6,39 +6,10 @@ use photrez_document::content::{BlendMode, PtzDocumentContent};
 #[test]
 fn two_layer_order_opacity_and_visibility_match_the_source_over_golden() {
     let mut registry = MapInput::default();
-    registry.open_document("composite-order");
-    seed(
-        &mut registry,
-        "composite-order",
-        "top-blue",
-        2,
-        2,
-        [0, 0, 255, 255],
-    );
-    seed(
-        &mut registry,
-        "composite-order",
-        "hidden-green",
-        4,
-        4,
-        [0, 255, 0, 255],
-    );
-    seed(
-        &mut registry,
-        "composite-order",
-        "zero-opacity",
-        4,
-        4,
-        [0, 255, 0, 255],
-    );
-    seed(
-        &mut registry,
-        "composite-order",
-        "bottom-red",
-        4,
-        4,
-        [255, 0, 0, 255],
-    );
+    seed(&mut registry, "top-blue", 2, 2, [0, 0, 255, 255]);
+    seed(&mut registry, "hidden-green", 4, 4, [0, 255, 0, 255]);
+    seed(&mut registry, "zero-opacity", 4, 4, [0, 255, 0, 255]);
+    seed(&mut registry, "bottom-red", 4, 4, [255, 0, 0, 255]);
 
     let content = document(vec![
         raster_layer("top-blue", 2.0, 2.0, 0.5, true),
@@ -207,9 +178,8 @@ fn all_blend_modes_match_their_pinned_goldens_within_rounding() {
     for (index, (mode, opacity, _, _)) in cases.iter().enumerate() {
         let doc_id = format!("composite-blend-{index}");
         let mut registry = MapInput::default();
-        registry.open_document(&doc_id);
-        seed(&mut registry, &doc_id, "bottom", 1, 1, [200, 100, 50, 255]);
-        seed(&mut registry, &doc_id, "top", 1, 1, [100, 150, 200, 255]);
+        seed(&mut registry, "bottom", 1, 1, [200, 100, 50, 255]);
+        seed(&mut registry, "top", 1, 1, [100, 150, 200, 255]);
 
         let mut top = raster_layer("top", 1.0, 1.0, *opacity, true);
         top.blend_mode = mode.clone();
@@ -260,9 +230,8 @@ fn integer_translation_and_flips_match_their_pinned_goldens() {
     for (index, (flip_h, flip_v, golden)) in cases.into_iter().enumerate() {
         let doc_id = format!("composite-transform-{index}");
         let mut registry = MapInput::default();
-        registry.open_document(&doc_id);
         registry
-            .add_layer(&doc_id, "pattern", 2, 2, pattern.to_vec())
+            .add_layer("pattern", 2, 2, pattern.to_vec())
             .expect("pattern seeds");
 
         let mut layer = raster_layer("pattern", 2.0, 2.0, 1.0, true);
@@ -310,9 +279,8 @@ fn transformed_layers_match_their_pinned_goldens_within_one_unit() {
     for (name, x, y, scale_x, scale_y, rotation, golden, tolerance) in cases {
         let doc_id = format!("composite-blend-{name}");
         let mut registry = MapInput::default();
-        registry.open_document(&doc_id);
         registry
-            .add_layer(&doc_id, "pattern", 2, 2, pattern.to_vec())
+            .add_layer("pattern", 2, 2, pattern.to_vec())
             .expect("pattern seeds");
 
         let mut layer = raster_layer("pattern", 2.0, 2.0, 1.0, true);

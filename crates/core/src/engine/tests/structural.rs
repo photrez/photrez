@@ -9,7 +9,7 @@ use super::SeedTestLayers;
 use super::commands::{env, layer, shape_params, text_data};
 use crate::document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D};
 use crate::engine::DocumentCore;
-use crate::pixel::store::registry as pixel_registry;
+use crate::pixel::Document;
 use crate::wire::command::*;
 
 /// document content with known dims (10x10, empty layer set) so the merge/flatten
@@ -566,17 +566,16 @@ fn rasterize_noop_for_non_parametric_layer() {
     assert_eq!(layer_by(&e, "A").layer_type, LayerType::Raster);
 }
 
-// -- Resolving check: rasterize through the production registry path
+// -- Resolving check: rasterize through the production document path
 // and composite the result ---------------------------------------------------
 
-/// Seed the production registry the way the app's documents start (one
+/// Seed the production document owner the way the app's documents start (one
 /// canonical Background raster) and rasterize the two parametric kinds
-/// through `PixelStoreRegistry::apply_command`.
-fn rasterize_check_registry() -> crate::pixel::PixelStoreRegistry {
-    let mut registry = crate::pixel::PixelStoreRegistry::new();
-    registry.open_document("rasterize-check");
-    registry
-        .add_layer("rasterize-check", "bg", 64, 64, vec![0; 64 * 64 * 4])
+/// through `Document::apply_command`.
+fn rasterize_check_document() -> crate::pixel::Document {
+    let mut document = crate::pixel::Document::new();
+    document
+        .add_layer("bg", 64, 64, vec![0; 64 * 64 * 4])
         .expect("background seeds");
     let content = PtzDocumentContent {
         id: "rasterize-check".into(),
@@ -614,9 +613,7 @@ fn rasterize_check_registry() -> crate::pixel::PixelStoreRegistry {
         }],
         selection: None,
     };
-    registry
-        .seed_document("rasterize-check", content)
-        .expect("content seeds");
+    document.seed(content).expect("content seeds");
     for (id, kind) in [
         (
             "t",
@@ -649,8 +646,8 @@ fn rasterize_check_registry() -> crate::pixel::PixelStoreRegistry {
             },
         ),
     ] {
-        registry
-            .apply_command("rasterize-check", env(kind))
+        document
+            .apply_command(env(kind))
             .expect("parametric layer seeds");
         // The host renders the bitmap before the command (the same core
         // rasterizers the compositor uses) and hands it to the command; the
@@ -662,21 +659,18 @@ fn rasterize_check_registry() -> crate::pixel::PixelStoreRegistry {
         }
         .expect("the parametric layer renders");
         let (width, height) = (f64::from(pixels.0), f64::from(pixels.1));
-        registry
-            .apply_command(
-                "rasterize-check",
-                env(Command::RasterizeLayer {
-                    id: id.into(),
-                    pixels: Some(crate::wire::command::RasterizePixels {
-                        width,
-                        height,
-                        rgba: pixels.2,
-                    }),
+        document
+            .apply_command(env(Command::RasterizeLayer {
+                id: id.into(),
+                pixels: Some(crate::wire::command::RasterizePixels {
+                    width,
+                    height,
+                    rgba: pixels.2,
                 }),
-            )
+            }))
             .expect("rasterize applies");
     }
-    registry
+    document
 }
 
 /// Rasterize flip: the content snapshot must drop the parametric payloads on
@@ -689,10 +683,8 @@ fn rasterize_check_registry() -> crate::pixel::PixelStoreRegistry {
 /// the type is Raster.
 #[test]
 fn rasterized_layers_drop_their_payload_in_the_snapshot() {
-    let registry = rasterize_check_registry();
-    let content = registry
-        .document_content("rasterize-check")
-        .expect("document content is seeded");
+    let document = rasterize_check_document();
+    let content = document.view();
     for id in ["t", "s"] {
         let layer = content.layers.iter().find(|l| l.id == id).expect("layer");
         assert_eq!(layer.layer_type, LayerType::Raster, "rasterize flip {id}");
@@ -712,11 +704,9 @@ fn rasterized_layers_drop_their_payload_in_the_snapshot() {
 fn rasterized_layers_composite_from_the_store() {
     use crate::render::compositor::{CompositeError, composite_view_with_font_data};
 
-    let registry = rasterize_check_registry();
-    let content = registry
-        .document_content("rasterize-check")
-        .expect("document content is seeded");
-    match composite_view_with_font_data(content, &registry, None) {
+    let document = rasterize_check_document();
+    let content = document.view();
+    match composite_view_with_font_data(content, &document, None) {
         Ok(_) => {}
         Err(CompositeError::MissingPixels { layer_id }) => {
             panic!("the rasterized layer has no canonical pixels to composite: {layer_id}")
@@ -802,30 +792,20 @@ fn duplicate_mints_engine_layer_reconciles_into_shadow() {
     assert_eq!(duplicate.layer_type, LayerType::Raster);
 }
 
-// -- Pixel-store registry pin -------------------------------------------------
+// -- Pixel owner pin ----------------------------------------------------------
 // Structural arms mutate only the engine's layer graph; they never reach
 // into the pixel store. Removed source-layer buffers must therefore survive a
 // merge/flatten until the host releases them on document close. The host owns
 // pixel lifecycle, so orphan cleanup is a host-side concern, not the arm's.
 #[test]
 fn structural_arms_never_drop_pixel_store_buffers() {
-    let doc_merge = "structural_pixel_pin_test_doc_merge";
-    let doc_flatten = "structural_pixel_pin_test_doc_flatten";
-    // Open both documents and seed two tiny 2x2 RGBA buffers each.
-    {
-        let mut g = pixel_registry();
-        let reg = g.get_or_insert_with(Default::default);
-        reg.open_document(doc_merge);
-        reg.open_document(doc_flatten);
-        reg.add_layer(doc_merge, "A", 2, 2, vec![0u8; 2 * 2 * 4])
-            .unwrap();
-        reg.add_layer(doc_merge, "B", 2, 2, vec![0u8; 2 * 2 * 4])
-            .unwrap();
-        reg.add_layer(doc_flatten, "A", 2, 2, vec![0u8; 2 * 2 * 4])
-            .unwrap();
-        reg.add_layer(doc_flatten, "B", 2, 2, vec![0u8; 2 * 2 * 4])
-            .unwrap();
-    }
+    // Two independent owners, each seeded with two tiny 2x2 RGBA buffers.
+    let mut merge = Document::new();
+    merge.add_layer("A", 2, 2, vec![0u8; 2 * 2 * 4]).unwrap();
+    merge.add_layer("B", 2, 2, vec![0u8; 2 * 2 * 4]).unwrap();
+    let mut flatten = Document::new();
+    flatten.add_layer("A", 2, 2, vec![0u8; 2 * 2 * 4]).unwrap();
+    flatten.add_layer("B", 2, 2, vec![0u8; 2 * 2 * 4]).unwrap();
 
     // MergeDown removes source layers A and B from the engine graph.
     let mut e = DocumentCore::new();
@@ -846,34 +826,22 @@ fn structural_arms_never_drop_pixel_store_buffers() {
     }))
     .unwrap();
 
-    // Both source buffers must still exist in the registry: the arms never touched
-    // it (structural arms never touch the pixel store).
-    {
-        let mut g = pixel_registry();
-        let reg = g.get_or_insert_with(Default::default);
-        assert!(
-            reg.get_layer(doc_merge, "A").is_some(),
-            "source A buffer survives merge"
-        );
-        assert!(
-            reg.get_layer(doc_merge, "B").is_some(),
-            "source B buffer survives merge"
-        );
-        assert!(
-            reg.get_layer(doc_flatten, "A").is_some(),
-            "source A buffer survives flatten"
-        );
-        assert!(
-            reg.get_layer(doc_flatten, "B").is_some(),
-            "source B buffer survives flatten"
-        );
-    }
-
-    // Cleanup mirrors sibling global-registry tests: close releases the storage.
-    {
-        let mut g = pixel_registry();
-        let reg = g.get_or_insert_with(Default::default);
-        reg.close_document(doc_merge);
-        reg.close_document(doc_flatten);
-    }
+    // Both source buffers must still exist in their owners: the arms never
+    // touched them (structural arms never touch the pixel store).
+    assert!(
+        merge.get_layer("A").is_some(),
+        "source A buffer survives merge"
+    );
+    assert!(
+        merge.get_layer("B").is_some(),
+        "source B buffer survives merge"
+    );
+    assert!(
+        flatten.get_layer("A").is_some(),
+        "source A buffer survives flatten"
+    );
+    assert!(
+        flatten.get_layer("B").is_some(),
+        "source B buffer survives flatten"
+    );
 }

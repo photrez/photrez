@@ -1,14 +1,6 @@
 //! Mounted contracts for the paint-colour picker: the tool-rail swatches open
 //! it, the SV/hue surfaces paint live, Escape/Cancel revert, Enter/OK commit,
 //! the hex field replaces a complete value, and swap exchanges the pair.
-//!
-//! RED proofs (recorded in the 78 ledger):
-//! * dropping the `!commit` revert in `close_color_picker` fails
-//!   `escape_and_cancel_restore_the_opening_color`;
-//! * mapping `sv` to `(x, y)` instead of `(x, 1 - y)` fails
-//!   `fg_swatch_opens_the_picker_and_the_sv_box_paints_live`;
-//! * giving `ColorTarget::Text` the foreground branch fails
-//!   `text_swatch_opens_the_picker_and_edits_the_selected_layer`.
 
 use super::canvas_input::{drag_doc, mount_archive_app, pixels, set_tool};
 use super::*;
@@ -759,8 +751,7 @@ fn shape_fill_swatch_opens_the_picker_and_edits_the_selected_shape(
                 .get(&doc_id)
                 .expect("active session")
                 .loaded_document()
-                .content_snapshot()
-                .expect("canonical content");
+                .content_snapshot();
             snapshot
                 .layers
                 .iter()
@@ -791,10 +782,6 @@ fn shape_fill_swatch_opens_the_picker_and_edits_the_selected_shape(
 /// while typed entry only rewrites the hex buffer - the readouts and the live
 /// paint colour stay where the surface left them until the commit applies
 /// the typed value.
-///
-/// RED proof: remove the `session.hex = to_hex(...)` sync from the surface
-/// pick in the picker's colour code and the "hex field follows the swatch"
-/// assertion fails.
 #[gpui_kit::test]
 fn swatch_edits_rewrite_the_channels_and_typed_hex_only_moves_the_hex_field(
     cx: &mut gpui_kit::TestAppContext,
@@ -884,10 +871,6 @@ fn swatch_edits_rewrite_the_channels_and_typed_hex_only_moves_the_hex_field(
 /// still samples the composite, so the sampled colour is the one that stays.
 /// The picker does not stay open across the sample; this test pins the
 /// behaviour the product actually has.
-///
-/// RED proof: drop the outside-click dismissal from the picker overlay and
-/// the "a canvas click dismisses the picker" assertion fails - the panel
-/// stays open over the sample.
 #[gpui_kit::test]
 fn eyedropper_sample_click_while_the_picker_is_open(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

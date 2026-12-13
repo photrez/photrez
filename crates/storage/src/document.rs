@@ -86,10 +86,7 @@ impl LoadedDocument {
     /// only fail when the file is reopened visible. Refuse to publish
     /// such a document here, whatever the layer's visibility.
     fn validate_renderable_layers(&self) -> Result<(), ServiceError> {
-        let content = self
-            .registry
-            .document_content(&self.document_id)
-            .ok_or_else(|| ServiceError::Internal("loaded document content is missing".into()))?;
+        let content = self.document.view();
         for layer in content.layers {
             if layer.layer_type == LayerType::Shape {
                 validate_shape_rasterizable(layer)?;
@@ -179,10 +176,7 @@ impl LoadedDocument {
         save_stream: &SaveStream,
         mode: PublishMode,
     ) -> Result<PathBuf, ServiceError> {
-        let content = self
-            .registry
-            .document_content(&self.document_id)
-            .ok_or_else(|| ServiceError::Internal("loaded document content is missing".into()))?;
+        let content = self.document.view();
         // A gradient fill without its definition would serialize as solid
         // and silently change kind on reload. The no-replace path refuses
         // it in validate_renderable_layers; refuse here too so both save
@@ -241,7 +235,7 @@ impl LoadedDocument {
     /// loaded viewport until the native viewport owns one, and write
     /// `dirty: false` because a successful save is the clean state.
     fn live_document(&self, content: DocumentView<'_>) -> Result<PtzDocument, ServiceError> {
-        if content.id != self.document_id {
+        if content.id != self.document_id() {
             return Err(validation(
                 "canonical content id no longer matches the loaded document",
             ));
@@ -316,8 +310,8 @@ impl LoadedDocument {
                 return Err(validation("raster dimensions must both be zero or nonzero"));
             }
             let canonical = self
-                .registry
-                .get_layer(&self.document_id, &layer.id)
+                .document
+                .get_layer(&layer.id)
                 .ok_or_else(|| validation("canonical raster pixels are missing"))?;
             if (canonical.width, canonical.height) != (width, height) {
                 return Err(validation(

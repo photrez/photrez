@@ -73,7 +73,7 @@ impl App {
             .active_document
             .as_ref()
             .and_then(|document| self.sessions.get(&document.doc_id))
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .ok_or_else(|| "loaded content is missing".to_string())?;
         let doc_id = self.active_doc_id()?;
         if ids.len() == 1 {
@@ -296,7 +296,7 @@ impl App {
         let Some(selection) = self
             .sessions
             .get(&doc_id)
-            .and_then(|session| session.loaded_document().content_snapshot())
+            .map(|session| session.loaded_document().content_snapshot())
             .and_then(|content| content.selection)
         else {
             return (false, 0, 0, 0, 0, 0, false);
@@ -423,12 +423,10 @@ impl App {
                     .get(&doc_id)
                     .ok_or_else(|| "active session is missing".to_string())?
                     .loaded_document();
-                let content = loaded
-                    .content_snapshot()
-                    .ok_or_else(|| "loaded content is missing".to_string())?;
+                let content = loaded.content_snapshot();
                 photrez_core::render::compositor::composite_view_in_region_with_font_data(
                     content,
-                    &loaded.registry,
+                    &loaded.document,
                     Some(crate::INTER),
                     photrez_core::render::compositor::CompositeRegion {
                         x: px,
@@ -481,8 +479,7 @@ impl App {
                 .sessions
                 .get_mut(&doc_id)
                 .ok_or_else(|| "active session is missing".to_string())?;
-            session.loaded_document_mut().registry.write_region(
-                &doc_id,
+            session.loaded_document_mut().document.write_region(
                 &layer_id,
                 0,
                 0,
@@ -500,8 +497,8 @@ impl App {
         if let Some(session) = self.sessions.get_mut(&doc_id) {
             session
                 .loaded_document_mut()
-                .registry
-                .set_history_label(&doc_id, label);
+                .document
+                .set_history_label(label);
         }
         self.refresh_after_edit(cx)
     }

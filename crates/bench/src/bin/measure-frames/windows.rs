@@ -57,7 +57,7 @@ use photrez::display::canvas_bridge::{CanvasImage, canvas_element};
 use photrez_core::document::content::{
     BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
 };
-use photrez_core::pixel::PixelStoreRegistry;
+use photrez_core::pixel::Document;
 use photrez_core::pixel::export::encode_image;
 use photrez_core::raster::PixelLayer;
 use photrez_core::render::compositor::composite_layers;
@@ -67,7 +67,7 @@ use crate::{Config, USAGE};
 
 use self::timing::Pacing;
 const STROKE: [u8; 4] = [220, 40, 40, 255];
-/// Document namespace the fixture seeds into the core pixel registry.
+/// Document id the fixture content carries.
 const FIXTURE_DOC_ID: &str = "measure-frames-fixture";
 /// Moves between patch-overlay commits. Bounds the overlay to eight images and
 /// keeps each commit's retired-texture batch small.
@@ -180,19 +180,18 @@ fn build_base(cfg: &Config) -> Result<(u32, u32, Vec<u8>), String> {
 }
 
 /// The canonical multi-layer fixture: `layers` patterned raster layers seeded
-/// into the core pixel registry and composited by the core compositor, so the
+/// into the core document owner and composited by the core compositor, so the
 /// bench displays what a real three-layer document displays.
 fn layered_fixture(width: u32, height: u32, layers: usize) -> Result<(u32, u32, Vec<u8>), String> {
-    let mut registry = PixelStoreRegistry::new();
-    registry.open_document(FIXTURE_DOC_ID);
+    let mut document = Document::new();
     let mut content_layers = Vec::with_capacity(layers);
     for index in 0..layers {
         // Content order is top-most first; the compositor draws it bottom-up.
         let depth = layers - 1 - index;
         let id = format!("raster-{}", index + 1);
         let pixels = crate::support::fixture_layer_pixels(depth, width, height)?;
-        registry
-            .add_layer(FIXTURE_DOC_ID, &id, width, height, pixels)
+        document
+            .add_layer(&id, width, height, pixels)
             .map_err(|error| format!("cannot seed fixture layer {id}: {error}"))?;
         content_layers.push(PtzLayer {
             id,
@@ -232,7 +231,7 @@ fn layered_fixture(width: u32, height: u32, layers: usize) -> Result<(u32, u32, 
         layers: content_layers,
         selection: None,
     };
-    let composite = composite_layers(&content, &registry)
+    let composite = composite_layers(&content, &document)
         .map_err(|error| format!("fixture failed: {error}"))?;
     Ok((composite.width, composite.height, composite.pixels))
 }

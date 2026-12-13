@@ -136,9 +136,7 @@ fn approved_fixture_loads_to_canonical_rgba() {
         .expect("production loader accepts fixture");
 
     assert_eq!(loaded.document_id(), "bounded-raster-doc");
-    let content = loaded
-        .content_snapshot()
-        .expect("loaded document has typed content");
+    let content = loaded.content_snapshot();
     assert_eq!(content.id, "bounded-raster-doc");
     assert_eq!((content.width, content.height), (2.0, 1.0));
     assert_eq!(content.layers.len(), 1);

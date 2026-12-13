@@ -358,11 +358,7 @@ impl Agent {
             require_valid_new_id(&document, id, OP)?;
         }
         let (layer_count, current_bytes) = {
-            let content = document.content_snapshot().ok_or_else(|| OperationError {
-                code: "internal",
-                message: format!("{OP}: canonical content is missing"),
-                next_action: next_action("internal"),
-            })?;
+            let content = document.content_snapshot();
             let bytes = content
                 .layers
                 .iter()
@@ -381,14 +377,15 @@ impl Agent {
         for (id, new_id) in layer_ids.iter().zip(new_layer_ids.iter()) {
             if is_raster_source(&document, id) {
                 let (width, height, pixels) = {
-                    let canonical = document
-                        .registry
-                        .get_layer(document.document_id(), id)
-                        .ok_or_else(|| OperationError {
-                            code: "invalid_input",
-                            message: format!("{OP}: source layer {id} has no raster buffer"),
-                            next_action: next_action("invalid_input"),
-                        })?;
+                    let canonical =
+                        document
+                            .document
+                            .get_layer(id)
+                            .ok_or_else(|| OperationError {
+                                code: "invalid_input",
+                                message: format!("{OP}: source layer {id} has no raster buffer"),
+                                next_action: next_action("invalid_input"),
+                            })?;
                     (canonical.width, canonical.height, canonical.pixels.clone())
                 };
                 seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
@@ -396,20 +393,17 @@ impl Agent {
         }
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::DuplicateLayers {
-                    ids: layer_ids.to_vec(),
-                    new_ids: new_layer_ids.to_vec(),
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::DuplicateLayers {
+                ids: layer_ids.to_vec(),
+                new_ids: new_layer_ids.to_vec(),
+            }))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         validate_layer_count(&document, OP)?;
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
@@ -484,25 +478,21 @@ mod tests {
             vec![255; 4],
         )
         .unwrap();
-        let document_id = document.document_id().to_owned();
         assert!(is_raster_source(&document, "background"));
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::AddLayer {
-                    id: "shape".to_owned(),
-                    name: "Shape".to_owned(),
-                    width: 1.0,
-                    height: 1.0,
-                    index: 0,
-                    x: None,
-                    y: None,
-                    layer_type: Some(LayerType::Shape),
-                    shape_params: Some(ShapeParams::default()),
-                    text_data: None,
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::AddLayer {
+                id: "shape".to_owned(),
+                name: "Shape".to_owned(),
+                width: 1.0,
+                height: 1.0,
+                index: 0,
+                x: None,
+                y: None,
+                layer_type: Some(LayerType::Shape),
+                shape_params: Some(ShapeParams::default()),
+                text_data: None,
+            }))
             .unwrap();
         assert!(!is_raster_source(&document, "shape"));
     }

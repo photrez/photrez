@@ -680,12 +680,10 @@ impl App {
             .get(doc_id)
             .ok_or_else(|| "Export failed: the document session is not open".to_owned())?;
         let loaded = session.loaded_document();
-        let content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "Export failed: the document content is missing".to_owned())?;
+        let content = loaded.content_snapshot();
         let composite = photrez_core::render::compositor::composite_view_with_font_data(
             content,
-            &loaded.registry,
+            &loaded.document,
             Some(crate::INTER),
         )
         .map_err(|error| format!("Export failed: document render failed: {error}"))?;
@@ -731,14 +729,10 @@ impl App {
             ))
         })?;
         let loaded = session.loaded_document();
-        let content = loaded.content_snapshot().ok_or_else(|| {
-            PrintError::Service(ServiceError::Internal(
-                "loaded document content is missing".into(),
-            ))
-        })?;
+        let content = loaded.content_snapshot();
         let rendered = photrez_core::render::compositor::composite_view_with_font_data(
             content,
-            &loaded.registry,
+            &loaded.document,
             Some(crate::INTER),
         )
         .map_err(|error| {

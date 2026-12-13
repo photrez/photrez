@@ -34,19 +34,16 @@ fn tile(x: i64, y: i64, w: usize, h: usize, fill: u8) -> TilePatch {
     }
 }
 
-fn open(doc: &str) -> PixelStoreRegistry {
-    let mut reg = PixelStoreRegistry::new();
-    reg.open_document(doc);
-    reg
+fn open() -> Document {
+    Document::new()
 }
 
 /// A store with one `w`x`h` layer seeded with `fill`.
-fn seeded(w: u32, h: u32, fill: u8) -> (PixelStoreRegistry, String, String) {
-    let mut reg = PixelStoreRegistry::new();
+fn seeded(w: u32, h: u32, fill: u8) -> (Document, String, String) {
+    let mut reg = Document::new();
     let doc = "acct-doc".to_string();
     let layer = "acct-layer".to_string();
-    reg.open_document(&doc.clone());
-    reg.add_layer(&doc, &layer, w, h, vec![fill; w as usize * h as usize * 4])
+    reg.add_layer(&layer, w, h, vec![fill; w as usize * h as usize * 4])
         .expect("seed layer");
     (reg, doc, layer)
 }
@@ -57,8 +54,8 @@ fn seeded(w: u32, h: u32, fill: u8) -> (PixelStoreRegistry, String, String) {
 /// DEFEAT below pins the SOURCE.
 #[test]
 fn row_major_bytes_is_the_buffers_own_length() {
-    let (reg, doc, layer) = seeded(5, 7, 3);
-    let layer_ref = reg.get_layer(&doc, &layer).expect("layer present");
+    let (reg, _doc, layer) = seeded(5, 7, 3);
+    let layer_ref = reg.get_layer(&layer).expect("layer present");
     assert_eq!(layer_ref.pixels.len(), 140, "fixture: 5*7*4 = 140 bytes");
     assert_eq!(
         layer_ref.row_major_bytes(),
@@ -66,9 +63,7 @@ fn row_major_bytes_is_the_buffers_own_length() {
         "read the buffer length, do not recompute it"
     );
     assert_eq!(
-        reg.get_store_bytes(&doc)
-            .expect("doc present")
-            .row_major_bytes,
+        reg.get_store_bytes().row_major_bytes,
         140,
         "one layer, so the document sum is that layer's own buffer length"
     );
@@ -80,11 +75,10 @@ fn row_major_bytes_is_the_buffers_own_length() {
 /// reading a phantom 4.
 #[test]
 fn a_zero_dimension_layer_reads_zero_bytes() {
-    let mut reg = PixelStoreRegistry::new();
-    reg.open_document("zero-doc");
-    reg.add_layer("zero-doc", "zero-layer", 0, 0, Vec::new())
+    let mut reg = Document::new();
+    reg.add_layer("zero-layer", 0, 0, Vec::new())
         .expect("a 0x0 layer with an empty buffer is well formed");
-    let bytes = reg.get_store_bytes("zero-doc").expect("doc present");
+    let bytes = reg.get_store_bytes();
     assert_eq!(bytes.layer_count, 1, "the layer exists");
     assert_eq!(
         bytes.row_major_bytes, 0,
@@ -98,13 +92,10 @@ fn a_zero_dimension_layer_reads_zero_bytes() {
 /// pass: 5x7 = 140 and 9x2 = 72 sum to 212.
 #[test]
 fn document_row_major_sums_each_layers_own_buffer() {
-    let mut reg = PixelStoreRegistry::new();
-    reg.open_document("sum-doc");
-    reg.add_layer("sum-doc", "a", 5, 7, vec![0; 5 * 7 * 4])
-        .expect("a");
-    reg.add_layer("sum-doc", "b", 9, 2, vec![0; 9 * 2 * 4])
-        .expect("b");
-    let bytes = reg.get_store_bytes("sum-doc").expect("doc present");
+    let mut reg = Document::new();
+    reg.add_layer("a", 5, 7, vec![0; 5 * 7 * 4]).expect("a");
+    reg.add_layer("b", 9, 2, vec![0; 9 * 2 * 4]).expect("b");
+    let bytes = reg.get_store_bytes();
     assert_eq!(bytes.layer_count, 2);
     assert_eq!(bytes.row_major_bytes, 140 + 72, "5*7*4 + 9*2*4 = 212");
 }
@@ -121,11 +112,11 @@ fn document_row_major_sums_each_layers_own_buffer() {
 /// multi-tile sharing is measured in the 300x300 case below.
 #[test]
 fn one_copy_on_write_of_the_only_tile_shares_nothing() {
-    let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
+    let (mut reg, _doc, layer) = seeded(4, 4, 0);
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit opens a Pixel entry and copy-on-writes the tile");
 
-    let bytes = reg.get_store_bytes(&doc).expect("doc present");
+    let bytes = reg.get_store_bytes();
     let g = &bytes.tile_graph;
     assert_eq!(
         g.state_count, 2,
@@ -150,13 +141,13 @@ fn one_copy_on_write_of_the_only_tile_shares_nothing() {
 /// shared, because each block has exactly one owner.
 #[test]
 fn a_second_commit_retains_the_intermediate_block() {
-    let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
+    let (mut reg, _doc, layer) = seeded(4, 4, 0);
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("first commit");
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 7)])
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 7)])
         .expect("second commit");
 
-    let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    let g = reg.get_store_bytes().tile_graph;
     assert_eq!(
         g.state_count, 3,
         "anchor, after the first commit, after the second"
@@ -180,15 +171,10 @@ fn a_second_commit_retains_the_intermediate_block() {
 /// the tile graph is 64 bytes and not 0.
 #[test]
 fn the_layer_anchor_is_counted_even_with_no_history() {
-    let (mut reg, doc, layer) = seeded(4, 4, 0);
+    let (mut reg, _doc, layer) = seeded(4, 4, 0);
     // Touch the layer's state_node seam the way any commit does, WITHOUT
     // recording an entry, so the anchor is the only reachable state.
-    let ls = reg
-        .docs
-        .get_mut(&doc)
-        .expect("doc")
-        .layer_state(&layer)
-        .expect("layer state materializes");
+    let ls = reg.layer_state(&layer).expect("layer state materializes");
     let (before, after) = ls.cow_batch(
         &[crate::raster::state_node::RegionChange::new(
             0,
@@ -205,7 +191,7 @@ fn the_layer_anchor_is_counted_even_with_no_history() {
         "sanity"
     );
 
-    let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    let g = reg.get_store_bytes().tile_graph;
     assert_eq!(
         g.total_bytes, 128,
         "the anchor block (64) plus the fresh tile block (64) are both retained"
@@ -228,10 +214,10 @@ fn the_layer_anchor_is_counted_even_with_no_history() {
 /// the whole 360,000 here, over-stating by 3.7x.
 #[test]
 fn shared_bytes_covers_only_the_untouched_tiles_not_the_whole_block() {
-    let (mut reg, doc, layer) = seeded(300, 300, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
+    let (mut reg, _doc, layer) = seeded(300, 300, 0);
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit inside the first 256px tile");
-    let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    let g = reg.get_store_bytes().tile_graph;
     assert_eq!(g.state_count, 2, "anchor plus the committed state");
     assert_eq!(
         g.tile_count, 5,
@@ -283,17 +269,17 @@ fn a_multi_tile_commit_shares_only_the_tiles_it_did_not_edit() {
     const GRID: u64 = 4096 / 256; // 16 tiles per axis
     const EDITED: u64 = 8; // tx 0..2 x ty 0..4
 
-    let (mut reg, doc, layer) = seeded(4096, 4096, 0);
+    let (mut reg, _doc, layer) = seeded(4096, 4096, 0);
     let mut patches = Vec::new();
     for ty in 0..4i64 {
         for tx in 0..2i64 {
             patches.push(tile(tx * 256, ty * 256, 256, 256, 9));
         }
     }
-    reg.apply_pixel_patch(&doc, &layer, patches)
+    reg.apply_pixel_patch(&layer, patches)
         .expect("commit over 8 of the 256 tiles");
 
-    let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    let g = reg.get_store_bytes().tile_graph;
     let untouched = GRID * GRID - EDITED; // 248
     assert_eq!(g.state_count, 2, "anchor plus the committed state");
     assert_eq!(
@@ -333,16 +319,16 @@ fn a_multi_tile_commit_shares_only_the_tiles_it_did_not_edit() {
 #[test]
 fn one_untouched_tile_of_four_shares_exactly_that_tile() {
     const TILE_BYTES: u64 = 262_144;
-    let (mut reg, doc, layer) = seeded(512, 512, 0);
+    let (mut reg, _doc, layer) = seeded(512, 512, 0);
     let patches = vec![
         tile(0, 0, 256, 256, 9),
         tile(256, 0, 256, 256, 9),
         tile(0, 256, 256, 256, 9),
     ];
-    reg.apply_pixel_patch(&doc, &layer, patches)
+    reg.apply_pixel_patch(&layer, patches)
         .expect("commit over 3 of the 4 tiles");
 
-    let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    let g = reg.get_store_bytes().tile_graph;
     assert_eq!(g.shared_bytes, TILE_BYTES, "exactly the one untouched tile");
     assert_eq!(
         g.private_bytes,
@@ -359,16 +345,16 @@ fn one_untouched_tile_of_four_shares_exactly_that_tile() {
 /// would collapse four states to two.
 #[test]
 fn equal_state_ids_in_separate_layer_arenas_stay_distinct() {
-    let (mut reg, doc, first) = seeded(1, 1, 0);
+    let (mut reg, _doc, first) = seeded(1, 1, 0);
     let second = "acct-layer-2".to_string();
-    reg.add_layer(&doc, &second, 1, 1, vec![0; 4])
+    reg.add_layer(&second, 1, 1, vec![0; 4])
         .expect("second layer");
     for layer in [&first, &second] {
-        reg.apply_pixel_patch(&doc, layer, vec![tile(0, 0, 1, 1, 9)])
+        reg.apply_pixel_patch(layer, vec![tile(0, 0, 1, 1, 9)])
             .expect("commit to each layer");
     }
 
-    let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    let g = reg.get_store_bytes().tile_graph;
     assert_eq!(
         g.state_count, 4,
         "two states per layer; ids repeat across arenas but addresses do not"
@@ -385,13 +371,9 @@ fn equal_state_ids_in_separate_layer_arenas_stay_distinct() {
 fn a_seeded_but_uncommitted_layer_reports_one_state() {
     // Touch the state_node seam the way a commit does, WITHOUT a history entry,
     // so the only reachable state is the anchor.
-    let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.docs
-        .get_mut(&doc)
-        .expect("doc")
-        .layer_state(&layer)
-        .expect("layer state materializes");
-    let g = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    let (mut reg, _doc, layer) = seeded(4, 4, 0);
+    reg.layer_state(&layer).expect("layer state materializes");
+    let g = reg.get_store_bytes().tile_graph;
     assert_eq!(
         g.state_count, 1,
         "base and current are the SAME Arc on an uncommitted layer, so the dedup \\
@@ -407,10 +389,10 @@ fn a_seeded_but_uncommitted_layer_reports_one_state() {
 /// right under the block key and had to STAY right.
 #[test]
 fn the_totals_do_not_depend_on_the_key_the_split_uses() {
-    let (mut reg, doc, layer) = seeded(300, 300, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
+    let (mut reg, _doc, layer) = seeded(300, 300, 0);
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit");
-    let bytes = reg.get_store_bytes(&doc).expect("doc present");
+    let bytes = reg.get_store_bytes();
     // 300*300*4 in the mirror, and 360,000 (anchor tiles) + 262,144 (fresh tile)
     // in the graph - the same two figures the block-level key produced.
     assert_eq!(bytes.row_major_bytes, 360_000);
@@ -423,10 +405,10 @@ fn the_totals_do_not_depend_on_the_key_the_split_uses() {
 /// though the tile graph now holds 128.
 #[test]
 fn total_is_the_two_populations_added_and_they_stay_independent() {
-    let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
+    let (mut reg, _doc, layer) = seeded(4, 4, 0);
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit");
-    let bytes = reg.get_store_bytes(&doc).expect("doc present");
+    let bytes = reg.get_store_bytes();
     assert_eq!(
         bytes.row_major_bytes, 64,
         "a tile write copies INTO the mirror, so its length never moved"
@@ -440,28 +422,28 @@ fn total_is_the_two_populations_added_and_they_stay_independent() {
 /// moved.
 #[test]
 fn accounting_is_read_only_and_repeatable() {
-    let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
+    let (mut reg, _doc, layer) = seeded(4, 4, 0);
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit");
-    let cursor_before = reg.get_history_cursor(&doc).expect("cursor");
-    let version_before = reg.get_history_version(&doc).expect("version");
-    let epoch_before = reg.get_epoch(&doc, &layer).expect("epoch");
+    let cursor_before = reg.history_cursor();
+    let version_before = reg.history_version();
+    let epoch_before = reg.get_epoch(&layer).expect("epoch");
 
-    let first = reg.get_store_bytes(&doc).expect("first read");
-    let second = reg.get_store_bytes(&doc).expect("second read");
+    let first = reg.get_store_bytes();
+    let second = reg.get_store_bytes();
     assert_eq!(first, second, "two identical read-only calls");
     assert_eq!(
-        reg.get_history_cursor(&doc),
-        Some(cursor_before),
+        reg.history_cursor(),
+        cursor_before,
         "the cursor must not advance"
     );
     assert_eq!(
-        reg.get_history_version(&doc),
-        Some(version_before),
+        reg.history_version(),
+        version_before,
         "the version must not bump"
     );
     assert_eq!(
-        reg.get_epoch(&doc, &layer).expect("epoch"),
+        reg.get_epoch(&layer).expect("epoch"),
         epoch_before,
         "no canonical mutation, so the epoch holds"
     );
@@ -472,14 +454,14 @@ fn accounting_is_read_only_and_repeatable() {
 /// walk is reading a state that the undo released.
 #[test]
 fn undo_re_anchors_without_changing_the_block_set() {
-    let (mut reg, doc, layer) = seeded(4, 4, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
+    let (mut reg, _doc, layer) = seeded(4, 4, 0);
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("commit");
-    let before_undo = reg.get_store_bytes(&doc).expect("bytes before undo");
+    let before_undo = reg.get_store_bytes();
     assert_eq!(before_undo.tile_graph.total_bytes, 128);
 
-    reg.undo_pixel(&doc).expect("undo restores the anchor");
-    let after_undo = reg.get_store_bytes(&doc).expect("bytes after undo");
+    reg.undo_pixel().expect("undo restores the anchor");
+    let after_undo = reg.get_store_bytes();
     assert_eq!(
         after_undo.tile_graph.total_bytes, 128,
         "the redo branch still holds the committed state, so the bytes stay"
@@ -494,31 +476,12 @@ fn undo_re_anchors_without_changing_the_block_set() {
     );
 }
 
-/// A closed document is not a zero-byte document: the accessor must return `None`
-/// so a caller cannot read "this document costs nothing" for an id the registry
-/// does not hold. This is the accessor half of the probe's bare-string rejection.
-#[test]
-fn an_unknown_or_closed_document_reads_none_not_zero() {
-    let (mut reg, doc, _layer) = seeded(4, 4, 0);
-    assert!(
-        reg.get_store_bytes("never-opened").is_none(),
-        "an id the registry never held must not resolve to a zero-byte report"
-    );
-    reg.close_document(&doc);
-    assert!(
-        reg.get_store_bytes(&doc).is_none(),
-        "a closed document releases its storage and must not read as zero bytes"
-    );
-}
-
 /// An opened document with no layers is a real report, not an error - the same
 /// distinction the history probes draw between "no history" and "no document".
 #[test]
 fn an_open_but_empty_document_reports_zero() {
-    let reg = open("empty-doc");
-    let bytes = reg
-        .get_store_bytes("empty-doc")
-        .expect("an open document reads");
+    let reg = open();
+    let bytes = reg.get_store_bytes();
     assert_eq!(bytes.layer_count, 0);
     assert_eq!(bytes.row_major_bytes, 0);
     assert_eq!(bytes.total_bytes, 0);
@@ -540,19 +503,13 @@ fn an_open_but_empty_document_reports_zero() {
 /// is pinned by the fixture below exceeding a 16-bit accumulator.)
 #[test]
 fn row_major_bytes_reads_the_buffer_not_the_dimensions() {
-    let (mut reg, doc, layer) = seeded(4, 4, 0);
+    let (mut reg, _doc, layer) = seeded(4, 4, 0);
     {
-        let layer_ref = reg
-            .docs
-            .get_mut(&doc)
-            .expect("doc")
-            .layers
-            .get_mut(&layer)
-            .expect("layer");
+        let layer_ref = reg.layers.get_mut(&layer).expect("layer");
         // 5 RGBA pixels = 20 bytes, while the dimensions still say 4*4*4 = 64.
         layer_ref.pixels.truncate(20);
     }
-    let layer_ref = reg.get_layer(&doc, &layer).expect("layer present");
+    let layer_ref = reg.get_layer(&layer).expect("layer present");
     assert_eq!(layer_ref.width, 4, "the dimensions are unchanged");
     assert_eq!(layer_ref.height, 4, "the dimensions are unchanged");
     assert_eq!(
@@ -566,9 +523,7 @@ fn row_major_bytes_reads_the_buffer_not_the_dimensions() {
         "report the stored length; a derived formula would say 64"
     );
     assert_eq!(
-        reg.get_store_bytes(&doc)
-            .expect("doc present")
-            .row_major_bytes,
+        reg.get_store_bytes().row_major_bytes,
         20,
         "the document sum reads the same stored length"
     );
@@ -588,11 +543,11 @@ fn row_major_bytes_reads_the_buffer_not_the_dimensions() {
 /// actually allocates, and it must fall to zero.
 #[test]
 fn a_seeded_but_never_committed_document_reports_the_tile_graph_it_owes() {
-    let (mut reg, doc, layer) = seeded(512, 512, 0);
+    let (mut reg, _doc, layer) = seeded(512, 512, 0);
 
     // 512*512*4 = 1,048,576 - one mirror, and (before this field existed) that
     // was the whole reported footprint.
-    let before_commit = reg.get_store_bytes(&doc).expect("doc present");
+    let before_commit = reg.get_store_bytes();
     assert_eq!(before_commit.layer_count, 1);
     assert_eq!(before_commit.row_major_bytes, 1_048_576);
     assert_eq!(
@@ -615,10 +570,10 @@ fn a_seeded_but_never_committed_document_reports_the_tile_graph_it_owes() {
         "without the owed-anchor figure the report is half the store, silently"
     );
 
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("first commit");
 
-    let after_commit = reg.get_store_bytes(&doc).expect("doc present");
+    let after_commit = reg.get_store_bytes();
     assert_eq!(
         after_commit.owed_anchor_layer_count, 0,
         "the canon exists now, so no layer owes one"
@@ -658,14 +613,14 @@ fn a_seeded_but_never_committed_document_reports_the_tile_graph_it_owes() {
 /// without saying how much, which is the same incompleteness in a smaller hole.
 #[test]
 fn owed_anchor_bytes_counts_only_the_layers_that_owe_one() {
-    let (mut reg, doc, layer) = seeded(512, 512, 0);
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
+    let (mut reg, _doc, layer) = seeded(512, 512, 0);
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("first commit");
     // 256x256*4 = 262,144: a second, still-uncommitted layer.
-    reg.add_layer(&doc, "acct-layer-2", 256, 256, vec![0; 256 * 256 * 4])
+    reg.add_layer("acct-layer-2", 256, 256, vec![0; 256 * 256 * 4])
         .expect("seed second layer");
 
-    let bytes = reg.get_store_bytes(&doc).expect("doc present");
+    let bytes = reg.get_store_bytes();
     assert_eq!(bytes.layer_count, 2);
     assert_eq!(
         bytes.owed_anchor_layer_count, 1,
@@ -686,8 +641,8 @@ fn owed_anchor_bytes_counts_only_the_layers_that_owe_one() {
 /// reject this document. Pinned here so the reason survives being "tidied up".
 #[test]
 fn a_zero_dimension_unbuilt_layer_owes_no_bytes_but_still_counts() {
-    let (reg, doc, _layer) = seeded(0, 0, 0);
-    let bytes = reg.get_store_bytes(&doc).expect("doc present");
+    let (reg, _doc, _layer) = seeded(0, 0, 0);
+    let bytes = reg.get_store_bytes();
     assert_eq!(bytes.layer_count, 1, "the layer exists");
     assert_eq!(bytes.row_major_bytes, 0, "0x0 RGBA is 0 bytes");
     assert_eq!(bytes.owed_anchor_layer_count, 1, "never committed");
@@ -707,8 +662,8 @@ fn a_zero_dimension_unbuilt_layer_owes_no_bytes_but_still_counts() {
 /// guards and not one symmetric identity.
 #[test]
 fn owed_anchor_figures_never_exceed_the_layers_they_are_derived_from() {
-    let (mut reg, doc, layer) = seeded(512, 512, 0);
-    let before = reg.get_store_bytes(&doc).expect("doc present");
+    let (mut reg, _doc, layer) = seeded(512, 512, 0);
+    let before = reg.get_store_bytes();
     assert!(
         before.owed_anchor_layer_count <= before.layer_count,
         "owed layers are a subset of the document's layers"
@@ -718,9 +673,9 @@ fn owed_anchor_figures_never_exceed_the_layers_they_are_derived_from() {
         "non-zero owed bytes imply at least one layer was counted"
     );
 
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 9)])
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 9)])
         .expect("first commit");
-    let after = reg.get_store_bytes(&doc).expect("doc present");
+    let after = reg.get_store_bytes();
     assert_eq!(after.owed_anchor_layer_count, 0);
     assert_eq!(after.owed_anchor_bytes, 0);
     assert!(
@@ -745,14 +700,14 @@ fn owed_anchor_figures_never_exceed_the_layers_they_are_derived_from() {
 /// the total would grow by 64 per commit with no bound.
 #[test]
 fn eviction_releases_the_evicted_blocks_from_the_tile_graph() {
-    let (mut reg, doc, layer) = seeded(4, 4, 0);
+    let (mut reg, _doc, layer) = seeded(4, 4, 0);
 
     // N = 50 commits fills the cap exactly.
     for fill in 0..50u8 {
-        reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, fill)])
+        reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, fill)])
             .expect("commit within the cap");
     }
-    let at_n = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    let at_n = reg.get_store_bytes().tile_graph;
     assert_eq!(
         at_n.total_bytes,
         51 * 64,
@@ -760,16 +715,16 @@ fn eviction_releases_the_evicted_blocks_from_the_tile_graph() {
     );
 
     // N+1 = 51 commits is the first eviction.
-    reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, 50)])
+    reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 50)])
         .expect("first evicting commit");
-    let at_n_plus_1 = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    let at_n_plus_1 = reg.get_store_bytes().tile_graph;
 
     // Push 9 more past the cap: the oldest entries are evicted one by one.
     for fill in 51..60u8 {
-        reg.apply_pixel_patch(&doc, &layer, vec![tile(0, 0, 4, 4, fill)])
+        reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, fill)])
             .expect("evicting commit");
     }
-    let at_n_plus_10 = reg.get_store_bytes(&doc).expect("doc present").tile_graph;
+    let at_n_plus_10 = reg.get_store_bytes().tile_graph;
 
     assert_eq!(
         at_n_plus_10.total_bytes, at_n_plus_1.total_bytes,

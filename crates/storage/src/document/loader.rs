@@ -6,7 +6,7 @@ use std::str;
 use photrez_core::document::content::{
     BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
 };
-use photrez_core::pixel::PixelStoreRegistry;
+use photrez_core::pixel::Document;
 use photrez_core::pixel::export::{decode_png_into, png_dimensions};
 use photrez_core::ptz::file::{PtzDocument, ViewportState};
 use zip::ZipArchive;
@@ -23,8 +23,7 @@ const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 /// A detached core owner with the composited display image for the display seam.
 /// Only read-only views are exposed outside this crate.
 pub struct LoadedDocument {
-    pub registry: PixelStoreRegistry,
-    pub document_id: String,
+    pub document: Document,
     pub display_width: u32,
     pub display_height: u32,
     pub display_rgba: Vec<u8>,
@@ -41,12 +40,12 @@ pub struct DocumentSessionMeta {
 impl LoadedDocument {
     /// ID assigned to the loaded core document.
     pub fn document_id(&self) -> &str {
-        &self.document_id
+        self.document.view().id
     }
 
-    /// Borrowed PTZ content view while the candidate's core registry retains it.
-    pub fn content_snapshot(&self) -> Option<photrez_core::document::content::DocumentView<'_>> {
-        self.registry.document_content(&self.document_id)
+    /// Borrowed PTZ content view of the loaded core document.
+    pub fn content_snapshot(&self) -> photrez_core::document::content::DocumentView<'_> {
+        self.document.view()
     }
 
     /// Editor-session fields restored from the file envelope.
@@ -157,17 +156,15 @@ impl LoadedDocument {
             selection: None,
         };
 
-        let mut registry = PixelStoreRegistry::new();
-        registry.open_document(&document_id);
-        registry
-            .add_layer(&document_id, "background", width, height, rgba.clone())
+        let mut document = Document::new();
+        document
+            .add_layer("background", width, height, rgba.clone())
             .map_err(|error| validation(format!("cannot seed imported pixels: {error}")))?;
-        registry
-            .seed_document(&document_id, content)
+        document
+            .seed(content)
             .map_err(|error| validation(format!("cannot seed imported metadata: {error}")))?;
         Ok(Self {
-            registry,
-            document_id,
+            document,
             display_width: width,
             display_height: height,
             display_rgba: rgba,
@@ -303,9 +300,7 @@ pub fn load_document_candidate_with_progress(
     let rasters = validate_content(&content, layer_entries, &mut budget)?;
     progress(0.20);
 
-    let document_id = content.id.clone();
-    let mut registry = PixelStoreRegistry::new();
-    registry.open_document(&document_id);
+    let mut document = Document::new();
     let raster_total = rasters.len().max(1);
     for (index, raster) in rasters.iter().enumerate() {
         let pixels = if raster.width == 0 {
@@ -319,28 +314,20 @@ pub fn load_document_candidate_with_progress(
                 raster,
             )?
         };
-        registry
-            .add_layer(
-                &document_id,
-                &raster.id,
-                raster.width,
-                raster.height,
-                pixels,
-            )
+        document
+            .add_layer(&raster.id, raster.width, raster.height, pixels)
             .map_err(|error| validation(format!("cannot seed raster pixels: {error}")))?;
         progress(0.20 + 0.70 * ((index + 1) as f32 / raster_total as f32));
     }
-    registry
-        .seed_document(&document_id, content)
+    document
+        .seed(content)
         .map_err(|error| validation(format!("cannot seed document metadata: {error}")))?;
     progress(0.95);
 
-    let content = registry
-        .document_content(&document_id)
-        .ok_or_else(|| ServiceError::Internal("seeded document content is missing".into()))?;
+    let content = document.view();
     let composite = photrez_core::render::compositor::composite_view_with_font_data(
         content,
-        &registry,
+        &document,
         Some(photrez_core::INTER),
     )
     .map_err(|error| {
@@ -351,8 +338,7 @@ pub fn load_document_candidate_with_progress(
     progress(1.0);
 
     Ok(LoadedDocument {
-        registry,
-        document_id,
+        document,
         display_width: composite.width,
         display_height: composite.height,
         display_rgba: composite.pixels,

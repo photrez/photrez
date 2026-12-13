@@ -89,9 +89,7 @@ pub(super) fn validate_layer_count(
     document: &LoadedDocument,
     operation: &str,
 ) -> Result<(), OperationError> {
-    let count = document
-        .content_snapshot()
-        .map_or(0, |content| content.layers.len());
+    let count = document.content_snapshot().layers.len();
     if count > photrez_storage::ptz_limits::MAX_LAYER_COUNT {
         return Err(OperationError {
             code: "resource_limit",
@@ -111,9 +109,7 @@ fn require_new_layer_capacity(
     document: &LoadedDocument,
     operation: &str,
 ) -> Result<(), OperationError> {
-    let count = document
-        .content_snapshot()
-        .map_or(0, |content| content.layers.len());
+    let count = document.content_snapshot().layers.len();
     if count + 1 > photrez_storage::ptz_limits::MAX_LAYER_COUNT {
         return Err(OperationError {
             code: "resource_limit",
@@ -159,14 +155,13 @@ fn raster_decoded_bytes(layer: &PtzLayer) -> u64 {
 /// Raster bytes the document already holds. Shape and text layers carry no
 /// decoded PNG entry, so they do not count toward the loader's decoded budget.
 fn document_raster_decoded_bytes(document: &LoadedDocument) -> u64 {
-    document.content_snapshot().map_or(0, |content| {
-        content
-            .layers
-            .iter()
-            .filter(|layer| layer.layer_type == LayerType::Raster)
-            .map(|layer| raster_decoded_bytes(layer))
-            .sum()
-    })
+    document
+        .content_snapshot()
+        .layers
+        .iter()
+        .filter(|layer| layer.layer_type == LayerType::Raster)
+        .map(|layer| raster_decoded_bytes(layer))
+        .sum()
 }
 
 /// Refuse a new raster whose decoded bytes would push the document past the
@@ -538,7 +533,7 @@ impl Agent {
             document_id,
             true,
             json!([{"layer_id": null, "field": "document", "from": null, "to": {"width": width, "height": height}}]),
-            Some(0),
+            0,
             &saved,
         ))
     }
@@ -605,39 +600,36 @@ impl Agent {
         )?;
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::AddLayerWithState {
-                    id: layer_id.to_owned(),
-                    name: name.to_owned(),
-                    width: f64::from(decoded_width),
-                    height: f64::from(decoded_height),
-                    index: 0,
-                    transform: Transform2D {
-                        x,
-                        y,
-                        scale_x: 1.0,
-                        scale_y: 1.0,
-                        rotation: 0.0,
-                        flip_h: false,
-                        flip_v: false,
-                    },
-                    opacity: 1.0,
-                    blend_mode: BlendMode::Normal,
-                    visible: true,
-                    locked: false,
-                    layer_type: Some(LayerType::Raster),
-                    shape_params: None,
-                    text_data: None,
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::AddLayerWithState {
+                id: layer_id.to_owned(),
+                name: name.to_owned(),
+                width: f64::from(decoded_width),
+                height: f64::from(decoded_height),
+                index: 0,
+                transform: Transform2D {
+                    x,
+                    y,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                },
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                visible: true,
+                locked: false,
+                layer_type: Some(LayerType::Raster),
+                shape_params: None,
+                text_data: None,
+            }))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         validate_layer_count(&document, OP)?;
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
@@ -731,39 +723,36 @@ impl Agent {
         )?;
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::AddLayerWithState {
-                    id: layer_id.to_owned(),
-                    name: name.to_owned(),
-                    width: f64::from(bitmap_width),
-                    height: f64::from(bitmap_height),
-                    index: 0,
-                    transform: Transform2D {
-                        x,
-                        y,
-                        scale_x: 1.0,
-                        scale_y: 1.0,
-                        rotation: 0.0,
-                        flip_h: false,
-                        flip_v: false,
-                    },
-                    opacity: 1.0,
-                    blend_mode: BlendMode::Normal,
-                    visible: true,
-                    locked: false,
-                    layer_type: Some(LayerType::Raster),
-                    shape_params: None,
-                    text_data: None,
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::AddLayerWithState {
+                id: layer_id.to_owned(),
+                name: name.to_owned(),
+                width: f64::from(bitmap_width),
+                height: f64::from(bitmap_height),
+                index: 0,
+                transform: Transform2D {
+                    x,
+                    y,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                },
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                visible: true,
+                locked: false,
+                layer_type: Some(LayerType::Raster),
+                shape_params: None,
+                text_data: None,
+            }))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         validate_layer_count(&document, OP)?;
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
@@ -825,22 +814,19 @@ impl Agent {
         require_new_decoded_capacity(&document, bytes, OP)?;
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::AddLayer {
-                    id: layer_id.to_owned(),
-                    name: name.to_owned(),
-                    width,
-                    height,
-                    index: 0,
-                    x: None,
-                    y: None,
-                    layer_type: None,
-                    shape_params: None,
-                    text_data: None,
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::AddLayer {
+                id: layer_id.to_owned(),
+                name: name.to_owned(),
+                width,
+                height,
+                index: 0,
+                x: None,
+                y: None,
+                layer_type: None,
+                shape_params: None,
+                text_data: None,
+            }))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
@@ -852,14 +838,14 @@ impl Agent {
             next_action: next_action("resource_limit"),
         })?;
         document
-            .registry
-            .add_layer(&document_id, layer_id, w, h, vec![0; bytes])
+            .document
+            .add_layer(layer_id, w, h, vec![0; bytes])
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: cannot seed new layer pixels: {error}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         validate_layer_count(&document, OP)?;
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
@@ -1119,39 +1105,36 @@ impl Agent {
         }
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::AddLayerWithState {
-                    id: layer_id.to_owned(),
-                    name: name.to_owned(),
-                    width,
-                    height,
-                    index: 0,
-                    transform: Transform2D {
-                        x,
-                        y,
-                        scale_x: 1.0,
-                        scale_y: 1.0,
-                        rotation: 0.0,
-                        flip_h: false,
-                        flip_v: false,
-                    },
-                    opacity: 1.0,
-                    blend_mode: BlendMode::Normal,
-                    visible: true,
-                    locked: false,
-                    layer_type: Some(LayerType::Text),
-                    shape_params: None,
-                    text_data: Some(text_data),
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::AddLayerWithState {
+                id: layer_id.to_owned(),
+                name: name.to_owned(),
+                width,
+                height,
+                index: 0,
+                transform: Transform2D {
+                    x,
+                    y,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                },
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                visible: true,
+                locked: false,
+                layer_type: Some(LayerType::Text),
+                shape_params: None,
+                text_data: Some(text_data),
+            }))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         validate_layer_count(&document, OP)?;
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
@@ -1326,39 +1309,36 @@ impl Agent {
         };
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::AddLayerWithState {
-                    id: layer_id.to_owned(),
-                    name: name.to_owned(),
-                    width,
-                    height,
-                    index: 0,
-                    transform: Transform2D {
-                        x,
-                        y,
-                        scale_x: 1.0,
-                        scale_y: 1.0,
-                        rotation: 0.0,
-                        flip_h: false,
-                        flip_v: false,
-                    },
-                    opacity: 1.0,
-                    blend_mode: BlendMode::Normal,
-                    visible: true,
-                    locked: false,
-                    layer_type: Some(LayerType::Shape),
-                    shape_params: Some(shape_params),
-                    text_data: None,
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::AddLayerWithState {
+                id: layer_id.to_owned(),
+                name: name.to_owned(),
+                width,
+                height,
+                index: 0,
+                transform: Transform2D {
+                    x,
+                    y,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                },
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                visible: true,
+                locked: false,
+                layer_type: Some(LayerType::Shape),
+                shape_params: Some(shape_params),
+                text_data: None,
+            }))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         validate_layer_count(&document, OP)?;
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
@@ -1385,13 +1365,7 @@ impl Agent {
         const OP: &str = "duplicate_layer";
         let (_, mut document) = load(&self.files, path, OP)?;
         require_valid_new_id(&document, new_id, OP)?;
-        require_duplicate_capacity(
-            document
-                .content_snapshot()
-                .map_or(0, |content| content.layers.len()),
-            1,
-            OP,
-        )?;
+        require_duplicate_capacity(document.content_snapshot().layers.len(), 1, OP)?;
         let source = layer_by_id(&document, layer_id)
             .cloned()
             .ok_or_else(|| OperationError {
@@ -1400,11 +1374,7 @@ impl Agent {
                 next_action: next_action("unknown_layer"),
             })?;
         let (current_bytes, added_bytes) = {
-            let content = document.content_snapshot().ok_or_else(|| OperationError {
-                code: "internal",
-                message: format!("{OP}: canonical content is missing"),
-                next_action: next_action("internal"),
-            })?;
+            let content = document.content_snapshot();
             let current = content
                 .layers
                 .iter()
@@ -1436,34 +1406,32 @@ impl Agent {
             });
         }
         if source.layer_type == LayerType::Raster {
-            let canonical = document
-                .registry
-                .get_layer(document.document_id(), layer_id)
-                .ok_or_else(|| OperationError {
-                    code: "invalid_input",
-                    message: format!("{OP}: source layer has no raster buffer"),
-                    next_action: next_action("invalid_input"),
-                })?;
+            let canonical =
+                document
+                    .document
+                    .get_layer(layer_id)
+                    .ok_or_else(|| OperationError {
+                        code: "invalid_input",
+                        message: format!("{OP}: source layer has no raster buffer"),
+                        next_action: next_action("invalid_input"),
+                    })?;
             let (width, height, pixels) =
                 (canonical.width, canonical.height, canonical.pixels.clone());
             seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
         }
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::DuplicateLayer {
-                    id: layer_id.to_owned(),
-                    new_id: new_id.to_owned(),
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::DuplicateLayer {
+                id: layer_id.to_owned(),
+                new_id: new_id.to_owned(),
+            }))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         validate_layer_count(&document, OP)?;
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
@@ -1491,11 +1459,7 @@ impl Agent {
         let (_, mut document) = load(&self.files, path, OP)?;
         require_new_id(&document, new_id, OP)?;
         let (bottom_id, width, height, pixels) = {
-            let content = document.content_snapshot().ok_or_else(|| OperationError {
-                code: "internal",
-                message: format!("{OP}: canonical content is missing"),
-                next_action: next_action("internal"),
-            })?;
+            let content = document.content_snapshot();
             let index = content
                 .layers
                 .iter()
@@ -1550,20 +1514,17 @@ impl Agent {
         seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::MergeDown {
-                    id: layer_id.to_owned(),
-                    merged_id: new_id.to_owned(),
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::MergeDown {
+                id: layer_id.to_owned(),
+                merged_id: new_id.to_owned(),
+            }))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         validate_layer_count(&document, OP)?;
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
@@ -1595,11 +1556,7 @@ impl Agent {
                 next_action: next_action("invalid_input"),
             });
         }
-        let content = document.content_snapshot().ok_or_else(|| OperationError {
-            code: "internal",
-            message: format!("{OP}: canonical content is missing"),
-            next_action: next_action("internal"),
-        })?;
+        let content = document.content_snapshot();
         let selected: Vec<PtzLayer> = content
             .layers
             .iter()
@@ -1620,20 +1577,17 @@ impl Agent {
         seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::MergeSelected {
-                    ids: layer_ids.to_vec(),
-                    merged_id: new_id.to_owned(),
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::MergeSelected {
+                ids: layer_ids.to_vec(),
+                merged_id: new_id.to_owned(),
+            }))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         validate_layer_count(&document, OP)?;
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
@@ -1657,11 +1611,7 @@ impl Agent {
         const OP: &str = "flatten";
         let (_, mut document) = load(&self.files, path, OP)?;
         require_new_id(&document, new_id, OP)?;
-        let content = document.content_snapshot().ok_or_else(|| OperationError {
-            code: "internal",
-            message: format!("{OP}: canonical content is missing"),
-            next_action: next_action("internal"),
-        })?;
+        let content = document.content_snapshot();
         if content.layers.len() < 2 {
             return Err(OperationError {
                 code: "invalid_input",
@@ -1683,19 +1633,16 @@ impl Agent {
         seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
         let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::Flatten {
-                    merged_id: new_id.to_owned(),
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::Flatten {
+                merged_id: new_id.to_owned(),
+            }))
             .map_err(|error| OperationError {
                 code: "internal",
                 message: format!("{OP}: core rejected the command: {error:?}"),
                 next_action: next_action("internal"),
             })?;
-        let version = document.registry.get_history_version(&document_id);
+        let version = document.document.history_version();
         validate_layer_count(&document, OP)?;
         let saved = document
             .save_to_no_replace(&self.files, output, &self.save_stream)
@@ -1804,14 +1751,15 @@ impl Agent {
         let pixels = if all_zero {
             None
         } else {
-            let canonical = document
-                .registry
-                .get_layer(document.document_id(), layer_id)
-                .ok_or_else(|| OperationError {
-                    code: "invalid_input",
-                    message: format!("{OP}: layer has no raster buffer"),
-                    next_action: next_action("invalid_input"),
-                })?;
+            let canonical =
+                document
+                    .document
+                    .get_layer(layer_id)
+                    .ok_or_else(|| OperationError {
+                        code: "invalid_input",
+                        message: format!("{OP}: layer has no raster buffer"),
+                        next_action: next_action("invalid_input"),
+                    })?;
             Some(RasterizePixels {
                 width: f64::from(canonical.width),
                 height: f64::from(canonical.height),
@@ -1954,39 +1902,11 @@ mod tests {
         // The loader layer limit counts every layer, including shape layers that add
         // no PNG entry. A 201st layer is refused with resource_limit.
         let mut document = one_layer_document();
-        let document_id = document.document_id().to_owned();
         for n in 0..199 {
             document
-                .registry
-                .apply_command(
-                    &document_id,
-                    envelope(Command::AddLayer {
-                        id: format!("shape-{n}"),
-                        name: "Shape".to_owned(),
-                        width: 1.0,
-                        height: 1.0,
-                        index: 0,
-                        x: None,
-                        y: None,
-                        layer_type: Some(LayerType::Shape),
-                        shape_params: Some(ShapeParams {
-                            width: 1.0,
-                            height: 1.0,
-                            ..Default::default()
-                        }),
-                        text_data: None,
-                    }),
-                )
-                .unwrap();
-        }
-        assert_eq!(document.content_snapshot().unwrap().layers.len(), 200);
-        assert!(validate_layer_count(&document, "test").is_ok());
-        document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::AddLayer {
-                    id: "shape-199".to_owned(),
+                .document
+                .apply_command(envelope(Command::AddLayer {
+                    id: format!("shape-{n}"),
                     name: "Shape".to_owned(),
                     width: 1.0,
                     height: 1.0,
@@ -2000,8 +1920,29 @@ mod tests {
                         ..Default::default()
                     }),
                     text_data: None,
+                }))
+                .unwrap();
+        }
+        assert_eq!(document.content_snapshot().layers.len(), 200);
+        assert!(validate_layer_count(&document, "test").is_ok());
+        document
+            .document
+            .apply_command(envelope(Command::AddLayer {
+                id: "shape-199".to_owned(),
+                name: "Shape".to_owned(),
+                width: 1.0,
+                height: 1.0,
+                index: 0,
+                x: None,
+                y: None,
+                layer_type: Some(LayerType::Shape),
+                shape_params: Some(ShapeParams {
+                    width: 1.0,
+                    height: 1.0,
+                    ..Default::default()
                 }),
-            )
+                text_data: None,
+            }))
             .unwrap();
         assert_eq!(
             validate_layer_count(&document, "test").unwrap_err().code,
@@ -2191,48 +2132,41 @@ mod tests {
         let roots = std::slice::from_ref(&root.0);
         let agent = Agent::new(roots, roots).expect("valid roots");
         let mut document = one_layer_document();
-        let document_id = document.document_id().to_owned();
         for n in 0..198 {
             document
-                .registry
-                .apply_command(
-                    &document_id,
-                    envelope(Command::AddLayer {
-                        id: format!("shape-{n}"),
-                        name: "Shape".to_owned(),
-                        width: 1.0,
-                        height: 1.0,
-                        index: 0,
-                        x: None,
-                        y: None,
-                        layer_type: Some(LayerType::Shape),
-                        shape_params: Some(ShapeParams {
-                            width: 1.0,
-                            height: 1.0,
-                            ..Default::default()
-                        }),
-                        text_data: None,
-                    }),
-                )
-                .unwrap();
-        }
-        document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::AddLayer {
-                    id: "empty-raster".to_owned(),
-                    name: "Empty".to_owned(),
+                .document
+                .apply_command(envelope(Command::AddLayer {
+                    id: format!("shape-{n}"),
+                    name: "Shape".to_owned(),
                     width: 1.0,
                     height: 1.0,
                     index: 0,
                     x: None,
                     y: None,
-                    layer_type: Some(LayerType::Raster),
-                    shape_params: None,
+                    layer_type: Some(LayerType::Shape),
+                    shape_params: Some(ShapeParams {
+                        width: 1.0,
+                        height: 1.0,
+                        ..Default::default()
+                    }),
                     text_data: None,
-                }),
-            )
+                }))
+                .unwrap();
+        }
+        document
+            .document
+            .apply_command(envelope(Command::AddLayer {
+                id: "empty-raster".to_owned(),
+                name: "Empty".to_owned(),
+                width: 1.0,
+                height: 1.0,
+                index: 0,
+                x: None,
+                y: None,
+                layer_type: Some(LayerType::Raster),
+                shape_params: None,
+                text_data: None,
+            }))
             .unwrap();
         seed_pixels(
             &mut document,
@@ -2243,7 +2177,7 @@ mod tests {
             "test",
         )
         .expect("raster source has pixels");
-        assert_eq!(document.content_snapshot().unwrap().layers.len(), 200);
+        assert_eq!(document.content_snapshot().layers.len(), 200);
         document
             .save_to_no_replace(&agent.files, &input, &agent.save_stream)
             .expect("save at-limit document");
@@ -2303,20 +2237,16 @@ mod tests {
         let roots = std::slice::from_ref(&root.0);
         let agent = Agent::new(roots, roots).expect("valid roots");
         let mut document = one_layer_document();
-        let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::SetAdjustment {
-                    id: "background".to_owned(),
-                    adjustment: Some(photrez_core::document::content::BasicAdjustment {
-                        brightness: 20.0,
-                        contrast: 0.0,
-                        saturation: 0.0,
-                    }),
+            .document
+            .apply_command(envelope(Command::SetAdjustment {
+                id: "background".to_owned(),
+                adjustment: Some(photrez_core::document::content::BasicAdjustment {
+                    brightness: 20.0,
+                    contrast: 0.0,
+                    saturation: 0.0,
                 }),
-            )
+            }))
             .expect("set adjustment");
         document
             .save_to_no_replace(&agent.files, &input, &agent.save_stream)
@@ -2342,32 +2272,28 @@ mod tests {
         let roots = std::slice::from_ref(&root.0);
         let agent = Agent::new(roots, roots).expect("valid roots");
         let mut document = one_layer_document();
-        let document_id = document.document_id().to_owned();
         for n in 0..198 {
             document
-                .registry
-                .apply_command(
-                    &document_id,
-                    envelope(Command::AddLayer {
-                        id: format!("shape-{n}"),
-                        name: "Shape".to_owned(),
+                .document
+                .apply_command(envelope(Command::AddLayer {
+                    id: format!("shape-{n}"),
+                    name: "Shape".to_owned(),
+                    width: 1.0,
+                    height: 1.0,
+                    index: 0,
+                    x: None,
+                    y: None,
+                    layer_type: Some(LayerType::Shape),
+                    shape_params: Some(ShapeParams {
                         width: 1.0,
                         height: 1.0,
-                        index: 0,
-                        x: None,
-                        y: None,
-                        layer_type: Some(LayerType::Shape),
-                        shape_params: Some(ShapeParams {
-                            width: 1.0,
-                            height: 1.0,
-                            ..Default::default()
-                        }),
-                        text_data: None,
+                        ..Default::default()
                     }),
-                )
+                    text_data: None,
+                }))
                 .unwrap();
         }
-        assert_eq!(document.content_snapshot().unwrap().layers.len(), 199);
+        assert_eq!(document.content_snapshot().layers.len(), 199);
         document
             .save_to_no_replace(&agent.files, &input, &agent.save_stream)
             .expect("save 199 layers");
@@ -2428,24 +2354,20 @@ mod tests {
         let roots = std::slice::from_ref(&root.0);
         let agent = Agent::new(roots, roots).expect("valid roots");
         let mut document = one_layer_document();
-        let document_id = document.document_id().to_owned();
         document
-            .registry
-            .apply_command(
-                &document_id,
-                envelope(Command::AddLayer {
-                    id: "empty-text".to_owned(),
-                    name: "Text".to_owned(),
-                    width: 1.0,
-                    height: 1.0,
-                    index: 0,
-                    x: None,
-                    y: None,
-                    layer_type: Some(LayerType::Text),
-                    shape_params: None,
-                    text_data: Some(TextData::default()),
-                }),
-            )
+            .document
+            .apply_command(envelope(Command::AddLayer {
+                id: "empty-text".to_owned(),
+                name: "Text".to_owned(),
+                width: 1.0,
+                height: 1.0,
+                index: 0,
+                x: None,
+                y: None,
+                layer_type: Some(LayerType::Text),
+                shape_params: None,
+                text_data: Some(TextData::default()),
+            }))
             .expect("core adds an empty text layer");
         document
             .save_to_no_replace(&agent.files, &input, &agent.save_stream)
@@ -2760,30 +2682,25 @@ mod tests {
         // bakes as Normal and an upper Multiply layer would blend against an omitted backdrop.
         // An all-Normal contiguous subset passes.
         let mut document = one_layer_document();
-        let document_id = document.document_id().to_owned();
         for id in ["top", "bottom"] {
             document
-                .registry
-                .apply_command(
-                    &document_id,
-                    envelope(Command::AddLayer {
-                        id: id.to_owned(),
-                        name: id.to_owned(),
-                        width: 1.0,
-                        height: 1.0,
-                        index: 0,
-                        x: None,
-                        y: None,
-                        layer_type: None,
-                        shape_params: None,
-                        text_data: None,
-                    }),
-                )
+                .document
+                .apply_command(envelope(Command::AddLayer {
+                    id: id.to_owned(),
+                    name: id.to_owned(),
+                    width: 1.0,
+                    height: 1.0,
+                    index: 0,
+                    x: None,
+                    y: None,
+                    layer_type: None,
+                    shape_params: None,
+                    text_data: None,
+                }))
                 .unwrap();
         }
         let layers: Vec<PtzLayer> = document
             .content_snapshot()
-            .unwrap()
             .layers
             .iter()
             .map(|layer| layer.as_ref().clone())

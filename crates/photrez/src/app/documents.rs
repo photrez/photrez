@@ -44,12 +44,10 @@ impl App {
                 .get(doc_id)
                 .ok_or_else(|| "active session is missing".to_string())?
                 .loaded_document();
-            let content = loaded
-                .content_snapshot()
-                .ok_or_else(|| "loaded content is missing".to_string())?;
+            let content = loaded.content_snapshot();
             photrez_core::render::compositor::composite_view_with_font_data(
                 content,
-                &loaded.registry,
+                &loaded.document,
                 Some(crate::INTER),
             )
             .map_err(|error| error.to_string())?

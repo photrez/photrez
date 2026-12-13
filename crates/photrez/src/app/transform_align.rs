@@ -26,9 +26,7 @@ fn layer_answers_edit(layer: &PtzLayer, axis: LockAxis) -> bool {
 impl App {
     fn selected_layers_snapshot(&self) -> Result<(String, Vec<PtzLayer>), String> {
         let (doc_id, loaded) = self.active_loaded()?;
-        let content = loaded
-            .content_snapshot()
-            .ok_or_else(|| "loaded content is missing".to_string())?;
+        let content = loaded.content_snapshot();
         Ok((doc_id, content.to_ptz_content().layers))
     }
 
