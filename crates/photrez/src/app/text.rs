@@ -33,7 +33,7 @@ impl App {
     }
 
     /// Open a layer row's double-click target: text layers open their in-place
-    /// editor (the way the reference starts a text edit from the row), every
+    /// editor (the way the 0.1 build starts a text edit from the row), every
     /// other layer opens the rename prompt. A locked layer keeps rename.
     pub(crate) fn open_layer_row_double_click(
         &mut self,

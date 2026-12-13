@@ -377,7 +377,7 @@ impl App {
         } else {
             position
         };
-        // The math the reference panel applies: decide against the pre-removal
+        // The math the 0.1 build's panel applies: decide against the pre-removal
         // stack, then lean on the core's remove-then-insert contract.
         let to_index = if source_index < target_index {
             match clamped_position {
@@ -539,7 +539,7 @@ impl App {
     /// The cursor the canvas should show, from the reachable native inputs.
     pub(crate) fn canvas_cursor_policy(&self, cx: &Context<Self>) -> CursorPolicy {
         // Space starts a pan and wins over every handle cursor, the same
-        // priority the reference cursor resolver uses.
+        // priority the 0.1 build's cursor resolver uses.
         if self.pan.is_some() {
             return CursorPolicy::Grabbing;
         }

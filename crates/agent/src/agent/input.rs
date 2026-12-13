@@ -2,7 +2,7 @@ use super::error::next_action;
 use std::path::{Path, PathBuf};
 
 use photrez_core::document::content::{DocumentView, PtzLayer};
-use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
+use photrez_core::protocol::{Command, DocumentVersion};
 use std::sync::Arc;
 
 use super::error::{OperationError, map_error};
@@ -44,12 +44,8 @@ impl Agent {
     }
 }
 
-pub(super) fn envelope(command: Command) -> CommandEnvelope {
-    CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command,
-    }
+pub(super) fn envelope(command: Command) -> (Command, Option<DocumentVersion>) {
+    (command, None)
 }
 
 pub(super) fn layer_by_id<'a>(document: &'a LoadedDocument, id: &str) -> Option<&'a PtzLayer> {

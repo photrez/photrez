@@ -42,11 +42,13 @@ application imports.
 - `pixel` holds the standalone document owner, `Document`, and the test-only
   byte accounting. It may use `raster`, never the reverse, and it re-exports
   `photrez-format`'s `export` so the host's save path keeps one entry point.
-- `wire` may use `document` and `raster::tile`. It must not use `pixel` or
+- `wire` may use `document` and `raster::tile`. It must not use `pixel`,
   `engine`, or `ptz`.
-- `engine` may use `raster::tile`, `raster::state_node`, `wire`, and `ptz`. It
-  must not use `pixel`.
-- `pixel::document` is the only pixel module allowed to use `engine`.
+- `engine` may use `document`, `raster`, `render`, and `wire`. It must not use
+  `pixel`: `pixel::document` is the only pixel module allowed to use `engine`,
+  never the reverse.
+- `ptz` is a re-export surface only: it must not gain a `use crate::` line,
+  because `photrez-format` may not look back into core.
 - `pixel::byte_accounting` is test-only and reads `EntryPayload`; it does not
   reach `engine::state`.
 - `render` is its own package (`photrez-render`) and composites through
@@ -54,9 +56,6 @@ application imports.
   Compositing must not gain a document, store, or history import: that would
   put the canonical mutable buffer inside the render package.
 - `protocol` may use `engine` and `document`; neither may use `protocol`.
-- `engine` may use `document`, `raster`, `pixel`, `render`, and `wire`. `ptz` is a
-  re-export surface only: it must not gain a `use crate::` line, because
-  `photrez-format` may not look back into core.
 - `raster::paint` and `raster::brush` must not use `engine` or `document`.
 - If a change creates a dependency cycle, move the shared type to a leaf module
   before continuing.
@@ -66,7 +65,7 @@ application imports.
 - The tile edge is 256 (`raster::state_node::TILE`).
 - The row-major `PixelLayer` is the canonical byte source. Do not move pixel
   reads onto the packed tile store or the state-node seam.
-- `.ptz` field names, command envelopes, and error codes do not change.
+- `.ptz` field names and error codes do not change.
 - The move-commit interval and synchronous document opening stay unchanged.
 - Tile copy-on-write identity and one-step metadata plus pixel undo do not
   change.

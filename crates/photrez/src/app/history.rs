@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{Context, RenderImage};
-use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope, PixelPatchHandoff};
+use photrez_core::protocol::{Command, PixelPatchHandoff};
 
 use super::App;
 
@@ -201,12 +201,8 @@ impl App {
             let document = &mut session.loaded_document_mut().document;
             let cursor = document.history_cursor();
             let result = document
-                .apply_command(CommandEnvelope {
-                    contract_version: CONTRACT_VERSION,
-                    expected_version: None,
-                    command,
-                })
-                .map_err(|error| format!("{}: {}", error.code, error.message))?;
+                .apply_command((command, None))
+                .map_err(|error| error.to_string())?;
             (cursor, result)
         };
         let cursor_after = self

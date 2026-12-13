@@ -49,17 +49,7 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
     }];
     let base = base_pixels();
     let (brush_after, _, brush_version) = r
-        .commit_pixels(
-            "L",
-            base.clone(),
-            W,
-            H,
-            false,
-            2.0,
-            &brush_dabs,
-            &brush_tip,
-            true,
-        )
+        .commit_pixels("L", base.clone(), W, H, false, 2.0, &brush_dabs, &brush_tip)
         .expect("brush commit");
 
     let painted = r.get_layer("L").unwrap().pixels.clone();
@@ -108,7 +98,6 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
             1.0,
             &eraser_dabs,
             &eraser_tip,
-            true,
         )
         .expect("eraser commit");
 

@@ -1,8 +1,6 @@
 use gpui_kit::Context;
-use photrez_core::document::content::{BlendMode, LayerType, SelectionState};
-use photrez_core::protocol::{
-    CONTRACT_VERSION, Command, CommandEnvelope, LockKind, TransformPatch,
-};
+use photrez_core::document::content::{LayerType, SelectionState};
+use photrez_core::protocol::{Command, LockKind, TransformPatch};
 use serde_json::{Value, json};
 
 use crate::app::App as PhotrezApp;
@@ -58,11 +56,6 @@ impl PhotrezApp {
             cx.notify();
             return json!({"ok": true, "result": {"changed": true, "document_version": version + 1}});
         }
-        let envelope = CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: Some(version),
-            command,
-        };
         let applied = self
             .sessions
             .get_mut(doc_id)
@@ -70,7 +63,7 @@ impl PhotrezApp {
                 session
                     .loaded_document_mut()
                     .document
-                    .apply_command(envelope)
+                    .apply_command((command, Some(version)))
                     .ok()
             })
             .is_some();
@@ -357,7 +350,7 @@ impl PhotrezApp {
                 let Some(mode) = params.get("mode").and_then(Value::as_str) else {
                     return error("invalid_input", "mode is required");
                 };
-                let Ok(parsed) = serde_json::from_value::<BlendMode>(json!(mode)) else {
+                let Some(parsed) = photrez_core::protocol::parse_blend(mode) else {
                     return error("invalid_input", "mode is not a supported blend mode");
                 };
                 let Some(layer) = layer_by_id(&layers, layer_id) else {

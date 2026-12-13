@@ -470,7 +470,7 @@ pub(super) fn shape_items(
             el.child(divider()).child(shape_arrow_toggle(arrow, cx))
         });
     if show_more_dropdown() && fill_mode == ShapeFillKind::Gradient {
-        // The inline row is clipped at the reference width; Reverse stays
+        // The inline row is clipped at the 0.1 build's width; Reverse stays
         // reachable through the same More surface other variants use.
         *more = Some(more_dropdown_overflow(
             state.read(cx).more_open,

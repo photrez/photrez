@@ -21,7 +21,7 @@ fn bench_packed_tile_store() {
     // INGEST: build the pre-sized packed base. This is ONE
     // `Arc<[u8]>` allocation (packed tile-major) shared by every tile.
     let t0 = Instant::now();
-    let mut ls = LayerState::new("L", w, h, &bytes, 0);
+    let mut ls = LayerState::new(w, h, &bytes, 0);
     let ingest_ms = t0.elapsed().as_secs_f64() * 1e3;
     let state = ls.current_state();
     let tile_count = state.tiles.len();

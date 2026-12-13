@@ -18,7 +18,3 @@ crate-type = ["rlib"]
 # Exposes the independent-copy reference module to another package's tests.
 # Never enabled by a production build of this workspace.
 test-reference = []
-
-[dependencies]
-serde.workspace = true
-

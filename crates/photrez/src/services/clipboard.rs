@@ -1,19 +1,23 @@
 //! System text clipboard adapter and the existing eyedropper auto-copy setting.
 
 use crate::services::settings::SettingsStore;
+#[cfg(test)]
 use gpui_kit::{App, ClipboardItem};
 
 const AUTO_COPY_HEX_KEY: &str = "photrez_eyedropper_autocopy";
 
 /// The external boundary for writing text to the system clipboard.
+#[cfg(test)]
 pub trait Clipboard: Send + Sync {
     fn write_text(&self, app: &App, text: &str);
 }
 
 /// GPUI-backed clipboard writer.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GpuiClipboard;
 
+#[cfg(test)]
 impl Clipboard for GpuiClipboard {
     fn write_text(&self, app: &App, text: &str) {
         app.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));

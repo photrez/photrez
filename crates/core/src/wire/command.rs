@@ -1,16 +1,12 @@
-// Command wire types. These cross the host/engine boundary, so their
-// serialized shape is version-stable and must not change.
+// Command types shared by the editor, the agent and the bridge. They carry
+// no serialization of their own: every JSON surface maps its own shape.
 
 use crate::document::content::{
     BasicAdjustment, BlendMode, LayerType, SelectionState, ShapeParams, TextData, Transform2D,
 };
-use serde::{Deserialize, Serialize};
-/// Schema/protocol version. Bump on breaking envelope change.
-pub const CONTRACT_VERSION: u32 = 2;
 
 pub type DocumentVersion = u64;
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TransformPatch {
     pub x: f64,
     pub y: f64,
@@ -18,18 +14,15 @@ pub struct TransformPatch {
     pub scale_y: f64,
     pub rotation: f64,
     // Additive flip fields (mirror of Transform2D.flipH/flipV). Optional so a
-    // pre-flip transform envelope (no flip keys) still deserializes; when present
-    // the TransformLayer arm projects them onto the render layer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // pre-flip caller (no flip keys) keeps the layer's flags; when present the
+    // TransformLayer arm projects them onto the render layer.
     pub flip_h: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flip_v: Option<bool>,
 }
 /// One member of a group transform: the layer id and its absolute target
 /// transform. The host mints these from its transform preview and sends them
 /// as one `GroupTransformLayers` command.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TransformLayerEntry {
     pub id: String,
     pub transform: TransformPatch,
@@ -39,8 +32,7 @@ pub struct TransformLayerEntry {
 /// rasterize time (`RasterizeLayer`). The host owns rendering (the same
 /// rasterizers the compositor uses); the engine owns the metadata flip and
 /// the pixel store consumes the buffer right after the command applies.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RasterizePixels {
     pub width: f64,
     pub height: f64,
@@ -50,8 +42,7 @@ pub struct RasterizePixels {
 /// and `rotation`. `base` maps to `PtzLayer.locked`; the other three map to
 /// their named lock fields (`lock_transparency` / `lock_position` /
 /// `lock_rotation`).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LockKind {
     Base,
     Transparency,
@@ -59,32 +50,25 @@ pub enum LockKind {
     Rotation,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", tag = "type")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     // Host owns identity + placement: active-layer is UI state the engine must
     // not assume, so the id (host-minted) and insertion index (clamped to the
     // current layer count) travel with the command. `width`/`height` seed the
     // new layer's dimensions. Typed adds carry `layer_type` + the nested payload
-    // (shape_params / text_data); all three are serde-defaulted so a v2 envelope
-    // without them still parses and falls back to the raster/normal behavior.
+    // (shape_params / text_data); all three are optional, and absent means the
+    // raster/normal behavior.
     AddLayer {
         id: String,
         name: String,
         width: f64,
         height: f64,
         index: usize,
-        /// Optional layer origin in document space. Absent means (0, 0), so a
-        /// v2 envelope keeps its old behavior.
-        #[serde(default)]
+        /// Optional layer origin in document space. Absent means (0, 0).
         x: Option<f64>,
-        #[serde(default)]
         y: Option<f64>,
-        #[serde(default)]
         layer_type: Option<LayerType>,
-        #[serde(default)]
         shape_params: Option<ShapeParams>,
-        #[serde(default)]
         text_data: Option<TextData>,
     },
     // Create a layer with the full initial state a cross-document copy carries:
@@ -103,11 +87,8 @@ pub enum Command {
         blend_mode: BlendMode,
         visible: bool,
         locked: bool,
-        #[serde(default)]
         layer_type: Option<LayerType>,
-        #[serde(default)]
         shape_params: Option<ShapeParams>,
-        #[serde(default)]
         text_data: Option<TextData>,
     },
     DeleteLayer {
@@ -116,7 +97,7 @@ pub enum Command {
     // Delete several layers inside ONE history entry. Validation is
     // all-or-nothing: an empty list, duplicate ids, or an unknown id rejects
     // with E_INVALID and the engine is unchanged. The delta carries a Remove
-    // per deleted layer in envelope order.
+    // per deleted layer in input order.
     DeleteLayers {
         ids: Vec<String>,
     },
@@ -129,7 +110,7 @@ pub enum Command {
     // an unknown id, or a non-finite number rejects before any mutation.
     // Entries equal to the current transform are skipped; when nothing
     // changed, no history entry is created. The delta carries an Upsert per
-    // changed layer, in envelope order.
+    // changed layer, in input order.
     GroupTransformLayers {
         patches: Vec<TransformLayerEntry>,
     },
@@ -196,9 +177,7 @@ pub enum Command {
     // arm.
     SetLayerParams {
         id: String,
-        #[serde(default)]
         shape_params: Option<ShapeParams>,
-        #[serde(default)]
         text_data: Option<TextData>,
     },
     // Set or clear the non-destructive basic adjustment for an existing layer.
@@ -207,7 +186,6 @@ pub enum Command {
     // has_adjustments to false. Unknown id is a silent no-op.
     SetAdjustment {
         id: String,
-        #[serde(default)]
         adjustment: Option<BasicAdjustment>,
     },
     // Duplicate a layer verbatim, inserting the clone directly above the source.
@@ -260,12 +238,10 @@ pub enum Command {
     // `pixels` carries the host-rendered bitmap that materializes the layer's
     // canonical buffer (parametric layers are metadata-only), and the layer's
     // dimensions become the bitmap's — a rasterize target always carries a bitmap
-    // and bitmap-sized dims, so the rasterize step reproduces them. serde-defaulted
-    // so a v2 envelope without it still parses (and reproduces the metadata-only
-    // historical behaviour).
+    // and bitmap-sized dims, so the rasterize step reproduces them. Optional:
+    // absent reproduces the metadata-only behaviour.
     RasterizeLayer {
         id: String,
-        #[serde(default)]
         pixels: Option<RasterizePixels>,
     },
     // Bake a layer's basic adjustment into its raster store. The host asks the
@@ -273,12 +249,11 @@ pub enum Command {
     // contrast/saturation riding on a raster layer: one history entry drops the
     // adjustment metadata AND re-materializes the buffer with the adjustment
     // applied. `pixels` carries the host-baked buffer when the adjustment is
-    // non-zero; a None-carrying envelope drops the metadata alone (the all-zero
+    // non-zero; a None-carrying command drops the metadata alone (the all-zero
     // no-op bake). A non-zero adjustment without `pixels` rejects with
     // E_INVALID and the engine is unchanged.
     ApplyBasicAdjustment {
         id: String,
-        #[serde(default)]
         pixels: Option<RasterizePixels>,
     },
     // Crop the canvas: offset every unlocked layer by (-x, -y) and set the document
@@ -324,21 +299,15 @@ pub enum Command {
         y: f64,
         width: f64,
         height: f64,
-        #[serde(default)]
         rotation: Option<f64>,
-        #[serde(default)]
         target_width: Option<f64>,
-        #[serde(default)]
         target_height: Option<f64>,
         /// Destructive crop: discard every layer pixel that no longer falls
         /// inside the cropped document, in the same history step as the
-        /// metadata crop. Defaults to false (non-destructive), so older
-        /// envelopes keep their exact behaviour.
-        #[serde(default)]
+        /// metadata crop. False is the non-destructive behaviour.
         delete_cropped_pixels: bool,
         /// `fillBackgroundColor`: an opaque RGBA colour baked UNDER the
         /// Background layer, so the cropped canvas never shows through.
-        #[serde(default)]
         fill_background: Option<[u8; 4]>,
     },
     // Resize the canvas to (width, height): only the document size changes, no
@@ -351,9 +320,8 @@ pub enum Command {
     // E_RESOURCE_LIMIT when they exceed its budget, whereas this arm has no
     // notion of a pixel-memory budget and accepts any finite size. The host
     // guard must remain in place before this command reaches the arm.
-    // JSON-wire nuance: width/height are REQUIRED fields, so a non-finite value on the
-    // wire serializes to null and is rejected at envelope parse (E_ENVELOPE_PARSE)
-    // before this arm's explicit E_INVALID gate runs.
+    // A non-finite width/height rejects with E_INVALID here; a JSON caller
+    // that cannot carry a non-finite number rejects before this arm runs.
     ResizeCanvas {
         width: f64,
         height: f64,
@@ -375,16 +343,7 @@ pub enum Command {
     // dims; canonical absent rejects with E_INVALID like SelectAll). No history entry.
     InvertSelection,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CommandEnvelope {
-    pub contract_version: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expected_version: Option<DocumentVersion>,
-    pub command: Command,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommandResult {
     pub document_version: DocumentVersion,
     // Present iff this step stepped a `Pixel` history entry. The cursor has
@@ -392,16 +351,14 @@ pub struct CommandResult {
     // tiles and must NOT run a pixel step of its own. `epoch`/`version` name
     // the canonical state the tiles belong to, so the host can stamp its
     // derived cache against it instead of guessing. Absent for every other
-    // step, so no existing producer's serialized shape changes.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // step.
     pub pixel_patches: Option<Vec<PixelPatchHandoff>>,
 }
 
 /// Pixel tiles one undo/redo step must replay on the host. Produced by the
 /// Rust history executor when the tip is a `Pixel` entry; the host uploads them
 /// and mirrors them into its derived paint surface.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PixelPatchHandoff {
     pub layer_id: String,
     pub tiles: Vec<crate::raster::tile::TilePatch>,

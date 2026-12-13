@@ -4877,13 +4877,13 @@ fn crop_bar_keeps_every_control_at_the_reference_width(cx: &mut gpui_kit::TestAp
             .collect();
         assert!(
             missing.is_empty(),
-            "the crop bar dropped controls at the reference width: {missing:?}"
+            "the crop bar dropped controls at the 0.1 build's width: {missing:?}"
         );
         for id in ids {
             let bounds = window.find(id).bounds();
             assert!(
                 f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
-                "{id} is laid out with no area at the reference width"
+                "{id} is laid out with no area at the 0.1 build's width"
             );
         }
     })

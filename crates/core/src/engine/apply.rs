@@ -16,17 +16,11 @@ impl DocumentCore {
         self.selection = sel;
     }
 
-    pub fn apply(&mut self, envelope: CommandEnvelope) -> Result<CommandResult, ProtocolError> {
-        if envelope.contract_version != CONTRACT_VERSION {
-            return Err(ProtocolError {
-                code: "E_CONTRACT_VERSION".to_string(),
-                message: format!(
-                    "expected contractVersion {} got {}",
-                    CONTRACT_VERSION, envelope.contract_version
-                ),
-            });
-        }
-        if let Some(expected) = envelope.expected_version
+    pub fn apply(
+        &mut self,
+        (command, expected_version): (Command, Option<DocumentVersion>),
+    ) -> Result<CommandResult, ProtocolError> {
+        if let Some(expected) = expected_version
             && expected != self.version
         {
             return Err(ProtocolError {
@@ -34,7 +28,7 @@ impl DocumentCore {
                 message: format!("expected version {} got {}", expected, self.version),
             });
         }
-        match envelope.command {
+        match command {
             cmd @ (Command::AddLayer { .. }
             | Command::AddLayerWithState { .. }
             | Command::DeleteLayer { .. }) => self.apply_create_or_delete_arm(cmd)?,
@@ -200,7 +194,7 @@ fn restored_pixel_steps(
             };
             (
                 d.layer_id.clone(),
-                crate::wire::projection::state_node_touched_patches(node, other),
+                state_node_touched_patches(node, other),
                 node.clone(),
             )
         })

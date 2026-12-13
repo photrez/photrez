@@ -5446,7 +5446,6 @@ dependencies = [
  "photrez-format",
  "photrez-raster",
  "photrez-render",
- "serde",
  "serde_json",
  "uuid",
 ]
@@ -5472,9 +5471,6 @@ dependencies = [
 [[package]]
 name = "photrez-raster"
 version = "0.1.0"
-dependencies = [
- "serde",
-]
 
 [[package]]
 name = "photrez-render"

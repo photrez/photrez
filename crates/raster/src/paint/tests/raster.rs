@@ -76,33 +76,14 @@ fn raster_shadow_bench_scale() {
                 })
                 .collect();
             // warmup
-            let _ = raster_shadow(
-                w,
-                h,
-                true,
-                Some(base.clone()),
-                false,
-                brush,
-                &dabs,
-                &tip,
-                false,
-            );
+            let _ = raster_shadow(w, h, true, Some(base.clone()), false, brush, &dabs, &tip);
             let mut rast = Vec::with_capacity(12);
             let mut patch = Vec::with_capacity(12);
             let mut wall = Vec::with_capacity(12);
             for _ in 0..12 {
                 let s = std::time::Instant::now();
-                let (meta, _) = raster_shadow(
-                    w,
-                    h,
-                    true,
-                    Some(base.clone()),
-                    false,
-                    brush,
-                    &dabs,
-                    &tip,
-                    false,
-                );
+                let (meta, _) =
+                    raster_shadow(w, h, true, Some(base.clone()), false, brush, &dabs, &tip);
                 wall.push(s.elapsed().as_micros());
                 rast.push(meta.raster_us);
                 patch.push(meta.patchgen_us);
@@ -140,17 +121,7 @@ fn rasterize_dabs_matches_the_shadow_tile_bytes() {
         })
         .collect();
 
-    let (_, shadow_tiles) = raster_shadow(
-        w,
-        h,
-        true,
-        Some(base.clone()),
-        false,
-        24.0,
-        &dabs,
-        &tip,
-        true,
-    );
+    let (_, shadow_tiles) = raster_shadow(w, h, true, Some(base.clone()), false, 24.0, &dabs, &tip);
     let (_, prod_tiles) = rasterize_dabs(w, h, base, false, 24.0, &dabs, &tip);
 
     assert_eq!(prod_tiles.len(), shadow_tiles.len());
@@ -175,8 +146,8 @@ fn determinism_same_inputs_same_digest() {
             alpha: 0.75,
         })
         .collect();
-    let (a, _) = raster_shadow(512, 512, true, None, false, 32.0, &dabs, &tip, false);
-    let (b, _) = raster_shadow(512, 512, true, None, false, 32.0, &dabs, &tip, false);
+    let (a, _) = raster_shadow(512, 512, true, None, false, 32.0, &dabs, &tip);
+    let (b, _) = raster_shadow(512, 512, true, None, false, 32.0, &dabs, &tip);
     assert_eq!(a.digest, b.digest);
     assert_eq!(a.tile_count, b.tile_count);
 }
@@ -190,8 +161,8 @@ fn painted_vs_white_bases_differ() {
         y: 100.0,
         alpha: 1.0,
     }];
-    let (w1, _) = raster_shadow(256, 256, true, None, false, 40.0, &dabs, &tip, false);
-    let (p1, _) = raster_shadow(256, 256, false, None, false, 40.0, &dabs, &tip, false);
+    let (w1, _) = raster_shadow(256, 256, true, None, false, 40.0, &dabs, &tip);
+    let (p1, _) = raster_shadow(256, 256, false, None, false, 40.0, &dabs, &tip);
     assert_ne!(w1.digest, p1.digest);
 }
 
@@ -204,7 +175,7 @@ fn eraser_clears_alpha_on_painted_base() {
         y: 128.0,
         alpha: 1.0,
     }];
-    let (_, base_tiles) = raster_shadow(256, 256, false, None, true, 32.0, &dabs, &tip, true);
+    let (_, base_tiles) = raster_shadow(256, 256, false, None, true, 32.0, &dabs, &tip);
     let center = base_tiles.iter().find(|t| t.w == 256).expect("full tile");
     let idx = (128 * 256 + 128) * 4;
     assert_eq!(center.data[idx + 3], 0);
@@ -221,7 +192,7 @@ fn boundary_strokes_split_into_multiple_tiles_and_clipping_is_safe() {
             alpha: 0.9,
         })
         .collect();
-    let (m, tiles) = raster_shadow(1024, 1024, true, None, false, 96.0, &boundary, &tip, true);
+    let (m, tiles) = raster_shadow(1024, 1024, true, None, false, 96.0, &boundary, &tip);
     assert!(m.tile_count > 1);
     assert_eq!(tiles.len(), m.tile_count);
 
@@ -242,7 +213,7 @@ fn boundary_strokes_split_into_multiple_tiles_and_clipping_is_safe() {
             alpha: 0.9,
         },
     ];
-    let (mc, tc) = raster_shadow(1024, 1024, true, None, false, 80.0, &clip, &tip, true);
+    let (mc, tc) = raster_shadow(1024, 1024, true, None, false, 80.0, &clip, &tip);
     assert_eq!(mc.tile_count, tc.len());
     assert!(mc.changed_bytes > 0);
 }
@@ -264,7 +235,7 @@ fn one_pixel_brush_samples_the_tip_center() {
         y: 2.5,
         alpha: 1.0,
     }];
-    let (_, patches) = raster_shadow(4, 4, true, None, false, 1.0, &dabs, &tip, true);
+    let (_, patches) = raster_shadow(4, 4, true, None, false, 1.0, &dabs, &tip);
     let mut pixels = [255u8; 4 * 4 * 4];
     for patch in patches {
         for row in 0..patch.h {
@@ -287,7 +258,7 @@ fn large_brush_samples_the_whole_tip_not_its_corner() {
         y: 4.0,
         alpha: 1.0,
     }];
-    let (_, patches) = raster_shadow(8, 8, true, None, false, 8.0, &dabs, &tip, true);
+    let (_, patches) = raster_shadow(8, 8, true, None, false, 8.0, &dabs, &tip);
     let mut pixels = [255u8; 8 * 8 * 4];
     for patch in patches {
         for row in 0..patch.h {
@@ -315,7 +286,7 @@ fn digest_matches_the_pinned_pipeline_shape() {
         y: 5.0,
         alpha: 1.0,
     }];
-    let (m, _) = raster_shadow(256, 256, true, None, false, 8.0, &dabs, &tip, false);
+    let (m, _) = raster_shadow(256, 256, true, None, false, 8.0, &dabs, &tip);
     assert_eq!(m.tile_count, 1);
     assert_eq!(m.tile_hashes.len(), 1);
     assert_eq!(m.tile_hashes[0].0, "0,0");

@@ -364,11 +364,6 @@ impl RootFileIo {
         Ok(path)
     }
 
-    /// Resolve a non-PTZ output path only when it sits inside a write root.
-    pub fn authorize_output(&self, raw: &Path) -> Result<PathBuf, ServiceError> {
-        Ok(self.authorize_output_target(raw)?.path)
-    }
-
     /// Resolve a non-PTZ output path with its trusted root handle attached.
     pub fn authorize_output_target(&self, raw: &Path) -> Result<SaveTarget, ServiceError> {
         let path = canonical_safe_path(raw)?;

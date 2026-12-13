@@ -36,28 +36,6 @@ fn snapshot_region_matches_canonical() {
     assert_eq!(region.len(), 64 * 64 * 4);
 }
 
-#[test]
-fn all_tiles_covers_full_layer() {
-    let w = 512u32;
-    let h = 256u32;
-    let layer = PixelLayer::new(w, h, vec![0u8; w as usize * h as usize * 4]);
-    let tiles = layer.all_tiles();
-    // 512/256 = 2 cols x 1 row = 2 tiles of 256x256.
-    assert_eq!(tiles.len(), 2);
-    let total: usize = tiles.iter().map(|t| t.w * t.h).sum();
-    assert_eq!(total, w as usize * h as usize);
-    // Every byte of the canonical buffer is represented by exactly one tile.
-    let mut cover = vec![0u8; w as usize * h as usize * 4];
-    for t in &tiles {
-        for row in 0..t.h {
-            let dst = ((t.y + row as i64) as usize * w as usize + t.x as usize) * 4;
-            let src = row * t.w * 4;
-            cover[dst..dst + t.w * 4].copy_from_slice(&t.data[src..src + t.w * 4]);
-        }
-    }
-    assert_eq!(cover, layer.pixels);
-}
-
 // Shared document fixture for the owner tests.
 fn reg() -> Document {
     Document::new()
@@ -209,17 +187,7 @@ fn commit_pixels_composites_onto_canonical_overlapping() {
         alpha: 1.0,
     }];
     let _ = r
-        .commit_pixels(
-            "L",
-            vec![0; 4 * 4 * 4],
-            4,
-            4,
-            false,
-            2.0,
-            &dab,
-            &tip_a,
-            true,
-        )
+        .commit_pixels("L", vec![0; 4 * 4 * 4], 4, 4, false, 2.0, &dab, &tip_a)
         .unwrap();
     let l = r.get_layer("L").unwrap();
     assert_eq!(l.pixels[0], 255); // R
@@ -233,17 +201,7 @@ fn commit_pixels_composites_onto_canonical_overlapping() {
         data: &[0u8, 0, 255, 255],
     };
     let _ = r
-        .commit_pixels(
-            "L",
-            vec![0; 4 * 4 * 4],
-            4,
-            4,
-            false,
-            1.0,
-            &dab,
-            &tip_b,
-            true,
-        )
+        .commit_pixels("L", vec![0; 4 * 4 * 4], 4, 4, false, 1.0, &dab, &tip_b)
         .unwrap();
     let l2 = r.get_layer("L").unwrap();
     // Bug 1 assertion: A's pixel (0,0) must SURVIVE B's tile REPLACE
@@ -304,7 +262,7 @@ fn bounded_commit_matches_the_full_layer_pass() {
         .unwrap();
 
     let full_after = full_reg
-        .compute_commit_full("L", n, n, false, 8.0, &dabs, &tip, true)
+        .compute_commit_full("L", n, n, false, 8.0, &dabs, &tip)
         .expect("full commit computes");
     let mut phases = CommitPhases::default();
     let (after, _epoch, _version) = bounded_reg
@@ -317,7 +275,6 @@ fn bounded_commit_matches_the_full_layer_pass() {
             8.0,
             &dabs,
             &tip,
-            true,
             Some(&mut phases),
         )
         .expect("bounded commit lands");
@@ -383,10 +340,10 @@ fn bounded_commit_matches_full_for_wide_large_brush_strokes() {
         .unwrap();
 
     let full_after = full_reg
-        .compute_commit_full("L", n, n, false, 400.0, &dabs, &tip, true)
+        .compute_commit_full("L", n, n, false, 400.0, &dabs, &tip)
         .expect("full commit computes");
     let (after, _epoch, _version) = bounded_reg
-        .commit_pixels("L", Vec::new(), n, n, false, 400.0, &dabs, &tip, true)
+        .commit_pixels("L", Vec::new(), n, n, false, 400.0, &dabs, &tip)
         .expect("bounded commit lands");
 
     assert_eq!(after, full_after, "after tiles must be identical");
@@ -407,7 +364,7 @@ fn commit_pixels_reinit_after_drop_is_idempotent() {
         alpha: 1.0,
     }];
     let _ = r
-        .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip, true)
+        .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip)
         .unwrap();
     assert_eq!(r.get_layer("L").unwrap().pixels[0], 10);
     // Dropping the owner releases the store, like closing a document did.
@@ -415,7 +372,7 @@ fn commit_pixels_reinit_after_drop_is_idempotent() {
     assert!(r.get_layer("L").is_none());
     // A fresh owner: ensure-if-absent re-inits from bytes; commit still composites.
     let _ = r
-        .commit_pixels("L", vec![255; 16], 2, 2, false, 1.0, &dab, &tip, true)
+        .commit_pixels("L", vec![255; 16], 2, 2, false, 1.0, &dab, &tip)
         .unwrap();
     assert_eq!(r.get_layer("L").unwrap().pixels[0], 10);
 }
@@ -437,12 +394,12 @@ fn commit_pixels_document_owners_are_independent() {
         alpha: 1.0,
     }];
     let _ = a
-        .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip, true)
+        .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip)
         .unwrap();
     // B must be unaffected (separate owner).
     assert_eq!(b.get_layer("L").unwrap().pixels[0], 255);
     let _ = b
-        .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip, true)
+        .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip)
         .unwrap();
     assert_eq!(b.get_layer("L").unwrap().pixels[0], 1);
     assert_eq!(a.get_layer("L").unwrap().pixels[0], 1);

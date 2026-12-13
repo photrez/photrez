@@ -136,21 +136,8 @@ fn hoisted_tip_mapping_is_byte_identical() {
     ];
 
     let reference = reference_raster(w, h, brush, &dabs, &tip);
-    let (meta_shipped, tiles) = raster_shadow(w, h, true, None, false, brush, &dabs, &tip, true);
+    let (_, tiles) = raster_shadow(w, h, true, None, false, brush, &dabs, &tip);
     assert!(!tiles.is_empty(), "the fixture must produce tiles");
-
-    // The digest-only path hashes the same byte stream in place, without
-    // materialising tile bytes. It must agree with the shipped path exactly.
-    let (meta_digest_only, none_out) =
-        raster_shadow(w, h, true, None, false, brush, &dabs, &tip, false);
-    assert!(none_out.is_empty(), "digest-only runs ship no tiles");
-    assert_eq!(
-        meta_shipped.digest, meta_digest_only.digest,
-        "digest-only hashing diverged from the materialised tile bytes"
-    );
-    assert_eq!(meta_shipped.tile_count, meta_digest_only.tile_count);
-    assert_eq!(meta_shipped.changed_bytes, meta_digest_only.changed_bytes);
-    assert_eq!(meta_shipped.tile_hashes, meta_digest_only.tile_hashes);
 
     let mut compared = 0usize;
     for tile in &tiles {
@@ -207,7 +194,7 @@ fn raster_kernel_ab_on_identical_input() {
     let mut raster_us_total = 0u128;
     let mut patch_us_total = 0u128;
     for _ in 0..reps {
-        let (meta, tiles) = raster_shadow(w, h, true, None, false, brush, &dabs, &tip, true);
+        let (meta, tiles) = raster_shadow(w, h, true, None, false, brush, &dabs, &tip);
         raster_us_total += meta.raster_us;
         patch_us_total += meta.patchgen_us;
         sink = sink.wrapping_add(tiles.len() as u64);

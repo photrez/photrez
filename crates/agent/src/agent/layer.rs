@@ -5,9 +5,7 @@ use std::borrow::Borrow;
 use std::path::Path;
 
 use photrez_core::document::content::{BasicAdjustment, PtzLayer, Transform2D};
-use photrez_core::protocol::{
-    CONTRACT_VERSION, Command, CommandEnvelope, LockKind, TransformPatch,
-};
+use photrez_core::protocol::{Command, LockKind, TransformPatch};
 use serde_json::{Value, json};
 
 use super::Agent;
@@ -160,17 +158,12 @@ impl Agent {
 
         let changed = current != visible;
         if changed {
-            let envelope = CommandEnvelope {
-                contract_version: CONTRACT_VERSION,
-                expected_version: None,
-                command: Command::SetLayersVisible {
-                    ids: vec![layer_id.to_owned()],
-                    visible,
-                },
-            };
             document
                 .document
-                .apply_command(envelope)
+                .apply_command(super::input::envelope(Command::SetLayersVisible {
+                    ids: vec![layer_id.to_owned()],
+                    visible,
+                }))
                 .map_err(|error| OperationError {
                     code: "internal",
                     message: format!("set_layer_visibility: core rejected the command: {error:?}"),

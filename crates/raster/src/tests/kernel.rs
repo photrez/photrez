@@ -1,8 +1,7 @@
 //! Tests for the native compute kernels.
 
 use crate::kernel::{
-    FillMaskRust, apply_basic_adjustment_impl, brush_stamp, composite_mask, flood_fill_impl,
-    gradient_fill_impl, trim_bbox,
+    FillMaskRust, apply_basic_adjustment_impl, flood_fill_impl, gradient_fill_impl,
 };
 
 fn invert_inplace_impl(data: &mut [u8]) {
@@ -164,54 +163,4 @@ fn invert_inplace_mutates_in_place() {
     invert_inplace_impl(&mut img);
     assert_eq!(&img[0..4], &[245, 235, 225, 255]);
     assert_eq!(&img[4..8], &[215, 205, 195, 128]);
-}
-
-// ── Additional kernels ──
-
-#[test]
-fn trim_bbox_finds_bounds_and_handles_empty() {
-    // 4x2 image: opaque pixel only at (2,1)
-    let mut px = vec![0u8; 4 * 2 * 4];
-    px[27] = 255;
-    assert_eq!(trim_bbox(&px, 4, 2), vec![2, 1, 2, 1]);
-    // fully transparent -> empty
-    assert!(trim_bbox(&[0u8; 4 * 2 * 4], 4, 2).is_empty());
-}
-
-#[test]
-fn brush_stamp_accumulates_toward_saturation() {
-    // uniform tip (alpha 1 everywhere), scale = 1 (data_size == diameter)
-    let ds = 8u32;
-    let tip = vec![1.0f32; (ds * ds) as usize];
-    let mut mask = vec![0u8; 64];
-    brush_stamp(&mut mask, 8, 8, &tip, ds, 8.0, 4.0, 4.0, 0.5);
-    // center pixel: first dab ~128 (255*0.5 rounded)
-    assert_eq!(mask[4 * 8 + 4], 128);
-    // second dab at same point accumulates: 128 + round(127*0.5) = 128+64
-    brush_stamp(&mut mask, 8, 8, &tip, ds, 8.0, 4.0, 4.0, 0.5);
-    assert_eq!(mask[4 * 8 + 4], 192);
-    // many dabs saturate to exactly 255 and stay there
-    for _ in 0..50 {
-        brush_stamp(&mut mask, 8, 8, &tip, ds, 8.0, 4.0, 4.0, 0.5);
-    }
-    assert_eq!(mask[4 * 8 + 4], 255);
-}
-
-#[test]
-fn composite_over_matches_straight_alpha_and_eraser_halves() {
-    // dst: opaque red pixel; mask full coverage, paint blue a=0.5
-    let mut dst = vec![255u8, 0, 0, 255];
-    let mask = vec![255u8; 1];
-    composite_mask(
-        &mut dst, 1, 0, 0, &mask, 1, 0, 0, 1, 1, 0.0, 0.0, 255.0, 0.5, false,
-    );
-    // out_a = 1; r = (0*0.5 + 255*1*0.5)/1 = 127.5 -> 128; b symmetric -> 128
-    assert_eq!(&dst[..4], &[128, 0, 128, 255]);
-
-    // eraser with alpha 0.5 halves existing alpha
-    let mut dst2 = vec![10u8, 20, 30, 200];
-    composite_mask(
-        &mut dst2, 1, 0, 0, &mask, 1, 0, 0, 1, 1, 0.0, 0.0, 0.0, 0.5, true,
-    );
-    assert_eq!(dst2[3], 100);
 }

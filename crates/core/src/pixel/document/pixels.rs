@@ -153,7 +153,6 @@ impl Document {
         brush: f64,
         dabs: &[RasterDab],
         tip: &RasterTip,
-        include_tiles: bool,
         phases: &mut CommitPhases,
     ) -> Option<Vec<TilePatch>> {
         let layer = self.layers.get(layer_id)?;
@@ -197,9 +196,6 @@ impl Document {
             rasterize_dabs(crop_w, crop_h, base_premult, eraser, brush, &shifted, tip);
         phases.raster_us = u64::try_from(timings.raster_us).unwrap_or(u64::MAX);
         phases.patch_us = u64::try_from(timings.patchgen_us).unwrap_or(u64::MAX);
-        if !include_tiles {
-            after.clear();
-        }
 
         // Shift the crop-local tiles back into document space in place.
         for tile in &mut after {
@@ -222,7 +218,6 @@ impl Document {
         brush: f64,
         dabs: &[RasterDab],
         tip: &RasterTip,
-        include_tiles: bool,
     ) -> Option<Vec<TilePatch>> {
         let layer = self.layers.get(layer_id)?;
         let mut base_premult = Vec::with_capacity(layer.pixels.len());
@@ -235,17 +230,8 @@ impl Document {
             base_premult.push(p[3]);
             i += 4;
         }
-        let (_, after_out) = raster_shadow(
-            w,
-            h,
-            true,
-            Some(base_premult),
-            eraser,
-            brush,
-            dabs,
-            tip,
-            include_tiles,
-        );
+        let (_, after_out) =
+            raster_shadow(w, h, true, Some(base_premult), eraser, brush, dabs, tip);
         Some(
             after_out
                 .into_iter()
@@ -273,20 +259,8 @@ impl Document {
         brush: f64,
         dabs: &[RasterDab],
         tip: &RasterTip,
-        include_tiles: bool,
     ) -> Option<(Vec<TilePatch>, u64, u64)> {
-        self.commit_pixels_with_phases(
-            layer_id,
-            bytes,
-            w,
-            h,
-            eraser,
-            brush,
-            dabs,
-            tip,
-            include_tiles,
-            None,
-        )
+        self.commit_pixels_with_phases(layer_id, bytes, w, h, eraser, brush, dabs, tip, None)
     }
 
     /// [`Self::commit_pixels`] plus the diagnostic crop/phase record. The
@@ -302,7 +276,6 @@ impl Document {
         brush: f64,
         dabs: &[RasterDab],
         tip: &RasterTip,
-        include_tiles: bool,
         phases: Option<&mut CommitPhases>,
     ) -> Option<(Vec<TilePatch>, u64, u64)> {
         // Ensure-if-absent: Rust is the single source of truth for existence.
@@ -314,17 +287,7 @@ impl Document {
             Some(phases) => phases,
             None => &mut fallback,
         };
-        let after = self.compute_commit_inner(
-            layer_id,
-            w,
-            h,
-            eraser,
-            brush,
-            dabs,
-            tip,
-            include_tiles,
-            phases,
-        )?;
+        let after = self.compute_commit_inner(layer_id, w, h, eraser, brush, dabs, tip, phases)?;
         let started = Instant::now();
         let (after, epoch, version) = self.apply_pixel_patch(layer_id, after)?;
         phases.apply_us = micros(started);

@@ -63,7 +63,7 @@ fn status_tip_reports_paint_block_reasons(cx: &mut gpui_kit::TestAppContext) {
 }
 
 /// A live gradient drag replaces the tool hint with the distance/angle
-/// readout, using the same decimal precision as the reference.
+/// readout, using the same decimal precision as the 0.1 build.
 #[gpui_kit::test]
 fn status_tip_reports_the_gradient_vector(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -827,7 +827,7 @@ fn typography_section_edits_the_selected_text_layer(cx: &mut gpui_kit::TestAppCo
 }
 
 /// A single selected layer under Move keeps its bounding box at rest, like
-/// the reference editor: the frame stays visible so the layer is always
+/// the 0.1 build's editor: the frame stays visible so the layer is always
 /// grabbable, and it follows the layer while dragging.
 #[gpui_kit::test]
 fn move_with_one_selected_layer_paints_the_rest_transform_frame(cx: &mut gpui_kit::TestAppContext) {

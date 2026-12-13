@@ -1,10 +1,8 @@
 //! The tile patch DTO: one absolute tile region of RGBA pixels (the changed
-//! region only). Leaf type - it depends on serde alone.
-
-use serde::{Deserialize, Serialize};
+//! region only).
 
 /// One absolute tile region of RGBA pixels (the changed region only).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TilePatch {
     pub x: i64,
     pub y: i64,

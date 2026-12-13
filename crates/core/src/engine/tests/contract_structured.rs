@@ -11,12 +11,8 @@ fn make_layer(name: &str) -> PtzLayer {
     }
 }
 
-fn env(cmd: Command) -> CommandEnvelope {
-    CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: cmd,
-    }
+fn env(cmd: Command) -> (Command, Option<DocumentVersion>) {
+    (cmd, None)
 }
 
 #[test]
@@ -398,10 +394,8 @@ fn seed_then_add_layer_uses_expected_version_without_mismatch() {
     eng.seed_test_layers(vec![seed_layer("L-1", "A")], 7);
     // (c) a subsequent AddLayer with expected_version == seeded version is accepted.
     let r = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: Some(7),
-            command: Command::AddLayer {
+        .apply((
+            Command::AddLayer {
                 id: "layer-B".into(),
                 name: "B".into(),
                 width: 100.0,
@@ -413,16 +407,15 @@ fn seed_then_add_layer_uses_expected_version_without_mismatch() {
                 shape_params: None,
                 text_data: None,
             },
-        })
+            Some(7),
+        ))
         .unwrap();
     assert_eq!(r.document_version, 8);
     assert_eq!(eng.view().layers.len(), 2);
     // And expected_version 0 (stale vs seeded 7) is rejected as before.
     let err = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: Some(0),
-            command: Command::AddLayer {
+        .apply((
+            Command::AddLayer {
                 id: "layer-C".into(),
                 name: "C".into(),
                 width: 100.0,
@@ -434,7 +427,8 @@ fn seed_then_add_layer_uses_expected_version_without_mismatch() {
                 shape_params: None,
                 text_data: None,
             },
-        })
+            Some(0),
+        ))
         .unwrap_err();
     assert_eq!(err.code, "E_VERSION_MISMATCH");
     assert_eq!(eng.view().layers.len(), 2, "rejected command is a no-op");
@@ -520,10 +514,8 @@ fn seed_bumps_next_resource_above_seeded_max() {
     // Seed a layer that already owns resource_id 9.
     eng.seed_test_layers(vec![seed_layer_res("L-1", "A", 9)], 7);
     // A later AddLayer must take resource_id 10 (max+1), not collide with 9.
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: Some(7),
-        command: Command::AddLayer {
+    eng.apply((
+        Command::AddLayer {
             id: "layer-B".into(),
             name: "B".into(),
             width: 100.0,
@@ -535,7 +527,8 @@ fn seed_bumps_next_resource_above_seeded_max() {
             shape_params: None,
             text_data: None,
         },
-    })
+        Some(7),
+    ))
     .unwrap();
     let snap = eng.view();
     let added = snap
@@ -563,10 +556,8 @@ fn seed_next_resource_is_max_plus_one_not_count() {
         vec![seed_layer_res("L-1", "A", 3), seed_layer_res("L-2", "B", 9)],
         7,
     );
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: Some(7),
-        command: Command::AddLayer {
+    eng.apply((
+        Command::AddLayer {
             id: "layer-C".into(),
             name: "C".into(),
             width: 100.0,
@@ -578,7 +569,8 @@ fn seed_next_resource_is_max_plus_one_not_count() {
             shape_params: None,
             text_data: None,
         },
-    })
+        Some(7),
+    ))
     .unwrap();
     let snap = eng.view();
     let added = snap

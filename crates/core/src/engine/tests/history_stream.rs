@@ -3,19 +3,11 @@ use crate::engine::DocumentCore;
 use crate::raster::state_node::{StateMeta, TileRef};
 use std::sync::Arc;
 
-fn env(cmd: Command) -> CommandEnvelope {
-    CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: cmd,
-    }
+fn env(cmd: Command) -> (Command, Option<DocumentVersion>) {
+    (cmd, None)
 }
-fn env_ev(cmd: Command, ev: u64) -> CommandEnvelope {
-    CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: Some(ev),
-        command: cmd,
-    }
+fn env_ev(cmd: Command, ev: u64) -> (Command, Option<DocumentVersion>) {
+    (cmd, Some(ev))
 }
 
 /// Test helper: build a 1x1 `Arc<StateNode>` for the single-tile pixel
@@ -25,7 +17,7 @@ fn sn(v: u8) -> Arc<StateNode> {
     let h = 1u32;
     let data = vec![v; (w * h * 4) as usize];
     let tile = TileRef::owning(0, 0, w, h, &data);
-    Arc::new(StateNode::new(0, vec![tile], StateMeta::new(w, h, 0, 0)))
+    Arc::new(StateNode::new(vec![tile], StateMeta::new(w, h, 0)))
 }
 
 #[test]
@@ -59,11 +51,9 @@ fn native_append_records_seq_and_cursor_advances() {
     .unwrap();
     let q = eng.history_query();
     assert_eq!(q.cursor, 2);
-    assert_eq!(q.last_seq, 2);
     assert_eq!(q.entries.len(), 2);
     assert_eq!(q.entries[0].seq, 1);
     assert_eq!(q.entries[1].seq, 2); // seq uniqueness/monotonicity
-    assert_eq!(q.entries[0].origin, "native");
 }
 
 #[test]
@@ -135,7 +125,7 @@ fn redo_region_truncated_by_new_forward_command() {
     assert_eq!(q.cursor, 1);
     assert_eq!(q.entries.len(), 1);
     assert_eq!(q.entries[0].label, "Add Layer");
-    assert_eq!(q.last_seq, 2); // seq NOT reused (next_seq monotonic)
+    assert_eq!(q.entries[0].seq, 2); // seq NOT reused (next_seq monotonic)
     eng.apply(env(Command::Redo)).unwrap();
     assert_eq!(eng.layers().len(), 1, "nothing to redo");
 }

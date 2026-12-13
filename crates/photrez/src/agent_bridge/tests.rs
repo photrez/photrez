@@ -226,10 +226,8 @@ fn ui_snapshot_history_availability_uses_the_core_cursor_only() {
     assert_eq!(availability(Some((1, 3))), (true, true));
 }
 
-/// RED: undo/redo at a cursor boundary still called step_history, which
-/// bumped the core version without moving the cursor and discarded the
-/// pending canvas refresh, leaving the display stale. GREEN: the boundary
-/// is checked first and reports changed:false without stepping.
+/// A cursor boundary is checked first: it reports changed:false without
+/// stepping history, so no core version bump discards a pending refresh.
 #[test]
 fn bridge_undo_redo_skips_a_no_op_cursor_step() {
     let can_step = PhotrezApp::core_history_can_step;
@@ -272,8 +270,7 @@ fn bridge_undo_redo_skips_a_no_op_cursor_step() {
 
 #[test]
 fn state_without_document_returns_actionable_error() {
-    // RED before fix: missing documents reused the unknown-session error.
-    // GREEN: callers get a distinct code and know to open a document.
+    // A missing document carries its own code and tells the caller to open one.
     let response = super::error::error("no_document", "No document is open");
     assert_eq!(response["error"]["code"], "no_document");
     assert_eq!(
@@ -292,9 +289,8 @@ fn state_without_document_returns_actionable_error() {
     assert!(active_core.contains("error(\"session_unknown\", \"The active session is missing\")"));
 }
 
-/// RED before fix: undo and redo stepped core history while an inline text
-/// edit was open, moving history under an edit the caller had not finished.
-/// GREEN: the guard refuses both commands before any history step.
+/// Undo and redo refuse while an inline text edit is open, before any history
+/// step moves the stream under the unfinished edit.
 #[test]
 fn bridge_undo_redo_refuses_an_open_text_edit() {
     let refusal =
@@ -306,9 +302,9 @@ fn bridge_undo_redo_refuses_an_open_text_edit() {
     );
 }
 
-/// RED: a same-name rename of the Background layer was reported as a no-op,
-/// so the Background flag and its locks stayed set. GREEN: only an ordinary
-/// layer with the same name is skipped.
+/// A same-name rename of the Background layer is not a no-op: core clears the
+/// Background flag and its locks. Only an ordinary layer with the same name is
+/// skipped.
 #[test]
 fn same_name_rename_of_the_background_layer_is_not_a_noop() {
     let layer = json!({"name": "Background"});
@@ -320,9 +316,9 @@ fn same_name_rename_of_the_background_layer_is_not_a_noop() {
     assert!(!rename_is_unchanged(&layer, "Other", false));
 }
 
-/// RED: the snapshot advertised rasterize_layer for the layer a text edit
-/// held open, while the request path refused that layer. GREEN: the
-/// advertised enablement applies the same target-layer check.
+/// The snapshot does not advertise rasterize_layer for the layer a text edit
+/// holds open: the advertised enablement applies the same target-layer check
+/// as the request path.
 #[test]
 fn ui_snapshot_hides_rasterize_for_the_open_text_layer() {
     let source = STATE;
@@ -353,9 +349,9 @@ fn ui_snapshot_hides_rasterize_for_the_open_text_layer() {
     assert!(table.contains("(\"rasterize_layer\", rasterize.0, rasterize.1)"));
 }
 
-/// RED: the listener waited on the editor reply with no deadline, so one
-/// stalled frame pinned the single connection slot. GREEN: the wait is
-/// bounded and a timeout is reported to the caller.
+/// The listener waits for the editor reply with a deadline, so one stalled
+/// frame cannot pin the single connection slot, and a timeout is reported to
+/// the caller.
 #[test]
 fn bridge_reply_wait_is_bounded() {
     let source = TRANSPORT;
@@ -384,8 +380,8 @@ fn bridge_reply_wait_is_bounded() {
 
 #[test]
 fn rasterize_layer_refuses_the_open_text_layer_and_keeps_its_version() {
-    // RED before fix: rasterization read an open text layer and applied it.
-    // GREEN: it refuses that layer and applies against the captured version.
+    // Rasterization refuses the layer an open text edit holds and applies
+    // against the captured version.
     let source = DISPATCH;
     let rasterize = source
         .split("\"rasterize_layer\" | \"rasterize-layer\" => {")
@@ -421,7 +417,7 @@ fn rasterize_layer_refuses_the_open_text_layer_and_keeps_its_version() {
         .next()
         .expect("layer command body only");
     assert!(
-        apply_layer_command.contains("expected_version: Some(version)"),
+        apply_layer_command.contains(".apply_command((command, Some(version)))"),
         "the command must reject a newer document state"
     );
     assert!(PhotrezApp::text_edit_layer_matches(
@@ -437,10 +433,9 @@ fn rasterize_layer_refuses_the_open_text_layer_and_keeps_its_version() {
 
 #[test]
 fn live_opacity_write_cancels_the_pending_slider_drag() {
-    // RED: a live set_layer_opacity committed while an opacity drag was
-    // open, and releasing the slider committed the drag's stale value.
-    // GREEN: a changed live write for a covered layer cancels the drag's
-    // queued value and preview before the command applies.
+    // A changed live write for a covered layer cancels the drag's queued
+    // value and preview before the command applies, so releasing the slider
+    // cannot commit its stale value.
     let source = DISPATCH;
     let branch = source
         .split("\"set_layer_opacity\" | \"set-layer-opacity\" =>")
@@ -470,8 +465,8 @@ fn live_opacity_write_cancels_the_pending_slider_drag() {
 
 #[test]
 fn ui_snapshot_disables_history_while_text_edit_is_open() {
-    // RED before fix: the snapshot enabled history from the cursor alone.
-    // GREEN: an open editor disables both actions without bypassing the cursor.
+    // An open editor disables both history actions without bypassing the
+    // cursor.
     let snapshot = STATE
         .split("fn ui_snapshot(")
         .nth(1)
@@ -510,8 +505,8 @@ fn ui_snapshot_disables_history_while_text_edit_is_open() {
     );
 }
 
-/// RED before fix: no proof existed, so any loopback listener could answer.
-/// GREEN: the digest depends on both the secret token and the fresh nonce.
+/// The digest depends on both the secret token and the fresh nonce, so a
+/// loopback listener cannot answer without them.
 #[test]
 fn challenge_proof_binds_the_token_and_nonce() {
     let proof = challenge_proof("token-abc", "n1");
@@ -1046,10 +1041,9 @@ fn live_adjustment_and_transform_writes_cancel_open_drags() {
 
 #[test]
 fn rename_metadata_budget_counts_the_projected_names() {
-    // RED before fix: repeated live renames could push document.json
-    // past the loader limit, after which no save could write the
-    // edited document. GREEN: the projection refuses over-budget
-    // renames and allows ordinary ones.
+    // Repeated live renames must not push document.json past the loader
+    // limit: the projection refuses over-budget renames and allows ordinary
+    // ones.
     use photrez_core::document::content::{PtzDocumentContent, PtzLayer};
     let layer = |id: &str, name: String| {
         serde_json::from_value::<PtzLayer>(json!({
@@ -1132,11 +1126,10 @@ fn state_binding_sorts_before_the_pixel_array() {
 
 #[test]
 fn selection_arms_take_the_no_history_seam() {
-    // RED before fix: Select All, Clear, SetSelection and Invert went
-    // through apply_layer_command, which marked history dirty even though
-    // core commits no entry for those arms. A view-only selection change
-    // made a freshly imported raster ask to be saved.
-    // GREEN: the four arms use the shared command seam with mark_dirty
+    // Select All, Clear, SetSelection and Invert must not mark history dirty:
+    // core commits no entry for those arms, and a view-only selection change
+    // would make a freshly imported raster ask to be saved.
+    // The four arms use the shared command seam with mark_dirty
     // false; history commands stay on the marker path.
     assert!(is_selection_only_command(&Command::SelectAll));
     assert!(is_selection_only_command(&Command::ClearSelection));
@@ -1176,11 +1169,9 @@ fn selection_arms_take_the_no_history_seam() {
 
 #[test]
 fn adjustment_requests_are_normalized_before_comparison() {
-    // RED before fix: a 150 brightness request was compared with the saved
-    // 100, so core clamped on write and the bridge reported a history edit
-    // that saved no new value.
-    // GREEN: compare and dispatch core's clamped value; a 90 request
-    // against 100 still counts as a change.
+    // A 150 brightness request is compared with the saved 100 after core's
+    // clamp, so the bridge does not report a history edit that saves no new
+    // value; a 90 request against 100 still counts as a change.
     let clamped = normalized_adjustment(150.0, -200.0, 40.0);
     assert_eq!(clamped.brightness, 100.0);
     assert_eq!(clamped.contrast, -100.0);
@@ -1222,11 +1213,9 @@ fn adjustment_requests_are_normalized_before_comparison() {
 
 #[test]
 fn reorder_projection_pins_background_and_reports_real_moves() {
-    // RED before fix: only index == to was a no-op, so moving a layer below
-    // the pinned Background reported changed:true although core saved the
-    // same order.
-    // GREEN: project core's order first, reject Background moves, and
-    // dispatch only when the saved order really changes.
+    // Project core's order first, reject Background moves, and dispatch only
+    // when the saved order really changes: moving a layer below the pinned
+    // Background is a no-op, not changed:true.
     let stack = json!([
         {"layer_id": "a"},
         {"layer_id": "bg"},

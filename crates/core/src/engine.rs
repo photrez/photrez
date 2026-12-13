@@ -10,9 +10,9 @@
 
 use crate::raster::state_node::StateNode;
 use crate::raster::tile::TilePatch;
+use crate::wire::ProtocolError;
 use crate::wire::command::*;
 use crate::wire::history::*;
-use crate::wire::projection::*;
 use photrez_document::content::*;
 use photrez_document::identity::*;
 use std::collections::HashSet;
@@ -47,7 +47,6 @@ impl DocumentCore {
         self.next_seq += 1;
         let entry = HistoryEntry {
             seq,
-            group_id: seq, // History stream: singleton groups only
             label: label.to_string(),
             affected_layer_ids: affected.to_vec(),
             version_before: self.version,
@@ -129,7 +128,6 @@ impl DocumentCore {
         let cost = state_node_delta_memory_cost(&before, &after);
         self.entries.push(HistoryEntry {
             seq,
-            group_id: seq,
             label: "pixel".to_string(),
             affected_layer_ids: vec![layer_id.to_string()],
             version_before: self.version,
@@ -205,25 +203,14 @@ impl DocumentCore {
         self.cursor
     }
 
+    #[cfg(test)]
     pub fn can_undo(&self) -> bool {
         self.cursor > 0
     }
 
+    #[cfg(test)]
     pub fn can_redo(&self) -> bool {
         self.cursor < self.entries.len()
-    }
-
-    /// The payload kind of the entry the next `undo_*` would consume (the entry
-    /// just below the cursor). `None` when there is nothing undoable (empty
-    /// history / cursor at 0). Lets a dispatcher route `undo_pixel` vs a
-    /// metadata undo unambiguously instead of string-matching labels. NOTE: a
-    /// caller driving `undo_pixel` alone must consult this FIRST - `undo_pixel`
-    /// refuses to consume a non-pixel tip.
-    pub fn tip_payload_kind(&self) -> Option<PayloadKind> {
-        if self.cursor == 0 {
-            return None;
-        }
-        self.entries.get(self.cursor - 1).map(|e| e.payload.kind())
     }
 
     /// Rename the entry at the cursor tip. Labels are presentation metadata;
@@ -242,8 +229,6 @@ impl DocumentCore {
             .iter()
             .map(|e| HistoryEntryView {
                 seq: e.seq,
-                group_id: e.group_id,
-                origin: "native".to_string(),
                 label: e.label.clone(),
                 affected_layer_ids: e.affected_layer_ids.clone(),
                 version_before: e.version_before,
@@ -254,7 +239,6 @@ impl DocumentCore {
             .collect();
         HistoryQuery {
             cursor: self.cursor as u64,
-            last_seq: self.next_seq.saturating_sub(1),
             entries,
         }
     }

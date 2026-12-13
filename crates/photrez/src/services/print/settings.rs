@@ -24,16 +24,9 @@ pub(crate) struct PrintSettings {
     pub(super) margin_top_mm: f64,
     pub(super) margin_bottom_mm: f64,
     hardware_margin_min_mm: f64,
-    scale_to_fit: bool,
     scale_percent: f64,
-    center_image: bool,
     top_offset_mm: f64,
     left_offset_mm: f64,
-    unit: String,
-    show_paper_white: bool,
-    color_handling: String,
-    rendering_intent: String,
-    black_point_compensation: bool,
     printer_dpi: Option<f64>,
 }
 
@@ -53,16 +46,9 @@ impl Default for PrintSettings {
             margin_top_mm: 5.0,
             margin_bottom_mm: 5.0,
             hardware_margin_min_mm: 0.0,
-            scale_to_fit: false,
             scale_percent: 100.0,
-            center_image: true,
             top_offset_mm: 0.0,
             left_offset_mm: 0.0,
-            unit: "mm".to_string(),
-            show_paper_white: true,
-            color_handling: "printer_manages".to_string(),
-            rendering_intent: "perceptual".to_string(),
-            black_point_compensation: true,
             printer_dpi: Some(300.0),
         }
     }
