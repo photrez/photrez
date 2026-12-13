@@ -163,16 +163,14 @@ fn a_second_commit_retains_the_intermediate_block() {
     assert_eq!(g.private_bytes, 192);
 }
 
-/// THE DEFEAT TARGET, part 1: the account must reach the LAYER ANCHOR, not only
-/// the states the history stream names. After one commit the history stream's two
-/// states already cover both blocks, so this cannot fail on a 1-commit store -
-/// it fails on a store whose only state is the anchor (no commit at all), where
-/// the tile graph is 64 bytes and not 0.
+/// A layer seam with no history entry retains only its current state: a
+/// superseded state is released, not pinned by a permanent anchor. The old
+/// anchor model reported both 64-byte blocks here.
 #[test]
-fn the_layer_anchor_is_counted_even_with_no_history() {
+fn a_superseded_state_with_no_history_is_released() {
     let (mut reg, layer) = seeded(4, 4, 0);
     // Touch the layer's state_node seam the way any commit does, WITHOUT
-    // recording an entry, so the anchor is the only reachable state.
+    // recording an entry, so nothing retains the superseded state.
     let ls = reg.layer_state(&layer).expect("layer state materializes");
     ls.cow_batch(
         &[crate::raster::state_node::RegionChange::new(
@@ -186,16 +184,12 @@ fn the_layer_anchor_is_counted_even_with_no_history() {
     );
 
     let g = reg.get_store_bytes().tile_graph;
+    assert_eq!(g.total_bytes, 64, "only the current state's 64-byte tile");
     assert_eq!(
-        g.total_bytes, 128,
-        "the anchor block (64) plus the fresh tile block (64) are both retained"
+        g.state_count, 1,
+        "nothing else references the superseded state"
     );
-    assert_eq!(g.state_count, 2, "the anchor and the current state");
-    // No history entry exists, so no state is shared between two owners.
-    assert_eq!(
-        g.shared_bytes, 0,
-        "one owner per block here: sharing needs a second referent, not two states per layer"
-    );
+    assert_eq!(g.shared_bytes, 0, "one retained state shares nothing");
 }
 
 /// THE SPLIT CLAIM. `shared_bytes` must be the sum of only the UNTOUCHED tiles,
@@ -357,23 +351,21 @@ fn equal_state_ids_in_separate_layer_arenas_stay_distinct() {
     assert_eq!(g.total_bytes, 16, "4 tiles x 1x1 x 4 bytes");
 }
 
-/// A seeded layer that has never been committed has ONE state, not two: base and
-/// current are the same `Arc` (`cow.rs:33-36`), so the visit-once dedup collapses
-/// them. Pinned so a future reader is not surprised by `state_count == 1` on an
-/// otherwise-untouched layer.
+/// A seeded layer that has never been committed has ONE state: `LayerState`
+/// holds only its current state, so the walk visits it once. Pinned so a future
+/// reader is not surprised by `state_count == 1` on an otherwise-untouched layer.
 #[test]
 fn a_seeded_but_uncommitted_layer_reports_one_state() {
     // Touch the state_node seam the way a commit does, WITHOUT a history entry,
-    // so the only reachable state is the anchor.
+    // so the only reachable state is the current one.
     let (mut reg, layer) = seeded(4, 4, 0);
     reg.layer_state(&layer).expect("layer state materializes");
     let g = reg.get_store_bytes().tile_graph;
     assert_eq!(
         g.state_count, 1,
-        "base and current are the SAME Arc on an uncommitted layer, so the dedup \\
-         collapses them: 1 state, not 2"
+        "the seam holds one current state, so the walk visits 1 state, not 2"
     );
-    assert_eq!(g.total_bytes, 64, "the anchor's single 4x4 tile");
+    assert_eq!(g.total_bytes, 64, "the current state's single 4x4 tile");
 }
 
 /// `total_bytes` and `tile_count` are UNAFFECTED by which unit the split uses:
@@ -684,8 +676,8 @@ fn owed_anchor_figures_never_exceed_the_layers_they_are_derived_from() {
 /// Setup: a 4x4 layer is a single 256px tile, so every commit copy-on-writes
 /// that tile into a fresh 64-byte block. A linear run of commits chains
 /// s0 -> s1 -> ... -> sK, and the history walk counts every distinct block
-/// still referenced from the anchor, the current state, or any retained
-/// Pixel entry's before/after pair.
+/// still referenced from the current state or any retained Pixel entry's
+/// before/after pair.
 ///
 /// If eviction releases the bytes, the accounted total must PLATEAU once the
 /// 50-entry cap is exceeded: each commit adds one fresh block (+64) and each
@@ -705,13 +697,18 @@ fn eviction_releases_the_evicted_blocks_from_the_tile_graph() {
     assert_eq!(
         at_n.total_bytes,
         51 * 64,
-        "anchor plus one fresh 64B block per commit"
+        "50 entries dedup to 51 states (s0..s50) plus the current state s50"
     );
 
     // N+1 = 51 commits is the first eviction.
     reg.apply_pixel_patch(&layer, vec![tile(0, 0, 4, 4, 50)])
         .expect("first evicting commit");
     let at_n_plus_1 = reg.get_store_bytes().tile_graph;
+    assert_eq!(
+        at_n_plus_1.total_bytes,
+        51 * 64,
+        "the evicted s0 is released: the cap holds 50 entries plus the current state"
+    );
 
     // Push 9 more past the cap: the oldest entries are evicted one by one.
     for fill in 51..60u8 {

@@ -10,8 +10,8 @@ use super::App;
 impl App {
     /// Bake the one selected layer's basic adjustment into its raster store.
     /// The panel and the layer context menu reach this. A layer whose
-    /// `basicAdjustment` object is absent is a silent no-op, matching the
-    /// reference editor's bake behavior for the flag-without-object case.
+    /// `basicAdjustment` object is absent is a silent no-op, even when its
+    /// adjustment flag is set.
     pub(crate) fn apply_basic_adjustment(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let (doc_id, layer) = self.selected_layer(cx)?;
         let Some(adjustment) = layer.basic_adjustment.clone() else {

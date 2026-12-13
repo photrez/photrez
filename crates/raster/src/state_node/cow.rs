@@ -3,9 +3,9 @@ use super::*;
 impl LayerState {
     pub fn new(w: u32, h: u32, row_major: &[u8], epoch: u64) -> Self {
         assert!(w > 0 && h > 0, "layer dims must be > 0");
-        let base = Arc::new(tiled_state_node(w, h, row_major, epoch));
-        let current_arc = base.clone();
-        LayerState { base, current_arc }
+        LayerState {
+            current_arc: Arc::new(tiled_state_node(w, h, row_major, epoch)),
+        }
     }
 
     /// The live current state.
@@ -15,13 +15,6 @@ impl LayerState {
 
     pub fn current_state(&self) -> Arc<StateNode> {
         self.current().clone()
-    }
-
-    /// The permanent anchor state (`state[0]`). Always alive, so byte
-    /// accounting must read it or it undercounts by a whole layer.
-    #[cfg(any(test, feature = "test-reference"))]
-    pub fn base_state(&self) -> Arc<StateNode> {
-        self.base.clone()
     }
 
     /// COW change regions into the current state and return the

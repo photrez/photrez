@@ -662,8 +662,8 @@ fn move_empty_click_clears_the_layer_selection(cx: &mut gpui_kit::TestAppContext
     .expect("test window remains open");
 }
 
-/// The reference commits one entry for the group gesture. This fixture uses
-/// two unlocked shape layers; the background is not part of the moving set.
+/// A group gesture commits one entry. This fixture uses two unlocked shape
+/// layers; the background is not part of the moving set.
 #[gpui_kit::test]
 fn a_group_move_commits_one_history_entry(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -1083,8 +1083,7 @@ fn arrow_keys_do_not_move_a_locked_layer(cx: &mut gpui_kit::TestAppContext) {
 }
 
 /// During a resize drag the cursor must keep describing the handle even after
-/// the pointer leaves the canvas. The reference showed resize/rotate cursors
-/// outside the viewport while the drag was live.
+/// the pointer leaves the canvas, as it does while the drag stays inside.
 #[gpui_kit::test]
 fn a_resize_drag_keeps_its_cursor_outside_the_canvas(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

@@ -10,10 +10,10 @@
 //!    layer's pixels independently of the tile graph. Its size is read from
 //!    `Vec::len()`, never recomputed from the dimensions.
 //! 2. The tile graph - the `Arc<[u8]>` storage reached through `TileRef`s on the
-//!    per-layer anchor, the per-layer current state, and every `Pixel` history
-//!    entry's before/after `Arc<StateNode>`. A TILE counts ONCE however many
-//!    states reference it; that de-duplication is the structural sharing a memory
-//!    budget has to be measured against.
+//!    per-layer current state and every `Pixel` history entry's before/after
+//!    `Arc<StateNode>`. A TILE counts ONCE however many states reference it;
+//!    that de-duplication is the structural sharing a memory budget has to be
+//!    measured against.
 //!
 //!    The unit is the tile, not the `Arc<[u8]>` block. `tiled_state_node` packs a
 //!    whole layer into ONE block at distinct offsets, so a block-level key would
@@ -68,9 +68,9 @@ use crate::raster::PixelLayer;
 /// referenced from it - to `shared_bytes`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TileByteReport {
-    /// Sum of `w*h*4` over the DISTINCT tiles reachable from the per-layer anchor,
-    /// the per-layer current state, and every retained history entry. This is the
-    /// tile graph's real retained pixel bytes.
+    /// Sum of `w*h*4` over the DISTINCT tiles reachable from the per-layer
+    /// current state and every retained history entry. This is the tile graph's
+    /// real retained pixel bytes.
     pub total_bytes: u64,
     /// Of `total_bytes`, the bytes of tiles two or more committed states reference.
     /// A fresh copy-on-write tile is referenced by one state and is therefore
@@ -103,8 +103,8 @@ pub struct TileByteReport {
     pub private_bytes: u64,
     /// Distinct tiles counted.
     pub tile_count: u64,
-    /// Distinct committed states visited (per-layer anchor + current, plus each
-    /// retained history entry's before/after).
+    /// Distinct committed states visited (per-layer current, plus each retained
+    /// history entry's before/after).
     pub state_count: u64,
     /// Tile references visited across those states, BEFORE de-duplication. The gap
     /// against `tile_count` is how much sharing is in effect.
@@ -166,7 +166,7 @@ pub struct PixelStoreBytes {
 }
 
 /// Per-tile tally while walking. `owners` is a set rather than a counter so that
-/// the same state reached twice (a layer's anchor IS also some entry's `before`)
+/// the same state reached twice (the current state is also an entry's `after`)
 /// does not inflate the sharing term.
 struct TileTally {
     bytes: u64,
@@ -226,8 +226,8 @@ impl Document {
     /// reason tile keys cannot: every state is held by a strong `Arc` for the
     /// whole walk.
     ///
-    /// States walked, and nothing else holds pixel bytes: each layer's anchor
-    /// and current `Arc<StateNode>`, then each `Pixel` entry's before/after pair.
+    /// States walked, and nothing else holds pixel bytes: each layer's current
+    /// `Arc<StateNode>`, then each `Pixel` entry's before/after pair.
     /// `pending_pixel` is drained by `take()` inside the command that fills it
     /// (`Document::apply_command`), so it is `None` whenever this walk
     /// can run. Its `Vec<TilePatch>` half holds row-major bytes that no walked
@@ -241,10 +241,10 @@ impl Document {
                      states: &mut HashSet<usize>,
                      refs: &mut u64,
                      node: &Arc<crate::raster::state_node::StateNode>| {
-            // A layer's anchor is ALSO the `before` of its first entry, so the
-            // same state arrives more than once. Visiting it once keeps
-            // `tile_reference_count` the number of references that EXIST rather
-            // than the number of times the walk passed over them.
+            // The current state is ALSO an entry's `after` (its `before` after
+            // an undo), so the same state arrives more than once. Visiting it
+            // once keeps `tile_reference_count` the number of references that
+            // EXIST rather than the number of times the walk passed over them.
             let state = Arc::as_ptr(node) as usize;
             if !states.insert(state) {
                 return;
@@ -263,9 +263,8 @@ impl Document {
         };
 
         for layer_state in self.state_nodes.values() {
-            for node in [layer_state.base_state(), layer_state.current_state()] {
-                visit(&mut tiles, &mut states, &mut tile_reference_count, &node);
-            }
+            let node = layer_state.current_state();
+            visit(&mut tiles, &mut states, &mut tile_reference_count, &node);
         }
 
         for entry in &self.history.entries {

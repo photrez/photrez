@@ -400,6 +400,65 @@ fn shape_drag_adds_a_shape_layer(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+/// `resource_id` is minted for shape and text layers too, so the adjustments
+/// panel's no-pixels hint must follow the actual pixel store: shape and text
+/// own none, a raster layer owns one.
+#[gpui_kit::test]
+fn layer_projection_reports_pixels_from_the_pixel_store_not_the_resource_id(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.5, 0.5), (2.5, 2.5), cx);
+        assert!(
+            !content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .active_layer_has_pixels,
+            "a shape layer owns no pixel store, so the hint stays"
+        );
+
+        let (rows, _) = layer_rows(&content, cx);
+        let raster_row = rows
+            .iter()
+            .find(|row| !row.name.starts_with("Shape"))
+            .map(|row| row.id)
+            .expect("the fixture's raster layer is projected");
+        window.click(format!("layer-row-{raster_row}"), cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).selected_layer,
+            raster_row,
+            "the row click selects the raster layer"
+        );
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .active_layer_has_pixels,
+            "a raster layer owns a pixel store"
+        );
+
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        click_doc(window, (w, h), (0.5, 0.5), cx);
+        assert!(
+            !content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .active_layer_has_pixels,
+            "a text layer owns no pixel store, so the hint stays"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn text_click_adds_a_text_layer(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

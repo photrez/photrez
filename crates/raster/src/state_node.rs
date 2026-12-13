@@ -149,12 +149,9 @@ impl Drop for StateNode {
 }
 
 /// Byte-free seam over the current canonical `StateNode`; pixel bytes stay in
-/// the shared `Arc<[u8]>` buffers.
+/// the shared `Arc<[u8]>` buffers. Superseded states are retained only by the
+/// history stream that holds them, never by this seam.
 pub struct LayerState {
-    /// The layer's permanent anchor state (state[0]); always alive.
-    // Its only reader is byte accounting, which is test-only.
-    #[allow(dead_code)]
-    base: Arc<StateNode>,
     /// Strong `Arc` of the live current state; the caller owns any cursor or
     /// history stream.
     current_arc: Arc<StateNode>,

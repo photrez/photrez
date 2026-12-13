@@ -332,8 +332,8 @@ fn double_clicking_a_text_layer_opens_its_editor(cx: &mut gpui_kit::TestAppConte
     .expect("test window remains open");
 }
 
-/// The reference starts a text edit from the layer row, not a rename: a
-/// double-click on a text layer's name in the Layers panel opens its editor.
+/// A text edit starts from the layer row, not a rename: a double-click on a
+/// text layer's name in the Layers panel opens its editor.
 #[gpui_kit::test]
 fn double_clicking_a_text_layer_row_opens_its_editor(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

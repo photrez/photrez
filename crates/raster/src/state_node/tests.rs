@@ -28,6 +28,25 @@ fn arc_refcount_zero_ref_reclaimed() {
     assert!(weak.upgrade().is_none(), "zero-ref reclaimed");
 }
 
+// A superseded state is reclaimed once the history pair that names it is
+// dropped: `LayerState` keeps no permanent anchor.
+#[test]
+fn superseded_state_is_reclaimed_without_history() {
+    let mut ls = LayerState::new(512, 512, &row_major(512, 512, 1), 0);
+    let weak = Arc::downgrade(&ls.current_state());
+    let region = RegionChange::new(0, 0, 16, 16, vec![9u8; 16 * 16 * 4]);
+    let (before, _after) = ls.cow_batch(&[region], 0);
+    assert!(
+        weak.upgrade().is_some(),
+        "the returned history pair still names the superseded state"
+    );
+    drop(before);
+    assert!(
+        weak.upgrade().is_none(),
+        "the seam must not pin a permanent anchor"
+    );
+}
+
 // (2) I1 immutability: a published (shared) Arc cannot be mutated.
 #[test]
 fn immutability_published_shared_cannot_mutate() {

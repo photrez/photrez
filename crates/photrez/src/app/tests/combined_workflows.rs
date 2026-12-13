@@ -765,9 +765,9 @@ fn unlocked_layer_row_drag_arms_the_drag_flag(cx: &mut gpui_kit::TestAppContext)
     .expect("test window remains open");
 }
 
-/// The reference refuses to start a layer drag on a locked row (a background
-/// layer is the exception). No drag means no drag flag and no reorder, even
-/// when the pointer moves onto another row.
+/// A locked row refuses to start a layer drag (a background layer is the
+/// exception). No drag means no drag flag and no reorder, even when the
+/// pointer moves onto another row.
 #[gpui_kit::test]
 fn locked_layer_row_does_not_start_a_drag(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
