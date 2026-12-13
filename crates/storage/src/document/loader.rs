@@ -610,3 +610,49 @@ pub(super) fn resource_limit(message: impl Into<String>) -> ServiceError {
 pub(super) fn gap(message: &str) -> ServiceError {
     validation(format!("GAP: {message}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loaded(document: Document) -> LoadedDocument {
+        LoadedDocument {
+            document,
+            display_width: 0,
+            display_height: 0,
+            display_rgba: Vec::new(),
+            session_meta: DocumentSessionMeta::default(),
+        }
+    }
+
+    /// `live_document` reads the id from the same view it compares against, so
+    /// an empty or malformed id used to pass the identity check.
+    #[test]
+    fn live_document_refuses_an_empty_or_invalid_canonical_id() {
+        let empty = loaded(Document::new());
+        assert_eq!(empty.document_id(), "");
+        let error = empty
+            .live_document(empty.content_snapshot())
+            .expect_err("an empty canonical id must be refused");
+        assert_eq!(error.code(), "E_VALIDATION");
+        assert!(error.to_string().contains("must not be empty"), "{error}");
+
+        let mut document = Document::new();
+        document
+            .seed(PtzDocumentContent {
+                id: "not a layer id".to_owned(),
+                name: "invalid".to_owned(),
+                width: 0.0,
+                height: 0.0,
+                layers: Vec::new(),
+                selection: None,
+            })
+            .expect("the core owner accepts any non-empty id");
+        let invalid = loaded(document);
+        assert_eq!(invalid.document_id(), "not a layer id");
+        let error = invalid
+            .live_document(invalid.content_snapshot())
+            .expect_err("an invalid canonical id must be refused");
+        assert_eq!(error.code(), "E_VALIDATION");
+    }
+}

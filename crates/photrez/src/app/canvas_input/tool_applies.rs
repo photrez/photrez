@@ -199,8 +199,8 @@ impl App {
             },
             arrow_head,
         };
-        let id = next_layer_id();
         let doc_id = self.active_doc_id()?;
+        let id = self.next_unused_layer_id(&doc_id)?;
         let result = self.apply_core_command(
             &doc_id,
             Command::AddLayer {
@@ -262,9 +262,9 @@ impl App {
             stroke,
             ..Default::default()
         };
-        let id = next_layer_id();
-        let edit_id = id.clone();
         let doc_id = self.active_doc_id()?;
+        let id = self.next_unused_layer_id(&doc_id)?;
+        let edit_id = id.clone();
         self.apply_core_command(
             &doc_id,
             Command::AddLayer {

@@ -583,3 +583,93 @@ fn drop_below_the_pinned_background_row_lands_above_it(cx: &mut gpui_kit::TestAp
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn a_failed_cross_document_drop_removes_the_seeded_buffer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, app, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let source_id = app
+            .read(cx)
+            .active_core_layer_ids_for_test()
+            .first()
+            .cloned()
+            .expect("fixture layer");
+        app.update(cx, |app, cx| {
+            app.create_document(8, 8, cx)
+                .expect("blank target document");
+        });
+        window.render_frame(cx);
+        let target_doc = app
+            .read(cx)
+            .open_tab_ids_for_test()
+            .last()
+            .cloned()
+            .expect("target tab");
+        app.update(cx, |app, cx| {
+            crate::app::layers::fail_next_structural_apply_for_test();
+            let result =
+                crate::app::canvas_input::with_layer_ids_for_test(&["rollback-probe"], || {
+                    app.layer_drag_impl(
+                        &LayerDragPayload {
+                            source_doc_id: FIXTURE_DOC.to_string(),
+                            core_id: Some(source_id),
+                            row_id: 0,
+                        },
+                        LayerDropTarget::Tab {
+                            doc_id: target_doc.clone(),
+                        },
+                        false,
+                        cx,
+                    )
+                });
+            assert!(result.is_err(), "the injected apply failure is reported");
+            assert!(
+                app.sessions
+                    .get(&target_doc)
+                    .expect("the target stays open")
+                    .loaded_document()
+                    .document
+                    .get_layer("rollback-probe")
+                    .is_none(),
+                "the seeded buffer is removed"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_failed_file_drop_removes_the_seeded_buffer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, app, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        app.update(cx, |app, cx| {
+            crate::app::layers::fail_next_structural_apply_for_test();
+            let result =
+                crate::app::canvas_input::with_layer_ids_for_test(&["rollback-probe"], || {
+                    app.drop_files_as_layers(
+                        &[PathBuf::from(FIXTURE_PNG)],
+                        FIXTURE_DOC,
+                        (0.0, 0.0),
+                        false,
+                        cx,
+                    )
+                });
+            assert!(result.is_err(), "the injected apply failure is reported");
+            assert!(
+                app.sessions
+                    .get(FIXTURE_DOC)
+                    .expect("the document stays open")
+                    .loaded_document()
+                    .document
+                    .get_layer("rollback-probe")
+                    .is_none(),
+                "the seeded buffer is removed"
+            );
+        });
+    })
+    .expect("test window remains open");
+}

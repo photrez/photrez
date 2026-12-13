@@ -612,6 +612,63 @@ fn multi_layer_archive_layers(
     writer.finish().expect("ZIP archive finishes").into_inner()
 }
 
+/// A 1x1 document holding one raster layer per `(id, rgba)` in stack order.
+pub(super) fn archive_with_layers(layers: &[(&str, [u8; 4])]) -> Vec<u8> {
+    use std::io::Write as _;
+
+    let metadata_layers: Vec<serde_json::Value> = layers
+        .iter()
+        .map(|(id, _)| {
+            serde_json::json!({
+                "id": id,
+                "name": id,
+                "type": "raster",
+                "visible": true,
+                "opacity": 1.0,
+                "locked": false,
+                "blendMode": "normal",
+                "transform": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "scaleX": 1.0,
+                    "scaleY": 1.0,
+                    "rotation": 0.0,
+                    "flipH": false,
+                    "flipV": false
+                },
+                "width": 1,
+                "height": 1
+            })
+        })
+        .collect();
+    let metadata = serde_json::to_vec(&serde_json::json!({
+        "format": "photrez-ptz",
+        "version": 3,
+        "id": "id-doc",
+        "name": "Id document",
+        "width": 1,
+        "height": 1,
+        "layers": metadata_layers
+    }))
+    .expect("metadata serializes");
+    let mut entries: Vec<(String, Vec<u8>)> = vec![("document.json".to_string(), metadata)];
+    for (id, rgba) in layers {
+        entries.push((
+            format!("layers/{id}.png"),
+            photrez_core::pixel::export::encode_image(1, 1, rgba, "png", 100)
+                .expect("test PNG encodes"),
+        ));
+    }
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in entries {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("ZIP entry starts");
+        writer.write_all(&bytes).expect("ZIP entry is written");
+    }
+    writer.finish().expect("ZIP archive finishes").into_inner()
+}
+
 /// A multi-layer project must open and print its composited bytes, not a
 /// single layer's pixels.
 #[gpui_kit::test]

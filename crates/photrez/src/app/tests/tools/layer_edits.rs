@@ -888,3 +888,32 @@ fn text_stroke_popover_edits_the_layer_and_the_next_text_defaults(
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn empty_text_rasterizes_to_a_transparent_one_by_one_bitmap(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.5, 0.5), (0.5, 0.5), cx);
+        let layer_id = content
+            .read(cx)
+            .text_layer_id_for_test()
+            .expect("the text tool created a layer");
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.text_edit = None);
+            app.rasterize_selected_layer(cx)
+                .expect("empty text rasterizes to a transparent bitmap");
+        });
+        let (width, height, rgba) = content
+            .read(cx)
+            .core_layer_pixels_for_test(&layer_id)
+            .expect("the rasterized layer carries pixels");
+        assert_eq!((width, height), (1, 1));
+        assert_eq!(rgba, vec![0, 0, 0, 0]);
+    })
+    .expect("test window remains open");
+}
