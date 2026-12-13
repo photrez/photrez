@@ -160,7 +160,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: crate-ci/typos@ec1eb601fff9480611158c3eee8c278f614174b9
+      - uses: crate-ci/typos@60a2afeaf487a76eaa8b72f1dae230838b6cd720
 
   # ─── SECURITY: dependency audit (informational, non-blocking) ───
   # For a small OSS project the audit runs as a warning, not a hard gate: a
