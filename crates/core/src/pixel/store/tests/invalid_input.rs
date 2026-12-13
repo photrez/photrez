@@ -143,7 +143,7 @@ fn write_region_rejects_length_mismatch_without_mutation_then_accepts_valid_writ
     assert!(matches!(invalid, Ok(None)));
     assert_eq!(observable_layer_state(&r, "invalid-input", "layer"), before);
 
-    let (_, _, epoch, version) = r
+    let (_, epoch, version) = r
         .write_region("invalid-input", "layer", 1, 1, 1, 1, vec![9; 4])
         .expect("valid write after refusal");
     let after = observable_layer_state(&r, "invalid-input", "layer");

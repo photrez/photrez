@@ -1,6 +1,6 @@
 //! Tests for the paint reference rasterizer's digest and patch shape.
 
-use crate::paint::raster::{RasterDab, RasterTip, raster_shadow};
+use crate::paint::raster::{RasterDab, RasterTip, raster_shadow, rasterize_dabs};
 
 struct TipBuf {
     data: Vec<u8>,
@@ -41,10 +41,10 @@ fn soft_tip(buf: &mut TipBuf, size: usize) -> RasterTip<'_> {
     }
 }
 
-/// Perf baseline for Rust dab-semantics commit cost. `#[ignore]`d so normal
+/// Perf baseline for Rust dab-semantics cost. `#[ignore]`d so normal
 /// `cargo test` is unaffected. Run with:
-///   cargo test -p photrez-core --release raster_shadow_bench -- --ignored --nocapture
-/// Measures the canonical-commit path (base=Some: composite onto existing
+///   cargo test -p photrez-raster --release raster_shadow_bench -- --ignored --nocapture
+/// Measures the reference shadow path (base=Some: composite onto existing
 /// pixels, so prep is skipped). `raster_us`/`patchgen_us` are self-reported
 /// by ShadowMeta; wall includes the base Vec clone (allocation overhead).
 #[test]
@@ -58,7 +58,7 @@ fn raster_shadow_bench_scale() {
     let brushes: [f64; 4] = [32.0, 64.0, 128.0, 256.0];
     let dab_counts: [usize; 4] = [4, 16, 32, 64];
     let mean = |v: &[u128]| v.iter().sum::<u128>() / v.len() as u128;
-    println!("\nraster_shadow baseline (canonical commit: base=Some, 1024x1024)");
+    println!("\nraster_shadow baseline (reference path: base=Some, 1024x1024)");
     println!("brush  dabs   raster_us  patchgen_us  wall_us   p50_rast  p95_rast");
     for brush in brushes {
         let bs = brush as usize;
@@ -121,6 +121,46 @@ fn raster_shadow_bench_scale() {
                 rast[(rast.len() * 95 / 100).min(rast.len() - 1)]
             );
         }
+    }
+}
+
+#[test]
+fn rasterize_dabs_matches_the_shadow_tile_bytes() {
+    let (w, h) = (300usize, 280usize);
+    let base: Vec<u8> = (0..w * h * 4)
+        .map(|i| if i % 4 == 3 { 255 } else { (i * 13) as u8 })
+        .collect();
+    let mut tb = TipBuf { data: Vec::new() };
+    let tip = soft_tip(&mut tb, 24);
+    let dabs: Vec<RasterDab> = (0..6)
+        .map(|i| RasterDab {
+            x: 40.0 + i as f64 * 37.5,
+            y: 60.0 + (i % 3) as f64 * 51.25,
+            alpha: 0.65,
+        })
+        .collect();
+
+    let (_, shadow_tiles) = raster_shadow(
+        w,
+        h,
+        true,
+        Some(base.clone()),
+        false,
+        24.0,
+        &dabs,
+        &tip,
+        true,
+    );
+    let (_, prod_tiles) = rasterize_dabs(w, h, base, false, 24.0, &dabs, &tip);
+
+    assert_eq!(prod_tiles.len(), shadow_tiles.len());
+    for (prod, shadow) in prod_tiles.iter().zip(&shadow_tiles) {
+        assert_eq!(
+            (prod.x, prod.y, prod.w, prod.h),
+            (shadow.x, shadow.y, shadow.w, shadow.h),
+            "tile geometry diverged"
+        );
+        assert_eq!(prod.data, shadow.data, "tile bytes diverged");
     }
 }
 

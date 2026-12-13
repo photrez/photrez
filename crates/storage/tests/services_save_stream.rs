@@ -144,11 +144,9 @@ fn approved_fixture_loads_to_canonical_rgba() {
     assert_eq!(content.layers.len(), 1);
     assert_eq!(content.layers[0].id, "raster-1");
 
-    let snapshot = loaded.document_snapshot();
-    assert_eq!(snapshot.id, "bounded-raster-doc");
-    assert_eq!(snapshot.active_layer_id, None);
-    assert_eq!(snapshot.viewport.zoom, 1.0);
-    assert!(!snapshot.dirty);
+    let session = loaded.session_meta();
+    assert_eq!(session.active_layer_id, None);
+    assert_eq!(session.viewport.zoom, 1.0);
 
     let (width, height, rgba) = loaded.canonical_rgba();
     assert_eq!((width, height), (2, 1));

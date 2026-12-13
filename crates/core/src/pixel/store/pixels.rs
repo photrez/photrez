@@ -1,5 +1,7 @@
 use super::PixelStoreRegistry;
-use crate::raster::paint::raster::{RasterDab, RasterTip, raster_shadow};
+#[cfg(test)]
+use crate::raster::paint::raster::raster_shadow;
+use crate::raster::paint::raster::{RasterDab, RasterTip, rasterize_dabs};
 use crate::raster::tile::TilePatch;
 use std::time::Instant;
 
@@ -17,7 +19,7 @@ pub struct CommitPhases {
     pub apply_us: u64,
 }
 
-/// Straight-alpha -> premultiplied (matches `raster_shadow`'s internal math).
+/// Straight-alpha -> premultiplied (matches the rasterizer's internal math).
 fn premul(buf: &[u8], i: usize) -> [u8; 4] {
     let a = buf[i + 3] as u64;
     if a == 0 {
@@ -63,7 +65,7 @@ impl PixelStoreRegistry {
     }
 
     /// Fill: write an explicit RGBA region as ONE `Pixel` entry, returning
-    /// `(before_tiles, after_tiles, epoch, version)`.
+    /// `(after_tiles, epoch, version)`.
     #[allow(clippy::too_many_arguments)] // flat args mirror the pixel-write command struct
     pub fn write_region(
         &mut self,
@@ -74,7 +76,7 @@ impl PixelStoreRegistry {
         w: usize,
         h: usize,
         rgba: Vec<u8>,
-    ) -> Option<(Vec<TilePatch>, Vec<TilePatch>, u64, u64)> {
+    ) -> Option<(Vec<TilePatch>, u64, u64)> {
         // Validate layer and bounds BEFORE opening a history entry, so a failed
         // write leaves no phantom cursor movement.
         if x < 0 || y < 0 || w == 0 || h == 0 {
@@ -105,7 +107,6 @@ impl PixelStoreRegistry {
         let tx1 = ((x as usize + w - 1) / TW).min(cols - 1);
         let ty1 = ((y as usize + h - 1) / TW).min(rows - 1);
 
-        let mut before = Vec::new();
         let mut after = Vec::new();
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
@@ -113,14 +114,12 @@ impl PixelStoreRegistry {
                 let tile_y = (ty * TW) as i64;
                 let tile_w = TW.min(lw as usize - tx * TW);
                 let tile_h = TW.min(lh as usize - ty * TW);
-                // BEFORE = the exact canonical pre-image.
-                let b_data = {
+                // AFTER = the canonical pre-image with the region span replaced
+                // by `rgba`, so a partially covered tile keeps its other pixels.
+                let mut a_data = {
                     let layer = self.docs.get(doc_id)?.layers.get(layer_id)?;
                     layer.snapshot_region(tile_x, tile_y, tile_w, tile_h)
                 };
-                // AFTER = BEFORE with the region span replaced by `rgba`, so a
-                // partially covered tile keeps its other pixels.
-                let mut a_data = b_data.clone();
                 let rx0 = x.max(tile_x);
                 let ry0 = y.max(tile_y);
                 let rx1 = x_end.min(tile_x + tile_w as i64);
@@ -135,13 +134,6 @@ impl PixelStoreRegistry {
                         a_data[d_off..d_off + len].copy_from_slice(&rgba[s_off..s_off + len]);
                     }
                 }
-                before.push(TilePatch {
-                    x: tile_x,
-                    y: tile_y,
-                    w: tile_w,
-                    h: tile_h,
-                    data: b_data,
-                });
                 after.push(TilePatch {
                     x: tile_x,
                     y: tile_y,
@@ -151,8 +143,7 @@ impl PixelStoreRegistry {
                 });
             }
         }
-        let (after, epoch, version) = self.apply_pixel_patch(doc_id, layer_id, after)?;
-        Some((before, after, epoch, version))
+        self.apply_pixel_patch(doc_id, layer_id, after)
     }
 
     #[allow(clippy::too_many_arguments)] // flat args mirror the compute-commit command struct
@@ -168,10 +159,10 @@ impl PixelStoreRegistry {
         tip: &RasterTip,
         include_tiles: bool,
         phases: &mut CommitPhases,
-    ) -> Option<(Vec<TilePatch>, Vec<TilePatch>)> {
+    ) -> Option<Vec<TilePatch>> {
         let layer = self.docs.get(doc_id)?.layers.get(layer_id)?;
         if dabs.is_empty() {
-            return Some((Vec::new(), Vec::new()));
+            return Some(Vec::new());
         }
         let (crop_x, crop_y, crop_w, crop_h) = commit_crop_rect(w, h, brush, dabs)?;
         phases.crop_x = crop_x as u32;
@@ -179,7 +170,7 @@ impl PixelStoreRegistry {
         phases.crop_w = crop_w as u32;
         phases.crop_h = crop_h as u32;
 
-        // Canonical store is straight-alpha; `raster_shadow` composites in
+        // Canonical store is straight-alpha; the rasterizer composites in
         // premultiplied space, so premultiply only the crop before handing it over.
         let started = Instant::now();
         let mut base_premult = Vec::with_capacity(crop_w.saturating_mul(crop_h).saturating_mul(4));
@@ -206,51 +197,20 @@ impl PixelStoreRegistry {
                 alpha: dab.alpha,
             })
             .collect();
-        let (meta, after_out) = raster_shadow(
-            crop_w,
-            crop_h,
-            true,
-            Some(base_premult),
-            eraser,
-            brush,
-            &shifted,
-            tip,
-            include_tiles,
-        );
-        phases.raster_us = u64::try_from(meta.raster_us).unwrap_or(u64::MAX);
-        phases.patch_us = u64::try_from(meta.patchgen_us).unwrap_or(u64::MAX);
+        let (timings, mut after) =
+            rasterize_dabs(crop_w, crop_h, base_premult, eraser, brush, &shifted, tip);
+        phases.raster_us = u64::try_from(timings.raster_us).unwrap_or(u64::MAX);
+        phases.patch_us = u64::try_from(timings.patchgen_us).unwrap_or(u64::MAX);
+        if !include_tiles {
+            after.clear();
+        }
 
-        // Shift the crop-local tiles back into document space.
-        let after: Vec<TilePatch> = after_out
-            .iter()
-            .map(|t| TilePatch {
-                x: t.x + crop_x as i64,
-                y: t.y + crop_y as i64,
-                w: t.w,
-                h: t.h,
-                data: t.data.clone(),
-            })
-            .collect();
-        // `before` = same geometry, straight-alpha, extracted from the canonical buffer.
-        let before: Vec<TilePatch> = after
-            .iter()
-            .map(|t| {
-                let mut data = vec![0u8; t.w * t.h * 4];
-                for row in 0..t.h as i64 {
-                    let src = (((t.y + row) * w as i64 + t.x) * 4) as usize;
-                    let dst = (row * t.w as i64 * 4) as usize;
-                    data[dst..dst + t.w * 4].copy_from_slice(&layer.pixels[src..src + t.w * 4]);
-                }
-                TilePatch {
-                    x: t.x,
-                    y: t.y,
-                    w: t.w,
-                    h: t.h,
-                    data,
-                }
-            })
-            .collect();
-        Some((before, after))
+        // Shift the crop-local tiles back into document space in place.
+        for tile in &mut after {
+            tile.x += crop_x as i64;
+            tile.y += crop_y as i64;
+        }
+        Some(after)
     }
 
     /// Full-layer reference used only to prove the bounded pass emits the same
@@ -268,7 +228,7 @@ impl PixelStoreRegistry {
         dabs: &[RasterDab],
         tip: &RasterTip,
         include_tiles: bool,
-    ) -> Option<(Vec<TilePatch>, Vec<TilePatch>)> {
+    ) -> Option<Vec<TilePatch>> {
         let layer = self.docs.get(doc_id)?.layers.get(layer_id)?;
         let mut base_premult = Vec::with_capacity(layer.pixels.len());
         let mut i = 0;
@@ -291,39 +251,22 @@ impl PixelStoreRegistry {
             tip,
             include_tiles,
         );
-        let after: Vec<TilePatch> = after_out
-            .iter()
-            .map(|t| TilePatch {
-                x: t.x,
-                y: t.y,
-                w: t.w,
-                h: t.h,
-                data: t.data.clone(),
-            })
-            .collect();
-        let before: Vec<TilePatch> = after_out
-            .iter()
-            .map(|t| {
-                let mut data = vec![0u8; t.w * t.h * 4];
-                for row in 0..t.h as i64 {
-                    let src = (((t.y + row) * w as i64 + t.x) * 4) as usize;
-                    let dst = (row * t.w as i64 * 4) as usize;
-                    data[dst..dst + t.w * 4].copy_from_slice(&layer.pixels[src..src + t.w * 4]);
-                }
-                TilePatch {
+        Some(
+            after_out
+                .into_iter()
+                .map(|t| TilePatch {
                     x: t.x,
                     y: t.y,
                     w: t.w,
                     h: t.h,
-                    data,
-                }
-            })
-            .collect();
-        Some((before, after))
+                    data: t.data,
+                })
+                .collect(),
+        )
     }
 
     /// Ensure the layer exists, compute the composite and apply it through
-    /// history. Returns `(before, after, epoch, version)`.
+    /// history. Returns `(after, epoch, version)`.
     #[allow(clippy::too_many_arguments)] // flat args mirror the commit-pixels command struct
     pub fn commit_pixels(
         &mut self,
@@ -337,7 +280,7 @@ impl PixelStoreRegistry {
         dabs: &[RasterDab],
         tip: &RasterTip,
         include_tiles: bool,
-    ) -> Option<(Vec<TilePatch>, Vec<TilePatch>, u64, u64)> {
+    ) -> Option<(Vec<TilePatch>, u64, u64)> {
         self.commit_pixels_with_phases(
             doc_id,
             layer_id,
@@ -369,7 +312,7 @@ impl PixelStoreRegistry {
         tip: &RasterTip,
         include_tiles: bool,
         phases: Option<&mut CommitPhases>,
-    ) -> Option<(Vec<TilePatch>, Vec<TilePatch>, u64, u64)> {
+    ) -> Option<(Vec<TilePatch>, u64, u64)> {
         // Ensure-if-absent: Rust is the single source of truth for existence.
         if self.get_layer(doc_id, layer_id).is_none() {
             self.add_layer(doc_id, layer_id, w as u32, h as u32, bytes)
@@ -380,7 +323,7 @@ impl PixelStoreRegistry {
             Some(phases) => phases,
             None => &mut fallback,
         };
-        let (before, after) = self.compute_commit_inner(
+        let after = self.compute_commit_inner(
             doc_id,
             layer_id,
             w,
@@ -395,7 +338,7 @@ impl PixelStoreRegistry {
         let started = Instant::now();
         let (after, epoch, version) = self.apply_pixel_patch(doc_id, layer_id, after)?;
         phases.apply_us = micros(started);
-        Some((before, after, epoch, version))
+        Some((after, epoch, version))
     }
 
     /// Undo via the unified stream, returning `(layer_id, tiles, epoch,
@@ -446,7 +389,7 @@ fn micros(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
-/// Tile-aligned rectangle covering every dab: `raster_shadow` extracts whole
+/// Tile-aligned rectangle covering every dab: the rasterizer extracts whole
 /// 256 px tiles, so a mid-tile crop would emit a mismatched partial edge tile.
 fn commit_crop_rect(
     w: usize,
@@ -470,7 +413,7 @@ fn commit_crop_rect(
         max_x = max_x.max(dab.x);
         max_y = max_y.max(dab.y);
     }
-    // Must match `raster_shadow`'s own dirty bbox margins exactly.
+    // Must match the rasterizer's own dirty bbox margins exactly.
     let margin = (brush / 2.0).ceil() as i64 + 2;
     let x0 = ((min_x.floor() as i64) - margin).clamp(0, w as i64 - 1);
     let y0 = ((min_y.floor() as i64) - margin).clamp(0, h as i64 - 1);

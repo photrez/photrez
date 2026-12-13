@@ -1,4 +1,5 @@
-//! Differential proof for the hoisted tip-column mapping in `raster_shadow`.
+//! Differential proof for the hoisted tip-column mapping in the shared dab
+//! rasterizer.
 //!
 //! The optimised loop precomputes the per-column tip lookup and hoists the
 //! per-dab alpha, which changes no arithmetic. This test keeps the original
@@ -174,7 +175,7 @@ fn hoisted_tip_mapping_is_byte_identical() {
 /// phase, because the end-to-end pointer workload is not deterministic across
 /// runs (different synthetic positions change `changed_pixels` per stroke).
 /// Ignored by default so CI stays fast; run explicitly:
-/// `cargo test -p photrez-core --lib exactness -- --ignored --nocapture`
+/// `cargo test -p photrez-raster --lib exactness -- --ignored --nocapture`
 #[test]
 #[ignore = "timing probe: run explicitly when changing the raster kernel"]
 fn raster_kernel_ab_on_identical_input() {

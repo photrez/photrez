@@ -440,7 +440,7 @@ impl App {
             .sessions
             .get(&doc_id)?
             .loaded_document()
-            .document_snapshot()
+            .session_meta()
             .viewport;
         Some((viewport.pan_x, viewport.pan_y, viewport.zoom))
     }

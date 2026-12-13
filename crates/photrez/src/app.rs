@@ -586,7 +586,10 @@ impl App {
             let _ = self.commit_text_edit(cx);
         }
         let doc_id = loaded.document_id().to_owned();
-        let display_name = loaded.document_snapshot().name.clone();
+        let display_name = loaded
+            .content_snapshot()
+            .map(|content| content.name.to_owned())
+            .ok_or_else(|| "loaded document content is missing".to_owned())?;
         let display_name_for_tab = display_name.clone();
         let active_id = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
         let recent_path = source_path.clone();
