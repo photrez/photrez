@@ -113,13 +113,7 @@ impl Document {
         };
         if !self.state_nodes.contains_key(layer_id) {
             let layer = self.layers.get(layer_id)?;
-            let ls = LayerState::new(
-                layer_id,
-                layer.width,
-                layer.height,
-                &layer.pixels,
-                layer.epoch(),
-            );
+            let ls = LayerState::new(layer.width, layer.height, &layer.pixels, layer.epoch());
             self.state_nodes.insert(layer_id.to_string(), ls);
         }
         let ls = self.state_nodes.get_mut(layer_id)?;
@@ -182,9 +176,12 @@ impl Document {
     /// step, or one press undoes twice.
     pub fn apply_command(
         &mut self,
-        envelope: crate::wire::command::CommandEnvelope,
+        (command, expected_version): (
+            crate::wire::command::Command,
+            Option<crate::wire::command::DocumentVersion>,
+        ),
     ) -> Result<crate::wire::command::CommandResult, crate::protocol::ProtocolError> {
-        let mut result = self.history.apply(envelope)?;
+        let mut result = self.history.apply((command, expected_version))?;
         if let Some(plan) = self.history.pending_crop_bake.take() {
             self.apply_crop_bake(plan);
         }

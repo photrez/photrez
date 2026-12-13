@@ -96,7 +96,7 @@ fn open_app_sized(
 }
 
 /// The active tab's underline must not move the label: active and inactive
-/// labels sit on one baseline, the way the reference draws its underline as an
+/// labels sit on one baseline, the way the 0.1 build draws its underline as an
 /// absolute overlay.
 #[gpui_kit::test]
 fn active_tab_label_sits_on_the_inactive_baseline(cx: &mut TestAppContext) {
@@ -572,7 +572,7 @@ fn dock_columns_and_navigator_match_mounted_geometry(cx: &mut TestAppContext) {
 }
 
 /// Below the narrow breakpoint (1024 px) the dock must stack into a single
-/// 272 px column, matching the reference's below-lg single-column layout:
+/// 272 px column, matching the 0.1 build's below-lg single-column layout:
 /// inspector above the layer dock, Navigator pinned to the dock bottom.
 #[gpui_kit::test]
 fn narrow_windows_stack_the_dock_into_one_column(cx: &mut TestAppContext) {

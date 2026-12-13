@@ -200,11 +200,10 @@ pub fn run() {
                 displays.get(index).map(|display| display.id()),
             ),
             None => (
-                // Open maximized on first run, matching the legacy layout's
-                // maximized window. Keep the baseline centred rect as the
-                // restore bounds so unmaximizing returns to a usable size
-                // rather than the whole display. A saved geometry still wins,
-                // so a window the user resized last session is restored.
+                // Open maximized on first run. Keep the baseline centred rect
+                // as the restore bounds so unmaximizing returns to a usable
+                // size rather than the whole display. A saved geometry still
+                // wins, so a window the user resized last session is restored.
                 WindowBounds::Maximized(
                     WindowBounds::centered(size(px(CLIENT_W), px(CLIENT_H)), cx).get_bounds(),
                 ),
@@ -214,7 +213,7 @@ pub fn run() {
 
         // `appears_transparent` hands the whole top edge to our own title bar.
         // Without it the window shows two title bars: the OS caption plus the
-        // the native 46px one, including an inert second set of window buttons.
+        // native 46px one, including an inert second set of window buttons.
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("Photrez".into()),

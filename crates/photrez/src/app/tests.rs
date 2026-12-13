@@ -5,13 +5,6 @@ const EXPECTED_CANONICAL_RGBA: &[u8] = include_bytes!("../../tests/fixtures/boun
 
 pub(super) use crate::test_support::ScratchDirectory as TestDirectory;
 
-/// The bridge must return what the production reader parses, not a value
-/// of its own.
-#[test]
-fn bridge_returns_core_parsed_dimensions() {
-    assert_eq!(probe_document_size(), (1748.0, 1240.0));
-}
-
 #[test]
 fn startup_preparation_loads_bounded_fixture_into_canvas() {
     let directory = TestDirectory::new();

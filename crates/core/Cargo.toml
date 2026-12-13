@@ -19,7 +19,6 @@ photrez-document = { path = "../document" }
 photrez-format = { path = "../format" }
 photrez-raster = { path = "../raster" }
 photrez-render = { path = "../render" }
-serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]

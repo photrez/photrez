@@ -56,10 +56,9 @@ fn rust_i18n_placeholder_form(value: &str) -> String {
 }
 
 fn reference_leaves(code: &str) -> std::collections::BTreeMap<String, String> {
-    let text = std::fs::read_to_string(reference_path(code))
-        .expect("the reference catalog is in the tree");
-    let value: serde_json::Value =
-        serde_json::from_str(&text).expect("the reference catalog parses");
+    let text =
+        std::fs::read_to_string(reference_path(code)).expect("the fixture catalog is in the tree");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("the fixture catalog parses");
     let mut out = std::collections::BTreeMap::new();
     leaf_paths(&value, "", &mut out);
     out
@@ -169,7 +168,7 @@ fn catalog_matches_reference_plus_named_deltas() {
             assert_eq!(
                 reference[from],
                 native[to],
-                "{}: {to} must carry the reference text of {from}",
+                "{}: {to} must carry the fixture text of {from}",
                 locale.code()
             );
         }
@@ -197,7 +196,7 @@ fn catalog_matches_reference_plus_named_deltas() {
             assert_eq!(
                 native.get(key).map(String::as_str),
                 Some(rust_i18n_placeholder_form(value).as_str()),
-                "{}: shared key {key} diverges from the reference text",
+                "{}: shared key {key} diverges from the fixture text",
                 locale.code()
             );
         }

@@ -159,7 +159,6 @@ impl App {
                         brush,
                         &dabs,
                         &raster_tip,
-                        true,
                         Some(&mut commit_phases),
                     )
             }
@@ -174,7 +173,6 @@ impl App {
                     brush,
                     &dabs,
                     &raster_tip,
-                    true,
                 )
             }
         });

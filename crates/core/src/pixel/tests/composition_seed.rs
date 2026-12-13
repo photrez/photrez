@@ -15,12 +15,11 @@
 //! history entries (`Document::resize_layer` ->
 //! `History::invalidate_layer`).
 //!
-//! That is a claim about the CURSOR, so it can only be proven on the cursor. An
-//! emulated owner composes two independent pieces - a
-//! byte store and a history stream - that cannot express "a `Pixel` entry appeared and
-//! was then dropped" in one place: the byte store holds no entries, and the seed's
-//! writes are not what drives the stream. Here both live in one real
-//! `DocumentCore`.
+//! That is a claim about the CURSOR, so it can only be proven on the cursor. A
+//! split owner - a byte store beside a history stream - cannot express "a
+//! `Pixel` entry appeared and was then dropped" in one place: the byte store
+//! holds no entries, and the seed's writes are not what drives the stream. Here
+//! both live in one real `DocumentCore`.
 //!
 //! THE SEQUENCE, as the host issues it: a structural entry is already on the
 //! stream (the op's own layer-graph record), then the seed writes the whole layer
@@ -31,7 +30,7 @@
 
 use crate::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
 use crate::pixel::*;
-use crate::protocol::{Command, CommandEnvelope, PayloadKind};
+use crate::protocol::{Command, DocumentVersion, PayloadKind};
 
 /// The layer the composite was installed on.
 const SEED_LAYER: &str = "composite-dest-7c1e";
@@ -39,12 +38,8 @@ const SEED_LAYER: &str = "composite-dest-7c1e";
 /// layer-vector change rather than an add.
 const SEED_VICTIM: &str = "composite-victim-7c1e";
 
-fn envelope(cmd: Command) -> CommandEnvelope {
-    CommandEnvelope {
-        contract_version: crate::protocol::CONTRACT_VERSION,
-        expected_version: None,
-        command: cmd,
-    }
+fn envelope(cmd: Command) -> (Command, Option<DocumentVersion>) {
+    (cmd, None)
 }
 
 fn engine_layer(id: &str) -> PtzLayer {

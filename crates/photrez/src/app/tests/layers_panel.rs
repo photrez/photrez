@@ -92,7 +92,7 @@ fn row_eye_toggle_hides_the_layer_and_undo_restores_it(cx: &mut gpui_kit::TestAp
 }
 
 /// The row's eye leads: it sits at the row's 14px leading inset, left of the
-/// thumbnail, in a 24px button - the position the reference mounts it at -
+/// thumbnail, in a 24px button - the position the 0.1 build mounts it at -
 /// instead of hanging off the row's trailing end.
 #[gpui_kit::test]
 fn row_eye_leads_the_row_at_the_leading_inset(cx: &mut gpui_kit::TestAppContext) {
@@ -613,7 +613,7 @@ fn blend_menu_picks_difference_and_undoes_in_one_step(cx: &mut gpui_kit::TestApp
 }
 
 /// A double click on the row's name opens a focused rename prompt and Enter
-/// commits it - the reference starts a rename from the name, so the row
+/// commits it - the 0.1 build starts a rename from the name, so the row
 /// carries no pen button.
 fn double_click_name(window: &mut gpui_kit::Window, row: u64, cx: &mut gpui_kit::App) {
     let at = window.find(format!("layer-name-{row}")).bounds().center();
@@ -954,7 +954,7 @@ fn ctrl_click_and_plain_click_manage_the_multi_selection(cx: &mut gpui_kit::Test
     .expect("test window remains open");
 }
 
-/// The row marks its lock through the lock glyph alone, the way the reference
+/// The row marks its lock through the lock glyph alone, the way the 0.1 build
 /// does: no badge element exists at any lock state, and the round trip still
 /// works with the badge's row slot gone.
 /// Ctrl-clicking the only selected member empties the selection; the row

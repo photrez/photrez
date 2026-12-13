@@ -1,31 +1,14 @@
 use super::*;
 
-impl Arena {
-    /// Re-index an already-existing `Arc` into the arena as a `Weak`, so a
-    /// state returned by undo/redo stays reachable. Idempotent.
-    pub fn insert_weak_for(&mut self, node: &Arc<StateNode>) {
-        self.map.insert(node.id, Arc::downgrade(node));
-    }
-}
-
 impl LayerState {
-    pub fn new(layer_id: impl Into<String>, w: u32, h: u32, row_major: &[u8], epoch: u64) -> Self {
+    pub fn new(w: u32, h: u32, row_major: &[u8], epoch: u64) -> Self {
         assert!(w > 0 && h > 0, "layer dims must be > 0");
-        let mut arena = Arena::new();
-        let base_id = arena.allocate_id();
-        let base = arena.insert(tiled_state_node(base_id, w, h, row_major, epoch));
-        let current_id = base.id;
+        let base = Arc::new(tiled_state_node(w, h, row_major, epoch));
         let current_arc = base.clone();
-        LayerState {
-            layer_id: layer_id.into(),
-            arena,
-            current_id,
-            base,
-            current_arc,
-        }
+        LayerState { base, current_arc }
     }
 
-    /// The live current state, kept in lockstep with `current_id`.
+    /// The live current state.
     fn current(&self) -> &Arc<StateNode> {
         &self.current_arc
     }
@@ -36,13 +19,14 @@ impl LayerState {
 
     /// The permanent anchor state (`state[0]`). Always alive, so byte
     /// accounting must read it or it undercounts by a whole layer.
+    #[cfg(any(test, feature = "test-reference"))]
     pub fn base_state(&self) -> Arc<StateNode> {
         self.base.clone()
     }
 
     /// COW change regions into the current state and return the
     /// `(before, after)` pair for a history entry. The caller owns the cursor;
-    /// only intersecting tiles are rebuilt (I3/I4/I9).
+    /// only intersecting tiles are rebuilt.
     pub fn cow_batch(
         &mut self,
         changes: &[RegionChange],
@@ -87,22 +71,14 @@ impl LayerState {
                 *tile = TileRef::owning(tile.grid_x, tile.grid_y, tile_w, tile_h, &new_bytes);
             }
         }
-        let id = self.arena.allocate_id();
-        let after = self.arena.insert(StateNode::new(
-            id,
-            tiles,
-            StateMeta::new(w, h, before.meta.version + 1, epoch),
-        ));
-        self.current_id = id;
+        let after = Arc::new(StateNode::new(tiles, StateMeta::new(w, h, epoch)));
         self.current_arc = after.clone();
         (before, after)
     }
 
     /// Re-anchor the current state to an externally-owned `Arc<StateNode>`
-    /// after undo/redo, publishing it into the arena so `arena_has_current` holds.
+    /// after undo/redo.
     pub fn set_current(&mut self, node: Arc<StateNode>) {
-        self.arena.insert_weak_for(&node);
-        self.current_id = node.id;
         self.current_arc = node;
     }
 

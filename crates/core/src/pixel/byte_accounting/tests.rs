@@ -174,7 +174,7 @@ fn the_layer_anchor_is_counted_even_with_no_history() {
     // Touch the layer's state_node seam the way any commit does, WITHOUT
     // recording an entry, so the anchor is the only reachable state.
     let ls = reg.layer_state(&layer).expect("layer state materializes");
-    let (before, after) = ls.cow_batch(
+    ls.cow_batch(
         &[crate::raster::state_node::RegionChange::new(
             0,
             0,
@@ -183,11 +183,6 @@ fn the_layer_anchor_is_counted_even_with_no_history() {
             vec![1; 2 * 2 * 4],
         )],
         1,
-    );
-    assert_eq!(
-        before.id,
-        after.id.checked_sub(1).expect("ids advance"),
-        "sanity"
     );
 
     let g = reg.get_store_bytes().tile_graph;

@@ -70,7 +70,6 @@ pub(crate) enum EntryPayload {
 #[derive(Debug)]
 pub(crate) struct HistoryEntry {
     pub seq: u64,
-    pub group_id: u64,
     pub label: String,
     pub affected_layer_ids: Vec<String>,
     pub version_before: DocumentVersion,

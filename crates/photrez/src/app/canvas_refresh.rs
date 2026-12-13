@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui_kit::{AppContext, Context};
 use photrez_core::document::content::{LayerType, PtzDocumentContent};
-use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
+use photrez_core::protocol::Command;
 
 use super::App;
 use super::slider::PreviewInput;
@@ -620,11 +620,6 @@ impl App {
                 | Command::SetLayersLocked { .. }
         );
         let edit_refresh = self.command_edit_refresh(doc_id, &command);
-        let envelope = CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command,
-        };
         {
             let session = self
                 .sessions
@@ -633,8 +628,8 @@ impl App {
             session
                 .loaded_document_mut()
                 .document
-                .apply_command(envelope)
-                .map_err(|error| format!("{}: {}", error.code, error.message))?;
+                .apply_command((command, None))
+                .map_err(|error| error.to_string())?;
         }
         if unchanged_pixels_replace_pending_refresh(pixels_unchanged, self.canvas_refresh_active) {
             let _ = self.refresh_active_canvas_async(cx);
@@ -1442,10 +1437,8 @@ mod tests {
             }],
             selection: None,
         });
-        core.apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::ApplyCrop {
+        core.apply((
+            Command::ApplyCrop {
                 x: region[0].round(),
                 y: region[1].round(),
                 width: region[2].round(),
@@ -1456,7 +1449,8 @@ mod tests {
                 delete_cropped_pixels: false,
                 fill_background: None,
             },
-        })
+            None,
+        ))
         .expect("core ApplyCrop command");
         let applied = core.view();
         assert_eq!((applied.width, applied.height), (3.0, 3.0));

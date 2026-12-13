@@ -17,18 +17,14 @@ use crate::document::content::{
     BasicAdjustment, BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
 };
 use crate::pixel::*;
-use crate::protocol::{Command, CommandEnvelope, CommandResult, PayloadKind};
+use crate::protocol::{Command, CommandResult, DocumentVersion, PayloadKind};
 
 // Ids the fixture content carries.
 const BAKE_DOC: &str = "composition_bake_doc_9f3a";
 const BAKE_LAYER: &str = "bake-layer-9f3a";
 
-fn envelope(cmd: Command) -> CommandEnvelope {
-    CommandEnvelope {
-        contract_version: crate::protocol::CONTRACT_VERSION,
-        expected_version: None,
-        command: cmd,
-    }
+fn envelope(cmd: Command) -> (Command, Option<DocumentVersion>) {
+    (cmd, None)
 }
 
 // Adjustment the seeded layer carries, so SetAdjustment None has something to clear.
@@ -100,7 +96,7 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
         .expect("write_region must succeed");
     assert_eq!(v1, 1, "write_region advances version to v1");
 
-    // (b) Apply a REAL serde-envelope SetAdjustment None through the shared engine.
+    // (b) Apply a real SetAdjustment None command through the shared engine.
     let res: CommandResult = reg
         .history
         .apply(envelope(Command::SetAdjustment {

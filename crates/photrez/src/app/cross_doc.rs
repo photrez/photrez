@@ -12,9 +12,10 @@ use std::path::PathBuf;
 
 use gpui_kit::Context;
 use photrez_core::document::content::{LayerType, PtzLayer, Transform2D};
-use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
+use photrez_core::protocol::Command;
 
 use super::App;
+use super::layers::ApplyFailure;
 use crate::state::{NewDocBackground, ToastSeverity};
 
 /// The document's layer ceiling.
@@ -51,7 +52,7 @@ pub(crate) enum LayerDropTarget {
 /// panel tracks the pointer against the row's midline: the top half asks for
 /// `Above`, the bottom half for `Below`. Dropping `Below` the pinned
 /// Background row is clamped to `Above` by the caller, matching the drag-over
-/// clamp in the reference panel; the core engine re-seats the Background at
+/// clamp in the 0.1 build's panel; the core engine re-seats the Background at
 /// the bottom of the stack regardless.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InsertPosition {
@@ -133,21 +134,28 @@ impl App {
             // layer to the end of its own stack (never a silent no-op drop).
             let count = self.doc_layer_count(&target_doc_id)?;
             let source_index = self
-                .doc_layers(&target_doc_id)?
+                .sessions
+                .get(&target_doc_id)
+                .ok_or_else(|| "the document is not open".to_string())?
+                .loaded_document()
+                .content_snapshot()
+                .layers
                 .iter()
                 .position(|layer| layer.id == core_id)
                 .ok_or_else(|| "Layer was deleted. Drop cancelled.".to_string())?;
             if count == 0 || source_index + 1 == count {
                 return Ok(());
             }
-            return self.apply_doc_command(
-                &target_doc_id,
-                Command::Reorder {
-                    id: core_id.to_string(),
-                    to: count - 1,
-                },
-                cx,
-            );
+            return self
+                .apply_doc_command(
+                    &target_doc_id,
+                    Command::Reorder {
+                        id: core_id.to_string(),
+                        to: count - 1,
+                    },
+                    cx,
+                )
+                .map_err(ApplyFailure::into_message);
         }
 
         if alt && self.doc_layer_count(&payload.source_doc_id)? <= 1 {
@@ -202,10 +210,12 @@ impl App {
             },
             cx,
         ) {
-            if let Some(session) = self.sessions.get_mut(&target_doc_id) {
+            if !error.command_applied()
+                && let Some(session) = self.sessions.get_mut(&target_doc_id)
+            {
                 session.loaded_document_mut().document.remove_layer(&new_id);
             }
-            return Err(error);
+            return Err(error.into_message());
         }
         if alt {
             self.apply_doc_command(
@@ -214,7 +224,8 @@ impl App {
                     id: core_id.to_string(),
                 },
                 cx,
-            )?;
+            )
+            .map_err(ApplyFailure::into_message)?;
         }
         Ok(())
     }
@@ -316,10 +327,12 @@ impl App {
                 },
                 cx,
             ) {
-                if let Some(session) = self.sessions.get_mut(doc_id) {
+                if !error.command_applied()
+                    && let Some(session) = self.sessions.get_mut(doc_id)
+                {
                     session.loaded_document_mut().document.remove_layer(&id);
                 }
-                return Err(error);
+                return Err(error.into_message());
             }
             added += 1;
         }
@@ -334,9 +347,9 @@ impl App {
         doc_id: &str,
         command: Command,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ApplyFailure> {
         if let Some(error) = super::layers::injected_structural_failure() {
-            return Err(error);
+            return Err(ApplyFailure::rejected(error));
         }
         let added_layer = match &command {
             Command::AddLayer { id, .. } | Command::AddLayerWithState { id, .. } => {
@@ -344,41 +357,29 @@ impl App {
             }
             _ => None,
         };
-        let envelope = CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command,
-        };
         self.sessions
             .get_mut(doc_id)
-            .ok_or_else(|| "the document is not open".to_string())?
+            .ok_or_else(|| ApplyFailure::rejected("the document is not open"))?
             .loaded_document_mut()
             .document
-            .apply_command(envelope)
-            .map_err(|error| format!("{}: {}", error.code, error.message))?;
+            .apply_command((command, None))
+            .map_err(|error| ApplyFailure::rejected(error.to_string()))?;
         self.sessions
             .mark_history_dirty(doc_id)
-            .map_err(|error| format!("dirty state failed: {error:?}"))?;
+            .map_err(|error| ApplyFailure::after_apply(format!("dirty state failed: {error:?}")))?;
         let active = self
             .active_document
             .as_ref()
             .is_some_and(|document| document.doc_id == doc_id);
         if active {
             self.project_layers_with_selection(added_layer.as_deref(), cx);
-            self.refresh_after_edit(cx)?;
+            self.refresh_after_edit(cx)
+                .map_err(ApplyFailure::after_apply)?;
         } else {
             self.project_tabs(cx);
         }
         cx.notify();
         Ok(())
-    }
-
-    fn doc_layers(&self, doc_id: &str) -> Result<Vec<PtzLayer>, String> {
-        self.sessions
-            .get(doc_id)
-            .map(|session| session.loaded_document().content_snapshot())
-            .map(|content| content.to_ptz_content().layers)
-            .ok_or_else(|| "the document is not open".to_string())
     }
 
     fn doc_layer(&self, doc_id: &str, core_id: &str) -> Option<PtzLayer> {

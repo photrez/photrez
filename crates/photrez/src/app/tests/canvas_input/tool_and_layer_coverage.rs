@@ -668,6 +668,39 @@ fn a_failed_commit_removes_the_seeded_buffer(cx: &mut gpui_kit::TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_post_apply_failure_keeps_the_seeded_buffer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let before = content
+            .read(cx)
+            .active_core_layer_count_for_test()
+            .expect("the fixture has a layer count");
+        crate::app::canvas_input::with_layer_ids_for_test(&["keep-probe"], || {
+            content.update(cx, |app, cx| {
+                crate::app::layers::fail_next_structural_refresh_for_test();
+                app.add_empty_layer(cx);
+                assert!(
+                    app.core_layer_pixels_for_test("keep-probe").is_some(),
+                    "the applied layer keeps its buffer"
+                );
+                assert_eq!(
+                    app.active_core_layer_count_for_test(),
+                    Some(before + 1),
+                    "the applied command keeps its layer"
+                );
+            });
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn a_mid_loop_duplicate_failure_removes_seeded_buffers(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_archive_app(

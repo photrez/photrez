@@ -61,7 +61,7 @@ impl PixelLayer {
     }
 
     /// Enumerate every tile of the layer (256-grid) as absolute TilePatches.
-    /// Used by cache rehydration to refresh the host's derived cache from Rust.
+    #[cfg(test)]
     pub fn all_tiles(&self) -> Vec<TilePatch> {
         const TW: usize = 256;
         let cols = (self.width as usize).div_ceil(TW);
@@ -98,6 +98,7 @@ impl PixelLayer {
     /// The row-major buffer's own length, in bytes. O(1), and exact for the
     /// mirror: the buffer is allocated at `width*height*4` and never resized
     /// afterwards (a tile write copies into it, it does not grow it).
+    #[cfg(any(test, feature = "test-reference"))]
     pub fn row_major_bytes(&self) -> u64 {
         self.pixels.len() as u64
     }

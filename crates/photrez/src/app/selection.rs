@@ -6,7 +6,7 @@ use gpui_kit::Context;
 use photrez_core::document::content::{
     LayerType, PtzLayer, SelectionShape, SelectionState, Transform2D,
 };
-use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
+use photrez_core::protocol::Command;
 
 use super::App;
 use super::transform_geometry::{document_to_layer_local, rotated_rect_corners};
@@ -220,18 +220,13 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let doc_id = self.active_doc_id()?;
-        let envelope = CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command,
-        };
         self.sessions
             .get_mut(&doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document_mut()
             .document
-            .apply_command(envelope)
-            .map_err(|error| format!("{}: {}", error.code, error.message))?;
+            .apply_command((command, None))
+            .map_err(|error| error.to_string())?;
         cx.notify();
         Ok(())
     }
@@ -532,35 +527,33 @@ impl App {
             .document
             .add_layer(&new_id, clip.width, clip.height, clip.pixels)
             .map_err(|error| format!("cannot seed the pasted layer: {error}"))?;
-        let envelope = CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::AddLayer {
-                id: new_id.clone(),
-                name: "Pasted Layer".to_string(),
-                width: clip.width as f64,
-                height: clip.height as f64,
-                index: 0,
-                x: Some(x),
-                y: Some(y),
-                layer_type: Some(LayerType::Raster),
-                shape_params: None,
-                text_data: None,
-            },
-        };
         let applied = self
             .sessions
             .get_mut(&doc_id)
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document_mut()
             .document
-            .apply_command(envelope);
+            .apply_command((
+                Command::AddLayer {
+                    id: new_id.clone(),
+                    name: "Pasted Layer".to_string(),
+                    width: clip.width as f64,
+                    height: clip.height as f64,
+                    index: 0,
+                    x: Some(x),
+                    y: Some(y),
+                    layer_type: Some(LayerType::Raster),
+                    shape_params: None,
+                    text_data: None,
+                },
+                None,
+            ));
         if let Err(error) = applied {
             let _ = self
                 .sessions
                 .get_mut(&doc_id)
                 .map(|session| session.loaded_document_mut().document.remove_layer(&new_id));
-            return Err(format!("{}: {}", error.code, error.message));
+            return Err(error.to_string());
         }
         self.sessions
             .mark_history_dirty(&doc_id)

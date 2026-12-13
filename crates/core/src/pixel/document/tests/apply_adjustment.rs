@@ -3,15 +3,11 @@
 
 use crate::document::content::BasicAdjustment;
 use crate::pixel::Document;
-use crate::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
+use crate::protocol::{Command, DocumentVersion};
 use crate::wire::command::RasterizePixels;
 
-fn envelope(command: Command) -> CommandEnvelope {
-    CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command,
-    }
+fn envelope(command: Command) -> (Command, Option<DocumentVersion>) {
+    (command, None)
 }
 
 fn seeded_store_with(pixels: &[u8]) -> Document {

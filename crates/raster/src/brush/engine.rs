@@ -34,6 +34,7 @@ impl BrushStrokeEngine {
 
     /// Update spacing when brush size changes mid-stroke. The carry persists,
     /// so the stroke keeps its position in the spacing sequence.
+    #[cfg(test)]
     pub fn set_size(&mut self, size: f64) {
         self.spacing = brush_dab_spacing(size);
     }
@@ -57,6 +58,7 @@ impl BrushStrokeEngine {
     /// Batch feed (per-frame shape): moves is flat [x0,y0,x1,y1,...]. Clears
     /// the dab buffer once, appends across all moves; returns total dabs.
     /// Consumes one buffer per frame.
+    #[cfg(test)]
     pub fn update_batch(&mut self, moves: &[f64]) -> usize {
         self.dabs.clear();
         let mut total = 0;
@@ -95,10 +97,12 @@ impl BrushStrokeEngine {
         (self.dabs.len() - before) / 2
     }
 
+    #[cfg(test)]
     pub fn carry(&self) -> f64 {
         self.carry
     }
 
+    #[cfg(test)]
     pub fn spacing(&self) -> f64 {
         self.spacing
     }

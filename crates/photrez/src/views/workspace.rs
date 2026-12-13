@@ -30,7 +30,7 @@ const RAIL_W: f32 = 52.0;
 const DOCK_W: f32 = 533.0;
 /// Right dock width at the wide breakpoint: 272+1+260 widens to 300+298.
 const DOCK_W_WIDE: f32 = 598.0;
-/// The dock stacks below this breakpoint (the reference's `lg`): one 272px
+/// The dock stacks below this breakpoint (the 0.1 build's `lg`): one 272px
 /// column, the inspector above the layer dock, like the stacked layout.
 const NARROW_LAYOUT_W: f32 = 1024.0;
 /// The stacked dock's width: one 272px column.
@@ -199,7 +199,7 @@ pub(crate) fn render(
     };
     // The shell is responsive at the same breakpoints as the captured layout:
     // a viewport 1536 layout px or wider widens both dock columns; below 1024
-    // the dock stacks into a single 272px column, matching the reference's
+    // the dock stacks into a single 272px column, matching the 0.1 build's
     // below-lg single-column layout.
     let wide_layout = window.viewport_size().width >= px(1536.0);
     let narrow_layout = window.viewport_size().width < px(NARROW_LAYOUT_W);
@@ -792,8 +792,7 @@ mod tests {
     #[cfg(feature = "agent-bridge")]
     #[test]
     fn bridge_renew_is_a_keyboard_accessible_button() {
-        // RED before fix: the expired-bar strings were hardcoded in English.
-        // GREEN: both strings resolve from the active locale's consent catalog.
+        // Both expired-bar strings resolve from the active locale's consent catalog.
         // The button stays keyboard accessible and only opens the consent dialog.
         // It does not renew the grant on its own.
         let source = include_str!("workspace.rs");

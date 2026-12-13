@@ -180,32 +180,6 @@ impl CloseIntent {
     }
 }
 
-/// The `.ptz` `document.json` payload the bridge probe parses below: a real
-/// payload of the production reader's shape, kept tiny. The dimensions the
-/// reader yields from it are what the window displays.
-#[allow(dead_code)] // only reachable from the bridge test until the shell wires it into a view
-const PROBE_DOCUMENT_JSON: &str = r#"{
-  "id": "bridge-probe",
-  "name": "Bridge Probe",
-  "width": 1748,
-  "height": 1240,
-  "layers": []
-}"#;
-
-/// Dimensions of the probe document, produced by [`photrez_core`]'s
-/// production `.ptz` JSON reader - not echoed from a constant here. This is
-/// the in-process wiring proof: the number on screen comes from core.
-#[allow(clippy::expect_used)]
-// the probe payload is a compile-time constant; a parse failure is a defect, not a runtime condition
-#[allow(dead_code)] // only reachable from the bridge test until the shell wires it into a view
-pub fn probe_document_size() -> (f64, f64) {
-    let doc = photrez_core::document::content::PtzDocumentContent::from_ptz_document_json(
-        PROBE_DOCUMENT_JSON,
-    )
-    .expect("probe document must parse");
-    (doc.width, doc.height)
-}
-
 /// Registers bundled fonts and reports a missing UI face instead of hiding fallback.
 pub fn load_fonts(cx: &mut gpui_kit::App) {
     let family = crate::components::ui::FONT_UI;
@@ -235,8 +209,7 @@ pub fn load_fonts(cx: &mut gpui_kit::App) {
 /// Root entity — the window's single GPUI root.
 ///
 /// Holds the `AppState` that drives every region of the shell. A launch starts
-/// from the empty state. `probe_document_size()` is kept as an
-/// in-process wiring proof that `photrez-core`'s JSON reader works.
+/// from the empty state.
 pub struct App {
     pub(crate) state: Entity<AppState>,
     canvas_focus_handle: gpui_kit::FocusHandle,

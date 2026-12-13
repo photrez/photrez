@@ -293,7 +293,7 @@ impl App {
                 }
             } else if let Ok((_, layer)) = self.selected_layer_for_cursor(cx) {
                 // A single selected layer under Move keeps its frame at
-                // rest, like the reference editor: the bounding box and its
+                // rest, like the 0.1 build's editor: the bounding box and its
                 // handles stay visible so the layer is always grabbable. A
                 // fully locked layer is skipped: its handles would promise a
                 // drag the transform refuses.

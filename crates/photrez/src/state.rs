@@ -153,7 +153,7 @@ pub struct LayerFlags {
     /// their tooltips say to rename instead.
     pub is_background: bool,
     /// The core layer is a text layer; its row thumbnail carries the small
-    /// accent "T" badge the reference paints for text layers.
+    /// accent "T" badge the 0.1 build paints for text layers.
     pub is_text: bool,
 }
 

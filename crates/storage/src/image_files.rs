@@ -107,7 +107,7 @@ pub fn decode_import(file_io: &dyn FileIo, path: &Path) -> Result<DecodedImport,
 /// through its own boundary. The headless agent uses this because
 /// `RootFileIo` refuses to persist UI-style path approvals; it authorizes the
 /// path with `authorize_input` before calling here.
-pub fn decode_import_authorized(
+fn decode_import_authorized(
     file_io: &dyn FileIo,
     path: &Path,
 ) -> Result<DecodedImport, ServiceError> {

@@ -262,7 +262,6 @@ pub fn rasterize_dabs(
 }
 
 /// Rasterize the dab batch onto a fresh buffer and extract candidate tile patches.
-/// `include_tiles` ships full bytes (diagnostics / small cases only).
 /// `base`: when `Some`, the raster composites the dab batch onto these EXISTING
 /// pixels. When `None`, the buffer is initialized from `prep_white` (white) or
 /// the blue sentinel (diagnostic shadow raster).
@@ -277,7 +276,6 @@ pub fn raster_shadow(
     brush: f64,
     dabs: &[RasterDab],
     tip: &RasterTip,
-    include_tiles: bool,
 ) -> (ShadowMeta, Vec<TilePatchOut>) {
     let t0 = std::time::Instant::now();
     let mut buf = match base {
@@ -309,16 +307,14 @@ pub fn raster_shadow(
     for_each_unpremul_tile(&buf, w, h, brush, dabs, |tref, data| {
         changed_bytes += data.len();
         tile_hashes.push((tref.key.clone(), format!("{:08x}", fnv1a(&data))));
-        if include_tiles {
-            tile_patches.push(TilePatchOut {
-                key: tref.key,
-                x: tref.x,
-                y: tref.y,
-                w: tref.w,
-                h: tref.h,
-                data,
-            });
-        }
+        tile_patches.push(TilePatchOut {
+            key: tref.key,
+            x: tref.x,
+            y: tref.y,
+            w: tref.w,
+            h: tref.h,
+            data,
+        });
     });
     tile_hashes.sort_by(|a, b| a.0.cmp(&b.0));
     let combined: String = tile_hashes

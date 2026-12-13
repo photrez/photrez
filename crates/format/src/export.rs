@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 
 // PNG decode offload.
@@ -185,12 +184,12 @@ pub fn decode_image_into(
     })
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-pub enum ExportFormat {
-    PNG,
-    JPEG,
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ExportFormat {
+    Png,
+    Jpeg,
     WebP,
-    TIFF,
+    Tiff,
 }
 
 /// Encode a pre-composited RGBA buffer to a file format. The caller composites
@@ -218,17 +217,17 @@ fn encode_image_inner(
     }
 
     let format = match format_str.to_lowercase().as_str() {
-        "png" => ExportFormat::PNG,
-        "jpeg" | "jpg" => ExportFormat::JPEG,
+        "png" => ExportFormat::Png,
+        "jpeg" | "jpg" => ExportFormat::Jpeg,
         "webp" => ExportFormat::WebP,
-        "tiff" => ExportFormat::TIFF,
+        "tiff" => ExportFormat::Tiff,
         _ => return Err("Unsupported export format".to_string()),
     };
 
     let mut pixels = rgba_bytes.to_vec();
 
     // Composite JPEGs on white solid background if background is transparent
-    if let ExportFormat::JPEG = format {
+    if let ExportFormat::Jpeg = format {
         for i in (0..pixels.len()).step_by(4) {
             let r = pixels[i] as f32 / 255.0;
             let g = pixels[i + 1] as f32 / 255.0;
@@ -252,7 +251,7 @@ fn encode_image_inner(
         .ok_or_else(|| "Failed to create ImageBuffer from pixel vector".to_string())?;
 
     match format {
-        ExportFormat::PNG => {
+        ExportFormat::Png => {
             img_buffer
                 .write_to(
                     &mut Cursor::new(&mut encoded_bytes),
@@ -260,7 +259,7 @@ fn encode_image_inner(
                 )
                 .map_err(|e| format!("Failed to encode PNG: {}", e))?;
         }
-        ExportFormat::JPEG => {
+        ExportFormat::Jpeg => {
             let rgb_buffer = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(
                 width,
                 height,
@@ -294,7 +293,7 @@ fn encode_image_inner(
                 )
                 .map_err(|e| format!("Failed to encode WebP: {}", e))?;
         }
-        ExportFormat::TIFF => {
+        ExportFormat::Tiff => {
             // TIFF is lossless and preserves alpha; quality is ignored.
             img_buffer
                 .write_to(

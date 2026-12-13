@@ -2,14 +2,10 @@
 //! the pixel bake land in ONE history entry, so a single undo restores both.
 
 use crate::pixel::Document;
-use crate::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
+use crate::protocol::{Command, DocumentVersion};
 
-fn envelope(command: Command) -> CommandEnvelope {
-    CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command,
-    }
+fn envelope(command: Command) -> (Command, Option<DocumentVersion>) {
+    (command, None)
 }
 
 fn crop_with(delete_cropped_pixels: bool, fill_background: Option<[u8; 4]>) -> Command {

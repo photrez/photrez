@@ -66,7 +66,7 @@ use crate::raster::PixelLayer;
 /// distinct offsets, so a block-level key would attribute every byte of that
 /// block - including the regions of tiles that were edited and are no longer
 /// referenced from it - to `shared_bytes`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TileByteReport {
     /// Sum of `w*h*4` over the DISTINCT tiles reachable from the per-layer anchor,
     /// the per-layer current state, and every retained history entry. This is the
@@ -113,7 +113,7 @@ pub struct TileByteReport {
 
 /// One document's byte footprint, as read by the read-only
 /// `Document::get_store_bytes` diagnostic probe.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PixelStoreBytes {
     /// Layers holding a row-major buffer in this document.
     pub layer_count: u64,
@@ -219,20 +219,15 @@ impl Document {
     /// `Arc` reachable from `&self` for the whole walk, so the allocator cannot
     /// hand a freed block's address to a new one mid-walk.
     ///
-    /// The STATE key is the `Arc<StateNode>` allocation address, NOT
-    /// `StateNode::id`. Ids are minted per `LayerState` from that LayerState's
-    /// own `Arena` starting at 0 (`cow.rs:30-37`), and `init_layer` /
+    /// The STATE key is the `Arc<StateNode>` allocation address: `init_layer` /
     /// `resize_layer` drop the `LayerState` while `history.invalidate_layer`
-    /// removes that layer's pixel entries. A stale `Pixel` entry could survive
-    /// only while its `Arc`s stay alive and a fresh `LayerState` mints id 0
-    /// again - then an id-keyed dedup would skip the stale generation's states
-    /// entirely, dropping bytes that are demonstrably still live. The allocation
-    /// address cannot collide for the same reason tile keys cannot: both states
-    /// are held by a strong `Arc` for the whole walk.
+    /// removes that layer's pixel entries, and a stale `Pixel` entry survives
+    /// only while its `Arc`s stay alive. The address cannot collide for the same
+    /// reason tile keys cannot: every state is held by a strong `Arc` for the
+    /// whole walk.
     ///
     /// States walked, and nothing else holds pixel bytes: each layer's anchor
     /// and current `Arc<StateNode>`, then each `Pixel` entry's before/after pair.
-    /// The `Arena` holds only `Weak`, so it retains nothing and is not walked.
     /// `pending_pixel` is drained by `take()` inside the command that fills it
     /// (`Document::apply_command`), so it is `None` whenever this walk
     /// can run. Its `Vec<TilePatch>` half holds row-major bytes that no walked

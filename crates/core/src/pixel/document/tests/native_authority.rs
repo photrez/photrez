@@ -3,14 +3,10 @@
 
 use super::tile;
 use crate::pixel::Document;
-use crate::protocol::{Command, CommandEnvelope, CommandResult, DocumentCore, HistoryQuery};
+use crate::protocol::{Command, CommandResult, DocumentCore, DocumentVersion, HistoryQuery};
 
-fn envelope(cmd: Command) -> CommandEnvelope {
-    CommandEnvelope {
-        contract_version: crate::protocol::CONTRACT_VERSION,
-        expected_version: None,
-        command: cmd,
-    }
+fn envelope(cmd: Command) -> (Command, Option<DocumentVersion>) {
+    (cmd, None)
 }
 
 /// The document's own engine: the pixel owner and the history owner are one
@@ -142,61 +138,6 @@ fn undo_command_steps_the_pixel_cursor_and_returns_the_before_tiles() {
     );
 }
 
-/// The exact JSON key names the host parses. Pins the wire contract: a mock
-/// that guesses different keys tests a shape the engine never emits, so it can
-/// stay green while the real caller reads nothing.
-#[test]
-fn pixel_handoff_serializes_to_the_keys_the_host_parses() {
-    let mut reg = Document::new();
-    reg.add_layer("L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
-    reg.apply_pixel_patch("L1", vec![tile(0, 0, 1, 1, 7)]);
-    let res: CommandResult = reg.apply_command(envelope(Command::Undo)).expect("undo");
-    let v: serde_json::Value = serde_json::to_value(&res).expect("serialize");
-    let p = &v["pixelPatches"];
-    assert!(!p.is_null(), "pixelPatches must be present on the wire");
-    // One handoff per restored layer: a destructive crop restores several
-    // layers in a single step, so the field is a list.
-    assert!(p.is_array(), "pixelPatches is a list of per-layer handoffs");
-    let p = &p[0];
-    assert!(p["layerId"].is_string(), "camelCase layerId");
-    assert!(p["tiles"].is_array(), "tiles array");
-    // TilePatch keeps its Rust field names - the host already parses this
-    // shape from the host's own undo handoffs, so the two paths agree.
-    assert!(p["tiles"][0]["x"].is_i64());
-    assert!(p["tiles"][0]["y"].is_i64());
-    assert!(p["tiles"][0]["w"].is_u64());
-    assert!(p["tiles"][0]["h"].is_u64());
-    assert!(p["tiles"][0]["data"].is_array());
-    assert!(p["epoch"].is_u64());
-    assert!(p["version"].is_u64());
-    assert!(v["documentVersion"].is_u64(), "camelCase on result");
-
-    // A metadata step must OMIT the key entirely (skip_serializing_if), so
-    // the host can tell "no pixel step" from "a pixel step with no tiles".
-    reg.apply_command(envelope(Command::AddLayer {
-        id: "L2-id".to_string(),
-        name: "L2".to_string(),
-        width: 10.0,
-        height: 10.0,
-        index: 0,
-        x: None,
-        y: None,
-        layer_type: None,
-        shape_params: None,
-        text_data: None,
-    }))
-    .expect("AddLayer");
-    let meta: serde_json::Value = serde_json::to_value(
-        reg.apply_command(envelope(Command::Undo))
-            .expect("undo metadata"),
-    )
-    .expect("serialize");
-    assert!(
-        meta.get("pixelPatches").is_none(),
-        "metadata step must omit pixelPatches entirely"
-    );
-}
-
 /// The canonical buffer is the pixel owner, so a `Command::Undo` pixel step
 /// must land in the `PixelLayer` itself. Without this the cursor moves but
 /// the pixels do not, which is a silent no-op undo.
@@ -301,53 +242,15 @@ fn native_engines_are_isolated_per_document() {
 }
 
 #[test]
-fn native_authority_command_path_round_trips_json_envelope() {
-    // Mirrors the production protocol path: a serde JSON in/out envelope and
-    // the "CODE: message" apply-error formatting the command returns.
+fn stale_expected_version_is_rejected_with_the_version_mismatch_code() {
     let mut reg = Document::new();
-
-    // JSON-in: a real CommandEnvelope round-trips through serde, exactly what
-    // the command receives from the frontend.
-    let env_json = serde_json::to_string(&envelope(Command::AddLayer {
-        id: "bg-id".to_string(),
-        name: "bg".to_string(),
-        width: 100.0,
-        height: 100.0,
-        index: 0,
-        x: None,
-        y: None,
-        layer_type: None,
-        shape_params: None,
-        text_data: None,
-    }))
-    .unwrap();
-    let parsed: CommandEnvelope = serde_json::from_str(&env_json).unwrap();
-
-    // Drive the same engine method the command calls.
-    let res_json = serde_json::to_string(&reg.history.apply(parsed).unwrap()).unwrap();
-    let res: CommandResult = serde_json::from_str(&res_json).unwrap();
-    assert_eq!(res.document_version, 1, "apply advanced version");
-
-    // Apply-error formatting: a contract-version mismatch yields a ProtocolError
-    // whose code the command formats as the bare "CODE: message" string - the
-    // shape the raw command boundary returns to the host.
-    let mut bad = envelope(Command::AddLayer {
-        id: "x-id".to_string(),
-        name: "x".to_string(),
-        width: 100.0,
-        height: 100.0,
-        index: 0,
-        x: None,
-        y: None,
-        layer_type: None,
-        shape_params: None,
-        text_data: None,
-    });
-    bad.contract_version = u32::MAX; // force E_CONTRACT_VERSION
-    let err = reg.history.apply(bad).unwrap_err();
-    let code_msg = format!("{}: {}", err.code, err.message);
-    assert!(
-        code_msg.starts_with("E_CONTRACT_VERSION:"),
-        "raw invoke error shape is CODE: message, got {code_msg}"
+    let err = reg
+        .history
+        .apply((Command::ClearSelection, Some(999)))
+        .expect_err("a stale expected version is refused");
+    assert_eq!(err.code, "E_VERSION_MISMATCH");
+    assert_eq!(
+        err.to_string(),
+        format!("E_VERSION_MISMATCH: {}", err.message)
     );
 }

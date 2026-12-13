@@ -39,7 +39,7 @@ const ICON_ROW: f32 = 16.0;
 /// GPUI's 14.5px line box can round down and place the 12px label 1px high.
 const TEXT_ROW: f32 = 12.0;
 
-/// The 11px hint uses greyscale rasterization; the reference has LCD fringes (#c4793f/#398aae).
+/// The 11px hint uses greyscale rasterization; the 0.1 build has LCD fringes (#c4793f/#398aae).
 const TEXT_HINT: f32 = 11.0;
 
 /// A 2.0 stroke width on the *current* row's icon.

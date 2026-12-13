@@ -1,43 +1,19 @@
-// Wire-contract pins for the command envelope + single-layer arms.
+// Command-contract pins for the document version and the single-layer arms.
 use super::*;
 
 #[test]
-fn contract_and_document_versions_are_distinct() {
+fn command_result_reports_the_document_version() {
     let mut eng = DocumentCore::new();
     assert_eq!(eng.version(), 0);
-    let r = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::ClearSelection,
-        })
-        .unwrap();
+    let r = eng.apply((Command::ClearSelection, None)).unwrap();
     assert_eq!(r.document_version, 1);
     assert_eq!(eng.version(), r.document_version);
 }
 
 #[test]
-fn rejects_wrong_contract_version() {
-    let mut eng = DocumentCore::new();
-    let err = eng
-        .apply(CommandEnvelope {
-            contract_version: 999,
-            expected_version: None,
-            command: Command::ClearSelection,
-        })
-        .unwrap_err();
-    assert_eq!(err.code, "E_CONTRACT_VERSION");
-}
-
-#[test]
 fn snapshot_reports_version_after_command() {
     let mut eng = DocumentCore::new();
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: Command::ClearSelection,
-    })
-    .unwrap();
+    eng.apply((Command::ClearSelection, None)).unwrap();
     assert_eq!(eng.version(), 1);
     assert_eq!(eng.view().layers.len(), 0);
 }
@@ -46,10 +22,8 @@ fn snapshot_reports_version_after_command() {
 fn add_delete_transform_opacity_single_owner() {
     let mut eng = DocumentCore::new();
     let a = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::AddLayer {
+        .apply((
+            Command::AddLayer {
                 id: "layer-L1".into(),
                 name: "L1".into(),
                 width: 100.0,
@@ -61,16 +35,15 @@ fn add_delete_transform_opacity_single_owner() {
                 shape_params: None,
                 text_data: None,
             },
-        })
+            None,
+        ))
         .unwrap();
     assert_eq!(eng.view().layers.len(), 1);
     let id = eng.view().layers[0].id.clone();
     let res_id = eng.view().layers[0].resource_id;
     let t = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::TransformLayer {
+        .apply((
+            Command::TransformLayer {
                 id: id.clone(),
                 transform: TransformPatch {
                     x: 10.0,
@@ -82,29 +55,25 @@ fn add_delete_transform_opacity_single_owner() {
                     flip_v: None,
                 },
             },
-        })
+            None,
+        ))
         .unwrap();
     assert_eq!(t.document_version, a.document_version + 1);
     assert_eq!(eng.view().layers[0].transform.x, 10.0);
     assert_eq!(eng.view().layers[0].resource_id, res_id); // stable
     let o = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::SetOpacity {
+        .apply((
+            Command::SetOpacity {
                 id: id.clone(),
                 opacity: 0.5,
             },
-        })
+            None,
+        ))
         .unwrap();
     assert_eq!(eng.view().layers[0].opacity, 0.5);
     assert_eq!(o.document_version, t.document_version + 1);
     let d = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command: Command::DeleteLayer { id: id.clone() },
-        })
+        .apply((Command::DeleteLayer { id: id.clone() }, None))
         .unwrap();
     assert_eq!(eng.view().layers.len(), 0);
     assert_eq!(d.document_version, o.document_version + 1);
@@ -113,10 +82,8 @@ fn add_delete_transform_opacity_single_owner() {
 #[test]
 fn undo_redo_restores_opacity() {
     let mut eng = DocumentCore::new();
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: Command::AddLayer {
+    eng.apply((
+        Command::AddLayer {
             id: "layer-A".into(),
             name: "A".into(),
             width: 100.0,
@@ -128,42 +95,30 @@ fn undo_redo_restores_opacity() {
             shape_params: None,
             text_data: None,
         },
-    })
+        None,
+    ))
     .unwrap();
     let id = eng.view().layers[0].id.clone();
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: Command::SetOpacity {
+    eng.apply((
+        Command::SetOpacity {
             id: id.clone(),
             opacity: 0.3,
         },
-    })
+        None,
+    ))
     .unwrap();
     assert_eq!(eng.view().layers[0].opacity, 0.3);
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: Command::Undo,
-    })
-    .unwrap();
+    eng.apply((Command::Undo, None)).unwrap();
     assert_eq!(eng.view().layers[0].opacity, 1.0);
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: Command::Redo,
-    })
-    .unwrap();
+    eng.apply((Command::Redo, None)).unwrap();
     assert_eq!(eng.view().layers[0].opacity, 0.3);
 }
 
 #[test]
 fn expected_version_matches_accepted() {
     let mut eng = DocumentCore::new();
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: Command::AddLayer {
+    eng.apply((
+        Command::AddLayer {
             id: "layer-A".into(),
             name: "A".into(),
             width: 100.0,
@@ -175,14 +130,13 @@ fn expected_version_matches_accepted() {
             shape_params: None,
             text_data: None,
         },
-    })
+        None,
+    ))
     .unwrap();
     let v = eng.version();
     let r = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: Some(v),
-            command: Command::AddLayer {
+        .apply((
+            Command::AddLayer {
                 id: "layer-B".into(),
                 name: "B".into(),
                 width: 100.0,
@@ -194,7 +148,8 @@ fn expected_version_matches_accepted() {
                 shape_params: None,
                 text_data: None,
             },
-        })
+            Some(v),
+        ))
         .unwrap();
     assert_eq!(r.document_version, v + 1);
     assert_eq!(eng.version(), v + 1);
@@ -204,10 +159,8 @@ fn expected_version_matches_accepted() {
 #[test]
 fn expected_version_stale_rejected_document_unchanged() {
     let mut eng = DocumentCore::new();
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: Command::AddLayer {
+    eng.apply((
+        Command::AddLayer {
             id: "layer-A".into(),
             name: "A".into(),
             width: 100.0,
@@ -219,15 +172,14 @@ fn expected_version_stale_rejected_document_unchanged() {
             shape_params: None,
             text_data: None,
         },
-    })
+        None,
+    ))
     .unwrap();
     let v = eng.version();
     let before_layers = eng.view().layers.to_vec();
     let err = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: Some(999),
-            command: Command::AddLayer {
+        .apply((
+            Command::AddLayer {
                 id: "layer-stale".into(),
                 name: "stale".into(),
                 width: 100.0,
@@ -239,7 +191,8 @@ fn expected_version_stale_rejected_document_unchanged() {
                 shape_params: None,
                 text_data: None,
             },
-        })
+            Some(999),
+        ))
         .unwrap_err();
     assert_eq!(err.code, "E_VERSION_MISMATCH");
     assert_eq!(eng.version(), v);
@@ -249,10 +202,8 @@ fn expected_version_stale_rejected_document_unchanged() {
 #[test]
 fn two_concurrent_same_expected_version_exactly_one_accepted() {
     let mut eng = DocumentCore::new();
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: Command::AddLayer {
+    eng.apply((
+        Command::AddLayer {
             id: "layer-A".into(),
             name: "A".into(),
             width: 100.0,
@@ -264,14 +215,13 @@ fn two_concurrent_same_expected_version_exactly_one_accepted() {
             shape_params: None,
             text_data: None,
         },
-    })
+        None,
+    ))
     .unwrap();
     let v = eng.version();
     // two concurrent commands with same expected v
-    let r1 = eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: Some(v),
-        command: Command::AddLayer {
+    let r1 = eng.apply((
+        Command::AddLayer {
             id: "layer-B".into(),
             name: "B".into(),
             width: 100.0,
@@ -283,12 +233,11 @@ fn two_concurrent_same_expected_version_exactly_one_accepted() {
             shape_params: None,
             text_data: None,
         },
-    });
+        Some(v),
+    ));
     assert!(r1.is_ok());
-    let r2 = eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: Some(v),
-        command: Command::AddLayer {
+    let r2 = eng.apply((
+        Command::AddLayer {
             id: "layer-C".into(),
             name: "C".into(),
             width: 100.0,
@@ -300,7 +249,8 @@ fn two_concurrent_same_expected_version_exactly_one_accepted() {
             shape_params: None,
             text_data: None,
         },
-    });
+        Some(v),
+    ));
     assert!(r2.is_err());
     assert_eq!(r2.unwrap_err().code, "E_VERSION_MISMATCH");
     // only one of B/C added
@@ -310,10 +260,8 @@ fn two_concurrent_same_expected_version_exactly_one_accepted() {
 #[test]
 fn retry_after_snapshot_succeeds_against_new_version() {
     let mut eng = DocumentCore::new();
-    eng.apply(CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: Command::AddLayer {
+    eng.apply((
+        Command::AddLayer {
             id: "layer-A".into(),
             name: "A".into(),
             width: 100.0,
@@ -325,15 +273,14 @@ fn retry_after_snapshot_succeeds_against_new_version() {
             shape_params: None,
             text_data: None,
         },
-    })
+        None,
+    ))
     .unwrap();
     let v0 = eng.version();
     // stale attempt
     let err = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: Some(999),
-            command: Command::AddLayer {
+        .apply((
+            Command::AddLayer {
                 id: "layer-stale".into(),
                 name: "stale".into(),
                 width: 100.0,
@@ -345,15 +292,14 @@ fn retry_after_snapshot_succeeds_against_new_version() {
                 shape_params: None,
                 text_data: None,
             },
-        })
+            Some(999),
+        ))
         .unwrap_err();
     assert_eq!(err.code, "E_VERSION_MISMATCH");
     // retry with correct version (snapshot version)
     let r = eng
-        .apply(CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: Some(v0),
-            command: Command::AddLayer {
+        .apply((
+            Command::AddLayer {
                 id: "layer-B".into(),
                 name: "B".into(),
                 width: 100.0,
@@ -365,7 +311,8 @@ fn retry_after_snapshot_succeeds_against_new_version() {
                 shape_params: None,
                 text_data: None,
             },
-        })
+            Some(v0),
+        ))
         .unwrap();
     assert_eq!(r.document_version, v0 + 1);
     assert_eq!(eng.view().layers.len(), 2);

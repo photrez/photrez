@@ -102,6 +102,7 @@ impl DocumentCore {
     }
 
     /// Read the current engine selection state, if any.
+    #[cfg(test)]
     pub fn selection(&self) -> Option<&SelectionState> {
         self.selection.as_ref()
     }

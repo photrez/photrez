@@ -1,6 +1,5 @@
-// The persisted `.ptz` model: the document content, the file envelope, the
-// nested per-layer payloads, the render-side projection bridge, the derived
-// document replica, the seed-payload validation, and the shared test fixtures.
+// The `.ptz` surface: the file envelope and document type owned by
+// `photrez-format`, re-exported so callers keep one entry point.
 pub mod ptz;
 // The document engine: the authoritative `DocumentCore` state, its history
 // stream, command dispatch, the structural and canvas command families, the
@@ -17,8 +16,9 @@ pub mod limits;
 // The refusal shape shared by the headless adapter and the editor bridge.
 pub mod operation;
 // Pixel ownership: the standalone document owner that binds buffers to a
-// document's history, its byte accounting, and the image payload codecs. The buffers, tiles, and kernels themselves are the raster primitives
-// in `raster`.
+// document's history, its test-only byte accounting, and the image payload
+// codecs. The buffers, tiles, and kernels themselves are the raster
+// primitives in `raster`.
 pub mod pixel;
 pub mod protocol;
 // The raster primitives: the canonical pixel buffer, tiles, the copy-on-write

@@ -12,12 +12,8 @@ use crate::document::content::{
 use crate::engine::DocumentCore;
 use crate::wire::command::*;
 
-pub(crate) fn env(cmd: Command) -> CommandEnvelope {
-    CommandEnvelope {
-        contract_version: CONTRACT_VERSION,
-        expected_version: None,
-        command: cmd,
-    }
+pub(crate) fn env(cmd: Command) -> (Command, Option<DocumentVersion>) {
+    (cmd, None)
 }
 
 pub(crate) fn layer() -> PtzLayer {

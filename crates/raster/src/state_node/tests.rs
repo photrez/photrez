@@ -12,7 +12,7 @@ fn row_major(w: u32, h: u32, v: u8) -> Vec<u8> {
     b
 }
 
-// (1) retain/release Arc refcount semantics; zero-ref reclaim (I5/I6). The
+// (1) retain/release Arc refcount semantics; zero-ref reclaim. The
 // tile bytes are an `Arc<[u8]>`; zero-ref reclaims the allocation.
 #[test]
 fn arc_refcount_zero_ref_reclaimed() {
@@ -34,7 +34,7 @@ fn immutability_published_shared_cannot_mutate() {
     let block: Arc<[u8]> = Arc::from(vec![1u8; 64]);
     let clone = block.clone();
     // Shared -> Arc::get_mut returns None, so no &mut access is possible
-    // (I1/I2: no public &mut-to-bytes path, no in-place edit of published).
+    // No public &mut-to-bytes path and no in-place edit of a published buffer.
     assert!(Arc::get_mut(&mut block.clone()).is_none());
     // Unique owner CAN mutate (construction phase only, before publish).
     let mut unique: Arc<[u8]> = Arc::from(vec![1u8; 64]);
@@ -47,7 +47,7 @@ fn immutability_published_shared_cannot_mutate() {
 fn state_tile_major_matches_reference_at_sizes() {
     for (w, h) in [(100u32, 100u32), (257, 300), (512, 513)] {
         let bytes = row_major(w, h, 17u8);
-        let ls = LayerState::new("L", w, h, &bytes, 0);
+        let ls = LayerState::new(w, h, &bytes, 0);
         let packed = ls.to_packed();
         let reference = PixelReader::new(w, h, bytes.clone());
         assert_byte_eq(
@@ -62,12 +62,12 @@ fn state_tile_major_matches_reference_at_sizes() {
 
 // `cow_batch` (the production COW seam) must preserve `Arc::ptr_eq` for
 // untouched tiles and replace ONLY the touched tiles with a fresh block. This is
-// the direct sharing proof for the seam the history stream depends on (I3/I4/I9).
+// the direct sharing proof for the seam the history stream depends on.
 #[test]
 fn cow_batch_preserves_untouched_tile_identity() {
     let w = 512u32;
     let h = 512u32;
-    let mut ls = LayerState::new("L", w, h, &row_major(w, h, 1), 0);
+    let mut ls = LayerState::new(w, h, &row_major(w, h, 1), 0);
 
     // A change region fully inside tile (0,0) -> only that tile is re-tiled.
     let region = RegionChange::new(0, 0, 16, 16, vec![9u8; 16 * 16 * 4]);
@@ -99,7 +99,7 @@ fn cow_batch_preserves_untouched_tile_identity() {
 fn packed_layer_single_allocation_tiles_share() {
     let w = 512u32;
     let h = 512u32;
-    let ls = LayerState::new("L", w, h, &row_major(w, h, 3), 0);
+    let ls = LayerState::new(w, h, &row_major(w, h, 3), 0);
     let state = ls.current_state();
     assert_eq!(state.tiles.len(), 4, "512x512 -> 2x2 grid, 4 tiles");
     let first = &state.tiles[0].block;
@@ -113,14 +113,14 @@ fn packed_layer_single_allocation_tiles_share() {
     assert_eq!(Arc::strong_count(first), state.tiles.len());
 }
 
-// Cross-layer isolation (I8) at the packed-buffer level — layer 1 and
+// Cross-layer isolation at the packed-buffer level — layer 1 and
 // layer 2 have DISTINCT packed buffers, and within a layer all tiles share it.
 #[test]
 fn cross_layer_packed_buffers_isolated() {
     let w = 512u32;
     let h = 512u32;
-    let l1 = LayerState::new("L1", w, h, &row_major(w, h, 1), 0);
-    let l2 = LayerState::new("L2", w, h, &row_major(w, h, 2), 0);
+    let l1 = LayerState::new(w, h, &row_major(w, h, 1), 0);
+    let l2 = LayerState::new(w, h, &row_major(w, h, 2), 0);
     let s1 = l1.current_state();
     let s2 = l2.current_state();
     assert!(!Arc::ptr_eq(&s1.tiles[0].block, &s2.tiles[0].block));
@@ -141,7 +141,7 @@ fn cross_layer_packed_buffers_isolated() {
 fn extract_zero_copy_slice_shares_packed() {
     let w = 300u32;
     let h = 257u32;
-    let ls = LayerState::new("L", w, h, &row_major(w, h, 9), 0);
+    let ls = LayerState::new(w, h, &row_major(w, h, 9), 0);
     let state = ls.current_state();
     for t in &state.tiles {
         let bytes = t.bytes();
@@ -161,7 +161,7 @@ fn extract_zero_copy_slice_shares_packed() {
 fn edge_partial_byte_matches_reference() {
     for (w, h) in [(100u32, 100u32), (300u32, 300u32), (513u32, 513u32)] {
         let bytes = row_major(w, h, 31u8);
-        let ls = LayerState::new("L", w, h, &bytes, 0);
+        let ls = LayerState::new(w, h, &bytes, 0);
         let packed = ls.to_packed();
         let reference = PixelReader::new(w, h, bytes.clone());
         assert_byte_eq(
@@ -180,7 +180,7 @@ fn edge_partial_byte_matches_reference() {
 fn cow_batch_multi_region_single_commit_delta_and_bytes() {
     let w = 512u32;
     let h = 512u32;
-    let mut ls = LayerState::new("L", w, h, &row_major(w, h, 1), 0);
+    let mut ls = LayerState::new(w, h, &row_major(w, h, 1), 0);
 
     // Two disconnected dirty rects: tile (0,0) and tile (1,1).
     let r1 = RegionChange::new(4, 4, 8, 8, vec![9u8; 8 * 8 * 4]);
@@ -206,7 +206,7 @@ fn cow_batch_multi_region_single_commit_delta_and_bytes() {
     );
 
     // Delta = exactly the two intersecting tiles get a fresh block; untouched
-    // tiles share the packed identity (I3/I4/I9).
+    // tiles share the packed identity.
     let touched: Vec<(u32, u32)> = after
         .tiles
         .iter()

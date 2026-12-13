@@ -116,7 +116,7 @@ pub(super) fn layer_tab_id(tab: &LayerTab) -> &'static str {
 ///
 /// The underline is an absolutely positioned overlay on the button's bottom
 /// edge and takes no layout space, so the active label centres on exactly the
-/// same line as the inactive ones - the reference draws it as an absolute
+/// same line as the inactive ones - the 0.1 build draws it as an absolute
 /// after-pseudo for the same reason. Stacking the label above an in-flow 2px
 /// bar centres the active label a pixel high, which a mounted test pins.
 ///

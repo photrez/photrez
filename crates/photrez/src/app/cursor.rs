@@ -480,7 +480,7 @@ pub(crate) fn tool_cursor_index(
             Some(TOOL_CROP)
         }
         // Selection/Gradient/Shape resolve to a crosshair and Text to an
-        // I-beam in the reference. These policies are otherwise left to GPUI's
+        // I-beam in the 0.1 build. These policies are otherwise left to GPUI's
         // element cursor, which the canvas pointer surface covers, so serve
         // the system cursor through the same SetCursor path as the tool icons.
         (

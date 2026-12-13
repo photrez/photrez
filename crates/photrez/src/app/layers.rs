@@ -4,7 +4,7 @@
 
 use gpui_kit::Context;
 use photrez_core::document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer};
-use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope, LockKind};
+use photrez_core::protocol::{Command, LockKind};
 use photrez_core::render::compositor::{CompositedRgba, composite_layers_with_font_data};
 
 use super::App;
@@ -18,11 +18,55 @@ thread_local! {
     )]
     static FAIL_NEXT_STRUCTURAL_APPLY: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    #[allow(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializer already uses a const block"
+    )]
+    static FAIL_NEXT_STRUCTURAL_REFRESH: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
 pub(crate) fn fail_next_structural_apply_for_test() {
     FAIL_NEXT_STRUCTURAL_APPLY.with(|flag| flag.set(true));
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_structural_refresh_for_test() {
+    FAIL_NEXT_STRUCTURAL_REFRESH.with(|flag| flag.set(true));
+}
+
+/// A structural apply failure plus whether the command reached the document.
+/// A seeded buffer may roll back only when the command was refused: once it
+/// applied, the layer belongs to `document.view()` and its history.
+#[derive(Debug)]
+pub(crate) struct ApplyFailure {
+    message: String,
+    command_applied: bool,
+}
+
+impl ApplyFailure {
+    pub(crate) fn rejected(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            command_applied: false,
+        }
+    }
+
+    pub(crate) fn after_apply(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            command_applied: true,
+        }
+    }
+
+    pub(crate) fn command_applied(&self) -> bool {
+        self.command_applied
+    }
+
+    pub(crate) fn into_message(self) -> String {
+        self.message
+    }
 }
 
 /// Test-only fault injection: one queued failure for the next structural
@@ -244,7 +288,7 @@ impl App {
         let new_ids = self.next_unused_layer_ids(&doc_id, ids.len())?;
         let layers = content.layers;
         let mut seeded: Vec<String> = Vec::new();
-        let outcome = (|| -> Result<(), String> {
+        let outcome = (|| -> Result<(), ApplyFailure> {
             for (src_id, new_id) in ids.iter().zip(new_ids.iter()) {
                 let Some(layer) = layers.iter().find(|l| &l.id == src_id).cloned() else {
                     continue;
@@ -256,14 +300,15 @@ impl App {
                     .sessions
                     .get(&doc_id)
                     .and_then(|session| session.loaded_document().document.get_layer(&layer.id))
-                    .ok_or_else(|| "a selected layer has no pixel store".to_string())?;
+                    .ok_or_else(|| ApplyFailure::rejected("a selected layer has no pixel store"))?;
                 self.seed_layer(
                     &doc_id,
                     new_id,
                     canonical.width,
                     canonical.height,
                     canonical.pixels.clone(),
-                )?;
+                )
+                .map_err(ApplyFailure::rejected)?;
                 seeded.push(new_id.clone());
             }
             self.apply_structural(
@@ -276,12 +321,14 @@ impl App {
             )
         })();
         if let Err(error) = outcome {
-            if let Some(session) = self.sessions.get_mut(&doc_id) {
+            if !error.command_applied()
+                && let Some(session) = self.sessions.get_mut(&doc_id)
+            {
                 for id in &seeded {
                     session.loaded_document_mut().document.remove_layer(id);
                 }
             }
-            return Err(error);
+            return Err(error.into_message());
         }
         self.state.update(cx, |state, _| {
             let new_rows: Vec<u64> = new_ids
@@ -587,31 +634,31 @@ impl App {
         doc_id: &str,
         command: Command,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ApplyFailure> {
         if let Some(error) = injected_structural_failure() {
-            return Err(error);
+            return Err(ApplyFailure::rejected(error));
         }
-        let envelope = CommandEnvelope {
-            contract_version: CONTRACT_VERSION,
-            expected_version: None,
-            command,
-        };
 
         let applied = self
             .sessions
             .get_mut(doc_id)
-            .ok_or_else(|| "active session is missing".to_string())?
+            .ok_or_else(|| ApplyFailure::rejected("active session is missing"))?
             .loaded_document_mut()
             .document
-            .apply_command(envelope);
+            .apply_command((command, None));
         if let Err(error) = applied {
-            return Err(format!("{}: {}", error.code, error.message));
+            return Err(ApplyFailure::rejected(error.to_string()));
+        }
+        #[cfg(test)]
+        if FAIL_NEXT_STRUCTURAL_REFRESH.with(|flag| flag.replace(false)) {
+            return Err(ApplyFailure::after_apply("injected post-apply failure"));
         }
         self.sessions
             .mark_history_dirty(doc_id)
-            .map_err(|error| format!("dirty state failed: {error:?}"))?;
+            .map_err(|error| ApplyFailure::after_apply(format!("dirty state failed: {error:?}")))?;
         self.project_layers(cx);
-        self.refresh_after_edit(cx)?;
+        self.refresh_after_edit(cx)
+            .map_err(ApplyFailure::after_apply)?;
         cx.notify();
         Ok(())
     }
@@ -659,13 +706,16 @@ impl App {
         if let Err(error) = self.apply_structural(doc_id, command, cx) {
             // A refused command leaves no layer behind, so neither may its
             // seeded buffer: undo would otherwise restore unreachable pixels.
-            if let Some(session) = self.sessions.get_mut(doc_id) {
+            // Once the command applied, the layer is in the document and stays.
+            if !error.command_applied()
+                && let Some(session) = self.sessions.get_mut(doc_id)
+            {
                 session
                     .loaded_document_mut()
                     .document
                     .remove_layer(layer_id);
             }
-            return Err(error);
+            return Err(error.into_message());
         }
         if let Some(multi) = select {
             self.select_row_by_core_id(layer_id, multi, cx);
