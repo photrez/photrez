@@ -1,6 +1,6 @@
 //! The status sentence: the tool hint, unless a live interaction overrides it.
 //!
-//! The reference footer shows the tool's hint at rest, but swaps it for a
+//! The status footer shows the tool's hint at rest, but swaps it for a
 //! paint-block reason, a transform-session hint or the live gradient vector
 //! while one of those is in flight. This module owns that choice so the
 //! status bar view stays a pure renderer.

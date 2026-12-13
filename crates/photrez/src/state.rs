@@ -153,7 +153,7 @@ pub struct LayerFlags {
     /// their tooltips say to rename instead.
     pub is_background: bool,
     /// The core layer is a text layer; its row thumbnail carries the small
-    /// accent "T" badge the 0.1 build paints for text layers.
+    /// accent "T" badge.
     pub is_text: bool,
 }
 
@@ -736,7 +736,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Export and Print keep dropdown flags outside ctive_dialog. Clear them on
+    /// Export and Print keep dropdown flags outside `active_dialog`. Clear them on
     /// every terminal path so overlay ownership and the next open start closed.
     pub(crate) fn clear_dialog_transient_selectors(&mut self) {
         self.export_format_open = false;

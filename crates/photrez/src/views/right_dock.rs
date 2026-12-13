@@ -295,7 +295,7 @@ fn layer_body(
     }
 }
 
-/// Presets remains a "Coming soon" placeholder; its reference 50% opacity is not applied.
+/// Presets remains a "Coming soon" placeholder at full opacity.
 fn presets_stub() -> Div {
     v_flex()
         .w_full()

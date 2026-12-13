@@ -64,10 +64,8 @@ impl DocumentCore {
                 self.apply_merge_selected(&ids, &merged_id)?
             }
             Command::Flatten { merged_id } => self.apply_flatten(&merged_id)?,
-            Command::RasterizeLayer { id, pixels } => self.apply_rasterize(&id, pixels.as_ref())?,
-            Command::ApplyBasicAdjustment { id, pixels } => {
-                self.apply_adjustment(&id, pixels.as_ref())?
-            }
+            Command::RasterizeLayer { id, pixels } => self.apply_rasterize(&id, pixels)?,
+            Command::ApplyBasicAdjustment { id, pixels } => self.apply_adjustment(&id, pixels)?,
             // -- Canvas-size command arms (Crop Canvas / Apply Crop / Resize Canvas) --
             // Each performs begin_forward -> mutate doc_size + (optional) layers ->
             // finish_forward. Helpers reject E_INVALID before mutation and treat

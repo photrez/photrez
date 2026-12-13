@@ -146,7 +146,7 @@ impl App {
                 state.selected_layers = vec![row_id];
             }
             // A member of the existing selection keeps the multi selection;
-            // reference moves the selection with it. Only a new member narrows.
+            // the primary row still moves to it. Only a new member narrows.
         });
         cx.notify();
         // The click was consumed only when it narrowed the selection to one

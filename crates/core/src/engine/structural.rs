@@ -289,7 +289,7 @@ impl DocumentCore {
     pub(crate) fn apply_adjustment(
         &mut self,
         id: &str,
-        pixels: Option<&crate::wire::command::RasterizePixels>,
+        pixels: Option<crate::wire::command::RasterizePixels>,
     ) -> Result<(), ProtocolError> {
         let pos = match self.layers.position_by_id(id) {
             Some(p) => p,
@@ -330,22 +330,22 @@ impl DocumentCore {
                     pixels.rgba.len()
                 )));
             }
-            Some((width, height, pixels.rgba.clone()))
+            Some((width, height, pixels.rgba))
         };
         let entry = self.begin_forward("Apply Adjustment", &[id.to_string()]);
         let mut nl = layer;
         nl.basic_adjustment = None;
         nl.has_adjustments = Some(false);
-        if let Some((width, height, rgba)) = &material {
-            nl.width = f64::from(*width);
-            nl.height = f64::from(*height);
+        if let Some((width, height, rgba)) = material {
+            nl.width = f64::from(width);
+            nl.height = f64::from(height);
             self.pending_adjustment_bake =
                 Some(crate::engine::adjustment_bake::ApplyAdjustmentPlan {
                     entry_index: entry,
                     layer_id: id.to_string(),
-                    width: *width,
-                    height: *height,
-                    rgba: rgba.clone(),
+                    width,
+                    height,
+                    rgba,
                 });
         }
         self.layers = self.layers.replaced(pos, nl);
@@ -362,7 +362,7 @@ impl DocumentCore {
     pub(crate) fn apply_rasterize(
         &mut self,
         id: &str,
-        pixels: Option<&crate::wire::command::RasterizePixels>,
+        pixels: Option<crate::wire::command::RasterizePixels>,
     ) -> Result<(), ProtocolError> {
         let pos = match self.layers.position_by_id(id) {
             Some(p) => p,
@@ -415,7 +415,7 @@ impl DocumentCore {
                         ),
                     });
                 }
-                Some((width, height, pixels.rgba.clone()))
+                Some((width, height, pixels.rgba))
             }
             None => None,
         };
@@ -429,15 +429,15 @@ impl DocumentCore {
             LayerType::Text => nl.text_data = None,
             _ => {}
         }
-        if let Some((width, height, rgba)) = &material {
+        if let Some((width, height, rgba)) = material {
             // The materialized bitmap defines the layer frame.
-            nl.width = f64::from(*width);
-            nl.height = f64::from(*height);
+            nl.width = f64::from(width);
+            nl.height = f64::from(height);
             self.pending_rasterize = Some(crate::engine::rasterize_bake::RasterizePlan {
                 layer_id: id.to_string(),
-                width: *width,
-                height: *height,
-                rgba: rgba.clone(),
+                width,
+                height,
+                rgba,
             });
         }
         // Adjustments, dims (without a materialized bitmap) and transform stay.

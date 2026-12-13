@@ -854,7 +854,7 @@ impl App {
                 state.print.printers.get(state.print.printer).cloned(),
             )
         };
-        let (name, index, width_mm, height_mm) = PRINT_PAPERS[paper_index];
+        let (_, index, width_mm, height_mm) = PRINT_PAPERS[paper_index];
         let mut settings = PrintSettings::default();
         settings.set_copies(copies.max(1));
         settings.set_orientation(if landscape {
@@ -862,7 +862,7 @@ impl App {
         } else {
             crate::services::print::Orientation::Portrait
         });
-        settings.set_paper(name, index, width_mm, height_mm);
+        settings.set_paper(index, width_mm, height_mm);
         settings.set_selected_printer(printer);
         let result = self.print_active_document(&settings);
         let error = result

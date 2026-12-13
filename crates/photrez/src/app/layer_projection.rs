@@ -34,6 +34,20 @@ impl App {
             .map(|session| session.loaded_document().content_snapshot())
             .map(|content| content.layers.to_vec())
             .unwrap_or_default();
+        // A layer owns pixels only when the document holds a pixel store for
+        // it; `resource_id` is minted for shape and text layers too.
+        let pixel_layers: std::collections::HashSet<String> = self
+            .sessions
+            .get(&doc_id)
+            .map(|session| session.loaded_document())
+            .map(|loaded| {
+                layers
+                    .iter()
+                    .filter(|layer| loaded.document.get_layer(&layer.id).is_some())
+                    .map(|layer| layer.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         self.state.update(cx, |state, _| {
             let preserve_empty_selection = selected.is_none()
                 && state.selected_layers.is_empty()
@@ -171,7 +185,7 @@ impl App {
                 state.active_layer_name = layer.name.clone();
                 state.active_layer_width = layer.width.round() as u32;
                 state.active_layer_height = layer.height.round() as u32;
-                state.active_layer_has_pixels = layer.resource_id.is_some();
+                state.active_layer_has_pixels = pixel_layers.contains(&layer.id);
                 state.selected_layer_type = Some(
                     match layer.layer_type {
                         LayerType::Raster => "raster",

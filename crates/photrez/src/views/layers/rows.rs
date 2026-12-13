@@ -459,8 +459,8 @@ fn layer_row(
             if !is_text {
                 thumb.into_any_element()
             } else {
-                // The reference also starts a text edit from a double-click
-                // on the text layer's thumbnail, not just its name.
+                // A double-click on the text layer's thumbnail also starts a
+                // text edit, not just a double-click on its name.
                 let thumb_core = rename_core.clone();
                 div()
                     .id("layer-text-thumb")
@@ -489,9 +489,8 @@ fn layer_row(
                 .text_size(px(ROW_TEXT))
                 .font_family(ui::FONT_UI)
                 .text_color(if locked { color::TEXT_DIM } else { color::TEXT })
-                // A double click opens the rename prompt, the way the
-                // reference starts a rename from the name; a single click
-                // falls through to the row's select.
+                // A double click opens the rename prompt from the name;
+                // a single click falls through to the row's select.
                 .on_click(
                     cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
                         if is_double_click(event) {
@@ -746,7 +745,7 @@ pub(crate) fn layer_thumb(
         );
     }
     if is_text {
-        // The reference pins a 14px accent "T" to a text layer's thumbnail.
+        // A text layer's thumbnail carries a 14px accent "T".
         frame = frame.child(
             div()
                 .id("layer-text-badge")

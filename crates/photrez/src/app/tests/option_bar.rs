@@ -694,7 +694,7 @@ fn text_box_mode_list_switches_the_layer_between_modes(cx: &mut gpui_kit::TestAp
 #[gpui_kit::test]
 fn selection_overflow_panel_reaches_the_clipboard_actions(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    // The reference window size: the bar column is 886 px wide, so the
+    // The target layout size: the bar column is 886 px wide, so the
     // selection row folds (content box 861 px <= 880) and its overflow trigger
     // still sits inside the column clip.
     let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1536.0);
