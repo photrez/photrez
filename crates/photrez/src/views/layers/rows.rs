@@ -286,6 +286,9 @@ fn layer_row(
                     s.selected_layer = id;
                 }
             });
+            // Selection changes which row the derived active-layer fields
+            // describe, so refresh the projection before the frame reads it.
+            app.project_layers(cx);
             cx.notify();
         },
     );

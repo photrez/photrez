@@ -423,6 +423,27 @@ fn layer_projection_reports_pixels_from_the_pixel_store_not_the_resource_id(
             "a shape layer owns no pixel store, so the hint stays"
         );
 
+        let (rows, _) = layer_rows(&content, cx);
+        let raster_row = rows
+            .iter()
+            .find(|row| !row.name.starts_with("Shape"))
+            .map(|row| row.id)
+            .expect("the fixture's raster layer is projected");
+        window.click(format!("layer-row-{raster_row}"), cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).selected_layer,
+            raster_row,
+            "the row click selects the raster layer"
+        );
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .active_layer_has_pixels,
+            "a raster layer owns a pixel store"
+        );
+
         set_tool(&content, cx, ToolId::Text, 1.0);
         window.render_frame(cx);
         click_doc(window, (w, h), (0.5, 0.5), cx);
@@ -433,23 +454,6 @@ fn layer_projection_reports_pixels_from_the_pixel_store_not_the_resource_id(
                 .read(cx)
                 .active_layer_has_pixels,
             "a text layer owns no pixel store, so the hint stays"
-        );
-
-        let (rows, _) = layer_rows(&content, cx);
-        let raster_row = rows
-            .iter()
-            .find(|row| !row.name.starts_with("Shape") && !row.name.starts_with("Text"))
-            .map(|row| row.id)
-            .expect("the fixture's raster layer is projected");
-        select_layer(&content, cx, raster_row);
-        content.update(cx, |app, cx| app.project_layers(cx));
-        assert!(
-            content
-                .read(cx)
-                .state_for_test()
-                .read(cx)
-                .active_layer_has_pixels,
-            "a raster layer owns a pixel store"
         );
     })
     .expect("test window remains open");
