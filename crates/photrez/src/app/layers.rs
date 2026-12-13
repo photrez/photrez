@@ -10,6 +10,37 @@ use photrez_core::render::compositor::{CompositedRgba, composite_layers_with_fon
 use super::App;
 use super::canvas_input::next_layer_id;
 
+#[cfg(test)]
+thread_local! {
+    #[allow(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializer already uses a const block"
+    )]
+    static FAIL_NEXT_STRUCTURAL_APPLY: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_structural_apply_for_test() {
+    FAIL_NEXT_STRUCTURAL_APPLY.with(|flag| flag.set(true));
+}
+
+/// Test-only fault injection: one queued failure for the next structural
+/// command apply, so rollback after a seeded buffer is reachable.
+pub(crate) fn injected_structural_failure() -> Option<String> {
+    #[cfg(test)]
+    {
+        FAIL_NEXT_STRUCTURAL_APPLY.with(|flag| {
+            flag.replace(false)
+                .then(|| "injected structural apply failure".to_string())
+        })
+    }
+    #[cfg(not(test))]
+    {
+        None
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
 #[action(namespace = photrez, no_json)]
 pub(crate) struct DuplicateLayerAction;
@@ -100,7 +131,7 @@ impl App {
             return Err("there are no visible layers to stamp".to_string());
         }
         let composite = self.composite_layers(&doc_id, &content, visible)?;
-        let new_id = next_layer_id();
+        let new_id = self.next_unused_layer_id(&doc_id)?;
         self.commit_new_layer(
             &doc_id,
             &new_id,
@@ -160,6 +191,43 @@ impl App {
         self.duplicate_selected_layer_id(cx).map(|_| ())
     }
 
+    /// A layer id that neither the live stack nor an undo-resident pixel
+    /// buffer holds, so seeding cannot overwrite pixels or history.
+    pub(crate) fn next_unused_layer_id(&self, doc_id: &str) -> Result<String, String> {
+        self.next_unused_layer_ids(doc_id, 1)?
+            .pop()
+            .ok_or_else(|| "no layer id was allocated".to_string())
+    }
+
+    /// The batch form of [`Self::next_unused_layer_id`]: every id is distinct
+    /// from the document's ids and from the rest of the batch.
+    pub(crate) fn next_unused_layer_ids(
+        &self,
+        doc_id: &str,
+        count: usize,
+    ) -> Result<Vec<String>, String> {
+        let document = &self
+            .sessions
+            .get(doc_id)
+            .ok_or_else(|| "the document is not open".to_string())?
+            .loaded_document()
+            .document;
+        let mut reserved = std::collections::HashSet::with_capacity(count);
+        let mut ids = Vec::with_capacity(count);
+        while ids.len() < count {
+            let id = next_layer_id();
+            if reserved.contains(&id)
+                || document.get_layer(&id).is_some()
+                || document.view().layers.iter().any(|layer| layer.id == id)
+            {
+                continue;
+            }
+            reserved.insert(id.clone());
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
     /// Duplicate and return the new layer id, selecting the duplicate.
     pub(crate) fn duplicate_selected_layer_id(
         &mut self,
@@ -172,37 +240,49 @@ impl App {
         } else {
             ids
         };
-        let new_ids: Vec<String> = ids.iter().map(|_| next_layer_id()).collect();
         let (doc_id, content) = self.active_content()?;
+        let new_ids = self.next_unused_layer_ids(&doc_id, ids.len())?;
         let layers = content.layers;
-        for (src_id, new_id) in ids.iter().zip(new_ids.iter()) {
-            let Some(layer) = layers.iter().find(|l| &l.id == src_id).cloned() else {
-                continue;
-            };
-            if !matches!(layer.layer_type, LayerType::Raster) {
-                continue;
+        let mut seeded: Vec<String> = Vec::new();
+        let outcome = (|| -> Result<(), String> {
+            for (src_id, new_id) in ids.iter().zip(new_ids.iter()) {
+                let Some(layer) = layers.iter().find(|l| &l.id == src_id).cloned() else {
+                    continue;
+                };
+                if !matches!(layer.layer_type, LayerType::Raster) {
+                    continue;
+                }
+                let canonical = self
+                    .sessions
+                    .get(&doc_id)
+                    .and_then(|session| session.loaded_document().document.get_layer(&layer.id))
+                    .ok_or_else(|| "a selected layer has no pixel store".to_string())?;
+                self.seed_layer(
+                    &doc_id,
+                    new_id,
+                    canonical.width,
+                    canonical.height,
+                    canonical.pixels.clone(),
+                )?;
+                seeded.push(new_id.clone());
             }
-            let canonical = self
-                .sessions
-                .get(&doc_id)
-                .and_then(|session| session.loaded_document().document.get_layer(&layer.id))
-                .ok_or_else(|| "a selected layer has no pixel store".to_string())?;
-            self.seed_layer(
+            self.apply_structural(
                 &doc_id,
-                new_id,
-                canonical.width,
-                canonical.height,
-                canonical.pixels.clone(),
-            )?;
+                Command::DuplicateLayers {
+                    ids,
+                    new_ids: new_ids.clone(),
+                },
+                cx,
+            )
+        })();
+        if let Err(error) = outcome {
+            if let Some(session) = self.sessions.get_mut(&doc_id) {
+                for id in &seeded {
+                    session.loaded_document_mut().document.remove_layer(id);
+                }
+            }
+            return Err(error);
         }
-        self.apply_structural(
-            &doc_id,
-            Command::DuplicateLayers {
-                ids,
-                new_ids: new_ids.clone(),
-            },
-            cx,
-        )?;
         self.state.update(cx, |state, _| {
             let new_rows: Vec<u64> = new_ids
                 .iter()
@@ -277,9 +357,16 @@ impl App {
         use photrez_core::protocol::RasterizePixels;
         let (doc_id, layer) = self.selected_layer(cx)?;
         let rendered = match layer.layer_type {
-            LayerType::Text => layer.text_data.as_ref().and_then(|data| {
-                photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
-            }),
+            // The compositor paints empty text as a transparent 1x1 bitmap;
+            // the text rasterizer rejects empty ink, so materialize the same
+            // bitmap here as the agent paths do.
+            LayerType::Text => match layer.text_data.as_ref() {
+                Some(data) if data.content.is_empty() => Some((1, 1, vec![0, 0, 0, 0])),
+                Some(data) => {
+                    photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
+                }
+                None => None,
+            },
             LayerType::Shape => layer
                 .shape_params
                 .as_ref()
@@ -345,8 +432,31 @@ impl App {
         if selected.len() < 2 {
             return Err("select at least two layers to merge".to_string());
         }
+        // The subset composite omits layers between selected ones, so a
+        // non-contiguous selection would bake a different stack order.
+        let positions: Vec<usize> = content
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(_, layer)| selected.iter().any(|item| item.id == layer.id))
+            .map(|(index, _)| index)
+            .collect();
+        if positions.len() != selected.len()
+            || positions.windows(2).any(|pair| pair[1] != pair[0] + 1)
+        {
+            return Err("merge selected: layers must be contiguous in the stack".to_string());
+        }
+        if let Some(blended) = selected
+            .iter()
+            .find(|layer| layer.blend_mode != BlendMode::Normal)
+        {
+            return Err(format!(
+                "merge selected: cannot merge a {} blend layer whose appearance depends on layers outside the selection",
+                blend_label(&blended.blend_mode)
+            ));
+        }
         let composite = self.composite_layers(&doc_id, &content, selected.clone())?;
-        let new_id = next_layer_id();
+        let new_id = self.next_unused_layer_id(&doc_id)?;
         let ids: Vec<String> = selected.into_iter().map(|layer| layer.id).collect();
         self.commit_new_layer(
             &doc_id,
@@ -380,8 +490,22 @@ impl App {
             .get(index + 1)
             .ok_or_else(|| "the selected layer has no layer below it".to_string())?
             .clone();
+        // The pair composite omits the backdrop each blend expects, and core
+        // keeps the lower layer's blend on the merged result.
+        if below.blend_mode != BlendMode::Normal {
+            return Err(format!(
+                "merge down: cannot merge onto a {} blend layer",
+                blend_label(&below.blend_mode)
+            ));
+        }
+        if selected.blend_mode != BlendMode::Normal {
+            return Err(format!(
+                "merge down: cannot merge a {} blend layer whose appearance depends on layers outside the pair",
+                blend_label(&selected.blend_mode)
+            ));
+        }
         let composite = self.composite_layers(&doc_id, &content, vec![selected.clone(), below])?;
-        let new_id = next_layer_id();
+        let new_id = self.next_unused_layer_id(&doc_id)?;
         self.commit_new_layer(
             &doc_id,
             &new_id,
@@ -403,7 +527,7 @@ impl App {
             return Err("there is nothing to flatten".to_string());
         }
         let composite = self.composite_layers(&doc_id, &content, content.layers.clone())?;
-        let new_id = next_layer_id();
+        let new_id = self.next_unused_layer_id(&doc_id)?;
         self.commit_new_layer(
             &doc_id,
             &new_id,
@@ -464,6 +588,9 @@ impl App {
         command: Command,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if let Some(error) = injected_structural_failure() {
+            return Err(error);
+        }
         let envelope = CommandEnvelope {
             contract_version: CONTRACT_VERSION,
             expected_version: None,
@@ -529,7 +656,17 @@ impl App {
             composite.height,
             composite.pixels,
         )?;
-        self.apply_structural(doc_id, command, cx)?;
+        if let Err(error) = self.apply_structural(doc_id, command, cx) {
+            // A refused command leaves no layer behind, so neither may its
+            // seeded buffer: undo would otherwise restore unreachable pixels.
+            if let Some(session) = self.sessions.get_mut(doc_id) {
+                session
+                    .loaded_document_mut()
+                    .document
+                    .remove_layer(layer_id);
+            }
+            return Err(error);
+        }
         if let Some(multi) = select {
             self.select_row_by_core_id(layer_id, multi, cx);
         }
@@ -664,7 +801,7 @@ impl App {
                 .map(|layer| layer.name.clone())
                 .collect();
             let name = next_new_layer_name(&names);
-            let id = next_layer_id();
+            let id = self.next_unused_layer_id(&doc_id)?;
             self.commit_new_layer(
                 &doc_id,
                 &id,

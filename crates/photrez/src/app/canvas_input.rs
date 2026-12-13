@@ -1021,7 +1021,33 @@ fn hex_color(color: [u8; 4]) -> String {
 pub(crate) fn next_layer_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    #[cfg(test)]
+    if let Some(id) = TEST_LAYER_IDS.with(|ids| ids.borrow_mut().pop()) {
+        return id;
+    }
     format!("native-layer-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Ids consumed before the process counter so collision regressions do
+    /// not depend on the counter's position in a parallel test run.
+    #[allow(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializer already uses a const block"
+    )]
+    static TEST_LAYER_IDS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_layer_ids_for_test<T>(ids: &[&str], body: impl FnOnce() -> T) -> T {
+    TEST_LAYER_IDS.with(|slot| {
+        *slot.borrow_mut() = ids.iter().rev().map(|id| (*id).to_string()).collect();
+    });
+    let result = body();
+    TEST_LAYER_IDS.with(|slot| slot.borrow_mut().clear());
+    result
 }
 
 /// One in-flight rotation of the committed pixel selection.

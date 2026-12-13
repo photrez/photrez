@@ -512,3 +512,193 @@ fn flatten_composites_pixels_and_undoes(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn new_layer_skips_a_live_generated_id(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::archive_with_layers(&[("native-layer-1", [10, 20, 30, 255])]),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let before = content
+            .read(cx)
+            .core_layer_pixels_for_test("native-layer-1")
+            .expect("the fixture layer has pixels");
+        crate::app::canvas_input::with_layer_ids_for_test(&["native-layer-1"], || {
+            content.update(cx, |app, cx| app.add_empty_layer(cx));
+        });
+        let ids = content.read(cx).active_core_layer_ids_for_test();
+        assert_eq!(
+            ids.len(),
+            2,
+            "the new layer is added beside the fixture one"
+        );
+        let added = ids
+            .iter()
+            .find(|id| id.as_str() != "native-layer-1")
+            .expect("the new layer has a different id");
+        assert!(
+            content.read(cx).core_layer_pixels_for_test(added).is_some(),
+            "the new layer owns its pixels"
+        );
+        assert_eq!(
+            content
+                .read(cx)
+                .core_layer_pixels_for_test("native-layer-1")
+                .unwrap(),
+            before,
+            "the live layer's pixels are not overwritten"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn new_layer_skips_a_deleted_generated_id_held_by_undo(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::archive_with_layers(&[("native-layer-1", [10, 20, 30, 255])]),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let before = content
+            .read(cx)
+            .core_layer_pixels_for_test("native-layer-1")
+            .expect("the fixture layer has pixels");
+        content.update(cx, |app, cx| app.delete_selected_layer(cx));
+        assert!(content.read(cx).active_core_layer_ids_for_test().is_empty());
+        assert!(
+            content
+                .read(cx)
+                .core_layer_pixels_for_test("native-layer-1")
+                .is_some(),
+            "a deleted layer keeps its buffer for undo"
+        );
+        crate::app::canvas_input::with_layer_ids_for_test(&["native-layer-1"], || {
+            content.update(cx, |app, cx| app.add_empty_layer(cx));
+        });
+        let ids = content.read(cx).active_core_layer_ids_for_test();
+        assert_eq!(ids.len(), 1);
+        assert_ne!(ids[0], "native-layer-1", "the undo buffer's id is skipped");
+        content.update(cx, |app, cx| {
+            app.step_history(true, cx).expect("undo the added layer");
+            app.step_history(true, cx).expect("undo the deletion");
+        });
+        assert_eq!(
+            content
+                .read(cx)
+                .core_layer_pixels_for_test("native-layer-1")
+                .unwrap(),
+            before,
+            "undo restores the original pixels"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn duplicate_skips_live_generated_ids(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::archive_with_layers(&[
+            ("native-layer-1", [10, 20, 30, 255]),
+            ("native-layer-2", [40, 50, 60, 255]),
+        ]),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| app.select_all_layers(cx));
+        let first_new = crate::app::canvas_input::with_layer_ids_for_test(
+            &["native-layer-1", "native-layer-2"],
+            || {
+                content.update(cx, |app, cx| {
+                    app.duplicate_selected_layer_id(cx)
+                        .expect("the layers duplicate")
+                })
+            },
+        );
+        assert_ne!(first_new, "native-layer-1");
+        assert_ne!(first_new, "native-layer-2");
+        let ids = content.read(cx).active_core_layer_ids_for_test();
+        assert_eq!(ids.len(), 4);
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), 4, "the batch allocates distinct ids");
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_failed_commit_removes_the_seeded_buffer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let before = content
+            .read(cx)
+            .active_core_layer_count_for_test()
+            .expect("the fixture has a layer count");
+        crate::app::canvas_input::with_layer_ids_for_test(&["rollback-probe"], || {
+            content.update(cx, |app, cx| {
+                crate::app::layers::fail_next_structural_apply_for_test();
+                app.add_empty_layer(cx);
+                assert!(
+                    app.core_layer_pixels_for_test("rollback-probe").is_none(),
+                    "the seeded buffer is removed"
+                );
+                assert_eq!(
+                    app.active_core_layer_count_for_test(),
+                    Some(before),
+                    "the refused command adds no layer"
+                );
+            });
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_mid_loop_duplicate_failure_removes_seeded_buffers(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, _| {
+            let doc_id = app.active_doc_id().expect("active document");
+            app.sessions
+                .get_mut(&doc_id)
+                .expect("the session is open")
+                .loaded_document_mut()
+                .document
+                .remove_layer("bottom");
+        });
+        content.update(cx, |app, cx| app.select_all_layers(cx));
+        let error = crate::app::canvas_input::with_layer_ids_for_test(&["native-layer-1"], || {
+            content.update(cx, |app, cx| app.duplicate_selected_layer_id(cx))
+        })
+        .expect_err("the second source has no pixel store");
+        assert!(error.contains("no pixel store"), "{error}");
+        assert!(
+            content
+                .read(cx)
+                .core_layer_pixels_for_test("native-layer-1")
+                .is_none(),
+            "the buffer seeded before the failure is removed"
+        );
+    })
+    .expect("test window remains open");
+}

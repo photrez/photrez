@@ -15,7 +15,6 @@ use photrez_core::document::content::{LayerType, PtzLayer, Transform2D};
 use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
 
 use super::App;
-use super::canvas_input::next_layer_id;
 use crate::state::{NewDocBackground, ToastSeverity};
 
 /// The document's layer ceiling.
@@ -169,7 +168,7 @@ impl App {
             ),
         };
 
-        let new_id = next_layer_id();
+        let new_id = self.next_unused_layer_id(&target_doc_id)?;
         if matches!(source_layer.layer_type, LayerType::Raster) {
             let pixels = self
                 .sessions
@@ -184,7 +183,7 @@ impl App {
             y: position.1,
             ..source_layer.transform.clone()
         };
-        self.apply_doc_command(
+        if let Err(error) = self.apply_doc_command(
             &target_doc_id,
             Command::AddLayerWithState {
                 id: new_id.clone(),
@@ -202,7 +201,12 @@ impl App {
                 text_data: source_layer.text_data.clone(),
             },
             cx,
-        )?;
+        ) {
+            if let Some(session) = self.sessions.get_mut(&target_doc_id) {
+                session.loaded_document_mut().document.remove_layer(&new_id);
+            }
+            return Err(error);
+        }
         if alt {
             self.apply_doc_command(
                 &payload.source_doc_id,
@@ -294,12 +298,12 @@ impl App {
                 x -= image.width as f64 / 2.0;
                 y -= image.height as f64 / 2.0;
             }
-            let id = next_layer_id();
+            let id = self.next_unused_layer_id(doc_id)?;
             self.seed_layer(doc_id, &id, image.width, image.height, image.rgba)?;
-            self.apply_doc_command(
+            if let Err(error) = self.apply_doc_command(
                 doc_id,
                 Command::AddLayer {
-                    id,
+                    id: id.clone(),
                     name,
                     width: image.width as f64,
                     height: image.height as f64,
@@ -311,7 +315,12 @@ impl App {
                     text_data: None,
                 },
                 cx,
-            )?;
+            ) {
+                if let Some(session) = self.sessions.get_mut(doc_id) {
+                    session.loaded_document_mut().document.remove_layer(&id);
+                }
+                return Err(error);
+            }
             added += 1;
         }
         Ok(added)
@@ -326,6 +335,9 @@ impl App {
         command: Command,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if let Some(error) = super::layers::injected_structural_failure() {
+            return Err(error);
+        }
         let added_layer = match &command {
             Command::AddLayer { id, .. } | Command::AddLayerWithState { id, .. } => {
                 Some(id.clone())
@@ -370,14 +382,21 @@ impl App {
     }
 
     fn doc_layer(&self, doc_id: &str, core_id: &str) -> Option<PtzLayer> {
-        self.doc_layers(doc_id)
-            .ok()?
-            .into_iter()
+        self.sessions
+            .get(doc_id)?
+            .loaded_document()
+            .content_snapshot()
+            .layers
+            .iter()
             .find(|layer| layer.id == core_id)
+            .map(|layer| layer.as_ref().clone())
     }
 
     pub(crate) fn doc_layer_count(&self, doc_id: &str) -> Result<usize, String> {
-        Ok(self.doc_layers(doc_id)?.len())
+        self.sessions
+            .get(doc_id)
+            .map(|session| session.loaded_document().content_snapshot().layers.len())
+            .ok_or_else(|| "the document is not open".to_string())
     }
 
     fn doc_size(&self, doc_id: &str) -> Result<(f64, f64), String> {

@@ -9,7 +9,6 @@ use photrez_core::document::content::{
 use photrez_core::protocol::{CONTRACT_VERSION, Command, CommandEnvelope};
 
 use super::App;
-use super::canvas_input::next_layer_id;
 use super::transform_geometry::{document_to_layer_local, rotated_rect_corners};
 
 #[derive(Clone, Debug)]
@@ -525,7 +524,7 @@ impl App {
         let max_y = (doc_h - clip.height as f64).max(0.0);
         let x = origin_x.clamp(0.0, max_x);
         let y = origin_y.clamp(0.0, max_y);
-        let new_id = next_layer_id();
+        let new_id = self.next_unused_layer_id(&doc_id)?;
         self.sessions
             .get_mut(&doc_id)
             .ok_or_else(|| "active session is missing".to_string())?

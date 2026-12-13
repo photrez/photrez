@@ -1764,3 +1764,63 @@ fn panel_controls_answer_nothing_while_no_document_is_open(cx: &mut gpui_kit::Te
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn merge_selected_refuses_a_non_contiguous_selection(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.add_empty_layer(cx);
+            let rows = app.state_for_test().read(cx).layers.clone();
+            assert!(rows.len() >= 3);
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers = vec![rows[0].id, rows[2].id];
+                state.selected_layer = rows[0].id;
+            });
+            let before = app.active_core_layer_count_for_test();
+            let error = app
+                .merge_selected_layers(cx)
+                .expect_err("a non-contiguous subset cannot merge");
+            assert!(error.contains("contiguous"), "{error}");
+            assert_eq!(app.active_core_layer_count_for_test(), before);
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn merge_refuses_non_normal_blend_layers(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let (rows, _) = super::canvas_input::layer_rows(&content, cx);
+        select_layer(&content, cx, rows[0].id);
+        content.update(cx, |app, cx| {
+            app.set_selected_blend(1, cx);
+            let before = app.active_core_layer_count_for_test();
+            let error = app
+                .merge_selected_layer_down(cx)
+                .expect_err("a blended top layer cannot merge down");
+            assert!(error.contains("Multiply"), "{error}");
+            assert_eq!(app.active_core_layer_count_for_test(), before);
+            app.select_all_layers(cx);
+            let error = app
+                .merge_selected_layers(cx)
+                .expect_err("a blended subset cannot merge");
+            assert!(error.contains("Multiply"), "{error}");
+            assert_eq!(app.active_core_layer_count_for_test(), before);
+        });
+    })
+    .expect("test window remains open");
+}

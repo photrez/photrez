@@ -235,11 +235,12 @@ impl LoadedDocument {
     /// loaded viewport until the native viewport owns one, and write
     /// `dirty: false` because a successful save is the clean state.
     fn live_document(&self, content: DocumentView<'_>) -> Result<PtzDocument, ServiceError> {
-        if content.id != self.document_id() {
-            return Err(validation(
-                "canonical content id no longer matches the loaded document",
-            ));
+        // `content` is this document's own view, so comparing its id with
+        // `document_id()` can never fail. Check the id the file would carry.
+        if content.id.is_empty() {
+            return Err(validation("canonical content id must not be empty"));
         }
+        ptz_limits::validate_layer_id(content.id)?;
         // The loader accepts a 0x0 canvas (both dimensions zero) and
         // rejects mixed-zero; mirror that rule so a document the loader
         // accepted can be copied back out.
