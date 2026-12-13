@@ -22,7 +22,10 @@ use crate::save_stream::{PublishMode, SaveHandle, SaveStream};
 
 mod loader;
 
-pub use loader::{LoadedDocument, load_document_candidate, load_document_candidate_with_progress};
+pub use loader::{
+    DocumentSessionMeta, LoadedDocument, load_document_candidate,
+    load_document_candidate_with_progress,
+};
 use loader::{integer_dimension, resource_limit, validation};
 
 #[cfg(test)]
@@ -268,7 +271,7 @@ impl LoadedDocument {
                 return Err(validation("canonical layer placement must be finite"));
             }
         }
-        let original = self.document_snapshot();
+        let original = self.session_meta();
         let mut layers = content.to_ptz_content().layers;
         // `resourceId` is a live store token, not file metadata: the file
         // envelope has no such field, and writing it would change every

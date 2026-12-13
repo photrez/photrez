@@ -3,8 +3,6 @@
 //! Defines the tip-mask and hardness-profile semantics as explicit Rust
 //! contract code, then defines the upscale step as a deterministic
 //! bilinear-premultiplied half-pixel resampler.
-//! No production wiring yet: validated offline against captured golden
-//! tip rasters via the env-gated test in `brush/tests/tip.rs`.
 
 pub const BRUSH_HARD_EDGE_THRESHOLD: f64 = 0.97;
 /// Alpha contour the paint cursor ring marks; it follows the hardness profile.
@@ -167,9 +165,11 @@ pub struct BrushTip {
     /// Straight-RGBA at width×height (mask colorized) — the pre-upscale bitmap.
     pub rgba_data_size: Vec<u8>,
     /// Straight-RGBA at diameter² produced by the defined bilinear-premul resampler.
+    #[cfg(test)]
     pub rgba_diameter: Vec<u8>,
     /// Premultiplied-RGBA at diameter² (pre-straight-conversion) — the true
     /// comparison domain for golden round-trip diagnostics (unpremul amplifies).
+    #[cfg(test)]
     pub rgba_diameter_premul: Vec<u8>,
 }
 
@@ -298,6 +298,7 @@ pub fn bilinear_resize_premul(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) ->
 
 /// Premultiplied -> straight conversion, in place. Crate-visible so the
 /// brush-tip tests can check the resampler's round-trip contract.
+#[cfg(test)]
 pub(crate) fn premul_to_straight_in_place(buf: &mut [u8]) {
     for px in buf.as_chunks_mut::<4>().0 {
         let a = px[3];
@@ -317,6 +318,7 @@ pub(crate) fn premul_to_straight_in_place(buf: &mut [u8]) {
 
 /// Entry point: build the diameter-space tip, resampled by the deterministic
 /// operations defined above.
+#[cfg(test)]
 pub fn build_brush_tip(spec: &TipSpec) -> BrushTip {
     let (diameter, data_size, mask) =
         rasterize_mask(spec.size, spec.hardness, spec.curve, spec.data_cap);
@@ -357,7 +359,9 @@ pub fn build_brush_tip_data(spec: &TipSpec) -> BrushTip {
         width: data_size,
         height: data_size,
         rgba_data_size: colorize_mask(&mask, data_size, spec.color),
+        #[cfg(test)]
         rgba_diameter: Vec::new(),
+        #[cfg(test)]
         rgba_diameter_premul: Vec::new(),
     }
 }

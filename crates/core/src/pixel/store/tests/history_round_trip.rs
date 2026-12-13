@@ -49,7 +49,7 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
         alpha: 1.0,
     }];
     let base = base_pixels();
-    let (brush_before, brush_after, _, brush_version) = r
+    let (brush_after, _, brush_version) = r
         .commit_pixels(
             "g14",
             "L",
@@ -64,7 +64,6 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
         )
         .expect("brush commit");
 
-    assert_eq!(splice(&base, &brush_before), base, "brush pre-image");
     let painted = r.get_layer("g14", "L").unwrap().pixels.clone();
     assert_eq!(
         splice(&base, &brush_after),
@@ -101,7 +100,7 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
         y: 1.5,
         alpha: 1.0,
     }];
-    let (erase_before, erase_after, _, erase_version) = r
+    let (erase_after, _, erase_version) = r
         .commit_pixels(
             "g14",
             "L",
@@ -116,7 +115,6 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
         )
         .expect("eraser commit");
 
-    assert_eq!(splice(&painted, &erase_before), painted, "eraser pre-image");
     let erased = r.get_layer("g14", "L").unwrap().pixels.clone();
     assert_eq!(
         splice(&painted, &erase_after),

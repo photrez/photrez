@@ -99,7 +99,7 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
     }
 
     // (a) Host bake: write the whole layer with the baked bytes. One Pixel entry.
-    let (_before, _after, _epoch, v1) = reg
+    let (_after, _epoch, v1) = reg
         .write_region(BAKE_DOC, BAKE_LAYER, 0, 0, w, h, baked.clone())
         .expect("write_region must succeed");
     assert_eq!(v1, 1, "write_region advances version to v1");

@@ -319,11 +319,11 @@ fn bounded_commit_matches_the_full_layer_pass() {
         .add_layer("d", "L", n as u32, n as u32, base.clone())
         .unwrap();
 
-    let (full_before, full_after) = full_reg
+    let full_after = full_reg
         .compute_commit_full("d", "L", n, n, false, 8.0, &dabs, &tip, true)
         .expect("full commit computes");
     let mut phases = CommitPhases::default();
-    let (before, after, _epoch, _version) = bounded_reg
+    let (after, _epoch, _version) = bounded_reg
         .commit_pixels_with_phases(
             "d",
             "L",
@@ -339,7 +339,6 @@ fn bounded_commit_matches_the_full_layer_pass() {
         )
         .expect("bounded commit lands");
 
-    assert_eq!(before, full_before, "before tiles must be identical");
     assert_eq!(after, full_after, "after tiles must be identical");
     assert!(phases.crop_w < n as u32 && phases.crop_h < n as u32);
     assert_eq!((phases.crop_x, phases.crop_y), (0, 0));
@@ -402,14 +401,13 @@ fn bounded_commit_matches_full_for_wide_large_brush_strokes() {
         .add_layer("d", "L", n as u32, n as u32, base.clone())
         .unwrap();
 
-    let (full_before, full_after) = full_reg
+    let full_after = full_reg
         .compute_commit_full("d", "L", n, n, false, 400.0, &dabs, &tip, true)
         .expect("full commit computes");
-    let (before, after, _epoch, _version) = bounded_reg
+    let (after, _epoch, _version) = bounded_reg
         .commit_pixels("d", "L", Vec::new(), n, n, false, 400.0, &dabs, &tip, true)
         .expect("bounded commit lands");
 
-    assert_eq!(before, full_before, "before tiles must be identical");
     assert_eq!(after, full_after, "after tiles must be identical");
 }
 
@@ -485,7 +483,7 @@ fn write_region_writes_canonical_and_advances_history_once() {
     for c in rgba.chunks_mut(4) {
         c.copy_from_slice(&[255, 0, 0, 255]);
     }
-    let (b, a, epoch, version) = r.write_region("d", "L", 2, 2, 4, 4, rgba).expect("write");
+    let (a, epoch, version) = r.write_region("d", "L", 2, 2, 4, 4, rgba).expect("write");
     let px = r.get_layer("d", "L").unwrap().pixels.clone();
     assert_eq!(px[108], 255, "inside region ->† filled");
     assert_eq!(px[0], 0, "outside region ->† untouched");
@@ -493,8 +491,7 @@ fn write_region_writes_canonical_and_advances_history_once() {
     assert_eq!(version, before_ver + 1, "version +1");
     assert_eq!(epoch, before_epoch + 1, "epoch +1");
     assert_eq!(r.get_history_cursor("d"), Some(1), "cursor +1");
-    // before/after are full 256-tiles (layer < 256) covering the region.
-    assert_eq!(b.len(), 1);
+    // The after patches are full 256-tiles (layer < 256) covering the region.
     assert_eq!(a.len(), 1);
 }
 
@@ -509,11 +506,11 @@ fn write_region_tiles_localized_and_full() {
         c.copy_from_slice(&[0, 255, 0, 255]);
     }
     // Region (250,150,10,10) crosses the x=256 tile boundary.
-    let (b, a, _, _) = r
+    let (a, _, _) = r
         .write_region("d", "L", 250, 150, 10, 10, rgba)
         .expect("write");
-    assert_eq!(b.len(), 2, "exactly two 256-tiles intersect the region");
-    for t in b.iter().chain(a.iter()) {
+    assert_eq!(a.len(), 2, "exactly two 256-tiles intersect the region");
+    for t in a.iter() {
         // Tiles are 256-grid-aligned (edge tiles clipped to layer bounds).
         assert_eq!(t.x % 256, 0, "tile x on 256 grid");
         assert_eq!(t.y % 256, 0, "tile y on 256 grid");
@@ -625,16 +622,11 @@ fn dirty_region_brush_contract() {
     for c in red.chunks_mut(4) {
         c.copy_from_slice(&[255, 0, 0, 255]);
     }
-    let (before, after, epoch, version) = r
+    let (after, epoch, version) = r
         .write_region("d", "L", 40, 40, 60, 60, red.clone())
         .unwrap();
     assert_eq!(epoch, 1);
     assert_eq!(version, 1);
-    assert_eq!(
-        before.len(),
-        1,
-        "before = one tile patch for the dirty rect"
-    );
     assert_eq!(after.len(), 1, "after = one tile patch for the dirty rect");
     // Canonical pixels are the source of truth (TilePatch.data is raw RGBA).
     let at = r.get_layer("d", "L").unwrap().pixels[(40 * 256 + 40) * 4..(40 * 256 + 40) * 4 + 4]
@@ -654,8 +646,8 @@ fn dirty_region_brush_contract() {
     let res2 = r
         .write_region("d", "L", 200, 200, 30, 30, blue.clone())
         .unwrap();
+    assert_eq!(res2.1, 2);
     assert_eq!(res2.2, 2);
-    assert_eq!(res2.3, 2);
     let px = r.get_layer("d", "L").unwrap().pixels[(40 * 256 + 40) * 4..(40 * 256 + 40) * 4 + 4]
         .to_vec();
     assert_eq!(
@@ -742,17 +734,13 @@ fn row_major_default_patches_byte_identical() {
     for c in rgba.chunks_mut(4) {
         c.copy_from_slice(&[0, 255, 0, 255]);
     }
-    let (b, a, _e, _v) = r
+    let (a, _e, _v) = r
         .write_region("d", "L", 250, 150, 10, 10, rgba)
         .expect("write");
-    assert_eq!(b.len(), 2, "two 256-tiles intersect");
-    assert_eq!(a.len(), 2);
-    for t in b.iter().chain(a.iter()) {
+    assert_eq!(a.len(), 2, "two 256-tiles intersect");
+    for t in a.iter() {
         assert_eq!(t.x % 256, 0, "tile on 256 grid");
         assert_eq!(t.y % 256, 0, "tile on 256 grid");
-    }
-    for t in &b {
-        assert!(t.data.iter().all(|&x| x == 0), "pre-image zeros");
     }
     let a0 = &a[0];
     assert_eq!(a0.x, 0, "first after tile at x=0");
@@ -826,7 +814,7 @@ fn write_region_edge_clip_right_bottom_tile() {
     for v in [1u8, 2, 3, 4] {
         rgba.extend_from_slice(&[v, v, v, 255]);
     }
-    let (b, a, _e, _v) = r
+    let (a, _e, _v) = r
         .write_region("d", "L", 511, 511, 2, 2, rgba)
         .expect("write");
 
@@ -853,7 +841,6 @@ fn write_region_edge_clip_right_bottom_tile() {
     assert_eq!(at(511, 512), &[3, 3, 3, 255]);
     assert_eq!(at(512, 512), &[4, 4, 4, 255]);
     assert_eq!(at(512, 512 - 2), &[0, 0, 0, 0]);
-    let _ = b;
 }
 
 // Canonical bytes vs the independent reference copy on a

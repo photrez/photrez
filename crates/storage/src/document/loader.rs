@@ -8,7 +8,7 @@ use photrez_core::document::content::{
 };
 use photrez_core::pixel::PixelStoreRegistry;
 use photrez_core::pixel::export::{decode_png_into, png_dimensions};
-use photrez_core::ptz::PtzDocument;
+use photrez_core::ptz::file::{PtzDocument, ViewportState};
 use zip::ZipArchive;
 
 use crate::error::ServiceError;
@@ -19,8 +19,6 @@ use crate::ptz_limits::{
 };
 
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-const PTZ_FORMAT: &str = "photrez-ptz";
-const MAX_SUPPORTED_PTZ_VERSION: u64 = 3;
 
 /// A detached core owner with the composited display image for the display seam.
 /// Only read-only views are exposed outside this crate.
@@ -30,7 +28,14 @@ pub struct LoadedDocument {
     pub display_width: u32,
     pub display_height: u32,
     pub display_rgba: Vec<u8>,
-    document_snapshot: PtzDocument,
+    session_meta: DocumentSessionMeta,
+}
+
+/// Session fields the `.ptz` envelope carries beside the document content.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct DocumentSessionMeta {
+    pub active_layer_id: Option<String>,
+    pub viewport: ViewportState,
 }
 
 impl LoadedDocument {
@@ -44,9 +49,9 @@ impl LoadedDocument {
         self.registry.document_content(&self.document_id)
     }
 
-    /// Immutable typed snapshot of the file payload, including session fields.
-    pub fn document_snapshot(&self) -> &PtzDocument {
-        &self.document_snapshot
+    /// Editor-session fields restored from the file envelope.
+    pub fn session_meta(&self) -> &DocumentSessionMeta {
+        &self.session_meta
     }
 
     /// Record the live viewport in the session envelope. The viewport is
@@ -56,9 +61,9 @@ impl LoadedDocument {
         if !pan_x.is_finite() || !pan_y.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
             return;
         }
-        self.document_snapshot.viewport.pan_x = pan_x;
-        self.document_snapshot.viewport.pan_y = pan_y;
-        self.document_snapshot.viewport.zoom = zoom;
+        self.session_meta.viewport.pan_x = pan_x;
+        self.session_meta.viewport.pan_y = pan_y;
+        self.session_meta.viewport.zoom = zoom;
     }
 
     /// Borrow the composited display image as row-major RGBA.
@@ -145,22 +150,11 @@ impl LoadedDocument {
         };
         let content = PtzDocumentContent {
             id: document_id.clone(),
-            name: name.clone(),
-            width: f64::from(width),
-            height: f64::from(height),
-            layers: vec![layer.clone()],
-            selection: None,
-        };
-        let snapshot = PtzDocument {
-            id: document_id.clone(),
             name,
             width: f64::from(width),
             height: f64::from(height),
             layers: vec![layer],
-            active_layer_id: None,
             selection: None,
-            viewport: Default::default(),
-            dirty: false,
         };
 
         let mut registry = PixelStoreRegistry::new();
@@ -177,7 +171,7 @@ impl LoadedDocument {
             display_width: width,
             display_height: height,
             display_rgba: rgba,
-            document_snapshot: snapshot,
+            session_meta: DocumentSessionMeta::default(),
         })
     }
 }
@@ -276,16 +270,35 @@ pub fn load_document_candidate_with_progress(
     let metadata_bytes = read_entry(&mut archive, &document_entry, MAX_DOCUMENT_JSON_BYTES)?;
     let metadata_json = str::from_utf8(&metadata_bytes)
         .map_err(|error| validation(format!("document.json is not UTF-8: {error}")))?;
-    let document_snapshot = PtzDocument::from_json(metadata_json)
-        .map_err(|error| validation(format!("invalid document.json: {error}")))?;
-    validate_document_envelope(metadata_json)?;
-    let mut content = PtzDocumentContent::from_ptz_document_json(metadata_json)
-        .map_err(|error| validation(format!("invalid document.json: {error}")))?;
+    let document = PtzDocument::from_json_checked(metadata_json).map_err(validation)?;
+    let PtzDocument {
+        id,
+        name,
+        width,
+        height,
+        layers,
+        active_layer_id,
+        selection,
+        viewport,
+        ..
+    } = document;
+    let mut content = PtzDocumentContent {
+        id,
+        name,
+        width,
+        height,
+        layers,
+        selection,
+    };
     // Resource tokens are live store handles, never file metadata: drop any
     // the archive carries so the engine mints fresh ones.
     for layer in &mut content.layers {
         layer.resource_id = None;
     }
+    let session_meta = DocumentSessionMeta {
+        active_layer_id,
+        viewport,
+    };
 
     let rasters = validate_content(&content, layer_entries, &mut budget)?;
     progress(0.20);
@@ -343,24 +356,8 @@ pub fn load_document_candidate_with_progress(
         display_width: composite.width,
         display_height: composite.height,
         display_rgba: composite.pixels,
-        document_snapshot,
+        session_meta,
     })
-}
-
-fn validate_document_envelope(metadata_json: &str) -> Result<(), ServiceError> {
-    let envelope: serde_json::Value = serde_json::from_str(metadata_json)
-        .map_err(|error| validation(format!("invalid document.json: {error}")))?;
-    if envelope.get("format").and_then(serde_json::Value::as_str) != Some(PTZ_FORMAT) {
-        return Err(validation("unsupported document format"));
-    }
-    let version = envelope
-        .get("version")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| validation("invalid document version"))?;
-    if !(1..=MAX_SUPPORTED_PTZ_VERSION).contains(&version) {
-        return Err(validation("unsupported document version"));
-    }
-    Ok(())
 }
 
 fn parse_entry_name(name: &str) -> Result<EntryName, ServiceError> {

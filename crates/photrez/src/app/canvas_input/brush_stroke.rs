@@ -183,8 +183,8 @@ impl App {
         #[cfg(feature = "input-measurement")]
         let commit_stamp = committed
             .as_ref()
-            .map(|(_, _, epoch, version)| (std::time::Instant::now(), *epoch, *version));
-        let after = committed.map(|(_, after, _, _)| after);
+            .map(|(_, epoch, version)| (std::time::Instant::now(), *epoch, *version));
+        let after = committed.map(|(after, _, _)| after);
         let committed_ok = after.is_some();
         let single_layer = self.can_patch_single_layer(&doc_id);
 

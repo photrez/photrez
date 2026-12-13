@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use photrez_core::raster::brush::engine::BrushStrokeEngine;
 use photrez_core::raster::brush::tip::{BrushTip, bilinear_resize_premul};
-use photrez_core::raster::paint::raster::{RasterDab, RasterTip, raster_shadow};
+use photrez_core::raster::paint::raster::{RasterDab, RasterTip, rasterize_dabs};
 
 use crate::state::ToolId;
 
@@ -465,16 +465,14 @@ pub(crate) fn scaled_preview_patches(
         height: preview_tip_edge as usize,
         data: &preview_tip_data,
     };
-    let (_, patches) = raster_shadow(
+    let (_, patches) = rasterize_dabs(
         preview_w,
         preview_h,
-        true,
-        Some(preview_base),
+        preview_base,
         eraser,
         preview_brush,
         &shifted,
         &raster_tip,
-        true,
     );
 
     let mut result = Vec::with_capacity(patches.len());

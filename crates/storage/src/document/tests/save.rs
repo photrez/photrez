@@ -6,8 +6,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::file_io::{FileIo, LocalFileIo};
 use crate::save_stream::SaveStream;
 use photrez_core::pixel::export::encode_image;
+use photrez_core::ptz::file::PtzDocument;
 
-use super::{PNG_1X1, archive, document_json, load, png_rgba, raster_layer, single_raster_archive};
+use super::{
+    LoadedDocument, PNG_1X1, archive, document_json, load, png_rgba, raster_layer,
+    single_raster_archive,
+};
 
 static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -51,11 +55,30 @@ fn file_io(directory: &Path) -> LocalFileIo {
     LocalFileIo::new(directory, directory.join("approvals.json")).expect("test file service opens")
 }
 
+/// The envelope a save writes for the live content and session fields.
+fn live_document(loaded: &LoadedDocument) -> PtzDocument {
+    let content = loaded.content_snapshot().expect("content is present");
+    let mut layers = content.to_ptz_content().layers;
+    for layer in &mut layers {
+        layer.resource_id = None;
+    }
+    PtzDocument {
+        id: content.id.to_owned(),
+        name: content.name.to_owned(),
+        width: content.width,
+        height: content.height,
+        layers,
+        active_layer_id: loaded.session_meta().active_layer_id.clone(),
+        selection: content.selection.cloned(),
+        viewport: loaded.session_meta().viewport.clone(),
+        dirty: false,
+    }
+}
+
 #[test]
 fn save_roundtrips_fixture_with_canonical_v3_metadata_and_png_bytes() {
     let loaded = load(single_raster_archive("layer-1", 1, 1, &PNG_1X1)).expect("fixture loads");
-    let document_json = loaded
-        .document_snapshot()
+    let document_json = live_document(&loaded)
         .to_json()
         .expect("v3 document JSON serializes")
         .into_bytes();
@@ -82,7 +105,7 @@ fn save_roundtrips_fixture_with_canonical_v3_metadata_and_png_bytes() {
     assert_eq!(read_entry(&path, "layers/layer-1.png"), expected_png);
 
     let saved = load(fs::read(&path).expect("saved bytes read")).expect("saved fixture reloads");
-    assert_eq!(saved.document_snapshot(), loaded.document_snapshot());
+    assert_eq!(saved.session_meta(), loaded.session_meta());
     assert_eq!(saved.canonical_rgba().2, rgba);
 }
 
@@ -104,8 +127,7 @@ fn multiple_raster_layers_save_and_reload_with_the_same_composite() {
         ("layers/layer-bottom.png", &bottom),
     ]))
     .expect("two raster layers load");
-    let document_json = loaded
-        .document_snapshot()
+    let document_json = live_document(&loaded)
         .to_json()
         .expect("v3 document JSON serializes")
         .into_bytes();
@@ -122,7 +144,7 @@ fn multiple_raster_layers_save_and_reload_with_the_same_composite() {
     assert_eq!(read_entry(&path, "layers/layer-bottom.png"), bottom);
 
     let saved = load(fs::read(&path).expect("saved bytes read")).expect("saved fixture reloads");
-    assert_eq!(saved.document_snapshot(), loaded.document_snapshot());
+    assert_eq!(saved.session_meta(), loaded.session_meta());
     assert_eq!(saved.canonical_rgba().2, loaded.canonical_rgba().2);
 }
 
@@ -237,7 +259,7 @@ fn shape_layers_save_in_document_json_without_a_png_entry() {
     );
 
     let saved = load(fs::read(&path).expect("saved bytes read")).expect("saved fixture reloads");
-    assert_eq!(saved.document_snapshot(), loaded.document_snapshot());
+    assert_eq!(saved.session_meta(), loaded.session_meta());
     assert_eq!(saved.canonical_rgba().2, loaded.canonical_rgba().2);
 }
 

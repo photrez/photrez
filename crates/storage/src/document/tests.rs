@@ -273,7 +273,7 @@ fn unsupported_document_version_is_rejected() {
 }
 
 #[test]
-fn full_document_snapshot_preserves_session_fields() {
+fn loaded_session_meta_preserves_active_layer_and_viewport() {
     let mut metadata: Value =
         serde_json::from_slice(&document_json(vec![raster_layer("layer-1", 1, 1)], 1, 1))
             .expect("fixture metadata parses");
@@ -300,18 +300,18 @@ fn full_document_snapshot_preserves_session_fields() {
         ("layers/layer-1.png", &PNG_1X1),
     ]);
     let loaded = load(bytes).expect("valid single-raster archive loads");
-    let snapshot = loaded.document_snapshot();
+    let session = loaded.session_meta();
 
-    assert_eq!(snapshot.active_layer_id.as_deref(), Some("layer-1"));
+    assert_eq!(session.active_layer_id.as_deref(), Some("layer-1"));
+    assert_eq!(session.viewport.pan_x, 11.5);
+    assert_eq!(session.viewport.pan_y, -7.25);
+    assert_eq!(session.viewport.zoom, 1.75);
+    assert_eq!(session.viewport.rotation, 0.25);
+    let content = loaded.content_snapshot().expect("content is seeded");
     assert_eq!(
-        snapshot.selection.as_ref().map(|selection| selection.angle),
+        content.selection.map(|selection| selection.angle),
         Some(0.5)
     );
-    assert_eq!(snapshot.viewport.pan_x, 11.5);
-    assert_eq!(snapshot.viewport.pan_y, -7.25);
-    assert_eq!(snapshot.viewport.zoom, 1.75);
-    assert_eq!(snapshot.viewport.rotation, 0.25);
-    assert!(snapshot.dirty);
 }
 
 #[test]
@@ -902,7 +902,6 @@ fn imported_image_builds_a_background_layer_document() {
     assert_eq!(content.layers.len(), 1);
     assert_eq!(content.layers[0].id, "background");
     assert_eq!(content.layers[0].is_background, Some(true));
-    assert_eq!(loaded.document_snapshot().name, "photo.png");
 }
 
 #[test]
