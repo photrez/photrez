@@ -13,6 +13,7 @@ use crate::input::RenderInput;
 use photrez_document::content::{
     BlendMode, DocumentView, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
 };
+use photrez_document::layer_params::BasicAdjustment;
 use photrez_raster::kernel::apply_basic_adjustment;
 use std::borrow::{Borrow, Cow};
 use std::fmt;
@@ -202,6 +203,61 @@ fn composite_document_in_region_with_font_data<L: Borrow<PtzLayer>>(
     font_data: Option<&[u8]>,
     region: CompositeRegion,
 ) -> Result<CompositedRegionRgba, CompositeError> {
+    composite_document_in_region_with_workers(
+        document_width,
+        document_height,
+        layers,
+        pixels,
+        font_data,
+        region,
+        parallel_workers(region),
+    )
+}
+
+/// More bands than this stop paying for their spawn cost.
+const MAX_WORKERS: usize = 8;
+/// Below this area one band is cheaper than a thread split.
+const PARALLEL_MIN_PIXELS: u64 = 65_536;
+/// Extra layer-space margin a bilinear sample can reach past a destination pixel.
+const SAMPLE_MARGIN: f64 = 2.0;
+
+fn parallel_workers(region: CompositeRegion) -> usize {
+    let area = u64::from(region.width) * u64::from(region.height);
+    if area < PARALLEL_MIN_PIXELS {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(MAX_WORKERS)
+        .min(region.height as usize)
+        .max(1)
+}
+
+/// One resolved layer: its source pixels read once from `RenderInput`, plus the
+/// geometry and blend parameters every band reuses.
+struct ResolvedLayer<'a> {
+    source: Cow<'a, [u8]>,
+    width: usize,
+    height: usize,
+    transform: &'a Transform2D,
+    opacity: u32,
+    blend_mode: &'a BlendMode,
+    adjustment: Option<&'a BasicAdjustment>,
+    exact_offsets: Option<(i64, i64)>,
+    bounds: Option<(f64, f64, f64, f64)>,
+}
+
+#[allow(clippy::too_many_arguments)] // the public seam's record plus the test-visible worker count
+fn composite_document_in_region_with_workers<L: Borrow<PtzLayer>>(
+    document_width: f64,
+    document_height: f64,
+    layers: &[L],
+    pixels: &dyn RenderInput,
+    font_data: Option<&[u8]>,
+    region: CompositeRegion,
+    workers: usize,
+) -> Result<CompositedRegionRgba, CompositeError> {
     let (document_width, document_height) = document_dimensions(document_width, document_height)?;
     let x = region.x.min(document_width);
     let y = region.y.min(document_height);
@@ -218,16 +274,48 @@ fn composite_document_in_region_with_font_data<L: Borrow<PtzLayer>>(
         .and_then(|length| length.checked_mul(4))
         .ok_or(CompositeError::DocumentSizeOverflow)?;
     let mut out = vec![0u8; byte_len];
-
-    if clipped.width > 0 && clipped.height > 0 {
-        let context = CompositeRegionContext {
-            pixels,
-            font_data,
+    if clipped.width == 0 || clipped.height == 0 {
+        return Ok(CompositedRegionRgba {
+            document_width,
+            document_height,
             region: clipped,
-        };
-        for layer in layers.iter().rev() {
-            composite_layer_in_region(&mut out, &context, layer.borrow())?;
+            pixels: out,
+        });
+    }
+
+    // Resolve the visible stack once on this thread: `RenderInput` is read
+    // here only, and every band shares the resulting plain slices.
+    let resolved = resolve_layers(layers, pixels, font_data)?;
+    let row_bytes = clipped.width as usize * 4;
+    let band_rows = (clipped.height as usize).div_ceil(workers.max(1));
+    if workers > 1 && band_rows < clipped.height as usize {
+        let results = std::thread::scope(|scope| {
+            let handles: Vec<_> = out
+                .chunks_mut(band_rows * row_bytes)
+                .enumerate()
+                .map(|(index, band)| {
+                    let band_region = CompositeRegion {
+                        x: clipped.x,
+                        y: clipped.y + (index * band_rows) as u32,
+                        width: clipped.width,
+                        height: (band.len() / row_bytes) as u32,
+                    };
+                    let resolved = &resolved;
+                    scope.spawn(move || composite_band(band, band_region, resolved))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join())
+                .collect::<Vec<_>>()
+        });
+        for joined in results {
+            if let Err(payload) = joined {
+                std::panic::resume_unwind(payload);
+            }
         }
+    } else {
+        composite_band(&mut out, clipped, &resolved);
     }
 
     Ok(CompositedRegionRgba {
@@ -238,99 +326,149 @@ fn composite_document_in_region_with_font_data<L: Borrow<PtzLayer>>(
     })
 }
 
-struct CompositeRegionContext<'a> {
+fn resolve_layers<'a, L: Borrow<PtzLayer>>(
+    layers: &'a [L],
     pixels: &'a dyn RenderInput,
-    font_data: Option<&'a [u8]>,
-    region: CompositeRegion,
-}
-
-struct CompositeLayerParams<'a> {
-    source: &'a [u8],
-    layer_width: usize,
-    layer_height: usize,
-    transform: &'a Transform2D,
-    opacity: u32,
-    blend_mode: &'a BlendMode,
-}
-
-fn composite_layer_in_region(
-    out: &mut [u8],
-    context: &CompositeRegionContext<'_>,
-    layer: &PtzLayer,
-) -> Result<(), CompositeError> {
-    if !layer.visible || layer.opacity <= 0.0 {
-        return Ok(());
-    }
-    if !layer.opacity.is_finite() {
-        return Err(CompositeError::InvalidOpacity {
-            layer_id: layer.id.clone(),
-        });
-    }
-    if !matches!(
-        layer.layer_type,
-        LayerType::Raster | LayerType::Shape | LayerType::Text
-    ) {
-        return Err(CompositeError::UnsupportedLayerType {
-            layer_id: layer.id.clone(),
-        });
-    }
-    if !transform_is_finite(&layer.transform) {
-        return Err(CompositeError::UnsupportedTransform {
-            layer_id: layer.id.clone(),
-        });
-    }
-
-    let exact_offsets = if is_exact_axis_aligned(&layer.transform) {
-        match (
-            integer_offset(layer.transform.x),
-            integer_offset(layer.transform.y),
-        ) {
-            (Some(x), Some(y)) => Some((x, y)),
-            _ => None,
+    font_data: Option<&[u8]>,
+) -> Result<Vec<ResolvedLayer<'a>>, CompositeError> {
+    let mut resolved = Vec::new();
+    for layer in layers.iter().rev() {
+        let layer: &'a PtzLayer = layer.borrow();
+        if !layer.visible || layer.opacity <= 0.0 {
+            continue;
         }
-    } else {
-        None
-    };
-    let (layer_width, layer_height, base_pixels) = layer_pixels(layer, context)?;
-    if layer_width == 0 && layer_height == 0
-        || !layer_intersects_region(
-            layer_width,
-            layer_height,
-            &layer.transform,
-            context.region,
+        if !layer.opacity.is_finite() {
+            return Err(CompositeError::InvalidOpacity {
+                layer_id: layer.id.clone(),
+            });
+        }
+        if !matches!(
+            layer.layer_type,
+            LayerType::Raster | LayerType::Shape | LayerType::Text
+        ) {
+            return Err(CompositeError::UnsupportedLayerType {
+                layer_id: layer.id.clone(),
+            });
+        }
+        if !transform_is_finite(&layer.transform) {
+            return Err(CompositeError::UnsupportedTransform {
+                layer_id: layer.id.clone(),
+            });
+        }
+        let exact_offsets = if is_exact_axis_aligned(&layer.transform) {
+            match (
+                integer_offset(layer.transform.x),
+                integer_offset(layer.transform.y),
+            ) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let (width, height, source) = layer_pixels(layer, pixels, font_data)?;
+        if width == 0 && height == 0 {
+            continue;
+        }
+        let bounds = if exact_offsets.is_some() {
+            None
+        } else {
+            transformed_bounds(width as usize, height as usize, &layer.transform)
+        };
+        resolved.push(ResolvedLayer {
+            source,
+            width: width as usize,
+            height: height as usize,
+            transform: &layer.transform,
+            opacity: opacity_alpha(layer.opacity),
+            blend_mode: &layer.blend_mode,
+            adjustment: layer.basic_adjustment.as_ref(),
             exact_offsets,
-        )
-    {
-        return Ok(());
+            bounds,
+        });
     }
+    Ok(resolved)
+}
 
-    let adjusted_pixels = layer.basic_adjustment.as_ref().map(|adjustment| {
-        apply_basic_adjustment(
-            &base_pixels,
+fn composite_band(out: &mut [u8], region: CompositeRegion, layers: &[ResolvedLayer<'_>]) {
+    for layer in layers {
+        if !layer_intersects_region(
+            layer.width as u32,
+            layer.height as u32,
+            region,
+            layer.exact_offsets,
+            layer.bounds,
+        ) {
+            continue;
+        }
+        if layer.exact_offsets.is_some() {
+            composite_exact(out, region, layer);
+        } else {
+            composite_transformed(out, region, layer);
+        }
+    }
+}
+
+/// True when the adjustment would leave every byte unchanged.
+fn adjustment_is_zero(adjustment: &BasicAdjustment) -> bool {
+    adjustment.brightness == 0.0 && adjustment.contrast == 0.0 && adjustment.saturation == 0.0
+}
+
+/// The layer pixels one band can read, adjusted once over the crop only, with
+/// the crop width. A full-layer crop keeps the source buffer without a copy.
+fn source_crop<'l>(
+    layer: &'l ResolvedLayer<'_>,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+) -> Option<(usize, Cow<'l, [u8]>)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let right = x.checked_add(width)?;
+    let bottom = y.checked_add(height)?;
+    if right > layer.width || bottom > layer.height {
+        return None;
+    }
+    let adjustment = layer
+        .adjustment
+        .filter(|adjustment| !adjustment_is_zero(adjustment));
+    if x == 0 && y == 0 && width == layer.width && height == layer.height {
+        return Some((
+            width,
+            match adjustment {
+                Some(adjustment) => Cow::Owned(apply_basic_adjustment(
+                    &layer.source,
+                    adjustment.brightness,
+                    adjustment.contrast,
+                    adjustment.saturation,
+                )),
+                None => Cow::Borrowed(layer.source.as_ref()),
+            },
+        ));
+    }
+    let mut crop = Vec::with_capacity(width.checked_mul(height)?.checked_mul(4)?);
+    for row in y..bottom {
+        let start = (row * layer.width + x) * 4;
+        let end = start + width * 4;
+        crop.extend_from_slice(layer.source.get(start..end)?);
+    }
+    if let Some(adjustment) = adjustment {
+        crop = apply_basic_adjustment(
+            &crop,
             adjustment.brightness,
             adjustment.contrast,
             adjustment.saturation,
-        )
-    });
-    let composite = CompositeLayerParams {
-        source: adjusted_pixels.as_deref().unwrap_or(&base_pixels),
-        layer_width: layer_width as usize,
-        layer_height: layer_height as usize,
-        transform: &layer.transform,
-        opacity: opacity_alpha(layer.opacity),
-        blend_mode: &layer.blend_mode,
-    };
-    if exact_offsets.is_some() {
-        composite_exact(out, context.region, &composite);
-    } else {
-        composite_transformed(out, context.region, &composite);
+        );
     }
-    Ok(())
+    Some((width, Cow::Owned(crop)))
 }
 
 fn layer_pixels<'a>(
     layer: &PtzLayer,
-    context: &CompositeRegionContext<'a>,
+    pixels: &'a dyn RenderInput,
+    font_data: Option<&[u8]>,
 ) -> Result<(u32, u32, Cow<'a, [u8]>), CompositeError> {
     match layer.layer_type {
         LayerType::Raster => {
@@ -338,11 +476,12 @@ fn layer_pixels<'a>(
             if width == 0 && height == 0 {
                 return Ok((width, height, Cow::Borrowed(&[])));
             }
-            let source = context.pixels.layer_pixels(&layer.id).ok_or_else(|| {
-                CompositeError::MissingPixels {
-                    layer_id: layer.id.clone(),
-                }
-            })?;
+            let source =
+                pixels
+                    .layer_pixels(&layer.id)
+                    .ok_or_else(|| CompositeError::MissingPixels {
+                        layer_id: layer.id.clone(),
+                    })?;
             if source.width != width || source.height != height {
                 return Err(CompositeError::PixelDimensionMismatch {
                     layer_id: layer.id.clone(),
@@ -385,7 +524,7 @@ fn layer_pixels<'a>(
             if data.content.is_empty() {
                 return Ok((1, 1, Cow::Owned(vec![0, 0, 0, 0])));
             }
-            let bitmap = text::rasterize_text(data, context.font_data, 1.0).map_err(|_| {
+            let bitmap = text::rasterize_text(data, font_data, 1.0).map_err(|_| {
                 CompositeError::InvalidText {
                     layer_id: layer.id.clone(),
                 }
@@ -461,9 +600,9 @@ fn integer_offset(value: f64) -> Option<i64> {
 fn layer_intersects_region(
     layer_width: u32,
     layer_height: u32,
-    transform: &Transform2D,
     region: CompositeRegion,
     exact_offsets: Option<(i64, i64)>,
+    bounds: Option<(f64, f64, f64, f64)>,
 ) -> bool {
     if let Some((offset_x, offset_y)) = exact_offsets {
         let Some(right) = offset_x.checked_add(layer_width as i64) else {
@@ -480,9 +619,7 @@ fn layer_intersects_region(
             && bottom > region.y as i64;
     }
 
-    let Some((min_x, min_y, max_x, max_y)) =
-        transformed_bounds(layer_width as usize, layer_height as usize, transform)
-    else {
+    let Some((min_x, min_y, max_x, max_y)) = bounds else {
         return false;
     };
     let left = (min_x.floor() - 1.0).max(0.0);
@@ -534,16 +671,11 @@ fn transformed_bounds(
         .then_some((min_x, min_y, max_x, max_y))
 }
 
-fn composite_exact(out: &mut [u8], region: CompositeRegion, composite: &CompositeLayerParams<'_>) {
-    let source = composite.source;
-    let layer_width = composite.layer_width;
-    let layer_height = composite.layer_height;
-    let transform = composite.transform;
-    let opacity = composite.opacity;
-    let blend_mode = composite.blend_mode;
-    let (Some(offset_x), Some(offset_y)) =
-        (integer_offset(transform.x), integer_offset(transform.y))
-    else {
+fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLayer<'_>) {
+    let layer_width = layer.width;
+    let layer_height = layer.height;
+    let transform = layer.transform;
+    let Some((offset_x, offset_y)) = layer.exact_offsets else {
         return;
     };
     let Some(layer_right) = offset_x.checked_add(layer_width as i64) else {
@@ -560,46 +692,66 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, composite: &Composit
         return;
     }
 
+    // The destination rectangle reads one contiguous source rectangle after
+    // the flips; adjust only that crop instead of the whole layer.
+    let (source_x0, source_x1) = if transform.flip_h {
+        (
+            layer_width - (right - offset_x) as usize,
+            layer_width - (left - offset_x) as usize,
+        )
+    } else {
+        ((left - offset_x) as usize, (right - offset_x) as usize)
+    };
+    let (source_y0, source_y1) = if transform.flip_v {
+        (
+            layer_height - (bottom - offset_y) as usize,
+            layer_height - (top - offset_y) as usize,
+        )
+    } else {
+        ((top - offset_y) as usize, (bottom - offset_y) as usize)
+    };
+    let Some((crop_width, source)) = source_crop(
+        layer,
+        source_x0,
+        source_y0,
+        source_x1 - source_x0,
+        source_y1 - source_y0,
+    ) else {
+        return;
+    };
     for y in top..bottom {
         let layer_y = (y - offset_y) as usize;
-        let source_y = if transform.flip_v {
+        let source_y = (if transform.flip_v {
             layer_height - 1 - layer_y
         } else {
             layer_y
-        };
+        }) - source_y0;
         for x in left..right {
             let layer_x = (x - offset_x) as usize;
-            let source_x = if transform.flip_h {
+            let source_x = (if transform.flip_h {
                 layer_width - 1 - layer_x
             } else {
                 layer_x
-            };
-            let src = (source_y * layer_width + source_x) * 4;
+            }) - source_x0;
+            let src = (source_y * crop_width + source_x) * 4;
             let dst = (((y - region.y as i64) as usize * region.width as usize)
                 + (x - region.x as i64) as usize)
                 * 4;
-            let Some(src_pixel) = pixel_at(source, src) else {
+            let Some(src_pixel) = pixel_at(&source, src) else {
                 continue;
             };
             let Some(dst_pixel) = pixel_at_mut(out, dst) else {
                 continue;
             };
-            source_over(dst_pixel, src_pixel, opacity, blend_mode);
+            source_over(dst_pixel, src_pixel, layer.opacity, layer.blend_mode);
         }
     }
 }
 
-fn composite_transformed(
-    out: &mut [u8],
-    region: CompositeRegion,
-    composite: &CompositeLayerParams<'_>,
-) {
-    let source = composite.source;
-    let layer_width = composite.layer_width;
-    let layer_height = composite.layer_height;
-    let transform = composite.transform;
-    let opacity = composite.opacity;
-    let blend_mode = composite.blend_mode;
+fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLayer<'_>) {
+    let layer_width = layer.width;
+    let layer_height = layer.height;
+    let transform = layer.transform;
     let width = layer_width as f64;
     let height = layer_height as f64;
     let sx = transform.scale_x * if transform.flip_h { -1.0 } else { 1.0 };
@@ -612,9 +764,7 @@ fn composite_transformed(
     let theta = transform.rotation.to_radians();
     let cos = theta.cos();
     let sin = theta.sin();
-    let Some((min_x, min_y, max_x, max_y)) =
-        transformed_bounds(layer_width, layer_height, transform)
-    else {
+    let Some((min_x, min_y, max_x, max_y)) = layer.bounds else {
         return;
     };
     let region_right = region.x.saturating_add(region.width) as f64;
@@ -623,6 +773,43 @@ fn composite_transformed(
     let y0 = (min_y.floor() - 1.0).max(region.y as f64).max(0.0) as usize;
     let x1 = (max_x.ceil() + 1.0).min(region_right) as usize;
     let y1 = (max_y.ceil() + 1.0).min(region_bottom) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    // Source bbox the destination window can sample: inverse-map its corners
+    // and keep one bilinear margin. Adjusting only this crop keeps a sub-region
+    // composite from allocating the whole layer.
+    let (mut min_u, mut min_v) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_u, mut max_v) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (corner_x, corner_y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let rx = corner_x as f64 + 0.5 - cx;
+        let ry = corner_y as f64 + 0.5 - cy;
+        let u = (rx * cos + ry * sin) / sx + width / 2.0;
+        let v = (-rx * sin + ry * cos) / sy + height / 2.0;
+        min_u = min_u.min(u);
+        min_v = min_v.min(v);
+        max_u = max_u.max(u);
+        max_v = max_v.max(v);
+    }
+    let source_x0 = (min_u.floor() - SAMPLE_MARGIN).clamp(0.0, width) as usize;
+    let source_y0 = (min_v.floor() - SAMPLE_MARGIN).clamp(0.0, height) as usize;
+    let source_x1 = (max_u.ceil() + SAMPLE_MARGIN).clamp(0.0, width) as usize;
+    let source_y1 = (max_v.ceil() + SAMPLE_MARGIN).clamp(0.0, height) as usize;
+    let Some((crop_width, source)) = source_crop(
+        layer,
+        source_x0,
+        source_y0,
+        source_x1.saturating_sub(source_x0),
+        source_y1.saturating_sub(source_y0),
+    ) else {
+        return;
+    };
+    let (crop_height, offset_x, offset_y) = (
+        (source_y1 - source_y0) as f64,
+        source_x0 as f64,
+        source_y0 as f64,
+    );
 
     for y in y0..y1 {
         for x in x0..x1 {
@@ -636,7 +823,13 @@ fn composite_transformed(
             if covered <= 0.0 {
                 continue;
             }
-            let mut src_pixel = sample_bilinear(source, layer_width, layer_height, u, v);
+            let mut src_pixel = sample_bilinear(
+                &source,
+                crop_width,
+                crop_height as usize,
+                u - offset_x,
+                v - offset_y,
+            );
             let alpha = (src_pixel[3] as f64 * covered).round().clamp(0.0, 255.0) as u8;
             if alpha == 0 {
                 continue;
@@ -647,7 +840,7 @@ fn composite_transformed(
             let Some(dst_pixel) = pixel_at_mut(out, dst) else {
                 continue;
             };
-            source_over(dst_pixel, src_pixel, opacity, blend_mode);
+            source_over(dst_pixel, src_pixel, layer.opacity, layer.blend_mode);
         }
     }
 }

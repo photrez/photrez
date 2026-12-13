@@ -317,8 +317,8 @@ impl App {
             return true;
         }
         let mut scaled_content = content;
-        scale_content(&mut scaled_content, scale);
-        let scaled_region = scale_region(dest, scale);
+        let scaled_bounds = scale_content(&mut scaled_content, scale);
+        let scaled_region = scale_region(dest, scale, scaled_bounds);
         let composite = match composite_preview(&scaled_content, &*input, Some(scaled_region)) {
             Ok(TransformPreviewComposite::Region(composite)) => composite,
             _ => return false,
@@ -479,32 +479,138 @@ fn composite_preview(
 
 /// Scale document size and layer origins into preview space; per-layer scale
 /// factors stay put because `width`/`height` already carry the scaled pixel size.
-fn scale_content(content: &mut PtzDocumentContent, scale: f64) {
-    if (scale - 1.0).abs() < f64::EPSILON {
-        return;
+///
+/// The compositor rejects a fractional document or layer dimension, and the
+/// cached preview buffers were downsampled to rounded sizes, so every dimension
+/// is rounded here with the same rule. The integer document size is returned
+/// for the region clamp.
+fn scale_content(content: &mut PtzDocumentContent, scale: f64) -> (u32, u32) {
+    let scaled = |value: f64| {
+        if value <= 0.0 {
+            0.0
+        } else {
+            (value * scale).round().max(1.0)
+        }
+    };
+    if (scale - 1.0).abs() >= f64::EPSILON {
+        content.width = scaled(content.width);
+        content.height = scaled(content.height);
+        for layer in &mut content.layers {
+            layer.width = scaled(layer.width);
+            layer.height = scaled(layer.height);
+            layer.transform.x *= scale;
+            layer.transform.y *= scale;
+        }
     }
-    content.width *= scale;
-    content.height *= scale;
-    for layer in &mut content.layers {
-        layer.width *= scale;
-        layer.height *= scale;
-        layer.transform.x *= scale;
-        layer.transform.y *= scale;
-    }
+    (content.width as u32, content.height as u32)
 }
 
-fn scale_region(region: CompositeRegion, scale: f64) -> CompositeRegion {
-    if (scale - 1.0).abs() < f64::EPSILON {
-        return region;
-    }
-    let x = (f64::from(region.x) * scale).floor().max(0.0) as u32;
-    let y = (f64::from(region.y) * scale).floor().max(0.0) as u32;
-    let right = (f64::from(region.x + region.width) * scale).ceil() as u32;
-    let bottom = (f64::from(region.y + region.height) * scale).ceil() as u32;
+/// Map a document-space region into preview space, clamped to the scaled
+/// document so the compositor cannot clip it into a different rectangle.
+fn scale_region(region: CompositeRegion, scale: f64, bounds: (u32, u32)) -> CompositeRegion {
+    let x = ((f64::from(region.x) * scale).floor().max(0.0) as u32).min(bounds.0);
+    let y = ((f64::from(region.y) * scale).floor().max(0.0) as u32).min(bounds.1);
+    let right = ((f64::from(region.x + region.width) * scale).ceil() as u32).min(bounds.0);
+    let bottom = ((f64::from(region.y + region.height) * scale).ceil() as u32).min(bounds.1);
     CompositeRegion {
         x,
         y,
         width: right.saturating_sub(x),
         height: bottom.saturating_sub(y),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photrez_core::document::content::{BlendMode, PtzLayer};
+
+    fn preview_content(width: f64, height: f64) -> PtzDocumentContent {
+        PtzDocumentContent {
+            id: "preview".to_owned(),
+            name: "Preview".to_owned(),
+            width,
+            height,
+            layers: vec![PtzLayer {
+                id: "layer".to_owned(),
+                name: "Layer".to_owned(),
+                layer_type: LayerType::Raster,
+                visible: true,
+                opacity: 1.0,
+                locked: false,
+                is_background: None,
+                lock_transparency: None,
+                lock_position: None,
+                lock_rotation: None,
+                has_adjustments: None,
+                basic_adjustment: None,
+                resource_id: None,
+                blend_mode: BlendMode::Normal,
+                transform: Transform2D {
+                    x: 10.0,
+                    y: 20.0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                },
+                width,
+                height,
+                shape_params: None,
+                text_data: None,
+            }],
+            selection: None,
+        }
+    }
+
+    /// The compositor refuses a fractional dimension, and the cached preview
+    /// buffers hold rounded sizes, so a fractional display scale must round the
+    /// document and every layer to whole pixels.
+    #[test]
+    fn scale_content_rounds_every_dimension_to_whole_pixels() {
+        let scale = 0.3333;
+        let mut content = preview_content(1000.0, 500.0);
+        let bounds = scale_content(&mut content, scale);
+        assert_eq!(bounds, (333, 167));
+        assert_eq!(content.width, 333.0);
+        assert_eq!(content.height, 167.0);
+        assert_eq!(content.width.fract(), 0.0);
+        assert_eq!(content.height.fract(), 0.0);
+        assert_eq!(content.layers[0].width, 333.0);
+        assert_eq!(content.layers[0].height, 167.0);
+        assert_eq!(content.layers[0].transform.x, 10.0 * scale);
+        assert_eq!(content.layers[0].transform.y, 20.0 * scale);
+    }
+
+    /// A preview region can run one pixel past the rounded page; the compositor
+    /// would clip it into a different rectangle, so the region is clamped to
+    /// the scaled document here.
+    #[test]
+    fn scale_region_stays_inside_the_scaled_document() {
+        let region = CompositeRegion {
+            x: 0,
+            y: 0,
+            width: 1001,
+            height: 301,
+        };
+        let scaled = scale_region(region, 0.3, (300, 90));
+        assert_eq!(scaled.x + scaled.width, 300);
+        assert_eq!(scaled.y + scaled.height, 90);
+        let inside = CompositeRegion {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 40,
+        };
+        assert_eq!(
+            scale_region(inside, 0.5, (500, 250)),
+            CompositeRegion {
+                x: 5,
+                y: 10,
+                width: 15,
+                height: 20,
+            }
+        );
     }
 }

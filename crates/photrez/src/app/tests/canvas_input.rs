@@ -1041,3 +1041,53 @@ fn layer_lock_toggle_does_not_recomposite(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// A multi-layer edit above the large-canvas threshold patches its dirty
+/// region on commit and on undo, so the base never goes stale and the next
+/// gesture does not block on a full composite.
+#[gpui_kit::test]
+fn large_multilayer_brush_and_undo_patch_their_region(cx: &mut gpui_kit::TestAppContext) {
+    use crate::app::history::UndoDocument;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(1600, 1600, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        window.render_frame(cx);
+        set_tool(&content, cx, ToolId::Brush, 40.0);
+        drag_doc(window, (1600, 1600), (700.0, 700.0), (760.0, 740.0), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).canvas_stale_for_test(),
+            Some(false),
+            "a multi-layer commit patches its region instead of leaving the base stale"
+        );
+        let full = content.read(cx).full_composites_for_test();
+        let regions = content.read(cx).region_refreshes_for_test();
+
+        drag_doc(window, (1600, 1600), (800.0, 800.0), (860.0, 840.0), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).full_composites_for_test(),
+            full,
+            "a second stroke does not rebuild the base"
+        );
+        assert!(
+            content.read(cx).region_refreshes_for_test() > regions,
+            "the second commit takes the region seam"
+        );
+
+        content.update(cx, |app, cx| app.undo_document_action(&UndoDocument, cx));
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).full_composites_for_test(),
+            full,
+            "undo replays its handoff region without a full composite"
+        );
+        assert_eq!(content.read(cx).canvas_stale_for_test(), Some(false));
+    })
+    .expect("test window remains open");
+}

@@ -150,6 +150,9 @@ impl App {
             }
             state.selected_layer = target;
         });
+        // Keyboard focus is a selection change like any other: reproject so
+        // the properties panel and paint target follow the focused row.
+        self.project_layers(cx);
         cx.notify();
     }
 

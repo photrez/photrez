@@ -370,23 +370,10 @@ fn canvas_element_inner(
     checker: Option<Rc<RefCell<CheckerCache>>>,
     overlay: CanvasOverlay,
 ) -> impl IntoElement {
-    let images: Vec<(TileRect, Arc<RenderImage>)> = canvas_image
-        .tiles
-        .iter()
-        .map(|tile| (tile.rect, Arc::clone(&tile.image)))
-        .chain(
-            canvas_image
-                .patches
-                .iter()
-                .map(|patch| (patch.rect, Arc::clone(&patch.image))),
-        )
-        .chain(
-            canvas_image
-                .preview_patches
-                .iter()
-                .map(|patch| (patch.rect, Arc::clone(&patch.image))),
-        )
-        .collect();
+    // The shared paint list decides which page images paint and in what
+    // order, so the main canvas paints the viewport projection exactly where
+    // the projection already replaces stale base tiles.
+    let images: Vec<(TileRect, Arc<RenderImage>)> = paint_list::display_images(canvas_image);
     let crop_preview = overlay
         .crop_preview_active
         .then(|| canvas_image.crop_preview.clone())
