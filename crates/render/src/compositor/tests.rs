@@ -4,7 +4,7 @@ use crate::test_input::MapInput;
 use crate::text::TEST_FONT;
 use photrez_document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D};
 use photrez_document::layer_params::{
-    ShapeFill, ShapeFillKind, ShapeKind, ShapeParams, ShapeStroke, TextData,
+    BasicAdjustment, ShapeFill, ShapeFillKind, ShapeKind, ShapeParams, ShapeStroke, TextData,
 };
 
 mod goldens;
@@ -619,6 +619,188 @@ fn visible_unsupported_layers_are_rejected() {
             layer_id: "layer".to_owned()
         }
     );
+}
+
+/// Every blend mode on one mixed document: exact and transformed placements,
+/// zero and non-zero adjustments, overlapping layers. A band split must be
+/// bit-identical to one thread, and a sub-region must equal the same slice of
+/// the full composite.
+#[test]
+fn parallel_bands_and_sub_regions_match_the_serial_composite_bit_for_bit() {
+    let blends = [
+        BlendMode::Normal,
+        BlendMode::Multiply,
+        BlendMode::Screen,
+        BlendMode::Overlay,
+        BlendMode::Darken,
+        BlendMode::Lighten,
+        BlendMode::ColorDodge,
+        BlendMode::ColorBurn,
+        BlendMode::SoftLight,
+        BlendMode::HardLight,
+        BlendMode::Difference,
+        BlendMode::Exclusion,
+    ];
+    let size = 48u32;
+    let mut registry = MapInput::default();
+    let mut layers = Vec::new();
+    for (index, blend) in blends.iter().enumerate() {
+        let id = format!("blend-{index}");
+        let width = 20 + index as u32;
+        let height = 16 + index as u32;
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in 0..height {
+            for x in 0..width {
+                pixels.extend_from_slice(&[
+                    (x * 7 + index as u32) as u8,
+                    (y * 5) as u8,
+                    (x ^ y) as u8,
+                    (40 + x + y) as u8,
+                ]);
+            }
+        }
+        registry
+            .add_layer(&id, width, height, pixels)
+            .expect("blend layer seeds");
+        let mut layer = raster_layer(&id, f64::from(width), f64::from(height), 0.8, true);
+        layer.blend_mode = blend.clone();
+        layer.basic_adjustment = Some(if index % 2 == 0 {
+            BasicAdjustment {
+                brightness: 10.0,
+                contrast: -5.0,
+                saturation: 20.0,
+            }
+        } else {
+            BasicAdjustment::default()
+        });
+        layer.transform = if index % 2 == 0 {
+            Transform2D {
+                x: 2.0,
+                y: 1.0,
+                ..identity_transform()
+            }
+        } else {
+            Transform2D {
+                x: 1.4,
+                y: 0.6,
+                scale_x: 1.2,
+                scale_y: 0.9,
+                rotation: 17.0,
+                flip_h: index % 4 == 1,
+                flip_v: index % 4 == 3,
+            }
+        };
+        layers.push(layer);
+    }
+    registry
+        .add_layer(
+            "bottom",
+            size,
+            size,
+            [90, 40, 160, 255].repeat(size as usize * size as usize),
+        )
+        .expect("bottom layer seeds");
+    layers.push(raster_layer(
+        "bottom",
+        f64::from(size),
+        f64::from(size),
+        1.0,
+        true,
+    ));
+    let content = PtzDocumentContent {
+        id: "parallel-proof".to_owned(),
+        name: "Parallel proof".to_owned(),
+        width: f64::from(size),
+        height: f64::from(size),
+        layers,
+        selection: None,
+    };
+    let full = composite_document_in_region_with_workers(
+        content.width,
+        content.height,
+        &content.layers,
+        &registry,
+        None,
+        CompositeRegion {
+            x: 0,
+            y: 0,
+            width: size,
+            height: size,
+        },
+        1,
+    )
+    .expect("full serial composite succeeds");
+    let requests = [
+        CompositeRegion {
+            x: 0,
+            y: 0,
+            width: size,
+            height: size,
+        },
+        CompositeRegion {
+            x: 5,
+            y: 4,
+            width: 17,
+            height: 13,
+        },
+        CompositeRegion {
+            x: 31,
+            y: 27,
+            width: 12,
+            height: 9,
+        },
+        CompositeRegion {
+            x: 47,
+            y: 47,
+            width: 1,
+            height: 1,
+        },
+    ];
+    for request in requests {
+        let serial = composite_document_in_region_with_workers(
+            content.width,
+            content.height,
+            &content.layers,
+            &registry,
+            None,
+            request,
+            1,
+        )
+        .expect("serial region composite succeeds");
+        let parallel = composite_document_in_region_with_workers(
+            content.width,
+            content.height,
+            &content.layers,
+            &registry,
+            None,
+            request,
+            8,
+        )
+        .expect("parallel region composite succeeds");
+        assert_eq!(serial, parallel, "bands differ for {request:?}");
+        let mut expected = Vec::new();
+        for row in serial.region.y..serial.region.y + serial.region.height {
+            let start = ((row as usize * size as usize) + serial.region.x as usize) * 4;
+            expected
+                .extend_from_slice(&full.pixels[start..start + serial.region.width as usize * 4]);
+        }
+        assert_eq!(serial.pixels, expected, "region differs at {request:?}");
+    }
+}
+
+/// The zero adjustment is the identity the compositor skips; this pins it at
+/// the composite level for both the exact and the transformed path.
+#[test]
+fn a_zero_adjustment_composites_like_no_adjustment() {
+    let mut registry = MapInput::default();
+    seed(&mut registry, "layer", 16, 16, [30, 80, 150, 192]);
+    let base = raster_layer("layer", 16.0, 16.0, 1.0, true);
+    let mut adjusted = base.clone();
+    adjusted.basic_adjustment = Some(BasicAdjustment::default());
+    let without = composite_layers(&document(vec![base]), &registry).expect("no adjustment");
+    let with_zero =
+        composite_layers(&document(vec![adjusted]), &registry).expect("zero adjustment");
+    assert_eq!(without.pixels, with_zero.pixels);
 }
 
 #[test]

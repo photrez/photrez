@@ -24,7 +24,6 @@ pub(super) fn base_images(canvas_image: &CanvasImage) -> Vec<(TileRect, Arc<Rend
     images
 }
 
-#[allow(dead_code)]
 pub(super) fn display_images(canvas_image: &CanvasImage) -> Vec<(TileRect, Arc<RenderImage>)> {
     let mut images = base_images(canvas_image);
     images.extend(

@@ -56,10 +56,13 @@ impl App {
                         .as_ref()
                         .is_some_and(|core_id| layers.iter().any(|layer| layer.id == *core_id))
                 });
+            // Keep the order the selection was built in (keyboard extend
+            // appends rows in visit order); layer row order is not the same
+            // thing and must not reorder the selection.
             let previous_selected: Vec<String> = state
-                .layers
+                .selected_layers
                 .iter()
-                .filter(|row| state.selected_layers.contains(&row.id))
+                .filter_map(|id| state.layers.iter().find(|row| row.id == *id))
                 .filter_map(|row| row.core_id.clone())
                 .collect();
             let selected_core = selected.map(str::to_string).or_else(|| {
@@ -108,15 +111,15 @@ impl App {
             let mut mapped: Vec<u64> = if selected.is_some() {
                 Vec::new()
             } else {
-                state
-                    .layers
+                previous_selected
                     .iter()
-                    .filter(|row| {
-                        row.core_id
-                            .as_ref()
-                            .is_some_and(|core_id| previous_selected.contains(core_id))
+                    .filter_map(|core_id| {
+                        state
+                            .layers
+                            .iter()
+                            .find(|row| row.core_id.as_deref() == Some(core_id.as_str()))
+                            .map(|row| row.id)
                     })
-                    .map(|row| row.id)
                     .collect()
             };
             if !preserve_empty_selection && !mapped.contains(&state.selected_layer) {

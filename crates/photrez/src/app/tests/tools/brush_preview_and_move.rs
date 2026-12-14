@@ -95,8 +95,13 @@ fn multi_layer_brush_moves_push_preview_patches_without_recompositing(
         );
         assert_eq!(
             content.read(cx).full_composites_for_test(),
-            composites_before + 1,
-            "only the pointer-up commit recomposites; the moves patch"
+            composites_before,
+            "the pointer-up commit patches its dirty region instead of recompositing"
+        );
+        assert_eq!(
+            content.read(cx).canvas_stale_for_test(),
+            Some(false),
+            "the base stays current after a multi-layer commit"
         );
     })
     .expect("test window remains open");

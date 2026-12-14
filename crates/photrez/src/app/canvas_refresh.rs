@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{AppContext, Context};
-use photrez_core::document::content::{LayerType, PtzDocumentContent};
+use photrez_core::document::content::{LayerType, PtzDocumentContent, Transform2D};
 use photrez_core::protocol::Command;
 
 use super::App;
@@ -98,6 +98,49 @@ fn unchanged_pixels_replace_pending_refresh(pixels_unchanged: bool, active: bool
 
 fn region_refresh_fits(region_area: u64) -> bool {
     region_area <= MAX_REGION_REFRESH_PIXELS
+}
+
+/// The document-space AABB of one layer-space rectangle, using the same
+/// placement math the compositor samples with.
+fn layer_rect_aabb(
+    transform: &Transform2D,
+    layer_width: f64,
+    layer_height: f64,
+    rect: (f64, f64, f64, f64),
+) -> Option<(f64, f64, f64, f64)> {
+    let sx = transform.scale_x * if transform.flip_h { -1.0 } else { 1.0 };
+    let sy = transform.scale_y * if transform.flip_v { -1.0 } else { 1.0 };
+    if sx == 0.0 || sy == 0.0 {
+        return None;
+    }
+    let cx = transform.x + (layer_width * transform.scale_x.abs()) / 2.0;
+    let cy = transform.y + (layer_height * transform.scale_y.abs()) / 2.0;
+    let theta = transform.rotation.to_radians();
+    let (cos, sin) = (theta.cos(), theta.sin());
+    let (x, y, width, height) = rect;
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (corner_x, corner_y) in [
+        (x, y),
+        (x + width, y),
+        (x, y + height),
+        (x + width, y + height),
+    ] {
+        let local_x = (corner_x - layer_width / 2.0) * sx;
+        let local_y = (corner_y - layer_height / 2.0) * sy;
+        let mapped_x = cx + local_x * cos - local_y * sin;
+        let mapped_y = cy + local_x * sin + local_y * cos;
+        min_x = min_x.min(mapped_x);
+        min_y = min_y.min(mapped_y);
+        max_x = max_x.max(mapped_x);
+        max_y = max_y.max(mapped_y);
+    }
+    [min_x, min_y, max_x, max_y]
+        .into_iter()
+        .all(f64::is_finite)
+        .then_some((min_x, min_y, max_x - min_x, max_y - min_y))
 }
 
 fn crop_preview_pixels(
@@ -396,25 +439,30 @@ fn projection_work(
         return None;
     }
 
-    let scaled_w = (doc_w * scale).max(1.0);
-    let scaled_h = (doc_h * scale).max(1.0);
+    // The compositor rejects a fractional document size, so the scaled page is
+    // rounded to whole pixels and every mapping below uses the scale that
+    // integer size actually implies.
+    let scaled_w = (doc_w * scale).round().max(1.0);
+    let scaled_h = (doc_h * scale).round().max(1.0);
+    let scale_x = scaled_w / doc_w;
+    let scale_y = scaled_h / doc_h;
     let region = photrez_core::render::compositor::CompositeRegion {
-        x: (doc_left * scale).floor().clamp(0.0, scaled_w - 1.0) as u32,
-        y: (doc_top * scale).floor().clamp(0.0, scaled_h - 1.0) as u32,
-        width: ((doc_right * scale).ceil().clamp(0.0, scaled_w) as u32)
-            .saturating_sub((doc_left * scale).floor().clamp(0.0, scaled_w) as u32)
+        x: (doc_left * scale_x).floor().clamp(0.0, scaled_w - 1.0) as u32,
+        y: (doc_top * scale_y).floor().clamp(0.0, scaled_h - 1.0) as u32,
+        width: ((doc_right * scale_x).ceil().clamp(0.0, scaled_w) as u32)
+            .saturating_sub((doc_left * scale_x).floor().clamp(0.0, scaled_w) as u32)
             .max(1),
-        height: ((doc_bottom * scale).ceil().clamp(0.0, scaled_h) as u32)
-            .saturating_sub((doc_top * scale).floor().clamp(0.0, scaled_h) as u32)
+        height: ((doc_bottom * scale_y).ceil().clamp(0.0, scaled_h) as u32)
+            .saturating_sub((doc_top * scale_y).floor().clamp(0.0, scaled_h) as u32)
             .max(1),
     };
     content.width = scaled_w;
     content.height = scaled_h;
     for layer in &mut content.layers {
-        layer.transform.x *= scale;
-        layer.transform.y *= scale;
-        layer.transform.scale_x *= scale;
-        layer.transform.scale_y *= scale;
+        layer.transform.x *= scale_x;
+        layer.transform.y *= scale_y;
+        layer.transform.scale_x *= scale_x;
+        layer.transform.scale_y *= scale_y;
     }
     let output = photrez_core::render::compositor::composite_layers_in_region_with_font_data(
         &content,
@@ -424,12 +472,12 @@ fn projection_work(
     )
     .ok()?;
     let image = image_from_rgba(output.region.width, output.region.height, output.pixels).ok()?;
-    let rect_x = (f64::from(output.region.x) / scale).floor().max(0.0) as u32;
-    let rect_y = (f64::from(output.region.y) / scale).floor().max(0.0) as u32;
+    let rect_x = (f64::from(output.region.x) / scale_x).floor().max(0.0) as u32;
+    let rect_y = (f64::from(output.region.y) / scale_y).floor().max(0.0) as u32;
     let rect_right =
-        ((f64::from(output.region.x + output.region.width) / scale).ceil()).min(doc_w) as u32;
+        ((f64::from(output.region.x + output.region.width) / scale_x).ceil()).min(doc_w) as u32;
     let rect_bottom =
-        ((f64::from(output.region.y + output.region.height) / scale).ceil()).min(doc_h) as u32;
+        ((f64::from(output.region.y + output.region.height) / scale_y).ceil()).min(doc_h) as u32;
     Some((
         rect_x,
         rect_y,
@@ -730,18 +778,10 @@ impl App {
         old: DocRect,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self
-            .active_document
-            .as_ref()
-            .is_some_and(|active| active.canvas_stale)
-        {
-            return false;
-        }
         let Some(session) = self.sessions.get(doc_id) else {
             return false;
         };
-        let loaded = session.loaded_document();
-        let content = loaded.content_snapshot();
+        let content = session.loaded_document().content_snapshot();
         let new = self.layer_doc_rect(doc_id, layer_id);
         let union = match new {
             Some(new) => old.union(new),
@@ -764,8 +804,41 @@ impl App {
             width: right - left,
             height: bottom - top,
         };
+        self.refresh_region(doc_id, region, cx)
+    }
+
+    /// Recomposite one document-space region and replace the display tiles it
+    /// intersects; false means the base is stale, the region is too large for
+    /// the window thread, or the patch cannot be applied, so the caller falls
+    /// back to the full refresh seam.
+    fn refresh_region(
+        &mut self,
+        doc_id: &str,
+        region: photrez_core::render::compositor::CompositeRegion,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .active_document
+            .as_ref()
+            .is_some_and(|active| active.canvas_stale)
+        {
+            return false;
+        }
         let region_area = u64::from(region.width) * u64::from(region.height);
         if !region_refresh_fits(region_area) {
+            return false;
+        }
+        let Some(session) = self.sessions.get(doc_id) else {
+            return false;
+        };
+        let loaded = session.loaded_document();
+        let content = loaded.content_snapshot();
+        // A regional update is only valid while the display base still has
+        // the document's size; a resize in flight keeps the full refresh.
+        let document_size = (content.width as u32, content.height as u32);
+        if self.active_document.as_ref().is_some_and(|active| {
+            active.doc_id == doc_id && active.canvas.dimensions() != document_size
+        }) {
             return false;
         }
         let Ok(composite) =
@@ -806,6 +879,75 @@ impl App {
             }
             Err(_) => false,
         }
+    }
+
+    /// Patch the display after an edit returned its changed tiles: the dirty
+    /// region is recomposited when it fits, otherwise the full refresh runs.
+    /// Multi-layer brush commits and history handoffs share this seam.
+    pub(super) fn display_after_tile_edit(
+        &mut self,
+        doc_id: &str,
+        layer_id: &str,
+        patches: &[photrez_core::raster::tile::TilePatch],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if let Some(region) = self.tile_patch_region(doc_id, layer_id, patches)
+            && self.refresh_region(doc_id, region, cx)
+        {
+            return Ok(());
+        }
+        self.refresh_after_edit(cx)
+    }
+
+    /// The union of the changed tiles, mapped from the layer's buffer space
+    /// into document space and clamped to the document.
+    fn tile_patch_region(
+        &self,
+        doc_id: &str,
+        layer_id: &str,
+        patches: &[photrez_core::raster::tile::TilePatch],
+    ) -> Option<photrez_core::render::compositor::CompositeRegion> {
+        let document = self
+            .sessions
+            .get(doc_id)?
+            .loaded_document()
+            .content_snapshot();
+        let layer = document.layers.iter().find(|layer| layer.id == layer_id)?;
+        let mut bounds: Option<(f64, f64, f64, f64)> = None;
+        for patch in patches {
+            let right = patch.x.checked_add(patch.w as i64)?;
+            let bottom = patch.y.checked_add(patch.h as i64)?;
+            let mapped = layer_rect_aabb(
+                &layer.transform,
+                layer.width,
+                layer.height,
+                (patch.x as f64, patch.y as f64, right as f64, bottom as f64),
+            )?;
+            bounds = Some(match bounds {
+                None => mapped,
+                Some((left, top, old_right, old_bottom)) => (
+                    left.min(mapped.0),
+                    top.min(mapped.1),
+                    old_right.max(mapped.0 + mapped.2),
+                    old_bottom.max(mapped.1 + mapped.3),
+                ),
+            });
+        }
+        let (left, top, right, bottom) = bounds?;
+        // A transformed layer can sample one pixel past its mapped box.
+        let margin = 2.0;
+        let left = (left.floor() - margin).clamp(0.0, document.width) as u32;
+        let top = (top.floor() - margin).clamp(0.0, document.height) as u32;
+        let right = (right.ceil() + margin).clamp(0.0, document.width) as u32;
+        let bottom = (bottom.ceil() + margin).clamp(0.0, document.height) as u32;
+        (right > left && bottom > top).then_some(
+            photrez_core::render::compositor::CompositeRegion {
+                x: left,
+                y: top,
+                width: right - left,
+                height: bottom - top,
+            },
+        )
     }
 
     /// Full refresh for a normal edit: large documents keep the base tiles stale and
@@ -1714,6 +1856,69 @@ mod tests {
             &preview.2[pixel..pixel + 4],
             &[255, 0, 0, 255],
             "the image pivot follows the frame rounded into screen pixels"
+        );
+    }
+
+    /// Tile bounds arrive in the edited layer's buffer space; an offset or
+    /// rotated layer must map them into document space before the region
+    /// patch, or the wrong document pixels get replaced.
+    #[test]
+    fn tile_bounds_map_from_layer_space_to_document_space() {
+        let identity = Transform2D {
+            x: 0.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
+        assert_eq!(
+            layer_rect_aabb(&identity, 100.0, 80.0, (10.0, 20.0, 30.0, 40.0)),
+            Some((10.0, 20.0, 30.0, 40.0))
+        );
+        let offset = Transform2D {
+            x: 5.0,
+            y: 7.0,
+            ..identity.clone()
+        };
+        assert_eq!(
+            layer_rect_aabb(&offset, 100.0, 80.0, (10.0, 20.0, 30.0, 40.0)),
+            Some((15.0, 27.0, 30.0, 40.0))
+        );
+        let rotated = Transform2D {
+            rotation: 90.0,
+            ..identity
+        };
+        let mapped = layer_rect_aabb(&rotated, 100.0, 80.0, (10.0, 20.0, 30.0, 40.0))
+            .expect("rotated bounds");
+        assert!(
+            (mapped.2 - 40.0).abs() < 1e-9 && (mapped.3 - 30.0).abs() < 1e-9,
+            "rotation swaps the extents: {mapped:?}"
+        );
+    }
+
+    /// A fractional zoom makes `document * zoom` fractional. The compositor
+    /// rejects that document size, so the projection used to fall back to the
+    /// synchronous full-resolution composite; the scaled page must be whole
+    /// pixels instead.
+    #[test]
+    fn projection_work_uses_a_whole_pixel_scaled_document() {
+        let (mut content, input) = crop_preview_fixture();
+        content.width = 1000.0;
+        content.height = 500.0;
+        let camera = Camera::new(0.0, 0.0, 0.3333).expect("valid camera");
+        let projected = projection_work(content, Arc::new(input), (400.0, 300.0), camera)
+            .expect("a fractional display scale still projects");
+        let (x, y, width, height, image) = projected;
+        assert!(width > 0 && height > 0);
+        assert!(x + width <= 1000 && y + height <= 500);
+        let bytes = image.as_bytes(0).expect("one frame");
+        assert!(!bytes.is_empty());
+        assert_eq!(bytes.len() % 4, 0);
+        assert!(
+            bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0),
+            "the projection carries the layer's opaque pixels"
         );
     }
 }
