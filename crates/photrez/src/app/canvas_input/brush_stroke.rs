@@ -202,7 +202,7 @@ impl App {
                 let display = if single_layer {
                     self.display_after_brush(&doc_id, &after, cx)
                 } else {
-                    self.display_after_tile_edit(&doc_id, &after, cx)
+                    self.display_after_tile_edit(&doc_id, &layer_id, &after, cx)
                 };
                 match display {
                     Ok(()) => {

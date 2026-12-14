@@ -241,7 +241,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if !self.can_patch_single_layer(doc_id) {
-            return self.display_after_tile_edit(doc_id, &handoff.tiles, cx);
+            return self.display_after_tile_edit(doc_id, &handoff.layer_id, &handoff.tiles, cx);
         }
         let patched = (|| -> Result<Vec<Arc<RenderImage>>, String> {
             let active = self

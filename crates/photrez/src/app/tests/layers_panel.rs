@@ -1825,6 +1825,35 @@ fn merge_refuses_non_normal_blend_layers(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+/// Extending the selection with the keyboard builds an order; projection must
+/// keep it instead of re-sorting by row index.
+#[gpui_kit::test]
+fn keyboard_extend_keeps_the_selection_order_through_projection(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = 1;
+                state.selected_layers = vec![1, 0];
+            });
+            app.project_layers(cx);
+        });
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(
+            state.selected_layers,
+            vec![1, 0],
+            "projection preserves the selection order"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// Moving the row focus with the keyboard is a selection change: the
 /// properties panel and paint target must follow the focused row, not keep the
 /// previous layer's projection.

@@ -319,6 +319,11 @@ impl App {
         let mut scaled_content = content;
         let scaled_bounds = scale_content(&mut scaled_content, scale);
         let scaled_region = scale_region(dest, scale, scaled_bounds);
+        // A nonempty destination that collapses below one preview pixel has
+        // no patch to show; let the full-resolution fallback draw it.
+        if scaled_region.width == 0 || scaled_region.height == 0 {
+            return false;
+        }
         let composite = match composite_preview(&scaled_content, &*input, Some(scaled_region)) {
             Ok(TransformPreviewComposite::Region(composite)) => composite,
             _ => return false,
@@ -612,5 +617,16 @@ mod tests {
                 height: 20,
             }
         );
+        let collapsed = scale_region(
+            CompositeRegion {
+                x: 10,
+                y: 10,
+                width: 5,
+                height: 5,
+            },
+            0.3,
+            (3, 3),
+        );
+        assert_eq!((collapsed.width, collapsed.height), (0, 0));
     }
 }

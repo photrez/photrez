@@ -140,6 +140,23 @@ impl App {
         };
         let abs = (current as i128 + delta as i128).clamp(0, rows.len().saturating_sub(1) as i128);
         let target = rows[abs as usize];
+        // An open text session belongs to its row: moving focus elsewhere
+        // commits it, matching the layer-row mouse path.
+        let open_other = {
+            let state = self.state.read(cx);
+            let target_core = state
+                .layers
+                .iter()
+                .find(|row| row.id == target)
+                .and_then(|row| row.core_id.as_deref());
+            state
+                .text_edit
+                .as_ref()
+                .is_some_and(|session| Some(session.layer_id.as_str()) != target_core)
+        };
+        if open_other {
+            let _ = self.commit_text_edit(cx);
+        }
         self.state.update(cx, |state, _| {
             if extend {
                 if !state.selected_layers.contains(&target) {
