@@ -200,6 +200,28 @@ impl CanvasImage {
         self.tile_size
     }
 
+    /// The preview pixel at a document position, as straight RGBA8.
+    #[cfg(test)]
+    pub fn preview_pixel_for_test(&self, doc_x: u32, doc_y: u32) -> Option<[u8; 4]> {
+        let patch = self.preview_patches.iter().find(|patch| {
+            doc_x >= patch.rect.x
+                && doc_y >= patch.rect.y
+                && doc_x < patch.rect.x + patch.rect.width
+                && doc_y < patch.rect.y + patch.rect.height
+        })?;
+        let width = patch.image.size(0).width.0.max(0) as u32;
+        let bytes = patch.image.as_bytes(0)?;
+        let index = (((doc_y - patch.rect.y) as usize) * width as usize
+            + (doc_x - patch.rect.x) as usize)
+            * 4;
+        Some([
+            bytes[index + 2],
+            bytes[index + 1],
+            bytes[index],
+            bytes[index + 3],
+        ])
+    }
+
     /// Document-space rectangles of the pending live preview overlays.
     #[cfg(test)]
     pub fn preview_patch_rects(&self) -> Vec<(u32, u32, u32, u32)> {
@@ -425,6 +447,27 @@ impl CanvasImage {
         image_height: u32,
         rgba: &[u8],
     ) -> Result<(), FrameError> {
+        // RGBA -> BGRA, once, at the seam.
+        let mut bgra = Vec::with_capacity(rgba.len());
+        for pixel in rgba.as_chunks::<4>().0.iter() {
+            bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+        }
+        self.push_scaled_patch_bgra(x, y, width, height, image_width, image_height, bgra)
+    }
+
+    /// [`CanvasImage::push_scaled_patch`] for a caller that already converted
+    /// the pixels to BGRA, so the conversion can run off the UI thread.
+    #[allow(clippy::too_many_arguments)] // destination + source + image size are one placement record
+    pub fn push_scaled_patch_bgra(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        image_width: u32,
+        image_height: u32,
+        bgra: Vec<u8>,
+    ) -> Result<(), FrameError> {
         if width == 0 || height == 0 || image_width == 0 || image_height == 0 {
             return Err(FrameError::ZeroDimension);
         }
@@ -449,18 +492,13 @@ impl CanvasImage {
             });
         }
         let expected = image_width as usize * image_height as usize * 4;
-        if rgba.len() != expected {
+        if bgra.len() != expected {
             return Err(FrameError::LengthMismatch {
                 expected,
-                got: rgba.len(),
+                got: bgra.len(),
             });
         }
-        // RGBA -> BGRA, once, at the seam.
-        let mut bgra = Vec::with_capacity(rgba.len());
-        for pixel in rgba.as_chunks::<4>().0.iter() {
-            bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
-        }
-        let image = render_image(image_width, image_height, bgra.clone())?;
+        let image = render_image(image_width, image_height, bgra)?;
         self.preview_patches.push(PreviewPatch {
             rect: TileRect {
                 x,
@@ -468,7 +506,6 @@ impl CanvasImage {
                 width,
                 height,
             },
-            bgra,
             image,
         });
         Ok(())
@@ -490,7 +527,7 @@ impl CanvasImage {
         for pixel in rgba.as_chunks::<4>().0.iter() {
             bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
         }
-        let image = render_image(width, height, bgra.clone())?;
+        let image = render_image(width, height, bgra)?;
         let retired = self.discard_preview_patches();
         self.preview_patches.push(PreviewPatch {
             rect: TileRect {
@@ -499,15 +536,18 @@ impl CanvasImage {
                 width,
                 height,
             },
-            bgra,
             image,
         });
         Ok(retired)
     }
 
     /// Upsert an exact-resolution preview rectangle: only the display tiles it
-    /// intersects are re-uploaded, and the preview areas it supersedes are
-    /// retired. Tiles outside the rectangle keep their uploaded preview.
+    /// intersects are re-uploaded, and each of those tiles keeps exactly one
+    /// preview patch.
+    ///
+    /// Callers align the region to whole display tiles. A region that would cut
+    /// an existing preview patch is refused: retiring that patch and replacing
+    /// it with a partial one is what fragments the overlay set.
     #[must_use = "the returned textures must be dropped with Window::drop_image"]
     pub fn upsert_preview_patch(
         &mut self,
@@ -524,28 +564,21 @@ impl CanvasImage {
             width,
             height,
         };
+        if !self.region_keeps_preview_patches_whole(region) {
+            return Err(FrameError::PreviewRegionSplitsPatch {
+                x,
+                y,
+                width,
+                height,
+            });
+        }
         let mut retired = Vec::new();
         let mut kept = Vec::with_capacity(self.preview_patches.len());
         for patch in self.preview_patches.drain(..) {
-            let Some(cut) = intersect_rect(patch.rect, region) else {
+            if intersect_rect(patch.rect, region).is_some() {
+                retired.push(patch.image);
+            } else {
                 kept.push(patch);
-                continue;
-            };
-            retired.push(patch.image);
-            let exact =
-                patch.bgra.len() == patch.rect.width as usize * patch.rect.height as usize * 4;
-            if !exact {
-                // A scaled preview cannot be re-cropped in document space.
-                continue;
-            }
-            for leftover in subtract_rect(patch.rect, cut) {
-                let bgra = crop_bgra(&patch.bgra, patch.rect, leftover);
-                let image = render_image(leftover.width, leftover.height, bgra.clone())?;
-                kept.push(PreviewPatch {
-                    rect: leftover,
-                    bgra,
-                    image,
-                });
             }
         }
         self.preview_patches = kept;
@@ -565,14 +598,22 @@ impl CanvasImage {
                     ]);
                 }
             }
-            let image = render_image(cut.width, cut.height, bgra.clone())?;
-            self.preview_patches.push(PreviewPatch {
-                rect: cut,
-                bgra,
-                image,
-            });
+            let image = render_image(cut.width, cut.height, bgra)?;
+            self.preview_patches.push(PreviewPatch { rect: cut, image });
         }
         Ok(retired)
+    }
+
+    /// True when every exact preview patch that `region` intersects is fully
+    /// replaced by it, so an upsert never leaves a split fragment. A scaled
+    /// patch is display-only and is retired whole instead.
+    fn region_keeps_preview_patches_whole(&self, region: TileRect) -> bool {
+        self.preview_patches.iter().all(|patch| {
+            let Some(cut) = intersect_rect(patch.rect, region) else {
+                return true;
+            };
+            cut == patch.rect || !patch_covers_its_rect(patch)
+        })
     }
 
     /// Discards every scaled preview overlay and returns its textures for
@@ -651,6 +692,13 @@ impl CanvasImage {
     }
 }
 
+/// True when the patch image is one pixel per document pixel.
+fn patch_covers_its_rect(patch: &PreviewPatch) -> bool {
+    let size = patch.image.size(0);
+    size.width.0.max(0) as u32 == patch.rect.width
+        && size.height.0.max(0) as u32 == patch.rect.height
+}
+
 fn intersect_rect(a: TileRect, b: TileRect) -> Option<TileRect> {
     let x0 = a.x.max(b.x);
     let y0 = a.y.max(b.y);
@@ -666,61 +714,4 @@ fn intersect_rect(a: TileRect, b: TileRect) -> Option<TileRect> {
     } else {
         None
     }
-}
-
-/// The rectangles of `old` after removing `cut`, as up to four bands.
-fn subtract_rect(old: TileRect, cut: TileRect) -> Vec<TileRect> {
-    let old_right = old.x + old.width;
-    let old_bottom = old.y + old.height;
-    let cut_right = cut.x + cut.width;
-    let cut_bottom = cut.y + cut.height;
-    let mut out = Vec::new();
-    if cut.y > old.y {
-        out.push(TileRect {
-            x: old.x,
-            y: old.y,
-            width: old.width,
-            height: cut.y - old.y,
-        });
-    }
-    if cut_bottom < old_bottom {
-        out.push(TileRect {
-            x: old.x,
-            y: cut_bottom,
-            width: old.width,
-            height: old_bottom - cut_bottom,
-        });
-    }
-    let mid_y0 = old.y.max(cut.y);
-    let mid_y1 = old_bottom.min(cut_bottom);
-    if mid_y1 > mid_y0 {
-        if cut.x > old.x {
-            out.push(TileRect {
-                x: old.x,
-                y: mid_y0,
-                width: cut.x - old.x,
-                height: mid_y1 - mid_y0,
-            });
-        }
-        if cut_right < old_right {
-            out.push(TileRect {
-                x: cut_right,
-                y: mid_y0,
-                width: old_right - cut_right,
-                height: mid_y1 - mid_y0,
-            });
-        }
-    }
-    out
-}
-
-/// Copy `inner` out of a BGRA buffer laid out as `outer`.
-fn crop_bgra(source: &[u8], outer: TileRect, inner: TileRect) -> Vec<u8> {
-    let mut out = Vec::with_capacity(inner.width as usize * inner.height as usize * 4);
-    for row in inner.y..inner.y + inner.height {
-        let start =
-            (((row - outer.y) as usize * outer.width as usize) + (inner.x - outer.x) as usize) * 4;
-        out.extend_from_slice(&source[start..start + inner.width as usize * 4]);
-    }
-    out
 }

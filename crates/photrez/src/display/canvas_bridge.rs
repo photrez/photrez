@@ -93,6 +93,13 @@ pub enum FrameError {
     /// An exact commit or base update arrived while a scaled preview overlay
     /// was still displayed.
     PendingPreviews,
+    /// A preview upsert region would split an existing preview patch.
+    PreviewRegionSplitsPatch {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
     /// The requested display tile size was zero.
     ZeroTileSize,
 }
@@ -126,9 +133,6 @@ struct Patch {
 /// It is display-only and is never folded into the base tiles.
 struct PreviewPatch {
     rect: TileRect,
-    /// CPU copy in GPUI's BGRA order, so an overlapping upsert can re-crop the
-    /// part it does not replace.
-    bgra: Vec<u8>,
     image: Arc<RenderImage>,
 }
 

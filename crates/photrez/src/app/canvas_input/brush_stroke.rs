@@ -151,8 +151,53 @@ impl App {
         stroke.rasterized = stroke.dabs.len();
     }
 
+    /// Coalesce brush previews to one per frame: the first move of a frame
+    /// pushes now so the preview appears on the next render, and later moves
+    /// wait for the frame callback.
+    pub(super) fn queue_brush_preview(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.brush_preview_frame_pending {
+            self.pending_brush_preview = true;
+            return;
+        }
+        self.pending_brush_preview = false;
+        self.brush_preview_frame_pending = true;
+        let generation = self.brush_preview_frame_generation;
+        cx.on_next_frame(window, move |app, _, cx| {
+            if app.brush_preview_frame_generation != generation {
+                return;
+            }
+            app.flush_pending_brush_preview(cx);
+        });
+        if let Err(error) = self.push_brush_preview(cx) {
+            eprintln!("photrez: brush preview failed: {error}");
+        }
+    }
+
+    pub(crate) fn flush_pending_brush_preview(&mut self, cx: &mut Context<Self>) {
+        self.brush_preview_frame_pending = false;
+        if !self.pending_brush_preview {
+            return;
+        }
+        self.pending_brush_preview = false;
+        if let Err(error) = self.push_brush_preview(cx) {
+            eprintln!("photrez: brush preview failed: {error}");
+        }
+    }
+
+    /// Drop the queued preview so a frame callback cannot repaint after commit.
+    fn clear_queued_brush_preview(&mut self) {
+        self.pending_brush_preview = false;
+        self.brush_preview_frame_pending = false;
+        self.brush_preview_frame_generation = self.brush_preview_frame_generation.wrapping_add(1);
+    }
+
     pub(super) fn commit_brush(&mut self, cx: &mut Context<Self>) {
         self.clear_brush_axis();
+        self.clear_queued_brush_preview();
         self.alt_sampling = false;
         let pending = self
             .input
@@ -302,10 +347,10 @@ impl App {
     }
 
     pub(super) fn push_brush_preview(&mut self, cx: &mut Context<Self>) -> Result<bool, String> {
-        let Some(doc_id) = self
+        let Some((doc_id, tile_size)) = self
             .active_document
             .as_ref()
-            .map(|document| document.doc_id.clone())
+            .map(|document| (document.doc_id.clone(), document.canvas.tile_size()))
         else {
             return Ok(false);
         };
@@ -330,6 +375,9 @@ impl App {
             let Some((x, y, w, h)) = stroke.buffer.take_preview_rect() else {
                 return Ok(false);
             };
+            let (buffer_width, buffer_height) = stroke.buffer.dimensions();
+            let (x, y, w, h) =
+                align_preview_region(x, y, w, h, tile_size, buffer_width, buffer_height);
             let Some(rgba) = stroke.buffer.region_rgba(layer, x, y, w, h) else {
                 return Ok(false);
             };
@@ -450,6 +498,35 @@ impl App {
     }
 }
 
+/// Grow a stroke-tile dirty rectangle to whole display tiles, clipped to the
+/// document, so a preview upsert replaces whole tiles instead of splitting them.
+fn align_preview_region(
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    tile: u32,
+    doc_width: u32,
+    doc_height: u32,
+) -> (u32, u32, u32, u32) {
+    if tile == 0 || width == 0 || height == 0 {
+        return (x, y, width, height);
+    }
+    let x0 = (x / tile) * tile;
+    let y0 = (y / tile) * tile;
+    let x1 = x
+        .saturating_add(width)
+        .div_ceil(tile)
+        .saturating_mul(tile)
+        .min(doc_width.max(x0));
+    let y1 = y
+        .saturating_add(height)
+        .div_ceil(tile)
+        .saturating_mul(tile)
+        .min(doc_height.max(y0));
+    (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
+}
+
 /// Canonical layers plus one live stroke region, so a preview composites with
 /// every layer under the same blend, opacity and eraser rules as the commit.
 struct StrokePreviewInput<'a> {
@@ -481,5 +558,40 @@ impl photrez_core::render::RenderInput for StrokePreviewInput<'_> {
                 pixels: &self.pixels,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::align_preview_region;
+
+    #[test]
+    fn a_dirty_rect_grows_to_whole_display_tiles() {
+        assert_eq!(
+            align_preview_region(256, 0, 256, 256, 512, 4096, 1024),
+            (0, 0, 512, 512)
+        );
+        assert_eq!(
+            align_preview_region(0, 0, 512, 512, 512, 4096, 1024),
+            (0, 0, 512, 512),
+            "an aligned rect is unchanged"
+        );
+        assert_eq!(
+            align_preview_region(512, 256, 256, 256, 512, 4096, 1024),
+            (512, 0, 512, 512),
+            "a rect crossing a tile edge grows both ways"
+        );
+    }
+
+    #[test]
+    fn an_edge_rect_clips_to_the_document() {
+        assert_eq!(
+            align_preview_region(3840, 768, 256, 256, 512, 4096, 1024),
+            (3584, 512, 512, 512)
+        );
+        assert_eq!(
+            align_preview_region(3840, 768, 256, 256, 512, 4000, 1000),
+            (3584, 512, 416, 488)
+        );
     }
 }

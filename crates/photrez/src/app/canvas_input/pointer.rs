@@ -729,9 +729,7 @@ impl App {
         let produced = self.input.update_brush(smooth_x, smooth_y);
         if produced > 0 {
             self.stamp_active_brush(produced);
-            if let Err(error) = self.push_brush_preview(cx) {
-                eprintln!("photrez: brush preview failed: {error}");
-            }
+            self.queue_brush_preview(window, cx);
             cx.notify();
         }
         self.track_edge_scroll(event.position, cx);

@@ -392,6 +392,12 @@ pub struct App {
     /// The stroke start in document and screen space, for the Shift axis lock.
     brush_stroke_start: Option<(f64, f64)>,
     brush_stroke_start_screen: Option<(f32, f32)>,
+    /// A brush preview waiting for the next frame. The first move of a frame
+    /// pushes now; moves that arrive before that render coalesce into one
+    /// flush through the frame callback.
+    pending_brush_preview: bool,
+    brush_preview_frame_pending: bool,
+    brush_preview_frame_generation: u64,
     /// Alt is held over a brush/eraser drag: sample the foreground colour
     /// instead of painting.
     alt_sampling: bool,

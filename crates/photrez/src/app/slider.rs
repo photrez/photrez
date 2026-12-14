@@ -505,6 +505,15 @@ impl App {
                         &input,
                         Some(crate::INTER),
                     )
+                    .map(|composite| {
+                        // The display seam consumes BGRA; convert here so the
+                        // UI thread only builds the image.
+                        let mut bgra = Vec::with_capacity(composite.pixels.len());
+                        for pixel in composite.pixels.as_chunks::<4>().0.iter() {
+                            bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+                        }
+                        (composite.width, composite.height, bgra)
+                    })
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -519,10 +528,7 @@ impl App {
         &mut self,
         generation: u64,
         update: PendingSliderUpdate,
-        composite: Result<
-            photrez_core::render::compositor::CompositedRgba,
-            photrez_core::render::compositor::CompositeError,
-        >,
+        composite: Result<(u32, u32, Vec<u8>), photrez_core::render::compositor::CompositeError>,
         cx: &mut Context<Self>,
     ) {
         if !finish_slider_preview_job_state(
@@ -549,7 +555,7 @@ impl App {
 
     fn present_slider_preview_composite(
         &mut self,
-        composite: photrez_core::render::compositor::CompositedRgba,
+        composite: (u32, u32, Vec<u8>),
         cx: &mut Context<Self>,
     ) {
         let Some(preview) = self.slider_preview.as_ref() else {
@@ -561,15 +567,10 @@ impl App {
             return;
         };
         let retired = active.canvas.discard_preview_patches();
-        let push = active.canvas.push_scaled_patch(
-            0,
-            0,
-            doc_width,
-            doc_height,
-            composite.width,
-            composite.height,
-            &composite.pixels,
-        );
+        let (width, height, bgra) = composite;
+        let push = active
+            .canvas
+            .push_scaled_patch_bgra(0, 0, doc_width, doc_height, width, height, bgra);
         if push.is_err() {
             self.retired_textures.extend(retired);
             return;

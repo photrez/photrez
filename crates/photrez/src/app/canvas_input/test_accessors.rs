@@ -20,6 +20,29 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn preview_patch_rects_for_test(&self) -> Vec<(u32, u32, u32, u32)> {
+        self.active_document
+            .as_ref()
+            .map(|active| active.canvas.preview_patch_rects())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_canvas_tile_size_for_test(&self) -> Option<u32> {
+        self.active_document
+            .as_ref()
+            .map(|active| active.canvas.tile_size())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_pixel_for_test(&self, doc_x: u32, doc_y: u32) -> Option<[u8; 4]> {
+        self.active_document
+            .as_ref()?
+            .canvas
+            .preview_pixel_for_test(doc_x, doc_y)
+    }
+
+    #[cfg(test)]
     pub(crate) fn projection_pixel_copies_for_test(&self) -> usize {
         self.projection_pixel_copies.get()
     }
