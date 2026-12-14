@@ -789,3 +789,57 @@ fn base_tiles_outside_the_projection_keep_painting() {
         "the projection paints only its own rect"
     );
 }
+
+#[test]
+fn preview_upsert_reuploads_only_intersecting_tiles() {
+    let mut image =
+        CanvasImage::from_rgba(1024, 1024, solid(1024, 1024, [0, 0, 0, 255])).expect("canvas");
+    image
+        .upsert_preview_patch(0, 0, 1024, 1024, &solid(1024, 1024, [255, 0, 0, 255]))
+        .expect("full preview");
+    assert_eq!(image.preview_patches.len(), 4);
+    let untouched: Vec<_> = image
+        .preview_patches
+        .iter()
+        .filter(|patch| patch.rect.x >= 512 || patch.rect.y >= 512)
+        .map(|patch| Arc::clone(&patch.image))
+        .collect();
+    assert_eq!(untouched.len(), 3);
+    let retired = image
+        .upsert_preview_patch(0, 0, 256, 256, &solid(256, 256, [0, 0, 255, 255]))
+        .expect("upsert");
+    assert_eq!(retired.len(), 1, "only the intersected tile is retired");
+    for texture in untouched {
+        assert!(
+            image
+                .preview_patches
+                .iter()
+                .any(|patch| Arc::ptr_eq(&patch.image, &texture)),
+            "a tile outside the upsert keeps its upload"
+        );
+    }
+}
+
+#[test]
+fn preview_upsert_keeps_the_old_area_covered_once() {
+    let mut image =
+        CanvasImage::from_rgba(1024, 1024, solid(1024, 1024, [0, 0, 0, 255])).expect("canvas");
+    image
+        .upsert_preview_patch(0, 0, 512, 512, &solid(512, 512, [255, 0, 0, 255]))
+        .expect("first preview");
+    image
+        .upsert_preview_patch(100, 100, 100, 100, &solid(100, 100, [0, 255, 0, 255]))
+        .expect("misaligned upsert");
+    let mut coverage = vec![0u32; 512 * 512];
+    for patch in &image.preview_patches {
+        for y in patch.rect.y..patch.rect.y + patch.rect.height {
+            for x in patch.rect.x..patch.rect.x + patch.rect.width {
+                coverage[(y as usize) * 512 + x as usize] += 1;
+            }
+        }
+    }
+    assert!(
+        coverage.iter().all(|&count| count == 1),
+        "every old preview pixel stays covered exactly once"
+    );
+}

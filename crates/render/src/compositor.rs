@@ -246,6 +246,8 @@ struct ResolvedLayer<'a> {
     adjustment: Option<&'a BasicAdjustment>,
     exact_offsets: Option<(i64, i64)>,
     bounds: Option<(f64, f64, f64, f64)>,
+    /// Document-space origin when the source is a live region override.
+    region_origin: Option<(u32, u32)>,
 }
 
 #[allow(clippy::too_many_arguments)] // the public seam's record plus the test-visible worker count
@@ -285,7 +287,7 @@ fn composite_document_in_region_with_workers<L: Borrow<PtzLayer>>(
 
     // Resolve the visible stack once on this thread: `RenderInput` is read
     // here only, and every band shares the resulting plain slices.
-    let resolved = resolve_layers(layers, pixels, font_data)?;
+    let resolved = resolve_layers(layers, pixels, font_data, clipped)?;
     let row_bytes = clipped.width as usize * 4;
     let band_rows = (clipped.height as usize).div_ceil(workers.max(1));
     if workers > 1 && band_rows < clipped.height as usize {
@@ -330,6 +332,7 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
     layers: &'a [L],
     pixels: &'a dyn RenderInput,
     font_data: Option<&[u8]>,
+    region: CompositeRegion,
 ) -> Result<Vec<ResolvedLayer<'a>>, CompositeError> {
     let mut resolved = Vec::new();
     for layer in layers.iter().rev() {
@@ -354,6 +357,55 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
             return Err(CompositeError::UnsupportedTransform {
                 layer_id: layer.id.clone(),
             });
+        }
+        if layer.layer_type == LayerType::Raster
+            && let Some(region_pixels) =
+                pixels.layer_region(&layer.id, region.x, region.y, region.width, region.height)
+        {
+            if region_pixels.x != region.x
+                || region_pixels.y != region.y
+                || region_pixels.width != region.width
+                || region_pixels.height != region.height
+            {
+                return Err(CompositeError::PixelDimensionMismatch {
+                    layer_id: layer.id.clone(),
+                });
+            }
+            let expected_len = (region.width as usize)
+                .checked_mul(region.height as usize)
+                .and_then(|length| length.checked_mul(4))
+                .ok_or(CompositeError::DocumentSizeOverflow)?;
+            if region_pixels.pixels.len() != expected_len {
+                return Err(CompositeError::PixelDimensionMismatch {
+                    layer_id: layer.id.clone(),
+                });
+            }
+            let adjustment = layer
+                .basic_adjustment
+                .as_ref()
+                .filter(|adjustment| !adjustment_is_zero(adjustment));
+            let source = match adjustment {
+                Some(adjustment) => Cow::Owned(apply_basic_adjustment(
+                    region_pixels.pixels,
+                    adjustment.brightness,
+                    adjustment.contrast,
+                    adjustment.saturation,
+                )),
+                None => Cow::Borrowed(region_pixels.pixels),
+            };
+            resolved.push(ResolvedLayer {
+                source,
+                width: region.width as usize,
+                height: region.height as usize,
+                transform: &layer.transform,
+                opacity: opacity_alpha(layer.opacity),
+                blend_mode: &layer.blend_mode,
+                adjustment: None,
+                exact_offsets: None,
+                bounds: None,
+                region_origin: Some((region.x, region.y)),
+            });
+            continue;
         }
         let exact_offsets = if is_exact_axis_aligned(&layer.transform) {
             match (
@@ -385,6 +437,7 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
             adjustment: layer.basic_adjustment.as_ref(),
             exact_offsets,
             bounds,
+            region_origin: None,
         });
     }
     Ok(resolved)
@@ -392,6 +445,10 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
 
 fn composite_band(out: &mut [u8], region: CompositeRegion, layers: &[ResolvedLayer<'_>]) {
     for layer in layers {
+        if let Some(origin) = layer.region_origin {
+            composite_region_override(out, region, layer, origin);
+            continue;
+        }
         if !layer_intersects_region(
             layer.width as u32,
             layer.height as u32,
@@ -669,6 +726,43 @@ fn transformed_bounds(
         .into_iter()
         .all(f64::is_finite)
         .then_some((min_x, min_y, max_x, max_y))
+}
+
+/// Draw a live region override at its own document-space origin, ignoring the
+/// layer transform: the override already holds document-coordinate pixels.
+fn composite_region_override(
+    out: &mut [u8],
+    region: CompositeRegion,
+    layer: &ResolvedLayer<'_>,
+    origin: (u32, u32),
+) {
+    let left = region.x.max(origin.0);
+    let top = region.y.max(origin.1);
+    let right = region
+        .x
+        .saturating_add(region.width)
+        .min(origin.0.saturating_add(layer.width as u32));
+    let bottom = region
+        .y
+        .saturating_add(region.height)
+        .min(origin.1.saturating_add(layer.height as u32));
+    if right <= left || bottom <= top {
+        return;
+    }
+    for y in top..bottom {
+        for x in left..right {
+            let src = (((y - origin.1) as usize * layer.width) + (x - origin.0) as usize) * 4;
+            let dst =
+                (((y - region.y) as usize * region.width as usize) + (x - region.x) as usize) * 4;
+            let Some(src_pixel) = pixel_at(&layer.source, src) else {
+                continue;
+            };
+            let Some(dst_pixel) = pixel_at_mut(out, dst) else {
+                continue;
+            };
+            source_over(dst_pixel, src_pixel, layer.opacity, layer.blend_mode);
+        }
+    }
 }
 
 fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLayer<'_>) {

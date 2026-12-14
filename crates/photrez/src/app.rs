@@ -86,6 +86,7 @@ pub(crate) mod transform_geometry;
 mod transform_hit;
 mod transform_move;
 mod viewport;
+mod viewport_cache;
 
 pub(crate) use commands::PRINT_PAPERS;
 pub(crate) use history::{RedoDocument, UndoDocument};
@@ -268,10 +269,10 @@ pub struct App {
     pending_transform_drag_update: Option<transform_move::TransformDragUpdate>,
     transform_drag_frame_pending: bool,
     transform_drag_frame_generation: u64,
-    /// Screen-resolution raster buffers for the live transform preview, built
-    /// once per drag. Cleared with the drag so the next drag re-reads pixels
-    /// and display scale from the current document.
-    transform_preview_cache: Option<(String, f64, std::sync::Arc<slider::PreviewInput>)>,
+    /// Downsampled layer buffers shared by the transform and slider previews,
+    /// keyed by document, layer, pixel epoch and display scale. Gesture
+    /// start/end drops overlays only, so the buffers survive a drag.
+    viewport_cache: viewport_cache::ViewportCache,
     /// A slider drag value waiting for the next frame. The first move of a
     /// frame applies now; moves that arrive before that render coalesce
     /// into one apply through the frame callback.

@@ -11,8 +11,12 @@ pub mod brush;
 use std::rc::Rc;
 
 use photrez_core::raster::brush::engine::BrushStrokeEngine;
-use photrez_core::raster::brush::tip::{BrushTip, bilinear_resize_premul};
-use photrez_core::raster::paint::raster::{RasterDab, RasterTip, rasterize_dabs};
+use photrez_core::raster::brush::tip::BrushTip;
+#[cfg(test)]
+use photrez_core::raster::brush::tip::bilinear_resize_premul;
+use photrez_core::raster::paint::raster::RasterDab;
+#[cfg(test)]
+use photrez_core::raster::paint::raster::{RasterTip, rasterize_dabs};
 
 use crate::state::ToolId;
 
@@ -142,7 +146,6 @@ pub struct BrushTarget {
     pub layer_id: String,
     pub width: u32,
     pub height: u32,
-    pub display_scale: f64,
     /// The Background layer erases to the background swatch, not to
     /// transparent pixels.
     pub is_background: bool,
@@ -153,6 +156,10 @@ pub struct BrushStroke {
     pub target: BrushTarget,
     pub engine: BrushStrokeEngine,
     pub dabs: Vec<RasterDab>,
+    /// Sparse premultiplied tiles for the dabs stamped so far.
+    pub buffer: photrez_core::raster::brush::stroke_buffer::ActiveStrokeBuffer,
+    /// Number of dabs already stamped into `buffer`.
+    pub rasterized: usize,
     pub tip: Rc<BrushTip>,
     pub eraser: bool,
     /// `opacity * flow` from the tool settings; every dab carries it.
@@ -212,13 +219,13 @@ impl InputState {
         true
     }
 
-    /// Feed one document-space pointer move. Returns false when idle.
-    pub fn update_brush(&mut self, x: f64, y: f64) -> bool {
+    /// Feed one document-space pointer move. Returns the number of new dabs.
+    pub fn update_brush(&mut self, x: f64, y: f64) -> usize {
         if self.phase != GesturePhase::Action {
-            return false;
+            return 0;
         }
         let Some(stroke) = self.brush.as_mut() else {
-            return false;
+            return 0;
         };
         stroke.engine.update(x, y);
         let produced = stroke.engine.dabs().to_vec();
@@ -231,7 +238,7 @@ impl InputState {
             });
         }
         stroke.last = (x, y);
-        true
+        produced.len() / 2
     }
 
     /// Close the action phase and hand the stroke to the committer.
@@ -267,12 +274,17 @@ impl InputState {
     pub(crate) fn active_brush(&self) -> Option<&BrushStroke> {
         self.brush.as_ref()
     }
+
+    pub(crate) fn active_brush_mut(&mut self) -> Option<&mut BrushStroke> {
+        self.brush.as_mut()
+    }
 }
 
 /// One display-scale preview patch. `doc_*` is the document-space destination;
 /// `image_*` is the smaller preview raster; the display scales the image into
 /// the destination.
 #[derive(Clone, Debug)]
+#[cfg(test)]
 pub(crate) struct ScaledPreviewPatch {
     pub doc_x: u32,
     pub doc_y: u32,
@@ -285,6 +297,7 @@ pub(crate) struct ScaledPreviewPatch {
 
 /// Document-space rectangle a preview paints over.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(crate) struct PreviewRect {
     pub x: u32,
     pub y: u32,
@@ -294,6 +307,7 @@ pub(crate) struct PreviewRect {
 
 /// Pixels a preview is rendered on top of: the whole composited document or a
 /// crop read back from the display.
+#[cfg(test)]
 pub(crate) struct PreviewBase<'a> {
     pixels: &'a [u8],
     x: u32,
@@ -304,6 +318,7 @@ pub(crate) struct PreviewBase<'a> {
     doc_height: u32,
 }
 
+#[cfg(test)]
 impl<'a> PreviewBase<'a> {
     /// Document-sized base pixels, used by the generator tests.
     #[cfg(test)]
@@ -342,6 +357,7 @@ impl<'a> PreviewBase<'a> {
 
 /// The document rectangle a stroke's dabs can touch, including the stamp
 /// margin. `None` means the stroke has no dabs yet.
+#[cfg(test)]
 pub(crate) fn preview_rect(
     dabs: &[RasterDab],
     tip: &BrushTip,
@@ -391,6 +407,7 @@ pub(crate) fn preview_rect(
 ///
 /// The tip is resampled to the preview stamp size first, so the preview
 /// rasterizer reads a stamp-sized bitmap instead of the full-resolution tip.
+#[cfg(test)]
 pub(crate) fn scaled_preview_patches(
     base: PreviewBase<'_>,
     dabs: &[RasterDab],
@@ -513,6 +530,7 @@ pub(crate) fn scaled_preview_patches(
 /// Downsample the colorized tip to the preview stamp resolution. The
 /// resampler works on premultiplied pixels and emits straight RGBA, so the
 /// result feeds `RasterTip` unchanged.
+#[cfg(test)]
 fn resize_tip_premultiplied(tip: &BrushTip, edge: u32) -> Vec<u8> {
     let mut premultiplied = tip.rgba_data_size.clone();
     for pixel in premultiplied.as_chunks_mut::<4>().0.iter_mut() {
@@ -522,6 +540,56 @@ fn resize_tip_premultiplied(tip: &BrushTip, edge: u32) -> Vec<u8> {
         }
     }
     bilinear_resize_premul(&premultiplied, tip.width, tip.height, edge, edge)
+}
+
+/// Below this output area one scope is cheaper than a thread split.
+const DOWNSAMPLE_PARALLEL_MIN: usize = 65_536;
+const DOWNSAMPLE_MAX_WORKERS: usize = 8;
+
+#[allow(clippy::too_many_arguments)] // one geometric record plus the destination row
+fn downsample_row(
+    source: &[u8],
+    source_width: usize,
+    x0: usize,
+    y0: usize,
+    crop_w: usize,
+    crop_h: usize,
+    out_w: usize,
+    out_h: usize,
+    oy: usize,
+    row: &mut [u8],
+) {
+    let sy0 = (oy * crop_h) / out_h;
+    let sy1 = (((oy + 1) * crop_h) / out_h).max(sy0 + 1).min(crop_h);
+    for ox in 0..out_w {
+        let sx0 = (ox * crop_w) / out_w;
+        let sx1 = (((ox + 1) * crop_w) / out_w).max(sx0 + 1).min(crop_w);
+        let mut red = 0u64;
+        let mut green = 0u64;
+        let mut blue = 0u64;
+        let mut alpha = 0u64;
+        let mut count = 0u64;
+        for sy in sy0..sy1 {
+            let source_row = (y0 + sy) * source_width;
+            for sx in sx0..sx1 {
+                let index = (source_row + x0 + sx) * 4;
+                let a = source[index + 3] as u64;
+                if a != 0 {
+                    let half = a / 2;
+                    red += (source[index] as u64 * a + half) / 255;
+                    green += (source[index + 1] as u64 * a + half) / 255;
+                    blue += (source[index + 2] as u64 * a + half) / 255;
+                    alpha += a;
+                }
+                count += 1;
+            }
+        }
+        let at = ox * 4;
+        row[at] = red.checked_div(count).unwrap_or(0) as u8;
+        row[at + 1] = green.checked_div(count).unwrap_or(0) as u8;
+        row[at + 2] = blue.checked_div(count).unwrap_or(0) as u8;
+        row[at + 3] = alpha.checked_div(count).unwrap_or(0) as u8;
+    }
 }
 
 #[allow(clippy::too_many_arguments)] // source/crop/destination are one geometric record
@@ -552,39 +620,55 @@ pub(crate) fn downsample_premultiplied(
         return Err("preview source crop is outside the layer".to_owned());
     }
 
-    let mut out = Vec::with_capacity(out_w * out_h * 4);
-    for oy in 0..out_h {
-        let sy0 = (oy * crop_h) / out_h;
-        let sy1 = (((oy + 1) * crop_h) / out_h).max(sy0 + 1).min(crop_h);
-        for ox in 0..out_w {
-            let sx0 = (ox * crop_w) / out_w;
-            let sx1 = (((ox + 1) * crop_w) / out_w).max(sx0 + 1).min(crop_w);
-            let mut red = 0u64;
-            let mut green = 0u64;
-            let mut blue = 0u64;
-            let mut alpha = 0u64;
-            let mut count = 0u64;
-            for sy in sy0..sy1 {
-                let row = (y0 + sy) * source_width;
-                for sx in sx0..sx1 {
-                    let index = (row + x0 + sx) * 4;
-                    let a = source[index + 3] as u64;
-                    if a != 0 {
-                        let half = a / 2;
-                        red += (source[index] as u64 * a + half) / 255;
-                        green += (source[index + 1] as u64 * a + half) / 255;
-                        blue += (source[index + 2] as u64 * a + half) / 255;
-                        alpha += a;
+    let row_bytes = out_w * 4;
+    let mut out = vec![0u8; out_h * row_bytes];
+    let workers = if out_w.saturating_mul(out_h) < DOWNSAMPLE_PARALLEL_MIN {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .min(DOWNSAMPLE_MAX_WORKERS)
+            .min(out_h)
+            .max(1)
+    };
+    if workers > 1 {
+        let band_rows = out_h.div_ceil(workers);
+        std::thread::scope(|scope| {
+            for (band_index, band) in out.chunks_mut(band_rows * row_bytes).enumerate() {
+                let first_row = band_index * band_rows;
+                scope.spawn(move || {
+                    for (row_index, row) in band.chunks_mut(row_bytes).enumerate() {
+                        downsample_row(
+                            source,
+                            source_width,
+                            x0,
+                            y0,
+                            crop_w,
+                            crop_h,
+                            out_w,
+                            out_h,
+                            first_row + row_index,
+                            row,
+                        );
                     }
-                    count += 1;
-                }
+                });
             }
-            out.extend_from_slice(&[
-                (red.checked_div(count).unwrap_or(0)) as u8,
-                (green.checked_div(count).unwrap_or(0)) as u8,
-                (blue.checked_div(count).unwrap_or(0)) as u8,
-                (alpha.checked_div(count).unwrap_or(0)) as u8,
-            ]);
+        });
+    } else {
+        for (oy, row) in out.chunks_mut(row_bytes).enumerate() {
+            downsample_row(
+                source,
+                source_width,
+                x0,
+                y0,
+                crop_w,
+                crop_h,
+                out_w,
+                out_h,
+                oy,
+                row,
+            );
         }
     }
     Ok(out)

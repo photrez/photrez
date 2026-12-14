@@ -102,6 +102,46 @@ fn fixture_tip() -> Vec<u8> {
     data
 }
 
+/// The shared raster kernel feeds both the live commit and the shadow parity
+/// path, so a parity test alone cannot catch a change that moves both sides.
+/// This pins the shadow digest of one fixture with partial edges, overlapping
+/// dabs and alpha below 1.
+#[test]
+fn raster_shadow_digest_is_pinned() {
+    let (w, h) = (96usize, 80usize);
+    let brush = 37.5f64;
+    let tip_data = fixture_tip();
+    let tip = RasterTip {
+        width: 23,
+        height: 17,
+        data: &tip_data,
+    };
+    let dabs = [
+        RasterDab {
+            x: 20.3,
+            y: 21.7,
+            alpha: 0.8,
+        },
+        RasterDab {
+            x: 47.2,
+            y: 33.1,
+            alpha: 0.55,
+        },
+        RasterDab {
+            x: 63.9,
+            y: 44.4,
+            alpha: 1.0,
+        },
+        RasterDab {
+            x: 12.0,
+            y: 70.5,
+            alpha: 0.25,
+        },
+    ];
+    let (meta, _) = raster_shadow(w, h, true, None, false, brush, &dabs, &tip);
+    assert_eq!(meta.digest, "4f1240b1");
+}
+
 #[test]
 fn hoisted_tip_mapping_is_byte_identical() {
     let (w, h) = (96usize, 80usize);

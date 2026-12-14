@@ -126,6 +126,9 @@ struct Patch {
 /// It is display-only and is never folded into the base tiles.
 struct PreviewPatch {
     rect: TileRect,
+    /// CPU copy in GPUI's BGRA order, so an overlapping upsert can re-crop the
+    /// part it does not replace.
+    bgra: Vec<u8>,
     image: Arc<RenderImage>,
 }
 

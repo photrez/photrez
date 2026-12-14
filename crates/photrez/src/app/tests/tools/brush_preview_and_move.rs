@@ -108,6 +108,40 @@ fn multi_layer_brush_moves_push_preview_patches_without_recompositing(
 }
 
 #[gpui_kit::test]
+fn brush_preview_works_on_a_non_topmost_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 2.0);
+        window.render_frame(cx);
+        let (rows, _) = layer_rows(&content, cx);
+        assert_eq!(rows.len(), 2, "the fixture has two raster layers");
+        window.click(format!("layer-row-{}", rows[1].id), cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selected_layers
+                .contains(&rows[1].id),
+            "the lower layer is the brush target"
+        );
+        let previews_before = content.read(cx).preview_pushes_for_test();
+        drag_doc(window, (2, 1), (0.5, 0.5), (1.5, 0.5), cx);
+        assert!(
+            content.read(cx).preview_pushes_for_test() > previews_before,
+            "a stroke on a layer under an upper layer still previews"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn move_toggles_are_tab_reachable_and_space_operates_them(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

@@ -68,14 +68,13 @@ impl App {
         x: f64,
         y: f64,
         eraser: bool,
-        display_scale: f64,
         cx: &mut Context<Self>,
     ) -> bool {
         if let Err(error) = self.ensure_canvas_current(cx) {
             self.set_status_error(Some(format!("Brush: {error}")), cx);
             return false;
         }
-        let target = match self.active_brush_target(display_scale, cx) {
+        let target = match self.active_brush_target(cx) {
             Ok(target) => target,
             Err(error) => {
                 self.set_status_error(Some(format!("Brush: {error}")), cx);
@@ -110,13 +109,57 @@ impl App {
             self.set_status_error(Some("Brush: a gesture is already active".into()), cx);
             false
         } else {
+            self.stamp_active_brush(1);
             true
         }
+    }
+
+    /// Stamp the newest dabs into the stroke's sparse tile buffer. Stops at
+    /// the first missing layer instead of touching a buffer that changed shape.
+    pub(super) fn stamp_active_brush(&mut self, new_dabs: usize) {
+        if new_dabs == 0 {
+            return;
+        }
+        let Some((doc_id, layer_id)) = self
+            .input
+            .active_brush()
+            .map(|stroke| (stroke.target.doc_id.clone(), stroke.target.layer_id.clone()))
+        else {
+            return;
+        };
+        let Some(layer) = self
+            .sessions
+            .get(&doc_id)
+            .and_then(|session| session.loaded_document().document.get_layer(&layer_id))
+        else {
+            return;
+        };
+        let Some(stroke) = self.input.active_brush_mut() else {
+            return;
+        };
+        let start = stroke.dabs.len().saturating_sub(new_dabs);
+        let brush = stroke.tip.diameter as f64;
+        let eraser = stroke.eraser;
+        let tip = RasterTip {
+            width: stroke.tip.width as usize,
+            height: stroke.tip.height as usize,
+            data: &stroke.tip.rgba_data_size,
+        };
+        stroke
+            .buffer
+            .stamp(layer, &stroke.dabs[start..], brush, eraser, &tip);
+        stroke.rasterized = stroke.dabs.len();
     }
 
     pub(super) fn commit_brush(&mut self, cx: &mut Context<Self>) {
         self.clear_brush_axis();
         self.alt_sampling = false;
+        let pending = self
+            .input
+            .active_brush()
+            .map(|stroke| stroke.dabs.len().saturating_sub(stroke.rasterized))
+            .unwrap_or(0);
+        self.stamp_active_brush(pending);
         let Some(stroke) = self.input.finish_brush() else {
             return;
         };
@@ -125,14 +168,11 @@ impl App {
             dabs,
             tip,
             eraser,
+            buffer,
             ..
         } = stroke;
         let BrushTarget {
-            doc_id,
-            layer_id,
-            width,
-            height,
-            ..
+            doc_id, layer_id, ..
         } = target;
         let raster_tip = RasterTip {
             width: tip.width as usize,
@@ -144,37 +184,29 @@ impl App {
         let brush = tip.diameter as f64;
         #[cfg(feature = "input-measurement")]
         let mut commit_phases = photrez_core::pixel::CommitPhases::default();
+        #[cfg(feature = "input-measurement")]
+        {
+            // Both phases were spent incrementally during the moves.
+            commit_phases.premultiply_us = buffer.premultiply_us();
+            commit_phases.raster_us = buffer.raster_us();
+        }
         let committed = self.sessions.get_mut(&doc_id).and_then(|session| {
+            let document = &mut session.loaded_document_mut().document;
+            let layer = document.get_layer(&layer_id)?;
+            let (patches, _patch_us) =
+                buffer.into_patches(layer, &dabs, brush, eraser, &raster_tip);
             #[cfg(feature = "input-measurement")]
             {
-                session
-                    .loaded_document_mut()
-                    .document
-                    .commit_pixels_with_phases(
-                        &layer_id,
-                        Vec::new(),
-                        width as usize,
-                        height as usize,
-                        eraser,
-                        brush,
-                        &dabs,
-                        &raster_tip,
-                        Some(&mut commit_phases),
-                    )
+                commit_phases.patch_us = _patch_us;
             }
-            #[cfg(not(feature = "input-measurement"))]
-            {
-                session.loaded_document_mut().document.commit_pixels(
-                    &layer_id,
-                    Vec::new(),
-                    width as usize,
-                    height as usize,
-                    eraser,
-                    brush,
-                    &dabs,
-                    &raster_tip,
-                )
+            let _started = std::time::Instant::now();
+            let result = document.apply_pixel_patch(&layer_id, patches);
+            #[cfg(feature = "input-measurement")]
+            if result.is_some() {
+                commit_phases.apply_us =
+                    u64::try_from(_started.elapsed().as_micros()).unwrap_or(u64::MAX);
             }
+            result
         });
         #[cfg(feature = "input-measurement")]
         let commit_stamp = committed
@@ -277,84 +309,87 @@ impl App {
         else {
             return Ok(false);
         };
-        let max_edge = preview_max_edge();
-        let Some(stroke) = self.input.active_brush() else {
-            return Ok(false);
-        };
-        if stroke.target.doc_id != doc_id {
-            return Err("brush stroke targets a different document".to_string());
-        }
-        // The preview is drawn over the display composite, which is only
-        // correct while the painted layer is the topmost visible one.
-        let topmost_visible = self
-            .sessions
-            .get(&doc_id)
-            .map(|session| session.loaded_document().content_snapshot())
-            .and_then(|content| {
-                content
-                    .layers
-                    .iter()
-                    .find(|layer| layer.visible && layer.opacity > 0.0)
-                    .map(|layer| layer.id.clone())
-            });
-        if topmost_visible.as_deref() != Some(stroke.target.layer_id.as_str()) {
-            return Ok(false);
-        }
-        let width = stroke.target.width;
-        let height = stroke.target.height;
-        let display_scale = stroke.target.display_scale;
-        let Some(rect) =
-            crate::input_policy::preview_rect(&stroke.dabs, &stroke.tip, width, height)?
-        else {
-            return Ok(false);
-        };
-        let (retired, base) = {
-            let active = self
-                .active_document
-                .as_mut()
-                .ok_or_else(|| "no active document".to_string())?;
-            if active.doc_id != doc_id {
-                return Err("active document changed during the brush preview".to_string());
+        let (region, rgba, layer_id) = {
+            let Some(session) = self.sessions.get(&doc_id) else {
+                return Ok(false);
+            };
+            let loaded = session.loaded_document();
+            let Some(stroke) = self.input.active_brush_mut() else {
+                return Ok(false);
+            };
+            if stroke.target.doc_id != doc_id {
+                return Err("brush stroke targets a different document".to_string());
             }
-            let retired = active.canvas.discard_preview_patches();
-            let base = active
-                .canvas
-                .read_region_rgba(rect.x, rect.y, rect.width, rect.height)
-                .map_err(|error| format!("brush preview base: {error:?}"))?;
-            (retired, base)
+            if stroke.buffer.dirty_tile_count() == 0 {
+                return Ok(false);
+            }
+            let layer_id = stroke.target.layer_id.clone();
+            let Some(layer) = loaded.document.get_layer(&layer_id) else {
+                return Ok(false);
+            };
+            let Some((x, y, w, h)) = stroke.buffer.take_preview_rect() else {
+                return Ok(false);
+            };
+            let tile = self
+                .active_document
+                .as_ref()
+                .map(|active| active.canvas.tile_size().max(1))
+                .unwrap_or(512);
+            let (x, y, w, h) = expand_to_display_tiles(x, y, w, h, tile, layer.width, layer.height);
+            let Some(rgba) = stroke.buffer.region_rgba(layer, x, y, w, h) else {
+                return Ok(false);
+            };
+            ((x, y, w, h), rgba, layer_id)
         };
+        let composite = {
+            let Some(session) = self.sessions.get(&doc_id) else {
+                return Ok(false);
+            };
+            let loaded = session.loaded_document();
+            let view = loaded.content_snapshot();
+            if view.width.fract() != 0.0 || view.height.fract() != 0.0 {
+                return Ok(false);
+            }
+            let requested = photrez_core::render::compositor::CompositeRegion {
+                x: region.0,
+                y: region.1,
+                width: region.2,
+                height: region.3,
+            };
+            let input = StrokePreviewInput {
+                canonical: &loaded.document,
+                layer_id: &layer_id,
+                region,
+                pixels: rgba,
+            };
+            match photrez_core::render::compositor::composite_view_in_region_with_font_data(
+                view,
+                &input,
+                Some(crate::INTER),
+                requested,
+            ) {
+                Ok(composite) => composite,
+                Err(error) => return Err(error.to_string()),
+            }
+        };
+        let active = self
+            .active_document
+            .as_mut()
+            .ok_or_else(|| "no active document".to_string())?;
+        if active.doc_id != doc_id {
+            return Err("active document changed during the brush preview".to_string());
+        }
+        let retired = active
+            .canvas
+            .upsert_preview_patch(
+                composite.region.x,
+                composite.region.y,
+                composite.region.width,
+                composite.region.height,
+                &composite.pixels,
+            )
+            .map_err(|error| format!("brush preview patch: {error:?}"))?;
         self.retired_textures.extend(retired);
-        let patches = crate::input_policy::scaled_preview_patches(
-            crate::input_policy::PreviewBase::region(&base, rect, width, height),
-            &stroke.dabs,
-            &stroke.tip,
-            stroke.eraser,
-            display_scale,
-            max_edge,
-        )?;
-        {
-            let active = self
-                .active_document
-                .as_mut()
-                .ok_or_else(|| "no active document".to_string())?;
-            for patch in &patches {
-                active
-                    .canvas
-                    .push_scaled_patch(
-                        patch.doc_x,
-                        patch.doc_y,
-                        patch.doc_width,
-                        patch.doc_height,
-                        patch.image_width,
-                        patch.image_height,
-                        &patch.data,
-                    )
-                    .map_err(|error| format!("brush preview patch: {error:?}"))?;
-            }
-        }
-        if patches.is_empty() {
-            return Ok(false);
-        }
         #[cfg(test)]
         self.preview_pushes.set(self.preview_pushes.get() + 1);
         #[cfg(feature = "input-measurement")]
@@ -418,5 +453,68 @@ impl App {
         self.retired_textures.extend(retired);
         cx.notify();
         Ok(())
+    }
+}
+
+/// Grow a region to whole display tiles so a preview upsert replaces whole
+/// uploaded tiles instead of leaving a half-updated one behind.
+fn expand_to_display_tiles(
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    tile: u32,
+    max_w: u32,
+    max_h: u32,
+) -> (u32, u32, u32, u32) {
+    if tile == 0 || w == 0 || h == 0 {
+        return (x, y, w, h);
+    }
+    let x0 = (x / tile) * tile;
+    let y0 = (y / tile) * tile;
+    let x1 = x
+        .saturating_add(w)
+        .div_ceil(tile)
+        .saturating_mul(tile)
+        .min(max_w);
+    let y1 = y
+        .saturating_add(h)
+        .div_ceil(tile)
+        .saturating_mul(tile)
+        .min(max_h);
+    (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
+}
+
+/// Canonical layers plus one live stroke region, so a preview composites with
+/// every layer under the same blend, opacity and eraser rules as the commit.
+struct StrokePreviewInput<'a> {
+    canonical: &'a dyn photrez_core::render::RenderInput,
+    layer_id: &'a str,
+    region: (u32, u32, u32, u32),
+    pixels: Vec<u8>,
+}
+
+impl photrez_core::render::RenderInput for StrokePreviewInput<'_> {
+    fn layer_pixels(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerPixels<'_>> {
+        self.canonical.layer_pixels(layer_id)
+    }
+
+    fn layer_region(
+        &self,
+        layer_id: &str,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Option<photrez_core::render::RenderLayerRegion<'_>> {
+        (layer_id == self.layer_id && (x, y, width, height) == self.region).then_some(
+            photrez_core::render::RenderLayerRegion {
+                x,
+                y,
+                width,
+                height,
+                pixels: &self.pixels,
+            },
+        )
     }
 }

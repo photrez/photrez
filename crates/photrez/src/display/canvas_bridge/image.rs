@@ -460,7 +460,7 @@ impl CanvasImage {
         for pixel in rgba.as_chunks::<4>().0.iter() {
             bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
         }
-        let image = render_image(image_width, image_height, bgra)?;
+        let image = render_image(image_width, image_height, bgra.clone())?;
         self.preview_patches.push(PreviewPatch {
             rect: TileRect {
                 x,
@@ -468,6 +468,7 @@ impl CanvasImage {
                 width,
                 height,
             },
+            bgra,
             image,
         });
         Ok(())
@@ -489,7 +490,7 @@ impl CanvasImage {
         for pixel in rgba.as_chunks::<4>().0.iter() {
             bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
         }
-        let image = render_image(width, height, bgra)?;
+        let image = render_image(width, height, bgra.clone())?;
         let retired = self.discard_preview_patches();
         self.preview_patches.push(PreviewPatch {
             rect: TileRect {
@@ -498,8 +499,79 @@ impl CanvasImage {
                 width,
                 height,
             },
+            bgra,
             image,
         });
+        Ok(retired)
+    }
+
+    /// Upsert an exact-resolution preview rectangle: only the display tiles it
+    /// intersects are re-uploaded, and the preview areas it supersedes are
+    /// retired. Tiles outside the rectangle keep their uploaded preview.
+    #[must_use = "the returned textures must be dropped with Window::drop_image"]
+    pub fn upsert_preview_patch(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<Vec<Arc<RenderImage>>, FrameError> {
+        self.validate_region(x, y, width, height, rgba.len())?;
+        let region = TileRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let mut retired = Vec::new();
+        let mut kept = Vec::with_capacity(self.preview_patches.len());
+        for patch in self.preview_patches.drain(..) {
+            let Some(cut) = intersect_rect(patch.rect, region) else {
+                kept.push(patch);
+                continue;
+            };
+            retired.push(patch.image);
+            let exact =
+                patch.bgra.len() == patch.rect.width as usize * patch.rect.height as usize * 4;
+            if !exact {
+                // A scaled preview cannot be re-cropped in document space.
+                continue;
+            }
+            for leftover in subtract_rect(patch.rect, cut) {
+                let bgra = crop_bgra(&patch.bgra, patch.rect, leftover);
+                let image = render_image(leftover.width, leftover.height, bgra.clone())?;
+                kept.push(PreviewPatch {
+                    rect: leftover,
+                    bgra,
+                    image,
+                });
+            }
+        }
+        self.preview_patches = kept;
+        for tile in &self.tiles {
+            let Some(cut) = intersect_rect(tile.rect, region) else {
+                continue;
+            };
+            let mut bgra = Vec::with_capacity(cut.width as usize * cut.height as usize * 4);
+            for row in cut.y..cut.y + cut.height {
+                for column in cut.x..cut.x + cut.width {
+                    let src = (((row - y) as usize * width as usize) + (column - x) as usize) * 4;
+                    bgra.extend_from_slice(&[
+                        rgba[src + 2],
+                        rgba[src + 1],
+                        rgba[src],
+                        rgba[src + 3],
+                    ]);
+                }
+            }
+            let image = render_image(cut.width, cut.height, bgra.clone())?;
+            self.preview_patches.push(PreviewPatch {
+                rect: cut,
+                bgra,
+                image,
+            });
+        }
         Ok(retired)
     }
 
@@ -577,4 +649,78 @@ impl CanvasImage {
         textures.extend(self.crop_preview);
         textures
     }
+}
+
+fn intersect_rect(a: TileRect, b: TileRect) -> Option<TileRect> {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.width).min(b.x + b.width);
+    let y1 = (a.y + a.height).min(b.y + b.height);
+    if x1 > x0 && y1 > y0 {
+        Some(TileRect {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        })
+    } else {
+        None
+    }
+}
+
+/// The rectangles of `old` after removing `cut`, as up to four bands.
+fn subtract_rect(old: TileRect, cut: TileRect) -> Vec<TileRect> {
+    let old_right = old.x + old.width;
+    let old_bottom = old.y + old.height;
+    let cut_right = cut.x + cut.width;
+    let cut_bottom = cut.y + cut.height;
+    let mut out = Vec::new();
+    if cut.y > old.y {
+        out.push(TileRect {
+            x: old.x,
+            y: old.y,
+            width: old.width,
+            height: cut.y - old.y,
+        });
+    }
+    if cut_bottom < old_bottom {
+        out.push(TileRect {
+            x: old.x,
+            y: cut_bottom,
+            width: old.width,
+            height: old_bottom - cut_bottom,
+        });
+    }
+    let mid_y0 = old.y.max(cut.y);
+    let mid_y1 = old_bottom.min(cut_bottom);
+    if mid_y1 > mid_y0 {
+        if cut.x > old.x {
+            out.push(TileRect {
+                x: old.x,
+                y: mid_y0,
+                width: cut.x - old.x,
+                height: mid_y1 - mid_y0,
+            });
+        }
+        if cut_right < old_right {
+            out.push(TileRect {
+                x: cut_right,
+                y: mid_y0,
+                width: old_right - cut_right,
+                height: mid_y1 - mid_y0,
+            });
+        }
+    }
+    out
+}
+
+/// Copy `inner` out of a BGRA buffer laid out as `outer`.
+fn crop_bgra(source: &[u8], outer: TileRect, inner: TileRect) -> Vec<u8> {
+    let mut out = Vec::with_capacity(inner.width as usize * inner.height as usize * 4);
+    for row in inner.y..inner.y + inner.height {
+        let start =
+            (((row - outer.y) as usize * outer.width as usize) + (inner.x - outer.x) as usize) * 4;
+        out.extend_from_slice(&source[start..start + inner.width as usize * 4]);
+    }
+    out
 }

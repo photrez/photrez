@@ -7,7 +7,6 @@ fn target() -> BrushTarget {
         layer_id: "layer".into(),
         width: 1,
         height: 1,
-        display_scale: 1.0,
         is_background: false,
     }
 }
@@ -30,7 +29,7 @@ fn gesture_lifecycle_reaches_cleanup_and_idle() {
     assert_eq!(input.phase(), GesturePhase::Idle);
     assert!(input.begin_brush(stroke()));
     assert_eq!(input.phase(), GesturePhase::Action);
-    assert!(input.update_brush(2.0, 0.0));
+    assert!(input.update_brush(2.0, 0.0) > 0);
     let stroke = input.finish_brush().expect("action phase commits");
     assert!(stroke.dabs.len() >= 2, "the move must add dabs");
     assert_eq!(input.phase(), GesturePhase::Committed);
@@ -52,7 +51,7 @@ fn out_of_order_transitions_are_refused() {
 fn cancel_drops_the_stroke_and_allows_a_new_one() {
     let mut input = InputState::new();
     assert!(input.begin_brush(stroke()));
-    assert!(input.update_brush(2.0, 0.0));
+    assert!(input.update_brush(2.0, 0.0) > 0);
     input.cancel();
     assert_eq!(input.phase(), GesturePhase::Idle);
     assert!(!input.has_active_brush());
@@ -162,7 +161,6 @@ fn scaled_preview_renders_the_scaled_tip_not_its_corner() {
             layer_id: "layer".into(),
             width: 1024,
             height: 1024,
-            display_scale: 0.1,
             is_background: false,
         },
         512.0,
@@ -178,7 +176,7 @@ fn scaled_preview_renders_the_scaled_tip_not_its_corner() {
         &stroke.dabs,
         &stroke.tip,
         stroke.eraser,
-        stroke.target.display_scale,
+        0.1,
         256,
     )
     .expect("preview succeeds");
@@ -243,7 +241,6 @@ fn scaled_preview_respects_cap_and_document_bounds() {
             layer_id: "layer".into(),
             width: 8,
             height: 8,
-            display_scale: 0.5,
             is_background: false,
         },
         2.0,
@@ -269,7 +266,7 @@ fn scaled_preview_respects_cap_and_document_bounds() {
         &stroke.dabs,
         &stroke.tip,
         stroke.eraser,
-        stroke.target.display_scale,
+        0.5,
         256,
     )
     .expect("preview succeeds");
@@ -294,7 +291,6 @@ fn region_preview_matches_the_document_preview_for_the_same_crop() {
             layer_id: "layer".into(),
             width: 64,
             height: 64,
-            display_scale: 0.5,
             is_background: false,
         },
         30.0,
@@ -323,7 +319,7 @@ fn region_preview_matches_the_document_preview_for_the_same_crop() {
         &stroke.dabs,
         &stroke.tip,
         stroke.eraser,
-        stroke.target.display_scale,
+        0.5,
         256,
     )
     .expect("document preview");
@@ -338,7 +334,7 @@ fn region_preview_matches_the_document_preview_for_the_same_crop() {
         &stroke.dabs,
         &stroke.tip,
         stroke.eraser,
-        stroke.target.display_scale,
+        0.5,
         256,
     )
     .expect("region preview");
@@ -376,7 +372,6 @@ fn region_preview_rejects_a_base_that_does_not_cover_the_crop() {
             layer_id: "layer".into(),
             width: 64,
             height: 64,
-            display_scale: 1.0,
             is_background: false,
         },
         32.0,
@@ -402,9 +397,60 @@ fn region_preview_rejects_a_base_that_does_not_cover_the_crop() {
         &stroke.dabs,
         &stroke.tip,
         stroke.eraser,
-        stroke.target.display_scale,
+        1.0,
         256,
     )
     .expect_err("a 4x4 base cannot cover a stroke near the document centre");
     assert_eq!(error, "preview base does not cover the stroke crop");
+}
+
+#[test]
+fn parallel_downsample_matches_the_row_reference() {
+    let (sw, sh) = (512usize, 512usize);
+    let mut source = Vec::with_capacity(sw * sh * 4);
+    for y in 0..sh {
+        for x in 0..sw {
+            source.extend_from_slice(&[
+                (x % 251) as u8,
+                (y % 241) as u8,
+                ((x + y) % 233) as u8,
+                if (x + y) % 5 == 0 { 77 } else { 255 },
+            ]);
+        }
+    }
+    let (ow, oh) = (256usize, 256usize);
+    let got = downsample_premultiplied(&source, sw, sh, 0, 0, sw, sh, ow, oh)
+        .expect("parallel downsample");
+    let mut expected = Vec::with_capacity(ow * oh * 4);
+    for oy in 0..oh {
+        let sy0 = (oy * sh) / oh;
+        let sy1 = (((oy + 1) * sh) / oh).max(sy0 + 1).min(sh);
+        for ox in 0..ow {
+            let sx0 = (ox * sw) / ow;
+            let sx1 = (((ox + 1) * sw) / ow).max(sx0 + 1).min(sw);
+            let (mut red, mut green, mut blue, mut alpha, mut count) =
+                (0u64, 0u64, 0u64, 0u64, 0u64);
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let index = (sy * sw + sx) * 4;
+                    let a = source[index + 3] as u64;
+                    if a != 0 {
+                        let half = a / 2;
+                        red += (source[index] as u64 * a + half) / 255;
+                        green += (source[index + 1] as u64 * a + half) / 255;
+                        blue += (source[index + 2] as u64 * a + half) / 255;
+                        alpha += a;
+                    }
+                    count += 1;
+                }
+            }
+            expected.extend_from_slice(&[
+                red.checked_div(count).unwrap_or(0) as u8,
+                green.checked_div(count).unwrap_or(0) as u8,
+                blue.checked_div(count).unwrap_or(0) as u8,
+                alpha.checked_div(count).unwrap_or(0) as u8,
+            ]);
+        }
+    }
+    assert_eq!(got, expected);
 }

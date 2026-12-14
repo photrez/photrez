@@ -1,8 +1,6 @@
 //! Live transform preview pushed onto the canvas.
 //! Nothing here writes canonical content or history.
 
-use std::sync::Arc;
-
 use gpui_kit::Context;
 use photrez_core::document::content::{LayerType, PtzDocumentContent, Transform2D};
 use photrez_core::render::compositor::{
@@ -197,82 +195,56 @@ impl App {
         Ok((doc_id, content, region))
     }
 
-    /// Build the per-drag display-resolution cache so each move composites at
-    /// viewport scale; returns false when a non-raster layer forces the
+    /// Build the per-drag display-resolution layer stack from the shared
+    /// epoch-keyed cache; returns `None` when a non-raster layer forces the
     /// synchronous path.
-    fn ensure_transform_preview_cache(&mut self, doc_id: &str) -> bool {
-        if let Some((cached_id, _, _)) = &self.transform_preview_cache
-            && cached_id == doc_id
-        {
-            return true;
-        }
-        let Some(session) = self.sessions.get(doc_id) else {
-            return false;
+    fn transform_preview_input(&mut self, doc_id: &str) -> Option<(f64, PreviewInput)> {
+        let (scale, layer_ids) = {
+            let session = self.sessions.get(doc_id)?;
+            let loaded = session.loaded_document();
+            let snapshot = loaded.content_snapshot();
+            if snapshot
+                .layers
+                .iter()
+                .any(|layer| layer.layer_type != LayerType::Raster)
+            {
+                return None;
+            }
+            let doc_w = snapshot.width.round().max(1.0) as u32;
+            let doc_h = snapshot.height.round().max(1.0) as u32;
+            let scale = crate::app::canvas_input::display_scale(
+                &self.canvas_bounds,
+                (doc_w, doc_h),
+                self.active_camera(),
+            )
+            .clamp(0.01, 1.0);
+            (
+                scale,
+                snapshot
+                    .layers
+                    .iter()
+                    .map(|layer| layer.id.clone())
+                    .collect::<Vec<_>>(),
+            )
         };
-        let loaded = session.loaded_document();
-        let snapshot = loaded.content_snapshot();
-        if snapshot
-            .layers
-            .iter()
-            .any(|layer| layer.layer_type != LayerType::Raster)
-        {
-            return false;
+        let mut layers = Vec::with_capacity(layer_ids.len());
+        for layer_id in layer_ids {
+            let session = self.sessions.get(doc_id)?;
+            let loaded = session.loaded_document();
+            let canonical =
+                photrez_core::render::RenderInput::layer_pixels(&loaded.document, &layer_id)?;
+            let epoch = loaded.document.get_layer(&layer_id)?.epoch();
+            let (scaled_w, scaled_h, bytes) = crate::app::viewport_cache::cached_layer(
+                &mut self.viewport_cache,
+                doc_id,
+                &layer_id,
+                epoch,
+                canonical,
+                scale,
+            )?;
+            layers.push((layer_id, scaled_w, scaled_h, bytes));
         }
-        let doc_w = snapshot.width.round().max(1.0) as u32;
-        let doc_h = snapshot.height.round().max(1.0) as u32;
-        let scale = crate::app::canvas_input::display_scale(
-            &self.canvas_bounds,
-            (doc_w, doc_h),
-            self.active_camera(),
-        )
-        .clamp(0.01, 1.0);
-        let mut layers = Vec::with_capacity(snapshot.layers.len());
-        for layer in snapshot.layers {
-            let Some(canonical) =
-                photrez_core::render::RenderInput::layer_pixels(&loaded.document, &layer.id)
-            else {
-                return false;
-            };
-            let pw = canonical.width;
-            let ph = canonical.height;
-            if pw == 0 || ph == 0 {
-                if canonical.pixels.is_empty() {
-                    layers.push((layer.id.clone(), 0, 0, Vec::new()));
-                    continue;
-                }
-                return false;
-            }
-            let expected = (pw as usize)
-                .checked_mul(ph as usize)
-                .and_then(|count| count.checked_mul(4));
-            if expected != Some(canonical.pixels.len()) {
-                return false;
-            }
-            let scaled_pw = ((pw as f64 * scale).round().max(1.0)) as u32;
-            let scaled_ph = ((ph as f64 * scale).round().max(1.0)) as u32;
-            let bytes = if scaled_pw == pw && scaled_ph == ph {
-                canonical.pixels.to_vec()
-            } else {
-                match crate::input_policy::downsample_premultiplied(
-                    canonical.pixels,
-                    pw as usize,
-                    ph as usize,
-                    0,
-                    0,
-                    pw as usize,
-                    ph as usize,
-                    scaled_pw as usize,
-                    scaled_ph as usize,
-                ) {
-                    Ok(bytes) => bytes,
-                    Err(_) => return false,
-                }
-            };
-            layers.push((layer.id.clone(), scaled_pw, scaled_ph, bytes));
-        }
-        self.transform_preview_cache =
-            Some((doc_id.to_string(), scale, Arc::new(PreviewInput { layers })));
-        true
+        Some((scale, PreviewInput { layers }))
     }
 
     /// Paint one drag frame at display scale: `content` and `region` are
@@ -288,12 +260,8 @@ impl App {
         let Some(region) = region else {
             return false;
         };
-        if !self.ensure_transform_preview_cache(doc_id) {
+        let Some((scale, input)) = self.transform_preview_input(doc_id) else {
             return false;
-        }
-        let (scale, input) = match &self.transform_preview_cache {
-            Some((_, scale, input)) => (*scale, Arc::clone(input)),
-            None => return false,
         };
         // The damage rectangle can run past the document when a layer is
         // dragged off the edge. Clip in document space so the scaled image and
@@ -324,7 +292,7 @@ impl App {
         if scaled_region.width == 0 || scaled_region.height == 0 {
             return false;
         }
-        let composite = match composite_preview(&scaled_content, &*input, Some(scaled_region)) {
+        let composite = match composite_preview(&scaled_content, &input, Some(scaled_region)) {
             Ok(TransformPreviewComposite::Region(composite)) => composite,
             _ => return false,
         };
@@ -336,10 +304,9 @@ impl App {
         self.display_scaled_preview_patch(dest, &composite, cx)
     }
 
-    /// Drop cached preview buffers and pushed patches so the next drag re-reads
-    /// the document and a cancelled drag leaves no overlay.
+    /// Drop pushed patches so the next drag repaints; the downsampled layer
+    /// buffers stay in the viewport cache for the next gesture.
     pub(super) fn invalidate_transform_preview(&mut self) {
-        self.transform_preview_cache = None;
         if let Some(active) = self.active_document.as_mut() {
             let retired = active.canvas.discard_preview_patches();
             self.retired_textures.extend(retired);

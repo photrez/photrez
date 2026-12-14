@@ -84,10 +84,10 @@ impl photrez_core::render::RenderInput for ProjectionInput {
 /// same frame.
 const LARGE_CANVAS_PIXELS: u64 = 2_500_000;
 
-/// The region path composites on the window thread: the measured compositor rate is
-/// about 8 ms per megapixel, so 2 MP stays near 16 ms before the tile copy; a larger
-/// edit takes the projection path instead.
-const MAX_REGION_REFRESH_PIXELS: u64 = 2_000_000;
+/// The region path composites on the window thread. The multi-core compositor
+/// measures about 3.3 ms per megapixel, so 4.5 MP stays near 15 ms before the
+/// tile copy; a larger edit takes the projection path instead.
+const MAX_REGION_REFRESH_PIXELS: u64 = 4_500_000;
 
 /// A command that advances the document version without changing pixels
 /// (selection, rename, lock) must replace an in-flight refresh instead of
@@ -141,6 +141,45 @@ fn layer_rect_aabb(
         .into_iter()
         .all(f64::is_finite)
         .then_some((min_x, min_y, max_x - min_x, max_y - min_y))
+}
+
+/// The document-space AABB union of one layer's changed tiles, as
+/// `(left, top, right, bottom)`. A tile patch carries `(x, y, w, h)`, so a
+/// union never reads a width as a far edge.
+fn tile_patch_bounds(
+    transform: &Transform2D,
+    layer_width: f64,
+    layer_height: f64,
+    patches: &[photrez_core::raster::tile::TilePatch],
+) -> Option<(f64, f64, f64, f64)> {
+    let mut bounds: Option<(f64, f64, f64, f64)> = None;
+    for patch in patches {
+        let right = patch.x.checked_add(patch.w as i64)?;
+        let bottom = patch.y.checked_add(patch.h as i64)?;
+        let mapped = layer_rect_aabb(
+            transform,
+            layer_width,
+            layer_height,
+            (
+                patch.x as f64,
+                patch.y as f64,
+                (right - patch.x) as f64,
+                (bottom - patch.y) as f64,
+            ),
+        )?;
+        let mapped_right = mapped.0 + mapped.2;
+        let mapped_bottom = mapped.1 + mapped.3;
+        bounds = Some(match bounds {
+            None => (mapped.0, mapped.1, mapped_right, mapped_bottom),
+            Some((left, top, old_right, old_bottom)) => (
+                left.min(mapped.0),
+                top.min(mapped.1),
+                old_right.max(mapped_right),
+                old_bottom.max(mapped_bottom),
+            ),
+        });
+    }
+    bounds
 }
 
 fn crop_preview_pixels(
@@ -913,27 +952,8 @@ impl App {
             .loaded_document()
             .content_snapshot();
         let layer = document.layers.iter().find(|layer| layer.id == layer_id)?;
-        let mut bounds: Option<(f64, f64, f64, f64)> = None;
-        for patch in patches {
-            let right = patch.x.checked_add(patch.w as i64)?;
-            let bottom = patch.y.checked_add(patch.h as i64)?;
-            let mapped = layer_rect_aabb(
-                &layer.transform,
-                layer.width,
-                layer.height,
-                (patch.x as f64, patch.y as f64, right as f64, bottom as f64),
-            )?;
-            bounds = Some(match bounds {
-                None => mapped,
-                Some((left, top, old_right, old_bottom)) => (
-                    left.min(mapped.0),
-                    top.min(mapped.1),
-                    old_right.max(mapped.0 + mapped.2),
-                    old_bottom.max(mapped.1 + mapped.3),
-                ),
-            });
-        }
-        let (left, top, right, bottom) = bounds?;
+        let (left, top, right, bottom) =
+            tile_patch_bounds(&layer.transform, layer.width, layer.height, patches)?;
         // A transformed layer can sample one pixel past its mapped box.
         let margin = 2.0;
         let left = (left.floor() - margin).clamp(0.0, document.width) as u32;
@@ -1222,7 +1242,7 @@ impl App {
                     layer.id.clone(),
                     canonical.width,
                     canonical.height,
-                    canonical.pixels.to_vec(),
+                    std::sync::Arc::new(canonical.pixels.to_vec()),
                 ));
             }
             (content, pixels, version)
@@ -1363,12 +1383,12 @@ mod tests {
         (content, input)
     }
 
-    /// Half of a 6 MP page is 3 MP on the window thread, which the pixel budget rejects.
+    /// The window-thread region budget is the parallel compositor's 4.5 MP.
     #[test]
     fn region_refresh_budget_rejects_large_window_thread_composites() {
-        assert!(region_refresh_fits(2_000_000));
-        assert!(!region_refresh_fits(2_000_001));
-        assert!(!region_refresh_fits(3_000_000), "half a 6 MP page");
+        assert!(region_refresh_fits(4_500_000));
+        assert!(!region_refresh_fits(4_500_001));
+        assert!(!region_refresh_fits(6_000_000), "half a 12 MP page");
         assert!(
             region_refresh_fits(120_000),
             "a small document stays inline"
@@ -1895,6 +1915,49 @@ mod tests {
         assert!(
             (mapped.2 - 40.0).abs() < 1e-9 && (mapped.3 - 30.0).abs() < 1e-9,
             "rotation swaps the extents: {mapped:?}"
+        );
+    }
+
+    /// A tile patch is `(x, y, w, h)`. Reading `right`/`bottom` as the width
+    /// and height inflates a multi-tile union past the refresh limit, and
+    /// storing a width in the far-edge slot makes a single offset tile union
+    /// smaller than its own origin.
+    #[test]
+    fn tile_patch_union_keeps_widths_out_of_the_far_edge_slots() {
+        let identity = Transform2D {
+            x: 0.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
+        let tile = |x: i64, y: i64| photrez_core::raster::tile::TilePatch {
+            x,
+            y,
+            w: 256,
+            h: 256,
+            data: Vec::new(),
+        };
+        assert_eq!(
+            tile_patch_bounds(&identity, 4096.0, 1024.0, &[tile(256, 0)]),
+            Some((256.0, 0.0, 512.0, 256.0)),
+            "a single offset tile spans its own width"
+        );
+        assert_eq!(
+            tile_patch_bounds(&identity, 4096.0, 1024.0, &[tile(0, 0), tile(256, 0)]),
+            Some((0.0, 0.0, 512.0, 256.0)),
+            "two adjacent tiles span 512 px, not 768"
+        );
+        let offset = Transform2D {
+            x: 100.0,
+            y: 40.0,
+            ..identity
+        };
+        assert_eq!(
+            tile_patch_bounds(&offset, 4096.0, 1024.0, &[tile(0, 0), tile(256, 0)]),
+            Some((100.0, 40.0, 612.0, 296.0))
         );
     }
 

@@ -349,7 +349,7 @@ impl App {
             pending_transform_drag_update: None,
             transform_drag_frame_pending: false,
             transform_drag_frame_generation: 0,
-            transform_preview_cache: None,
+            viewport_cache: viewport_cache::ViewportCache::default(),
             slider_preview_next: None,
             slider_preview_job_active: false,
             slider_preview_job_generation: 0,
