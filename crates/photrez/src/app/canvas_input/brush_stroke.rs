@@ -81,7 +81,7 @@ impl App {
                 return false;
             }
         };
-        self.brush_target_epoch = self
+        let target_epoch = self
             .sessions
             .get(&target.doc_id)
             .and_then(|session| {
@@ -119,6 +119,9 @@ impl App {
             self.set_status_error(Some("Brush: a gesture is already active".into()), cx);
             false
         } else {
+            // Only a started stroke owns the epoch: a refused press must not
+            // overwrite the live stroke's record.
+            self.brush_target_epoch = target_epoch;
             self.stamp_active_brush(1);
             true
         }
@@ -147,7 +150,22 @@ impl App {
         let Some(stroke) = self.input.active_brush_mut() else {
             return;
         };
-        let start = stroke.dabs.len().saturating_sub(new_dabs);
+        // Another writer changed the layer while the stroke was live: the
+        // seeded tiles hold its older pixels, so re-stamp the whole stroke
+        // over the current ones before adding the new dabs.
+        let layer_changed = self
+            .brush_target_epoch
+            .is_some_and(|epoch| layer.epoch() != epoch);
+        let start = if layer_changed {
+            stroke.buffer = photrez_core::raster::brush::stroke_buffer::ActiveStrokeBuffer::new(
+                layer.width,
+                layer.height,
+            );
+            self.brush_target_epoch = Some(layer.epoch());
+            0
+        } else {
+            stroke.dabs.len().saturating_sub(new_dabs)
+        };
         let brush = stroke.tip.diameter as f64;
         let eraser = stroke.eraser;
         let tip = RasterTip {

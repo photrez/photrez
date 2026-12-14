@@ -696,6 +696,11 @@ impl App {
             Command::AddLayer { id, .. } => Some(id.clone()),
             _ => None,
         };
+        let deleted_layers: Vec<String> = match &command {
+            Command::DeleteLayer { id } => vec![id.clone()],
+            Command::DeleteLayers { ids } => ids.clone(),
+            _ => Vec::new(),
+        };
         let pixels_unchanged = matches!(
             command,
             Command::SelectAll
@@ -717,6 +722,10 @@ impl App {
                 .document
                 .apply_command((command, None))
                 .map_err(|error| error.to_string())?;
+        }
+        // A deleted layer's scaled buffers are unreachable from every key.
+        for layer_id in deleted_layers {
+            self.viewport_cache.evict_layer(doc_id, &layer_id);
         }
         if unchanged_pixels_replace_pending_refresh(pixels_unchanged, self.canvas_refresh_active) {
             let _ = self.refresh_active_canvas_async(cx);

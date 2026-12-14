@@ -33,6 +33,12 @@ impl ViewportCache {
         self.entries.retain(|key, _| key.doc_id != doc_id);
     }
 
+    /// Drop one layer's buffers after the layer was deleted.
+    pub(crate) fn evict_layer(&mut self, doc_id: &str, layer_id: &str) {
+        self.entries
+            .retain(|key, _| !(key.doc_id == doc_id && key.layer_id == layer_id));
+    }
+
     pub(crate) fn layer(
         &mut self,
         doc_id: &str,
@@ -162,6 +168,16 @@ mod tests {
             cache.layer("other", "a", 1, 8, 8, || None).is_some(),
             "another document keeps its buffer"
         );
+    }
+
+    #[test]
+    fn evicting_a_layer_drops_only_its_buffer() {
+        let mut cache = ViewportCache::default();
+        cache.layer("doc", "a", 1, 8, 8, || Some(vec![1; 8 * 8 * 4]));
+        cache.layer("doc", "b", 1, 8, 8, || Some(vec![2; 8 * 8 * 4]));
+        cache.evict_layer("doc", "a");
+        assert!(cache.layer("doc", "a", 1, 8, 8, || None).is_none());
+        assert!(cache.layer("doc", "b", 1, 8, 8, || None).is_some());
     }
 
     #[test]

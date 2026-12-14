@@ -331,38 +331,35 @@ fn eraser_preview_matches_the_commit_on_a_lower_layer(cx: &mut gpui_kit::TestApp
     assert_preview_matches_commit(cx, ToolId::Eraser, None);
 }
 
-/// A same-size fill can land while a stroke is held. The commit must rebuild
-/// against the current layer, or the seeded tile restores pixels the fill
-/// replaced outside the dab.
+/// A same-size fill can land while a stroke is held. The preview and the
+/// commit must rebuild against the current layer, or the seeded tile restores
+/// pixels the fill replaced outside the dab.
 #[gpui_kit::test]
 fn a_layer_change_mid_stroke_keeps_the_new_pixels_outside_the_dab(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let directory = TestDirectory::new();
-    let (window, content, _source) = mount_archive_app(
-        cx,
-        &directory,
-        super::commands::multi_layer_archive_with(false),
-    );
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("blank document");
+        });
         set_tool(&content, cx, ToolId::Brush, 1.0);
         window.render_frame(cx);
-        let (rows, _) = layer_rows(&content, cx);
-        select_layer(&content, cx, rows[1].id);
-        window.render_frame(cx);
-        let lower_layer_id = rows[1].core_id.clone().expect("the lower layer is core");
-        let (bounds, placement) = page(window, (2, 1));
-        let at = window_point(bounds, placement, (2, 1), 0.5, 0.5);
+        let layer_id = content.read(cx).active_core_layer_ids_for_test()[0].clone();
+        let (bounds, placement) = page(window, (100, 100));
+        let down = window_point(bounds, placement, (100, 100), 10.0, 10.0);
+        let moved = window_point(bounds, placement, (100, 100), 10.0, 60.0);
         let _ = window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Left,
-                position: at,
+                position: down,
                 ..Default::default()
             }),
             cx,
         );
-        // A held fill replaces both pixels of the 2x1 layer while the stroke is
-        // live; the dab only covers pixel 0.
+        // A held fill replaces the whole layer while the stroke is live; the
+        // dab only covers a small disc around x=10.
         content.update(cx, |app, _| {
             let doc_id = app
                 .active_document
@@ -376,33 +373,47 @@ fn a_layer_change_mid_stroke_keeps_the_new_pixels_outside_the_dab(
                 .loaded_document_mut()
                 .document
                 .apply_pixel_patch(
-                    &lower_layer_id,
+                    &layer_id,
                     vec![photrez_core::raster::tile::TilePatch {
                         x: 0,
                         y: 0,
-                        w: 2,
-                        h: 1,
-                        data: vec![0, 255, 0, 255, 0, 255, 0, 255],
+                        w: 100,
+                        h: 100,
+                        data: vec![0, 255, 0, 255].repeat(100 * 100),
                     }],
                 )
                 .expect("the fill applies");
         });
         let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: moved,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_eq!(
+            content.read(cx).preview_pixel_for_test(50, 10),
+            Some([0, 255, 0, 255]),
+            "the live preview shows the fill outside the dab"
+        );
+        let _ = window.dispatch_event(
             PlatformInput::MouseUp(MouseUpEvent {
                 button: MouseButton::Left,
-                position: at,
+                position: moved,
                 click_count: 1,
                 ..Default::default()
             }),
             cx,
         );
         window.render_frame(cx);
-        let (_, _, pixels) = content
+        let (width, _, pixels) = content
             .read(cx)
-            .core_layer_pixels_for_test(&lower_layer_id)
-            .expect("the lower layer pixels");
+            .core_layer_pixels_for_test(&layer_id)
+            .expect("the layer pixels");
+        let at = (10 * width as usize + 50) * 4;
         assert_eq!(
-            &pixels[4..8],
+            &pixels[at..at + 4],
             &[0, 255, 0, 255],
             "the fill survives outside the dab"
         );
