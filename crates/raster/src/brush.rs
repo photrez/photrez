@@ -6,6 +6,7 @@
 //! standard library.
 
 pub mod engine;
+pub mod stroke_buffer;
 pub mod tip;
 
 #[cfg(test)]

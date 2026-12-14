@@ -348,8 +348,7 @@ impl App {
                     return;
                 }
                 self.alt_sampling = false;
-                let scale = display_scale(bounds, doc_size, camera);
-                if self.begin_brush(x, y, tool == ToolId::Eraser, scale, cx) {
+                if self.begin_brush(x, y, tool == ToolId::Eraser, cx) {
                     self.brush_stroke_start = Some((x, y));
                     self.brush_stroke_start_screen =
                         Some((f32::from(event.position.x), f32::from(event.position.y)));
@@ -727,10 +726,10 @@ impl App {
             y,
         );
         let (smooth_x, smooth_y) = self.paint_smoother.add(x, y);
-        if self.input.update_brush(smooth_x, smooth_y) {
-            if let Err(error) = self.push_brush_preview(cx) {
-                eprintln!("photrez: brush preview failed: {error}");
-            }
+        let produced = self.input.update_brush(smooth_x, smooth_y);
+        if produced > 0 {
+            self.stamp_active_brush(produced);
+            self.queue_brush_preview(window, cx);
             cx.notify();
         }
         self.track_edge_scroll(event.position, cx);
@@ -1033,7 +1032,8 @@ impl App {
                 y,
             );
             let (smooth_x, smooth_y) = self.paint_smoother.add(x, y);
-            self.input.update_brush(smooth_x, smooth_y);
+            let produced = self.input.update_brush(smooth_x, smooth_y);
+            self.stamp_active_brush(produced);
         }
         if let Some(pending) = self.pending_gesture.take() {
             // A release outside the canvas surface (a toolbar click while the

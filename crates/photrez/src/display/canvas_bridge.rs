@@ -93,6 +93,13 @@ pub enum FrameError {
     /// An exact commit or base update arrived while a scaled preview overlay
     /// was still displayed.
     PendingPreviews,
+    /// A preview upsert region would split an existing preview patch.
+    PreviewRegionSplitsPatch {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
     /// The requested display tile size was zero.
     ZeroTileSize,
 }
@@ -127,6 +134,10 @@ struct Patch {
 struct PreviewPatch {
     rect: TileRect,
     image: Arc<RenderImage>,
+    /// The patch is a full composite of its rectangle, so it replaces the base
+    /// pixels under it instead of blending over them. An eraser preview needs
+    /// this: its transparent pixels must show the checkerboard, not old ink.
+    replaces_base: bool,
 }
 
 /// Build one GPUI image from RGBA8 pixels.

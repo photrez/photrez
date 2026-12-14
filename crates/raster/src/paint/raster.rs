@@ -17,8 +17,60 @@ pub fn fnv1a(bytes: &[u8]) -> u32 {
     h
 }
 
-fn mul_div_255(c: u64, a: u64) -> u8 {
-    ((c * a + 127) / 255) as u8
+pub(crate) fn mul_div_255(c: u32, a: u32) -> u32 {
+    (c * a + 127) / 255
+}
+
+/// Composite one tip sample over one premultiplied destination pixel. The
+/// opaque and erased-to-zero cases take the exact shortcut the general
+/// fixed-point formula would produce, so both paths stay byte-identical.
+#[inline]
+pub(crate) fn stamp_pixel(dst: &mut [u8], tip_color: &[u8], sa: u32, eraser: bool) {
+    if eraser {
+        if sa == 0 {
+            return;
+        }
+        if sa == 255 {
+            dst.fill(0);
+            return;
+        }
+        let inv = 255 - sa;
+        for slot in dst.iter_mut() {
+            *slot = mul_div_255(*slot as u32, inv) as u8;
+        }
+        return;
+    }
+    if sa == 0 {
+        return;
+    }
+    if sa == 255 {
+        dst[0] = tip_color[0];
+        dst[1] = tip_color[1];
+        dst[2] = tip_color[2];
+        dst[3] = 255;
+        return;
+    }
+    let inv = 255 - sa;
+    for ch in 0..3usize {
+        let sc = mul_div_255(tip_color[ch] as u32, sa);
+        let dc = dst[ch] as u32;
+        dst[ch] = (sc + mul_div_255(dc, inv)).min(255) as u8;
+    }
+    dst[3] = (sa + mul_div_255(dst[3] as u32, inv)).min(255) as u8;
+}
+
+pub(crate) fn premul_pixel(px: &[u8]) -> [u8; 4] {
+    let a = px[3] as u32;
+    if a == 0 {
+        return [0, 0, 0, 0];
+    }
+    let half = a / 2;
+    [
+        ((px[0] as u32 * a + half) / 255) as u8,
+        ((px[1] as u32 * a + half) / 255) as u8,
+        ((px[2] as u32 * a + half) / 255) as u8,
+        px[3],
+    ]
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -107,7 +159,7 @@ pub fn tiles_in_rect(x0: i64, y0: i64, x1: i64, y1: i64, w: i64, h: i64) -> Vec<
     out
 }
 
-fn unpremul(buf: &[u8], i: usize) -> [u8; 4] {
+pub(crate) fn unpremul(buf: &[u8], i: usize) -> [u8; 4] {
     let a = buf[i + 3] as u32;
     if a == 0 {
         return [0, 0, 0, 0];
@@ -150,7 +202,7 @@ fn rasterize_into(
         let py1 = (oy + brush as i64).clamp(0, h as i64);
         // The stroke settings (opacity x flow) ride the dab, so the tip mask
         // stays a pure geometry/colour cache. Constant for the whole dab.
-        let dab_alpha = (d.alpha.clamp(0.0, 1.0) * 255.0).round() as u64;
+        let dab_alpha = (d.alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
         // Tip data spans the full nominal diameter; map the stamp around the
         // dab centre onto it. Sampling the raw rounded offset would read only
         // the top-left corner whenever the data cap (256) is smaller than the
@@ -167,38 +219,28 @@ fn rasterize_into(
                 .clamp(0.0, ih.saturating_sub(1) as f64) as usize;
             let row_base = tip_y * iw;
             let dst_row = py as usize * w;
+            let row_start = dst_row * 4;
+            let row = &mut buf[row_start..row_start + w * 4];
             for px in px0..px1 {
                 let ti = (row_base + tip_xs[(px - px0) as usize] as usize) * 4;
-                let sa = mul_div_255(tip.data[ti + 3] as u64, dab_alpha) as u64;
-                let di = (dst_row + px as usize) * 4;
-                let inv = 255 - sa;
-                if eraser {
-                    for ch in 0..4usize {
-                        buf[di + ch] = mul_div_255(buf[di + ch] as u64, inv);
-                    }
-                } else if sa > 0 {
-                    for ch in 0..3usize {
-                        let sc = mul_div_255(tip.data[ti + ch] as u64, sa) as u64;
-                        let dc = buf[di + ch] as u64;
-                        buf[di + ch] = (sc + mul_div_255(dc, inv) as u64).min(255) as u8;
-                    }
-                    buf[di + 3] = (sa + mul_div_255(buf[di + 3] as u64, inv) as u64).min(255) as u8;
-                }
+                let sa = mul_div_255(tip.data[ti + 3] as u32, dab_alpha);
+                let dst = &mut row[(px as usize) * 4..][..4];
+                stamp_pixel(dst, &tip.data[ti..ti + 4], sa, eraser);
             }
         }
     }
     started.elapsed().as_micros()
 }
 
-/// Visit every tile in the dab batch's dirty bbox with its unpremultiplied bytes.
-fn for_each_unpremul_tile(
-    buf: &[u8],
+/// Every tile the dab batch can change, using the rasterizer's own dirty
+/// bbox margins. Shared with the incremental stroke buffer so its commit
+/// covers exactly the tiles the batch rasterizer would emit.
+pub(crate) fn dirty_tiles_in_dabs(
     w: usize,
     h: usize,
     brush: f64,
     dabs: &[RasterDab],
-    mut visit: impl FnMut(TileRef, Vec<u8>),
-) {
+) -> Vec<TileRef> {
     let (mut minx, mut miny, mut maxx, mut maxy) = (
         f64::INFINITY,
         f64::INFINITY,
@@ -216,7 +258,19 @@ fn for_each_unpremul_tile(
     let y0 = 0i64.max((miny.floor() as i64) - margin);
     let x1 = (w as i64).min((maxx.ceil() as i64) + margin);
     let y1 = (h as i64).min((maxy.ceil() as i64) + margin);
-    for tref in tiles_in_rect(x0, y0, x1, y1, w as i64, h as i64) {
+    tiles_in_rect(x0, y0, x1, y1, w as i64, h as i64)
+}
+
+/// Visit every tile in the dab batch's dirty bbox with its unpremultiplied bytes.
+fn for_each_unpremul_tile(
+    buf: &[u8],
+    w: usize,
+    h: usize,
+    brush: f64,
+    dabs: &[RasterDab],
+    mut visit: impl FnMut(TileRef, Vec<u8>),
+) {
+    for tref in dirty_tiles_in_dabs(w, h, brush, dabs) {
         let mut data = Vec::with_capacity(tref.w * tref.h * 4);
         for row in 0..tref.h as i64 {
             for col in 0..tref.w as i64 {

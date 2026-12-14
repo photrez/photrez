@@ -108,6 +108,320 @@ fn multi_layer_brush_moves_push_preview_patches_without_recompositing(
 }
 
 #[gpui_kit::test]
+fn brush_preview_works_on_a_non_topmost_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 2.0);
+        window.render_frame(cx);
+        let (rows, _) = layer_rows(&content, cx);
+        assert_eq!(rows.len(), 2, "the fixture has two raster layers");
+        window.click(format!("layer-row-{}", rows[1].id), cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selected_layers
+                .contains(&rows[1].id),
+            "the lower layer is the brush target"
+        );
+        let previews_before = content.read(cx).preview_pushes_for_test();
+        drag_doc(window, (2, 1), (0.5, 0.5), (1.5, 0.5), cx);
+        assert!(
+            content.read(cx).preview_pushes_for_test() > previews_before,
+            "a stroke on a layer under an upper layer still previews"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A burst of pointer moves before the next frame pushes at most the first
+/// move's preview; the rest coalesce into one frame flush.
+#[gpui_kit::test]
+fn brush_moves_coalesce_to_one_preview_per_frame(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        let before = content.read(cx).preview_pushes_for_test();
+        drag_doc(window, (400, 300), (50.0, 150.0), (350.0, 150.0), cx);
+        let pushes = content.read(cx).preview_pushes_for_test() - before;
+        assert!(
+            pushes <= 2,
+            "pointer-down plus at most the first move of a frame may preview; got {pushes}"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Every live preview patch is one whole display tile: overlapping moves
+/// replace a tile instead of splitting it into fragments.
+#[gpui_kit::test]
+fn brush_preview_patches_replace_whole_display_tiles(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(1024, 1024, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        let (w, h) = (1024, 1024);
+        let tile = content
+            .read(cx)
+            .active_canvas_tile_size_for_test()
+            .expect("active canvas");
+        let (bounds, page_rect) = page(window, (w, h));
+        let start = window_point(bounds, page_rect, (w, h), 100.0, 500.0);
+        let end = window_point(bounds, page_rect, (w, h), 900.0, 500.0);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        for step in 1..=4 {
+            let fraction = step as f32 / 4.0;
+            let at = gpui_kit::point(
+                start.x + (end.x - start.x) * fraction,
+                start.y + (end.y - start.y) * fraction,
+            );
+            let _ = window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: at,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+        let rects = content.read(cx).preview_patch_rects_for_test();
+        assert!(!rects.is_empty(), "the stroke previewed");
+        for (x, y, rw, rh) in rects {
+            assert_eq!(x % tile, 0, "preview x {x} is a display tile edge");
+            assert_eq!(y % tile, 0, "preview y {y} is a display tile edge");
+            assert!(rw == tile || x + rw == w, "preview width {rw} is one tile");
+            assert!(rh == tile || y + rh == h, "preview height {rh} is one tile");
+        }
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: end,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// One stroke on the lower layer of a two-layer document; the pixel the
+/// preview shows must equal the composite the commit produces.
+fn assert_preview_matches_commit(
+    cx: &mut gpui_kit::TestAppContext,
+    tool: ToolId,
+    blend: Option<photrez_core::document::content::BlendMode>,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, tool, 4.0);
+        window.render_frame(cx);
+        let (rows, _) = layer_rows(&content, cx);
+        assert_eq!(rows.len(), 2, "the fixture has two raster layers");
+        select_layer(&content, cx, rows[1].id);
+        window.render_frame(cx);
+        if let Some(blend) = blend {
+            let doc_id = content
+                .read(cx)
+                .active_document
+                .as_ref()
+                .expect("active document")
+                .doc_id
+                .clone();
+            let top = rows[0].core_id.clone().expect("the top layer is core");
+            content.update(cx, |app, cx| {
+                app.apply_core_command(
+                    &doc_id,
+                    photrez_core::protocol::Command::SetBlendMode {
+                        id: top,
+                        mode: blend,
+                    },
+                    false,
+                    cx,
+                )
+                .expect("the blend mode applies");
+            });
+            window.render_frame(cx);
+            select_layer(&content, cx, rows[1].id);
+            window.render_frame(cx);
+        }
+        let (bounds, placement) = page(window, (2, 1));
+        let start = window_point(bounds, placement, (2, 1), 0.5, 0.5);
+        let end = window_point(bounds, placement, (2, 1), 1.5, 0.5);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        let preview = content
+            .read(cx)
+            .preview_pixel_for_test(1, 0)
+            .expect("the preview covers pixel 1,0");
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: end,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let committed = content
+            .read(cx)
+            .active_composite_pixel_for_test(1, 0)
+            .expect("the committed composite");
+        assert_eq!(
+            preview, committed,
+            "the live preview must show the committed composite"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn brush_preview_matches_the_commit_under_a_blended_layer(cx: &mut gpui_kit::TestAppContext) {
+    assert_preview_matches_commit(
+        cx,
+        ToolId::Brush,
+        Some(photrez_core::document::content::BlendMode::Multiply),
+    );
+}
+
+#[gpui_kit::test]
+fn eraser_preview_matches_the_commit_on_a_lower_layer(cx: &mut gpui_kit::TestAppContext) {
+    assert_preview_matches_commit(cx, ToolId::Eraser, None);
+}
+
+/// A same-size fill can land while a stroke is held. The preview and the
+/// commit must rebuild against the current layer, or the seeded tile restores
+/// pixels the fill replaced outside the dab.
+#[gpui_kit::test]
+fn a_layer_change_mid_stroke_keeps_the_new_pixels_outside_the_dab(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Brush, 1.0);
+        window.render_frame(cx);
+        let layer_id = content.read(cx).active_core_layer_ids_for_test()[0].clone();
+        let (bounds, placement) = page(window, (100, 100));
+        let down = window_point(bounds, placement, (100, 100), 10.0, 10.0);
+        let moved = window_point(bounds, placement, (100, 100), 10.0, 60.0);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: down,
+                ..Default::default()
+            }),
+            cx,
+        );
+        // A held fill replaces the whole layer while the stroke is live; the
+        // dab only covers a small disc around x=10.
+        content.update(cx, |app, _| {
+            let doc_id = app
+                .active_document
+                .as_ref()
+                .expect("active document")
+                .doc_id
+                .clone();
+            app.sessions
+                .get_mut(&doc_id)
+                .expect("session")
+                .loaded_document_mut()
+                .document
+                .apply_pixel_patch(
+                    &layer_id,
+                    vec![photrez_core::raster::tile::TilePatch {
+                        x: 0,
+                        y: 0,
+                        w: 100,
+                        h: 100,
+                        data: [0, 255, 0, 255].repeat(100 * 100),
+                    }],
+                )
+                .expect("the fill applies");
+        });
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: moved,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_eq!(
+            content.read(cx).preview_pixel_for_test(50, 10),
+            Some([0, 255, 0, 255]),
+            "the live preview shows the fill outside the dab"
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: moved,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let (width, _, pixels) = content
+            .read(cx)
+            .core_layer_pixels_for_test(&layer_id)
+            .expect("the layer pixels");
+        let at = (10 * width as usize + 50) * 4;
+        assert_eq!(
+            &pixels[at..at + 4],
+            &[0, 255, 0, 255],
+            "the fill survives outside the dab"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn move_toggles_are_tab_reachable_and_space_operates_them(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

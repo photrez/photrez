@@ -24,6 +24,20 @@ impl App {
         Self::new_inner(window, settings, open_path, None, cache_root, cx)
     }
 
+    /// A launch with no user cache: the caller supplies its own file boundary,
+    /// so startup recovery and autosave never read or write the real app
+    /// cache. The measurement harness uses this.
+    #[cfg(feature = "input-measurement")]
+    pub(crate) fn new_sandboxed(
+        window: &mut Window,
+        settings: Option<FileSettings>,
+        open_path: Option<PathBuf>,
+        file_io: Arc<dyn FileIo>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_inner(window, settings, open_path, Some(file_io), None, cx)
+    }
+
     #[cfg(test)]
     pub(crate) fn new_with_file_io(
         window: &mut Window,
@@ -349,7 +363,7 @@ impl App {
             pending_transform_drag_update: None,
             transform_drag_frame_pending: false,
             transform_drag_frame_generation: 0,
-            transform_preview_cache: None,
+            viewport_cache: viewport_cache::ViewportCache::default(),
             slider_preview_next: None,
             slider_preview_job_active: false,
             slider_preview_job_generation: 0,
@@ -413,6 +427,10 @@ impl App {
             brush_axis_lock: None,
             brush_stroke_start: None,
             brush_stroke_start_screen: None,
+            pending_brush_preview: false,
+            brush_preview_frame_pending: false,
+            brush_preview_frame_generation: 0,
+            brush_target_epoch: None,
             alt_sampling: false,
             brush_adjust: None,
             canvas_capture: Rc::new(Cell::new(None)),

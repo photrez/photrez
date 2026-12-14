@@ -32,6 +32,7 @@ pub fn begin_stroke(
 ) -> BrushStroke {
     let mut engine = BrushStrokeEngine::new(size);
     engine.begin(x, y);
+    let (target_width, target_height) = (target.width, target.height);
     BrushStroke {
         target,
         engine,
@@ -40,6 +41,11 @@ pub fn begin_stroke(
             y,
             alpha: dab_alpha,
         }],
+        buffer: photrez_core::raster::brush::stroke_buffer::ActiveStrokeBuffer::new(
+            target_width,
+            target_height,
+        ),
+        rasterized: 0,
         tip,
         eraser,
         dab_alpha,

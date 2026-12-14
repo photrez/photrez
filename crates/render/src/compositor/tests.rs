@@ -1,4 +1,5 @@
 use super::*;
+use crate::input::RenderLayerRegion;
 use crate::test_input::MapInput;
 #[cfg(windows)]
 use crate::text::TEST_FONT;
@@ -141,6 +142,109 @@ fn seed(registry: &mut MapInput, id: &str, width: u32, height: u32, color: [u8; 
     registry
         .add_layer(id, width, height, pixels)
         .expect("test layer seeds");
+}
+
+/// Supplies one document-space region of one layer and delegates the rest.
+struct RegionInput<'a> {
+    base: &'a MapInput,
+    layer_id: &'a str,
+    region: (u32, u32, u32, u32),
+    pixels: Vec<u8>,
+}
+
+impl RenderInput for RegionInput<'_> {
+    fn layer_pixels(&self, layer_id: &str) -> Option<crate::input::RenderLayerPixels<'_>> {
+        self.base.layer_pixels(layer_id)
+    }
+
+    fn layer_region(
+        &self,
+        layer_id: &str,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Option<RenderLayerRegion<'_>> {
+        (layer_id == self.layer_id && (x, y, width, height) == self.region).then(|| {
+            RenderLayerRegion {
+                x,
+                y,
+                width,
+                height,
+                pixels: &self.pixels,
+            }
+        })
+    }
+}
+
+/// A live region override must composite exactly like those bytes were
+/// canonical, with every other layer still drawn over and under it.
+#[test]
+fn region_override_replaces_one_layer_inside_the_composite() {
+    let mut registry = MapInput::default();
+    seed(&mut registry, "bottom", 4, 4, [255, 0, 0, 255]);
+    seed(&mut registry, "top", 2, 2, [0, 0, 255, 255]);
+    let content = document(vec![
+        raster_layer("top", 2.0, 2.0, 0.5, true),
+        raster_layer("bottom", 4.0, 4.0, 1.0, true),
+    ]);
+
+    let region = (1, 1, 2, 2);
+    let green = [0u8, 255, 0, 255];
+    let override_pixels: Vec<u8> = green
+        .iter()
+        .copied()
+        .cycle()
+        .take(region.2 as usize * region.3 as usize * 4)
+        .collect();
+    let input = RegionInput {
+        base: &registry,
+        layer_id: "bottom",
+        region,
+        pixels: override_pixels,
+    };
+    let requested = CompositeRegion {
+        x: region.0,
+        y: region.1,
+        width: region.2,
+        height: region.3,
+    };
+    let overridden = composite_layers_in_region_with_font_data(&content, &input, None, requested)
+        .expect("override composite");
+
+    let mut expected_registry = MapInput::default();
+    let mut expected_bottom = [255u8, 0, 0, 255].repeat(16);
+    for y in region.1..region.1 + region.3 {
+        for x in region.0..region.0 + region.2 {
+            let at = ((y * 4 + x) as usize) * 4;
+            expected_bottom[at..at + 4].copy_from_slice(&green);
+        }
+    }
+    expected_registry
+        .add_layer("bottom", 4, 4, expected_bottom)
+        .expect("expected bottom");
+    seed(&mut expected_registry, "top", 2, 2, [0, 0, 255, 255]);
+    let full = composite_layers_in_region_with_font_data(
+        &content,
+        &expected_registry,
+        None,
+        CompositeRegion {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        },
+    )
+    .expect("canonical composite");
+    let mut expected = Vec::new();
+    for y in region.1..region.1 + region.3 {
+        for x in region.0..region.0 + region.2 {
+            let at = ((y * 4 + x) as usize) * 4;
+            expected.extend_from_slice(&full.pixels[at..at + 4]);
+        }
+    }
+    assert_eq!(overridden.region, requested);
+    assert_eq!(overridden.pixels, expected);
 }
 
 #[test]

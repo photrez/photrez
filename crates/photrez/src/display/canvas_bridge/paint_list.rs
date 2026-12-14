@@ -25,7 +25,20 @@ pub(super) fn base_images(canvas_image: &CanvasImage) -> Vec<(TileRect, Arc<Rend
 }
 
 pub(super) fn display_images(canvas_image: &CanvasImage) -> Vec<(TileRect, Arc<RenderImage>)> {
-    let mut images = base_images(canvas_image);
+    // A replacing preview is a full composite of its rect, so the base image
+    // under it must not paint: an eraser preview's transparent pixels would
+    // otherwise show the old ink. The projection is cleared when a brush stroke
+    // begins, so only base tiles can sit under one.
+    let replacing: Vec<TileRect> = canvas_image
+        .preview_patches
+        .iter()
+        .filter(|patch| patch.replaces_base)
+        .map(|patch| patch.rect)
+        .collect();
+    let mut images: Vec<(TileRect, Arc<RenderImage>)> = base_images(canvas_image)
+        .into_iter()
+        .filter(|(rect, _)| !replacing.contains(rect))
+        .collect();
     images.extend(
         canvas_image
             .patches

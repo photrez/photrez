@@ -56,6 +56,13 @@ fn scaled_preview_patch_is_display_only_until_discarded() {
         image.push_scaled_patch(0, 0, 2, 1, 1, 1, &[0; 3]),
         Err(FrameError::LengthMismatch { .. })
     ));
+    assert!(
+        matches!(
+            image.push_scaled_patch(0, 0, 1, 1, 1, 1, &[1, 2, 3, 4, 5]),
+            Err(FrameError::LengthMismatch { .. })
+        ),
+        "a partial trailing pixel is refused, not dropped"
+    );
     let retired = image.discard_preview_patches();
     assert_eq!(retired.len(), 1);
     assert!(image.preview_patches.is_empty());
@@ -64,6 +71,27 @@ fn scaled_preview_patch_is_display_only_until_discarded() {
         image
             .update_region(0, 0, 1, 1, &solid(1, 1, [0, 0, 0, 255]))
             .is_ok()
+    );
+}
+
+#[test]
+fn the_bgra_preview_entry_point_matches_the_rgba_one() {
+    let rgba = [10, 20, 30, 40, 50, 60, 70, 80];
+    let mut from_rgba = CanvasImage::from_rgba(2, 1, vec![0; 8]).expect("canvas");
+    from_rgba
+        .push_scaled_patch(0, 0, 2, 1, 2, 1, &rgba)
+        .expect("rgba path");
+    let mut bgra = Vec::new();
+    for pixel in rgba.as_chunks::<4>().0.iter() {
+        bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+    }
+    let mut from_bgra = CanvasImage::from_rgba(2, 1, vec![0; 8]).expect("canvas");
+    from_bgra
+        .push_scaled_patch_bgra(0, 0, 2, 1, 2, 1, bgra)
+        .expect("bgra path");
+    assert_eq!(
+        from_rgba.preview_patches[0].image.as_bytes(0),
+        from_bgra.preview_patches[0].image.as_bytes(0)
     );
 }
 
@@ -788,4 +816,145 @@ fn base_tiles_outside_the_projection_keep_painting() {
         },
         "the projection paints only its own rect"
     );
+}
+
+#[test]
+fn preview_upsert_reuploads_only_intersecting_tiles() {
+    let mut image =
+        CanvasImage::from_rgba(1024, 1024, solid(1024, 1024, [0, 0, 0, 255])).expect("canvas");
+    image
+        .upsert_preview_patch(0, 0, 1024, 1024, &solid(1024, 1024, [255, 0, 0, 255]))
+        .expect("full preview");
+    assert_eq!(image.preview_patches.len(), 4);
+    let untouched: Vec<_> = image
+        .preview_patches
+        .iter()
+        .filter(|patch| patch.rect.x >= 512 || patch.rect.y >= 512)
+        .map(|patch| Arc::clone(&patch.image))
+        .collect();
+    assert_eq!(untouched.len(), 3);
+    let retired = image
+        .upsert_preview_patch(0, 0, 512, 512, &solid(512, 512, [0, 0, 255, 255]))
+        .expect("upsert");
+    assert_eq!(retired.len(), 1, "only the intersected tile is retired");
+    for texture in untouched {
+        assert!(
+            image
+                .preview_patches
+                .iter()
+                .any(|patch| Arc::ptr_eq(&patch.image, &texture)),
+            "a tile outside the upsert keeps its upload"
+        );
+    }
+}
+
+#[test]
+fn preview_upsert_refuses_a_region_that_splits_a_patch() {
+    let mut image =
+        CanvasImage::from_rgba(1024, 1024, solid(1024, 1024, [0, 0, 0, 255])).expect("canvas");
+    image
+        .upsert_preview_patch(0, 0, 512, 512, &solid(512, 512, [255, 0, 0, 255]))
+        .expect("first preview");
+    assert!(matches!(
+        image.upsert_preview_patch(100, 100, 100, 100, &solid(100, 100, [0, 255, 0, 255])),
+        Err(FrameError::PreviewRegionSplitsPatch { .. })
+    ));
+    assert_eq!(
+        image.preview_patches.len(),
+        1,
+        "the refused upsert changes nothing"
+    );
+}
+
+#[test]
+fn preview_upsert_keeps_the_old_area_covered_once() {
+    let mut image =
+        CanvasImage::from_rgba(1024, 1024, solid(1024, 1024, [0, 0, 0, 255])).expect("canvas");
+    image
+        .upsert_preview_patch(0, 0, 512, 512, &solid(512, 512, [255, 0, 0, 255]))
+        .expect("first preview");
+    image
+        .upsert_preview_patch(512, 0, 512, 512, &solid(512, 512, [0, 255, 0, 255]))
+        .expect("adjacent upsert");
+    image
+        .upsert_preview_patch(0, 0, 512, 512, &solid(512, 512, [0, 0, 255, 255]))
+        .expect("overlapping upsert");
+    assert_eq!(
+        image.preview_patches.len(),
+        2,
+        "one patch per display tile, never a fragment"
+    );
+    let mut coverage = vec![0u32; 1024 * 512];
+    for patch in &image.preview_patches {
+        for y in patch.rect.y..patch.rect.y + patch.rect.height {
+            for x in patch.rect.x..patch.rect.x + patch.rect.width {
+                coverage[(y as usize) * 1024 + x as usize] += 1;
+            }
+        }
+    }
+    assert!(
+        coverage.iter().all(|&count| count == 1),
+        "every preview pixel is covered exactly once"
+    );
+}
+
+#[test]
+fn a_replacing_preview_hides_the_base_tile_under_it() {
+    let mut image = CanvasImage::from_rgba(4, 2, solid(4, 2, [0, 0, 0, 255])).expect("canvas");
+    image
+        .upsert_preview_patch(0, 0, 4, 2, &solid(4, 2, [0, 0, 0, 0]))
+        .expect("transparent preview");
+    let images = super::display_images(&image);
+    assert_eq!(
+        images.len(),
+        1,
+        "only the preview paints over the tile it replaces"
+    );
+    assert_eq!(
+        images[0].0,
+        TileRect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+        }
+    );
+}
+
+#[test]
+fn preview_upsert_retires_a_scaled_preview_it_intersects() {
+    let mut image =
+        CanvasImage::from_rgba(1024, 1024, solid(1024, 1024, [0, 0, 0, 255])).expect("canvas");
+    image
+        .push_scaled_patch(
+            0,
+            0,
+            1024,
+            1024,
+            256,
+            256,
+            &solid(256, 256, [255, 0, 0, 255]),
+        )
+        .expect("scaled preview");
+    let retired = image
+        .upsert_preview_patch(0, 0, 512, 512, &solid(512, 512, [0, 255, 0, 255]))
+        .expect("a scaled preview is retired, not split");
+    assert_eq!(retired.len(), 1);
+    assert_eq!(image.preview_patches.len(), 1, "the exact tile patch");
+}
+
+#[test]
+fn preview_upsert_allows_a_partial_tile_with_no_prior_patch() {
+    let mut image =
+        CanvasImage::from_rgba(1000, 1000, solid(1000, 1000, [0, 0, 0, 255])).expect("canvas");
+    image
+        .upsert_preview_patch(512, 512, 488, 488, &solid(488, 488, [255, 0, 0, 255]))
+        .expect("partial preview with nothing to split");
+    assert_eq!(image.preview_patches.len(), 1);
+    assert_eq!(image.preview_patches[0].rect.width, 488);
+    assert_eq!(image.preview_patches[0].rect.height, 488);
+    image
+        .upsert_preview_patch(512, 512, 488, 488, &solid(488, 488, [0, 255, 0, 255]))
+        .expect("the same region fully replaces its patch");
+    assert_eq!(image.preview_patches.len(), 1);
 }

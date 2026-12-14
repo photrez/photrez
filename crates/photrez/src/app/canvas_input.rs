@@ -706,11 +706,7 @@ impl App {
     /// The raster layer a brush stroke targets: unlike [`App::active_paint_target`] it
     /// copies no pixels, because the preview reads the canonical crop and the commit
     /// reads the store.
-    fn active_brush_target(
-        &self,
-        display_scale: f64,
-        cx: &Context<Self>,
-    ) -> Result<BrushTarget, String> {
+    fn active_brush_target(&self, cx: &Context<Self>) -> Result<BrushTarget, String> {
         let (doc_id, layer) = self.selected_paint_layer(false, cx)?;
         let loaded = self
             .sessions
@@ -726,7 +722,6 @@ impl App {
             layer_id: layer.id,
             width: canonical.width,
             height: canonical.height,
-            display_scale,
             is_background: layer.is_background.unwrap_or(false),
         })
     }
@@ -887,16 +882,6 @@ pub(crate) fn display_scale(
     .filter(|scale| scale.is_finite() && *scale > 0.0)
     .map(|scale| scale.min(1.0))
     .unwrap_or(1.0)
-}
-
-/// Edge cap for one scaled preview raster; `PHOTREZ_PREVIEW_MAX_EDGE` allows the
-/// A/B sweep (128/256/384) without a rebuild.
-fn preview_max_edge() -> u32 {
-    std::env::var("PHOTREZ_PREVIEW_MAX_EDGE")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u32>().ok())
-        .unwrap_or(256)
-        .clamp(64, 1024)
 }
 
 pub(crate) fn canvas_doc_coords_free(

@@ -86,6 +86,7 @@ pub(crate) mod transform_geometry;
 mod transform_hit;
 mod transform_move;
 mod viewport;
+mod viewport_cache;
 
 pub(crate) use commands::PRINT_PAPERS;
 pub(crate) use history::{RedoDocument, UndoDocument};
@@ -268,10 +269,10 @@ pub struct App {
     pending_transform_drag_update: Option<transform_move::TransformDragUpdate>,
     transform_drag_frame_pending: bool,
     transform_drag_frame_generation: u64,
-    /// Screen-resolution raster buffers for the live transform preview, built
-    /// once per drag. Cleared with the drag so the next drag re-reads pixels
-    /// and display scale from the current document.
-    transform_preview_cache: Option<(String, f64, std::sync::Arc<slider::PreviewInput>)>,
+    /// Downsampled layer buffers shared by the transform and slider previews,
+    /// keyed by document, layer, pixel epoch and display scale. Gesture
+    /// start/end drops overlays only, so the buffers survive a drag.
+    viewport_cache: viewport_cache::ViewportCache,
     /// A slider drag value waiting for the next frame. The first move of a
     /// frame applies now; moves that arrive before that render coalesce
     /// into one apply through the frame callback.
@@ -391,6 +392,15 @@ pub struct App {
     /// The stroke start in document and screen space, for the Shift axis lock.
     brush_stroke_start: Option<(f64, f64)>,
     brush_stroke_start_screen: Option<(f32, f32)>,
+    /// A brush preview waiting for the next frame. The first move of a frame
+    /// pushes now; moves that arrive before that render coalesce into one
+    /// flush through the frame callback.
+    pending_brush_preview: bool,
+    brush_preview_frame_pending: bool,
+    brush_preview_frame_generation: u64,
+    /// The target layer's pixel epoch when the stroke began. A different epoch
+    /// at commit means the seeded tiles are stale and the stroke rebuilds.
+    brush_target_epoch: Option<u64>,
     /// Alt is held over a brush/eraser drag: sample the foreground colour
     /// instead of painting.
     alt_sampling: bool,
@@ -586,6 +596,8 @@ impl App {
                 self.document_tabs.push(doc_id.clone());
             }
         }
+        // A loaded document can reuse serialized ids and epochs.
+        self.viewport_cache.evict_document(&doc_id);
 
         let camera = if active_id.as_deref() == Some(doc_id.as_str()) {
             self.active_document

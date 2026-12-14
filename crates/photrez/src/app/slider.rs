@@ -32,7 +32,7 @@ impl SliderTarget {
     }
 }
 
-pub(crate) type PreviewLayers = Vec<(String, u32, u32, Vec<u8>)>;
+pub(crate) type PreviewLayers = Vec<(String, u32, u32, std::sync::Arc<Vec<u8>>)>;
 
 pub(super) fn adjustment_channel_mut(
     adjustment: &mut photrez_core::document::content::BasicAdjustment,
@@ -59,6 +59,10 @@ pub(crate) type PreviewSnapshot = (
 pub(crate) struct SliderPreview {
     doc_id: String,
     layer_id: String,
+    /// Display scale and target-layer epoch the stack was built for; a change
+    /// rebuilds the stack while the cache keeps whatever still matches.
+    scale: f64,
+    epoch: u64,
     doc_width: u32,
     doc_height: u32,
     content: photrez_core::document::content::PtzDocumentContent,
@@ -78,7 +82,7 @@ impl photrez_core::render::RenderInput for PreviewInput {
         Some(photrez_core::render::RenderLayerPixels {
             width: entry.1,
             height: entry.2,
-            pixels: &entry.3,
+            pixels: entry.3.as_slice(),
         })
     }
 }
@@ -160,7 +164,8 @@ impl App {
         );
         if self.slider_preview.take().is_some() {
             // Commit the previewed value to core exactly once, then drop
-            // the overlay so the exact composite replaces it.
+            // the overlay so the exact composite replaces it. The
+            // downsampled buffers stay in the viewport cache.
             self.discard_slider_preview_patches(cx);
             if let Some(final_update) = pending.or(last) {
                 self.apply_core_slider_update_async(final_update, cx);
@@ -500,6 +505,15 @@ impl App {
                         &input,
                         Some(crate::INTER),
                     )
+                    .map(|composite| {
+                        // The display seam consumes BGRA; convert here so the
+                        // UI thread only builds the image.
+                        let mut bgra = Vec::with_capacity(composite.pixels.len());
+                        for pixel in composite.pixels.as_chunks::<4>().0.iter() {
+                            bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+                        }
+                        (composite.width, composite.height, bgra)
+                    })
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -514,10 +528,7 @@ impl App {
         &mut self,
         generation: u64,
         update: PendingSliderUpdate,
-        composite: Result<
-            photrez_core::render::compositor::CompositedRgba,
-            photrez_core::render::compositor::CompositeError,
-        >,
+        composite: Result<(u32, u32, Vec<u8>), photrez_core::render::compositor::CompositeError>,
         cx: &mut Context<Self>,
     ) {
         if !finish_slider_preview_job_state(
@@ -544,7 +555,7 @@ impl App {
 
     fn present_slider_preview_composite(
         &mut self,
-        composite: photrez_core::render::compositor::CompositedRgba,
+        composite: (u32, u32, Vec<u8>),
         cx: &mut Context<Self>,
     ) {
         let Some(preview) = self.slider_preview.as_ref() else {
@@ -556,15 +567,10 @@ impl App {
             return;
         };
         let retired = active.canvas.discard_preview_patches();
-        let push = active.canvas.push_scaled_patch(
-            0,
-            0,
-            doc_width,
-            doc_height,
-            composite.width,
-            composite.height,
-            &composite.pixels,
-        );
+        let (width, height, bgra) = composite;
+        let push = active
+            .canvas
+            .push_scaled_patch_bgra(0, 0, doc_width, doc_height, width, height, bgra);
         if push.is_err() {
             self.retired_textures.extend(retired);
             return;
@@ -575,7 +581,8 @@ impl App {
 
     /// Build the downscaled preview stack on the first move of a drag; false means the
     /// drag falls back to the exact path (no document or layer, a non-raster layer,
-    /// or an unreadable pixel store).
+    /// or an unreadable pixel store). Layer buffers come from the shared
+    /// ViewportCache, so reopening a drag at the same epoch and scale is a hit.
     fn ensure_slider_preview(
         &mut self,
         update: PendingSliderUpdate,
@@ -591,12 +598,6 @@ impl App {
                 Err(_) => return false,
             },
         };
-        if let Some(preview) = &self.slider_preview
-            && preview.doc_id == doc_id
-            && preview.layer_id == layer_id
-        {
-            return true;
-        }
         let Some(session) = self.sessions.get(&doc_id) else {
             return false;
         };
@@ -618,59 +619,41 @@ impl App {
             self.active_camera(),
         )
         .clamp(0.01, 1.0);
+        let epoch = match loaded.document.get_layer(&layer_id) {
+            Some(layer) => layer.epoch(),
+            None => return false,
+        };
+        if let Some(preview) = &self.slider_preview
+            && preview.doc_id == doc_id
+            && preview.layer_id == layer_id
+            && preview.scale == scale
+            && preview.epoch == epoch
+        {
+            return true;
+        }
         let preview_doc_w = ((doc_w as f64 * scale).round().max(1.0)) as u32;
         let preview_doc_h = ((doc_h as f64 * scale).round().max(1.0)) as u32;
         let mut scaled_layers = Vec::with_capacity(snapshot.layers.len());
-        let mut scaled_pixels: Vec<(String, u32, u32, Vec<u8>)> =
-            Vec::with_capacity(snapshot.layers.len());
+        let mut scaled_pixels: PreviewLayers = Vec::with_capacity(snapshot.layers.len());
         for layer in snapshot.layers {
             let Some(canonical) =
                 photrez_core::render::RenderInput::layer_pixels(&loaded.document, &layer.id)
             else {
                 return false;
             };
-            let pw = canonical.width;
-            let ph = canonical.height;
-            if pw == 0 || ph == 0 {
-                if canonical.pixels.is_empty() {
-                    // Zero-size raster layers paint nothing; keep them as-is.
-                    let entry = (layer.id.clone(), 0, 0, Vec::new());
-                    scaled_pixels.push(entry);
-                    let mut scaled = layer.as_ref().clone();
-                    scaled.width = 0.0;
-                    scaled.height = 0.0;
-                    scaled.transform.x *= scale;
-                    scaled.transform.y *= scale;
-                    scaled_layers.push(scaled);
-                    continue;
-                }
+            let layer_epoch = match loaded.document.get_layer(&layer.id) {
+                Some(layer) => layer.epoch(),
+                None => return false,
+            };
+            let Some((scaled_pw, scaled_ph, bytes)) = crate::app::viewport_cache::cached_layer(
+                &mut self.viewport_cache,
+                &doc_id,
+                &layer.id,
+                layer_epoch,
+                canonical,
+                scale,
+            ) else {
                 return false;
-            }
-            let expected = (pw as usize)
-                .checked_mul(ph as usize)
-                .and_then(|count| count.checked_mul(4));
-            if expected != Some(canonical.pixels.len()) {
-                return false;
-            }
-            let scaled_pw = ((pw as f64 * scale).round().max(1.0)) as u32;
-            let scaled_ph = ((ph as f64 * scale).round().max(1.0)) as u32;
-            let bytes = if scaled_pw == pw && scaled_ph == ph {
-                canonical.pixels.to_vec()
-            } else {
-                match crate::input_policy::downsample_premultiplied(
-                    canonical.pixels,
-                    pw as usize,
-                    ph as usize,
-                    0,
-                    0,
-                    pw as usize,
-                    ph as usize,
-                    scaled_pw as usize,
-                    scaled_ph as usize,
-                ) {
-                    Ok(bytes) => bytes,
-                    Err(_) => return false,
-                }
             };
             scaled_pixels.push((layer.id.clone(), scaled_pw, scaled_ph, bytes));
             let mut scaled = layer.as_ref().clone();
@@ -687,6 +670,8 @@ impl App {
         self.slider_preview = Some(SliderPreview {
             doc_id,
             layer_id,
+            scale,
+            epoch,
             doc_width: doc_w,
             doc_height: doc_h,
             content,
