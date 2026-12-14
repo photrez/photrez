@@ -379,7 +379,7 @@ fn a_layer_change_mid_stroke_keeps_the_new_pixels_outside_the_dab(
                         y: 0,
                         w: 100,
                         h: 100,
-                        data: vec![0, 255, 0, 255].repeat(100 * 100),
+                        data: [0, 255, 0, 255].repeat(100 * 100),
                     }],
                 )
                 .expect("the fill applies");
