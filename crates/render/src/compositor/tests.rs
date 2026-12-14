@@ -922,3 +922,120 @@ fn empty_document_composites_to_an_empty_buffer() {
     assert_eq!((result.width, result.height), (0, 0));
     assert!(result.pixels.is_empty());
 }
+
+/// Full 4 MP composite timing for a mixed three-layer stack, then a region
+/// sweep on a plain stack and on the mixed one. Ignored so the suite stays
+/// fast; run with:
+///   cargo test -p photrez-render --lib compositor_bench_four_megapixels -- --ignored --nocapture
+#[test]
+#[ignore = "timing probe: run explicitly when changing the compositor"]
+fn compositor_bench_four_megapixels() {
+    let (width, height) = (2048u32, 2048u32);
+    let mut registry = MapInput::default();
+    let mut layers = Vec::new();
+    for index in 0..3u32 {
+        let id = format!("raster-{index}");
+        let mut bytes = Vec::with_capacity(width as usize * height as usize * 4);
+        for py in 0..height {
+            for px in 0..width {
+                bytes.extend_from_slice(&[
+                    (px.wrapping_mul(3 + index)) as u8,
+                    (py.wrapping_mul(5 + index)) as u8,
+                    (px ^ py).wrapping_mul(7) as u8,
+                    if index == 0 {
+                        255u8
+                    } else {
+                        (170 - index * 40) as u8
+                    },
+                ]);
+            }
+        }
+        registry
+            .add_layer(&id, width, height, bytes)
+            .expect("bench layer");
+        let mut layer = raster_layer(&id, width as f64, height as f64, 0.8, true);
+        if index == 1 {
+            layer.basic_adjustment = Some(BasicAdjustment {
+                brightness: 10.0,
+                contrast: 20.0,
+                saturation: -15.0,
+            });
+        }
+        if index == 2 {
+            layer.transform = Transform2D {
+                x: 12.5,
+                y: -7.0,
+                scale_x: 0.9,
+                scale_y: 0.9,
+                rotation: 5.0,
+                flip_h: false,
+                flip_v: false,
+            };
+        }
+        layers.push(layer);
+    }
+    let content = PtzDocumentContent {
+        id: "bench".to_owned(),
+        name: "bench".to_owned(),
+        width: width as f64,
+        height: height as f64,
+        layers,
+        selection: None,
+    };
+    let _ = composite_layers(&content, &registry).expect("warmup");
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        let out = composite_layers(&content, &registry).expect("bench composite");
+        times.push(started.elapsed().as_millis());
+        std::hint::black_box(out.pixels.len());
+    }
+    times.sort_unstable();
+    println!(
+        "4 MP 3-layer composite (2048x2048): p50 {} ms, runs {times:?}",
+        times[times.len() / 2]
+    );
+
+    let plain = PtzDocumentContent {
+        layers: content
+            .layers
+            .iter()
+            .map(|layer| {
+                let mut layer = layer.clone();
+                layer.basic_adjustment = None;
+                layer.transform = identity_transform();
+                layer.opacity = 1.0;
+                layer
+            })
+            .collect(),
+        ..content.clone()
+    };
+    for edge in [300u32, 707, 1000, 1414, 2048] {
+        let region = CompositeRegion {
+            x: 0,
+            y: 0,
+            width: edge.min(width),
+            height: edge.min(height),
+        };
+        for (label, stack) in [("mixed", &content), ("plain", &plain)] {
+            let _ = composite_layers_in_region_with_font_data(stack, &registry, None, region)
+                .expect("warmup region");
+            let mut region_times = Vec::new();
+            for _ in 0..10 {
+                let started = std::time::Instant::now();
+                let out = composite_layers_in_region_with_font_data(stack, &registry, None, region)
+                    .expect("bench region");
+                region_times.push(started.elapsed().as_micros());
+                std::hint::black_box(out.pixels.len());
+            }
+            region_times.sort_unstable();
+            println!(
+                "{}x{} region ({:.2} MP, {label}): p50 {} us",
+                region.width,
+                region.height,
+                region.width as f64 * region.height as f64 / 1e6,
+                region_times[region_times.len() / 2]
+            );
+        }
+    }
+}

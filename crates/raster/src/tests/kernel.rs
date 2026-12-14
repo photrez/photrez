@@ -4,6 +4,32 @@ use crate::kernel::{
     FillMaskRust, apply_basic_adjustment_impl, flood_fill_impl, gradient_fill_impl,
 };
 
+/// The channel writeback rounding, copied so the oracle stays at the old
+/// behaviour if the production helper changes.
+fn to_u8_clamp(v: f64) -> u8 {
+    if !v.is_finite() {
+        return 0;
+    }
+    if v <= 0.0 {
+        return 0;
+    }
+    if v >= 255.0 {
+        return 255;
+    }
+    let m = v.floor();
+    let frac = v - m;
+    let rounded = if frac < 0.5 {
+        m
+    } else if frac > 0.5 {
+        m + 1.0
+    } else if (m as i64) % 2 == 0 {
+        m
+    } else {
+        m + 1.0
+    };
+    rounded as u8
+}
+
 fn invert_inplace_impl(data: &mut [u8]) {
     let len = data.len() - data.len() % 4;
     let mut i = 0;
@@ -155,6 +181,100 @@ fn contrast_changes_midtone() {
     let mut img = vec![200u8, 100, 50, 255];
     apply_basic_adjustment_impl(&mut img, 0.0, 50.0, 0.0);
     assert_ne!(&img[0..3], &[200, 100, 50]);
+}
+
+/// The pre-LUT per-pixel loop, kept verbatim as the parity oracle.
+fn reference_adjustment(data: &mut [u8], brightness: f64, contrast: f64, saturation: f64) {
+    let b = brightness.clamp(-100.0, 100.0);
+    let c = contrast.clamp(-100.0, 100.0);
+    let s = saturation.clamp(-100.0, 100.0);
+    let contrast_factor = (259.0 * (c + 255.0)) / (255.0 * (259.0 - c));
+    let len = data.len() - data.len() % 4;
+    let mut i = 0;
+    while i < len {
+        let r0 = data[i] as f64 / 255.0;
+        let g0 = data[i + 1] as f64 / 255.0;
+        let b0 = data[i + 2] as f64 / 255.0;
+        let mut cr = contrast_factor * (r0 - 0.5) + 0.5;
+        let mut cg = contrast_factor * (g0 - 0.5) + 0.5;
+        let mut cb = contrast_factor * (b0 - 0.5) + 0.5;
+        let t = b / 100.0;
+        if t >= 0.0 {
+            cr = cr + (1.0 - cr) * t * 0.5;
+            cg = cg + (1.0 - cg) * t * 0.5;
+            cb = cb + (1.0 - cb) * t * 0.5;
+        } else {
+            let f = -t;
+            cr = cr - cr * f * 0.5;
+            cg = cg - cg * f * 0.5;
+            cb = cb - cb * f * 0.5;
+        }
+        let lum = cr * 0.2126 + cg * 0.7152 + cb * 0.0722;
+        let sat_factor = 1.0 + s / 100.0;
+        cr = lum + (cr - lum) * sat_factor;
+        cg = lum + (cg - lum) * sat_factor;
+        cb = lum + (cb - lum) * sat_factor;
+        data[i] = to_u8_clamp(cr * 255.0);
+        data[i + 1] = to_u8_clamp(cg * 255.0);
+        data[i + 2] = to_u8_clamp(cb * 255.0);
+        i += 4;
+    }
+}
+
+/// Every 8-bit channel value against every parameter edge, compared with the
+/// pre-LUT loop byte for byte.
+#[test]
+fn adjustment_lut_matches_the_per_pixel_formula_on_every_channel_value() {
+    let edges = [-100.0, -37.5, 0.0, 12.5, 100.0];
+    for brightness in edges {
+        for contrast in edges {
+            for saturation in edges {
+                for value in 0..=255u8 {
+                    let input = [value, 255 - value, value.wrapping_mul(7), 255];
+                    let mut got = input;
+                    apply_basic_adjustment_impl(&mut got, brightness, contrast, saturation);
+                    let mut want = input;
+                    reference_adjustment(&mut want, brightness, contrast, saturation);
+                    assert_eq!(
+                        got, want,
+                        "params {brightness},{contrast},{saturation} input {input:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The full 2^24 colour-triple sweep behind the channel-value test. Ignored
+/// because it costs minutes; run it when the adjustment kernel changes:
+///   cargo test -p photrez-raster --lib zero_saturation -- --ignored --nocapture
+#[test]
+#[ignore = "exhaustive 2^24 sweep: run when changing the adjustment kernel"]
+fn adjustment_lut_is_exact_over_all_rgb_triples() {
+    let params = [
+        (0.0, 0.0, 0.0),
+        (37.5, -12.25, 0.0),
+        (-100.0, 100.0, 0.0),
+        (100.0, -100.0, 0.0),
+        (-45.5, 33.25, 0.0),
+    ];
+    for (brightness, contrast, saturation) in params {
+        for red in 0..=255u8 {
+            for green in 0..=255u8 {
+                for blue in 0..=255u8 {
+                    let input = [red, green, blue, 200];
+                    let mut got = input;
+                    apply_basic_adjustment_impl(&mut got, brightness, contrast, saturation);
+                    let mut want = input;
+                    reference_adjustment(&mut want, brightness, contrast, saturation);
+                    assert_eq!(
+                        got, want,
+                        "params {brightness},{contrast},{saturation} input {input:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
