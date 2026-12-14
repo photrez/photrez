@@ -501,8 +501,19 @@ fn scale_content(content: &mut PtzDocumentContent, scale: f64) -> (u32, u32) {
         content.width = scaled(content.width);
         content.height = scaled(content.height);
         for layer in &mut content.layers {
+            let exact_width = layer.width * scale;
+            let exact_height = layer.height * scale;
             layer.width = scaled(layer.width);
             layer.height = scaled(layer.height);
+            // The preview buffer is the rounded size, so compensate the
+            // layer's own scale; otherwise a tiny layer drawn at a large
+            // transform scale renders at the unrounded size.
+            if layer.width > 0.0 && exact_width > 0.0 {
+                layer.transform.scale_x *= exact_width / layer.width;
+            }
+            if layer.height > 0.0 && exact_height > 0.0 {
+                layer.transform.scale_y *= exact_height / layer.height;
+            }
             layer.transform.x *= scale;
             layer.transform.y *= scale;
         }
@@ -586,6 +597,20 @@ mod tests {
         assert_eq!(content.layers[0].height, 167.0);
         assert_eq!(content.layers[0].transform.x, 10.0 * scale);
         assert_eq!(content.layers[0].transform.y, 20.0 * scale);
+    }
+
+    /// A 1x1 layer with a 100x transform scale must still draw 50x50 at a 0.5
+    /// preview scale; the rounded 1x1 buffer would otherwise keep the full
+    /// transform and draw 100x100.
+    #[test]
+    fn scale_content_compensates_the_rounded_buffer_size() {
+        let mut content = preview_content(1.0, 1.0);
+        content.layers[0].transform.scale_x = 100.0;
+        content.layers[0].transform.scale_y = 100.0;
+        scale_content(&mut content, 0.5);
+        assert_eq!(content.layers[0].width, 1.0);
+        assert_eq!(content.layers[0].transform.scale_x, 50.0);
+        assert_eq!(content.layers[0].transform.scale_y, 50.0);
     }
 
     /// A preview region can run one pixel past the rounded page; the compositor
