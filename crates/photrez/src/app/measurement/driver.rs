@@ -168,8 +168,13 @@ pub fn run() {
         };
         let (window_handle, app) = match gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {
-                let mut app = App::new(window, Some(FileSettings::at(settings_path)), None, cx);
-                app.file_io = Some(Arc::clone(&closure_file_io));
+                let mut app = App::new_sandboxed(
+                    window,
+                    Some(FileSettings::at(settings_path)),
+                    None,
+                    Arc::clone(&closure_file_io),
+                    cx,
+                );
                 if let Err(error) =
                     app.open_startup_document(&closure_fixture, closure_file_io.as_ref(), cx)
                 {
@@ -227,6 +232,9 @@ struct Runner {
 impl Runner {
     async fn run(self, cx: &mut gpui_kit::AsyncApp) {
         if let Err(error) = self.wait_for_canvas_bounds(cx).await {
+            self.finish(failure_json(error), 1);
+        }
+        if let Err(error) = self.require_no_modal(cx) {
             self.finish(failure_json(error), 1);
         }
         if let Err(error) = self.select_tool(cx) {
@@ -337,6 +345,21 @@ impl Runner {
                 app.set_input_measurement_brush_size(brush_size as f64, app_cx);
             })
             .map_err(|error| format!("App closed while setting brush size: {error:?}"))
+    }
+
+    /// A modal dialog swallows pointer events, so a launch that leaves one
+    /// open would turn every input sample into a timeout. Refuse early.
+    fn require_no_modal(&self, cx: &mut gpui_kit::AsyncApp) -> Result<(), String> {
+        let dialog = self
+            .app
+            .update(cx, |app, app_cx| app.state.read(app_cx).active_dialog)
+            .map_err(|error| format!("App closed while checking the startup dialog: {error:?}"))?;
+        match dialog {
+            Some(dialog) => Err(format!(
+                "a modal dialog is open before input dispatch: {dialog:?}"
+            )),
+            None => Ok(()),
+        }
     }
 
     async fn wait_for_canvas_bounds(&self, cx: &mut gpui_kit::AsyncApp) -> Result<(), String> {

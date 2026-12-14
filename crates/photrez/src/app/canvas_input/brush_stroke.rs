@@ -330,12 +330,6 @@ impl App {
             let Some((x, y, w, h)) = stroke.buffer.take_preview_rect() else {
                 return Ok(false);
             };
-            let tile = self
-                .active_document
-                .as_ref()
-                .map(|active| active.canvas.tile_size().max(1))
-                .unwrap_or(512);
-            let (x, y, w, h) = expand_to_display_tiles(x, y, w, h, tile, layer.width, layer.height);
             let Some(rgba) = stroke.buffer.region_rgba(layer, x, y, w, h) else {
                 return Ok(false);
             };
@@ -454,35 +448,6 @@ impl App {
         cx.notify();
         Ok(())
     }
-}
-
-/// Grow a region to whole display tiles so a preview upsert replaces whole
-/// uploaded tiles instead of leaving a half-updated one behind.
-fn expand_to_display_tiles(
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-    tile: u32,
-    max_w: u32,
-    max_h: u32,
-) -> (u32, u32, u32, u32) {
-    if tile == 0 || w == 0 || h == 0 {
-        return (x, y, w, h);
-    }
-    let x0 = (x / tile) * tile;
-    let y0 = (y / tile) * tile;
-    let x1 = x
-        .saturating_add(w)
-        .div_ceil(tile)
-        .saturating_mul(tile)
-        .min(max_w);
-    let y1 = y
-        .saturating_add(h)
-        .div_ceil(tile)
-        .saturating_mul(tile)
-        .min(max_h);
-    (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
 }
 
 /// Canonical layers plus one live stroke region, so a preview composites with

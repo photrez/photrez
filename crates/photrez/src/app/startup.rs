@@ -24,6 +24,20 @@ impl App {
         Self::new_inner(window, settings, open_path, None, cache_root, cx)
     }
 
+    /// A launch with no user cache: the caller supplies its own file boundary,
+    /// so startup recovery and autosave never read or write the real app
+    /// cache. The measurement harness uses this.
+    #[cfg(feature = "input-measurement")]
+    pub(crate) fn new_sandboxed(
+        window: &mut Window,
+        settings: Option<FileSettings>,
+        open_path: Option<PathBuf>,
+        file_io: Arc<dyn FileIo>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_inner(window, settings, open_path, Some(file_io), None, cx)
+    }
+
     #[cfg(test)]
     pub(crate) fn new_with_file_io(
         window: &mut Window,

@@ -199,7 +199,6 @@ impl ActiveStrokeBuffer {
         {
             return None;
         }
-        let mut out = layer.snapshot_region(x as i64, y as i64, w as usize, h as usize);
         let mut keys = Vec::new();
         let tx0 = x / STROKE_TILE;
         let ty0 = y / STROKE_TILE;
@@ -214,25 +213,37 @@ impl ActiveStrokeBuffer {
             }
         }
         self.fill_straight(&keys);
-        for key in keys {
-            let Some((tile_x, tile_y, tw, th)) = self.tile_dims(key) else {
-                continue;
-            };
-            let Some(data) = self.straight.get(&key) else {
-                continue;
-            };
-            let ix0 = tile_x.max(x);
-            let iy0 = tile_y.max(y);
-            let ix1 = (tile_x + tw).min(x + w);
-            let iy1 = (tile_y + th).min(y + h);
-            if ix0 >= ix1 || iy0 >= iy1 {
-                continue;
-            }
-            let row_bytes = (ix1 - ix0) as usize * 4;
-            for row in iy0..iy1 {
-                let src = (((row - tile_y) * tw + (ix0 - tile_x)) as usize) * 4;
-                let dst = (((row - y) * w + (ix0 - x)) as usize) * 4;
-                out[dst..dst + row_bytes].copy_from_slice(&data[src..src + row_bytes]);
+        let stride = layer.width as usize * 4;
+        let mut out = vec![0u8; w as usize * h as usize * 4];
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let key = (tx, ty);
+                let Some((tile_x, tile_y, tw, th)) = self.tile_dims(key) else {
+                    continue;
+                };
+                let ix0 = tile_x.max(x);
+                let iy0 = tile_y.max(y);
+                let ix1 = (tile_x + tw).min(x + w);
+                let iy1 = (tile_y + th).min(y + h);
+                if ix0 >= ix1 || iy0 >= iy1 {
+                    continue;
+                }
+                let row_bytes = (ix1 - ix0) as usize * 4;
+                let straight = self.straight.get(&key);
+                for row in iy0..iy1 {
+                    let dst = (((row - y) * w + (ix0 - x)) as usize) * 4;
+                    match straight {
+                        Some(data) => {
+                            let src = (((row - tile_y) * tw + (ix0 - tile_x)) as usize) * 4;
+                            out[dst..dst + row_bytes].copy_from_slice(&data[src..src + row_bytes]);
+                        }
+                        None => {
+                            let src = row as usize * stride + ix0 as usize * 4;
+                            out[dst..dst + row_bytes]
+                                .copy_from_slice(&layer.pixels[src..src + row_bytes]);
+                        }
+                    }
+                }
             }
         }
         Some(out)

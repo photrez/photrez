@@ -282,7 +282,7 @@ mod tests {
                 },
                 cx,
                 move |window, cx| {
-                    cx.new(|cx| App::new_with_file_io(window, None, Some(source), file_io, cx))
+                    cx.new(|cx| App::new_sandboxed(window, None, Some(source), file_io, cx))
                 },
             )
             .expect("open test window");
@@ -574,5 +574,58 @@ mod tests {
             assert!(measurement.rendered(at, Some(active_identity)).is_none());
             assert!(measurement.snapshot.render.is_none());
         }
+    }
+    /// The measurement launch must own no user cache and no modal dialog:
+    /// startup recovery would otherwise cover the canvas and swallow pointer
+    /// events, and the autosave timer would write into the real user cache.
+    #[gpui_kit::test]
+    fn measurement_launch_has_no_user_cache_or_modal(cx: &mut gpui_kit::TestAppContext) {
+        use crate::services::settings::FileSettings;
+        let directory = TestDirectory::new();
+        let file_io = Arc::new(
+            LocalFileIo::new(directory.path(), directory.path().join("approvals.json"))
+                .expect("create file boundary"),
+        );
+        cx.update(|cx| {
+            crate::init_gpui_host(cx, None);
+            crate::views::title_bar::init(&cx.svg_renderer());
+            crate::app::load_fonts(cx);
+        });
+        let settings_path = directory.path().join("settings.json");
+        cx.update(|cx| {
+            let bounds = Bounds {
+                origin: Point::default(),
+                size: size(px(1366.), px(820.)),
+            };
+            let (_window, content) = gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    cx.new(|cx| {
+                        App::new_sandboxed(
+                            window,
+                            Some(FileSettings::at(settings_path)),
+                            None,
+                            file_io,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .expect("open test window");
+            cx.read_entity(&content, |app, cx| {
+                assert!(
+                    app.autosave_cache_root.is_none(),
+                    "the measurement launch never owns the user cache"
+                );
+                assert!(
+                    app.state.read(cx).active_dialog.is_none(),
+                    "no modal dialog is open before input dispatch"
+                );
+            });
+        });
     }
 }
