@@ -16,7 +16,7 @@ The normal workflow needs no `CARGO_TARGET_DIR` override; run Cargo from the rep
 cargo test --locked --workspace
 
 # The interactive dev loop; same target directory.
-cargo dev
+cargo xtask dev
 ```
 
 The commands above use the project-local relative targets and need no environment override. If a local `CARGO_TARGET_DIR` override is necessary, use one stable path per workspace and keep the absolute drive path out of shared config; the environment setting overrides the project config.

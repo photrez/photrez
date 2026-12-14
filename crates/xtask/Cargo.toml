@@ -9,8 +9,9 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
-# Scope: `dev` (the PATH wrapper the development loop runs through) and
-# `set-version` (single-source the app version). A command lands when its
-# consumer does, not speculatively.
+# Scope: the tasks cargo cannot do itself: `dev`/`dev-ui` (the PATH wrapper
+# the development loop runs through), `watch` (bacon), `doctor` (environment
+# probe), `ci` (workspace gate) and `set-version` (single-source the app
+# version). A command lands when its consumer does, not speculatively.
 [dependencies]
 serde_json.workspace = true

@@ -7,15 +7,16 @@
 //!     Print rustc, cargo, bacon and linker availability, no writes
 //!
 //! xtask dev [-- <app args>]
-//!     Build and run the app with the gnu linker directory on the child PATH
-//!     (the link chain needs it for ld's DLLs and for windres' bare gcc; plain
-//!     `cargo run` works when the directory is already on PATH).
+//!     Build and run the app. On Windows GNU hosts the MinGW directory goes
+//!     on the child PATH (the link chain needs it for ld's DLLs and for
+//!     windres' bare gcc); other toolchains are untouched, and plain
+//!     `cargo run` works when the directory is already on PATH.
 //!
 //! xtask dev-ui [-- <app args>]
 //!     Same as dev, with the dev-ui profile (app crate at opt-level 0).
 //!
 //! xtask watch [bacon job]
-//!     Rebuild and restart on save through bacon (default job: run).
+//!     Rebuild and restart on save through bacon (default job: dev).
 //!
 //! xtask ci
 //!     Run the workspace gate: format, clippy, and workspace tests.
@@ -27,10 +28,10 @@
 //! ```
 //!
 //! `ci` wraps the same check, clippy, and test commands the runner uses.
-//! The app aliases in
-//! `.cargo/config.toml` (`cargo dev`, `cargo ui`) and these subcommands are
-//! the entry points for humans and agents alike; they read the manifests they
-//! change and write nothing outside the working tree.
+//! These subcommands, reached through the `xtask` alias in
+//! `.cargo/config.toml`, are the entry points for humans and agents alike;
+//! they read the manifests they change and write nothing outside the working
+//! tree.
 
 mod ci;
 mod dev;
@@ -67,12 +68,13 @@ fn print_help() {
          \x20 xtask doctor\n\
          \x20     Print toolchain, bacon and linker availability.\n\
          \x20 xtask dev [-- <app args>]\n\
-         \x20     Build and run the app with the gnu linker directory on the\n\
-         \x20     child PATH.\n\
+         \x20     Build and run the app. On Windows GNU hosts, the MinGW\n\
+         \x20     directory goes on the child PATH; other toolchains are\n\
+         \x20     untouched.\n\
          \x20 xtask dev-ui [-- <app args>]\n\
          \x20     Same as dev, with the dev-ui profile.\n\
          \x20 xtask watch [bacon job]\n\
-         \x20     Rebuild and restart on save through bacon (job: run).\n\
+         \x20     Rebuild and restart on save through bacon (job: dev).\n\
          \x20 xtask set-version <semver>\n\
          \x20     Rewrite the app crate version in one place and confirm it\n\
          \x20     through cargo metadata. A lower number is refused, and a\n\

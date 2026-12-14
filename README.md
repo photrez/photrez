@@ -147,9 +147,8 @@ PSD import and export are not implemented.
 Use the Rust toolchain pinned by `rust-toolchain.toml`. Run `cargo xtask doctor` once on a fresh clone to see the toolchain, linker, and `bacon` status.
 
 ```bash
-cargo dev                          # Run the app with the dev profile
-cargo xtask dev                    # Same, with the Windows GNU linker directory on PATH
-cargo ui                           # UI iteration profile, photrez at opt-level 0
+cargo xtask dev                    # Run the app (MinGW PATH fix only on Windows GNU)
+cargo xtask dev-ui                 # UI iteration profile, photrez at opt-level 0
 cargo xtask watch                  # Rebuild and restart the app on save (hot reload)
 bacon                              # Save-triggered cargo check -p photrez
 cargo build --release -p photrez   # Release binary at target/release/photrez
@@ -162,9 +161,11 @@ cargo xtask dev        # build and run with the GNU linker directory on PATH
 cargo xtask dev-ui     # same, dev-ui profile (app crate at opt-level 0)
 cargo xtask watch      # rebuild and restart on save through bacon
 cargo xtask doctor     # toolchain, bacon and linker probe
+cargo xtask ci         # format, clippy and workspace tests
+cargo xtask set-version <semver>  # single-source the app version
 ```
 
-A compiled Rust app cannot reload modules in place, so the hot reload loop is rebuild and restart on save: `bacon run` (dev profile) or `bacon run-ui` (UI profile). See `CONTRIBUTING.md` for the full task list and the one-time `cargo install --locked bacon` setup.
+A compiled Rust app cannot reload modules in place, so the hot reload loop is rebuild and restart on save: `bacon dev` (dev profile) or `bacon dev-ui` (UI profile). See `CONTRIBUTING.md` for the full task list and the one-time `cargo install --locked bacon` setup.
 
 Workspace checks:
 

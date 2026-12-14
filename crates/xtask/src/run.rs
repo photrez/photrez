@@ -44,11 +44,11 @@ pub(crate) fn program_cmd(program: &str, args: &[String]) -> i32 {
 }
 
 /// `cargo xtask watch`: rebuild and restart the app on save through bacon.
-/// The `run` job in `bacon.toml` holds the restart strategy; a job name may
-/// be passed as the only argument (`cargo xtask watch run-ui`).
+/// The `dev` job in `bacon.toml` holds the restart strategy; a job name may
+/// be passed as the only argument (`cargo xtask watch dev-ui`).
 pub(crate) fn watch(extra: &[String]) -> i32 {
     if extra.is_empty() {
-        program_cmd("bacon", &["run".to_owned()])
+        program_cmd("bacon", &["dev".to_owned()])
     } else {
         program_cmd("bacon", extra)
     }
