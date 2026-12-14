@@ -22,8 +22,8 @@ const MINGW_BIN_CANDIDATES: &[&str] = &[
     r"%USERPROFILE%\scoop\apps\msys2\current\mingw64\bin",
 ];
 
-/// Directory holding `gcc.exe` for the gnu link chain, or `None` when no
-/// known MSYS2 installation exists on the system.
+/// Directory holding `gcc.exe` for the gnu link chain: a known MSYS2
+/// installation first, then whatever `gcc.exe` already resolves to on `PATH`.
 pub(crate) fn find_mingw_bin() -> Option<PathBuf> {
     for candidate in MINGW_BIN_CANDIDATES {
         let dir = PathBuf::from(expand_user_profile(candidate));
@@ -31,7 +31,13 @@ pub(crate) fn find_mingw_bin() -> Option<PathBuf> {
             return Some(dir);
         }
     }
-    None
+    let path = std::env::var_os("PATH")?;
+    first_gcc_dir(std::env::split_paths(&path))
+}
+
+/// The first directory in `paths` that holds `gcc.exe`.
+fn first_gcc_dir(mut paths: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    paths.find(|dir| dir.join("gcc.exe").is_file())
 }
 
 /// The active toolchain's host triple, for example
@@ -125,5 +131,25 @@ fn run_inner(args: &[String], profile: Option<&str>) -> i32 {
             eprintln!("xtask dev: failed to start cargo: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gcc_dir_skips_entries_without_gcc() {
+        let root = std::env::temp_dir().join(format!("photrez-xtask-gcc-{}", std::process::id()));
+        let empty = root.join("empty");
+        let with_gcc = root.join("with-gcc");
+        std::fs::create_dir_all(&empty).expect("create empty dir");
+        std::fs::create_dir_all(&with_gcc).expect("create gcc dir");
+        std::fs::write(with_gcc.join("gcc.exe"), b"").expect("write gcc");
+
+        let found = first_gcc_dir(vec![empty, with_gcc.clone()].into_iter());
+        assert_eq!(found, Some(with_gcc));
+
+        std::fs::remove_dir_all(&root).expect("remove fixture");
     }
 }
