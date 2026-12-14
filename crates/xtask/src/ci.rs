@@ -78,15 +78,13 @@ pub(crate) fn run_ci() -> i32 {
                 "warnings",
             ],
         ),
-        ("storage tests", vec!["test", "-p", "photrez-storage"]),
-        ("agent tests", vec!["test", "-p", "photrez-agent"]),
     ];
     // nextest isolates each test in its own process but does not run
     // doctests; without it, the plain workspace run covers both.
     if nextest_available() {
         steps.push((
             "workspace tests (nextest)",
-            vec!["nextest", "run", "--workspace"],
+            vec!["nextest", "run", "--workspace", "--profile", "ci"],
         ));
         steps.push(("doc tests", vec!["test", "--doc", "--workspace"]));
     } else {

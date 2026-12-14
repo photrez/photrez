@@ -1,15 +1,16 @@
 # Save-triggered jobs for the Photrez workspace (https://dystroy.org/bacon/).
 #
 # `bacon` runs the default job on start and re-runs it on save. Press a key to
-# switch jobs. `run` and `run-ui` rebuild the app and restart it on save,
+# switch jobs. `dev` and `dev-ui` rebuild the app and restart it on save,
 # which is the hot reload for a native binary (there is no in-process module
 # reload in a compiled Rust app, so rebuild plus restart is the fast loop).
-# Both route through `cargo xtask dev`, so the Windows GNU linker directory
-# lands on the child PATH without a manual step.
+# Both route through `cargo run -p xtask -- dev`, so the Windows GNU linker
+# directory lands on the child PATH without a manual step, and a cargo-fork
+# alias cannot change what they run.
 #
 # Run from the repository root: `bacon` for the default check job,
 # `bacon clippy` for the workspace lint gate, `bacon nextest` for the test
-# suite, `bacon run` for the watch loop, `cargo xtask watch` for the same loop.
+# suite, `bacon dev` for the watch loop, `cargo xtask watch` for the same loop.
 default_job = "check"
 
 [jobs.check]
@@ -27,15 +28,15 @@ need_stdout = false
 # Rebuild and restart the app on every save. `background = false` shows the
 # app output live, and `kill_then_restart` restarts it as soon as a save lands
 # so the loop never needs a manual relaunch.
-[jobs.run]
-command = ["cargo", "xtask", "dev"]
+[jobs.dev]
+command = ["cargo", "run", "-p", "xtask", "--", "dev"]
 need_stdout = true
 background = false
 on_change_strategy = "kill_then_restart"
 allow_warnings = true
 
-[jobs.run-ui]
-command = ["cargo", "xtask", "dev-ui"]
+[jobs.dev-ui]
+command = ["cargo", "run", "-p", "xtask", "--", "dev-ui"]
 need_stdout = true
 background = false
 on_change_strategy = "kill_then_restart"

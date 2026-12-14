@@ -144,5 +144,5 @@ because it has not been built yet.
 | Status | Capability |
 | --- | --- |
 | Shipped | Tag-triggered release workflow builds Windows, macOS and Linux and attaches `Photrez-<tag>-windows-x64.zip`, `Photrez-<tag>-macos-arm64.tar.gz` and `Photrez-<tag>-linux-x64.tar.gz` (executable plus `LICENSE`, `NOTICE`, `THIRD_PARTY.md`) and a `SHA256SUMS` file to the draft GitHub Release. |
-| Shipped | Dev loop commands: `cargo dev`, `cargo xtask dev` (Windows GNU PATH wrapper), `cargo ui`, and the `bacon` check loop, as documented in `README.md`. |
+| Shipped | Dev loop commands: `cargo xtask dev` (Windows GNU PATH wrapper), `cargo xtask dev-ui`, and the `bacon` check loop with `bacon dev` / `bacon dev-ui`, as documented in `README.md`. |
 | Not implemented | Code-signed installers and an auto-updater; releases are unsigned portable archives verified via `SHA256SUMS`. |

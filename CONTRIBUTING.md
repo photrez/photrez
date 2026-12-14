@@ -67,9 +67,8 @@ a particular Cargo binary. Run these from the repository root:
 
 ```bash
 cargo build
-cargo dev             # Run the app with the dev profile
-cargo ui              # UI iteration profile
-cargo xtask dev       # Same as cargo dev, with the MinGW directory on PATH on GNU hosts
+cargo xtask dev       # Run the app; MinGW on PATH only on Windows GNU hosts
+cargo xtask dev-ui    # UI iteration profile
 cargo xtask watch     # Rebuild and restart the app on save
 bacon                 # Save-triggered cargo check -p photrez
 ```
@@ -85,12 +84,12 @@ A compiled Rust app cannot reload modules in place, so the fast loop is
 rebuild and restart on save. The `bacon.toml` file defines it:
 
 ```bash
-bacon run       # rebuild and restart the app on save (dev profile)
-bacon run-ui    # same, dev-ui profile
+bacon dev       # rebuild and restart the app on save (dev profile)
+bacon dev-ui    # same, dev-ui profile
 cargo xtask watch
 ```
 
-Both `run` jobs set `background = false` and `on_change_strategy =
+Both `dev` jobs set `background = false` and `on_change_strategy =
 "kill_then_restart"`, so the app restarts as soon as a save lands. State is
 lost on each restart. While `bacon` runs, plain `cargo check`, `cargo test`
 and `cargo clippy` stay the source of truth for correctness. Install `bacon`
@@ -102,12 +101,12 @@ the default `check` job.
 `cargo xtask` is the task crate for this workspace. It needs only `cargo`,
 `rustc`, and the repository itself, so it works on a fresh clone with no
 extra install. It holds only the tasks plain cargo cannot do on its own:
-running the app with the MinGW directory on `PATH` on GNU hosts, watching
+running the app with the MinGW directory on `PATH` on Windows GNU hosts, watching
 rebuilds through `bacon`, probing the environment, bumping the version, and
 running the workspace gate as one command.
 
 ```bash
-cargo xtask dev       # build and run, MinGW directory on child PATH on GNU hosts
+cargo xtask dev       # build and run, MinGW on child PATH on Windows GNU hosts
 cargo xtask dev-ui    # same, dev-ui profile (app crate at opt-level 0)
 cargo xtask watch     # rebuild and restart on save through bacon
 cargo xtask doctor    # toolchain, bacon and linker probe
@@ -115,9 +114,9 @@ cargo xtask ci        # format, clippy, and workspace tests
 cargo xtask set-version <semver>  # single-source the app version
 ```
 
-The matching aliases in `.cargo/config.toml` are `cargo dev`, `cargo ui`,
-`cargo verify` (clippy with warnings denied) and `cargo doctor`. Extra
-arguments after `dev` and `dev-ui` are forwarded to the app after `--`.
+`.cargo/config.toml` defines only the `xtask` alias, so `cargo xtask
+<command>` is the single entry point for each task. Extra arguments after
+`dev` and `dev-ui` are forwarded to the app after `--`.
 
 ### Headless agent operations
 

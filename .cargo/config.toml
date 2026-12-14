@@ -15,19 +15,13 @@
 # here would break a machine that sets `-fuse-ld=lld` locally.
 # gpui-pre's windres still needs the MinGW directory.
 
-# Workspace-wide entry points. The measurement binaries live in
+# Workspace-wide entry points. Everything else lives under `cargo xtask`
+# (`dev`, `dev-ui`, `watch`, `doctor`, `ci`, `set-version`), so there is one
+# canonical entry point per task. The measurement binaries live in
 # `crates/bench` (`photrez-bench`), so the `dev` loop never selects one.
-# On a machine whose PATH lacks the gnu linker directory, use
-# `cargo xtask dev` instead - it prepends the directory to the child PATH.
 # Alias names must not collide with built-in commands (`check`, `test`, ...);
 # the workspace tasks live under `cargo xtask` for that reason.
 [alias]
-dev = ["run", "-p", "photrez"]
-# UI iteration profile: same dev settings, app crate at opt-level 0.
-ui = ["run", "--profile", "dev-ui", "-p", "photrez"]
-verify = ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]
-# Environment probe: rustc, cargo, bacon and linker availability.
-doctor = ["xtask", "doctor"]
 # Standard xtask bootstrap: `cargo xtask <args>` runs the workspace task crate.
 xtask = ["run", "--package", "xtask", "--"]
 
