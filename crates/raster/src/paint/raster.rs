@@ -61,6 +61,9 @@ pub(crate) fn stamp_pixel(dst: &mut [u8], tip_color: &[u8], sa: u32, eraser: boo
 
 pub(crate) fn premul_pixel(px: &[u8]) -> [u8; 4] {
     let a = px[3] as u32;
+    if a == 255 {
+        return [px[0], px[1], px[2], 255];
+    }
     if a == 0 {
         return [0, 0, 0, 0];
     }
@@ -161,6 +164,9 @@ pub fn tiles_in_rect(x0: i64, y0: i64, x1: i64, y1: i64, w: i64, h: i64) -> Vec<
 
 pub(crate) fn unpremul(buf: &[u8], i: usize) -> [u8; 4] {
     let a = buf[i + 3] as u32;
+    if a == 255 {
+        return [buf[i], buf[i + 1], buf[i + 2], 255];
+    }
     if a == 0 {
         return [0, 0, 0, 0];
     }

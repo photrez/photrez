@@ -6,16 +6,18 @@
 //! re-rasterized from its first dab.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use crate::layer::PixelLayer;
 use crate::paint::raster::{
-    RasterDab, RasterTip, dirty_tiles_in_dabs, premul_pixel, stamp_pixel, unpremul,
+    RasterDab, RasterTip, dirty_tiles_in_dabs, mul_div_255, premul_pixel, stamp_pixel, unpremul,
 };
+use crate::parallel::{WorkerPool, bounded_workers, scoped_map};
 use crate::tile::TilePatch;
 
 /// Canonical and display tiles share this edge.
 pub const STROKE_TILE: u32 = 256;
-/// Below this many tiles one scope is cheaper than a thread split.
+/// Below this many tiles one dispatch is not worth its bookkeeping.
 const PARALLEL_TILES: usize = 4;
 
 #[derive(Default)]
@@ -33,6 +35,8 @@ pub struct ActiveStrokeBuffer {
     premultiply_us: u64,
     /// Accumulated time spent stamping dabs.
     raster_us: u64,
+    /// Persistent workers, created on the first multi-tile dispatch only.
+    pool: Option<WorkerPool>,
 }
 
 fn tile_extent(full: u32, origin: u32) -> u32 {
@@ -77,19 +81,9 @@ impl ActiveStrokeBuffer {
         if self.tiles.contains_key(&key) {
             return;
         }
-        let Some((x, y, w, h)) = self.tile_dims(key) else {
-            return;
-        };
-        let stride = layer.width as usize * 4;
-        let row_bytes = w as usize * 4;
-        let mut data = Vec::with_capacity(row_bytes * h as usize);
-        for row in 0..h as usize {
-            let start = (y as usize + row) * stride + x as usize * 4;
-            for px in layer.pixels[start..start + row_bytes].as_chunks::<4>().0 {
-                data.extend_from_slice(&premul_pixel(px));
-            }
+        if let Some(data) = seed_tile_data(layer, key, self.width, self.height) {
+            self.tiles.insert(key, data);
         }
-        self.tiles.insert(key, data);
     }
 
     /// Stamp only the newly emitted dabs into the sparse tiles.
@@ -117,8 +111,25 @@ impl ActiveStrokeBuffer {
             }
         }
         let seed_started = std::time::Instant::now();
-        for key in &touched {
-            self.seed_tile(layer, *key);
+        let missing: Vec<(u32, u32)> = touched
+            .iter()
+            .copied()
+            .filter(|key| !self.tiles.contains_key(key))
+            .collect();
+        if missing.len() >= PARALLEL_TILES {
+            let (width, height) = (self.width, self.height);
+            let seeded = scoped_map(&missing, bounded_workers(), |key| {
+                (*key, seed_tile_data(layer, *key, width, height))
+            });
+            for (key, data) in seeded {
+                if let Some(data) = data {
+                    self.tiles.insert(key, data);
+                }
+            }
+        } else {
+            for key in missing {
+                self.seed_tile(layer, key);
+            }
         }
         self.premultiply_us = self
             .premultiply_us
@@ -129,28 +140,32 @@ impl ActiveStrokeBuffer {
             .copied()
             .filter(|key| self.tiles.contains_key(key))
             .collect();
-        let mut dims: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
+        let plan = StampPlan::new(tip);
+        let mut jobs: Vec<StampJob> = Vec::with_capacity(keys.len());
         for key in &keys {
-            if let Some((_, _, tw, th)) = self.tile_dims(*key) {
-                dims.insert(*key, (tw, th));
+            let Some((_, _, tw, th)) = self.tile_dims(*key) else {
+                continue;
+            };
+            if let Some(tile) = self.tiles.remove(key) {
+                jobs.push((*key, tile, tw, th));
             }
         }
-        if dims.len() >= PARALLEL_TILES {
-            let tiles = &mut self.tiles;
-            std::thread::scope(|scope| {
-                for (key, tile) in tiles.iter_mut() {
-                    let Some((tw, th)) = dims.get(key).copied() else {
-                        continue;
-                    };
-                    let key = *key;
-                    scope.spawn(move || stamp_tile(tile, tw, th, key, dabs, brush, eraser, tip));
-                }
+        if jobs.len() >= PARALLEL_TILES {
+            let pool = self.pool.get_or_insert_with(WorkerPool::bounded);
+            let dabs: Arc<[RasterDab]> = dabs.to_vec().into();
+            let tip_data: Arc<[u8]> = tip.data.into();
+            let stamped = pool.map(jobs, move |(key, mut tile, tw, th)| {
+                let tip = plan.tip(&tip_data);
+                stamp_tile(&mut tile, tw, th, key, &dabs, brush, eraser, &tip, &plan);
+                (key, tile)
             });
+            for (key, tile) in stamped {
+                self.tiles.insert(key, tile);
+            }
         } else {
-            for (key, (tw, th)) in dims {
-                if let Some(tile) = self.tiles.get_mut(&key) {
-                    stamp_tile(tile, tw, th, key, dabs, brush, eraser, tip);
-                }
+            for (key, mut tile, tw, th) in jobs {
+                stamp_tile(&mut tile, tw, th, key, dabs, brush, eraser, tip, &plan);
+                self.tiles.insert(key, tile);
             }
         }
         for key in keys {
@@ -246,25 +261,21 @@ impl ActiveStrokeBuffer {
             .filter(|key| self.tiles.contains_key(key))
             .collect();
         if missing.len() >= PARALLEL_TILES {
-            let tiles = &self.tiles;
-            let straight = &mut self.straight;
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = missing
-                    .iter()
-                    .map(|key| {
-                        let data = &tiles[key];
-                        scope.spawn(move || (*key, unpremul_tile(data)))
-                    })
-                    .collect();
-                for handle in handles {
-                    match handle.join() {
-                        Ok((key, data)) => {
-                            straight.insert(key, data);
-                        }
-                        Err(payload) => std::panic::resume_unwind(payload),
-                    }
+            let mut jobs: Vec<((u32, u32), Vec<u8>)> = Vec::with_capacity(missing.len());
+            for key in missing {
+                if let Some(tile) = self.tiles.remove(&key) {
+                    jobs.push((key, tile));
                 }
+            }
+            let pool = self.pool.get_or_insert_with(WorkerPool::bounded);
+            let converted = pool.map(jobs, |(key, tile)| {
+                let straight = unpremul_tile(&tile);
+                (key, tile, straight)
             });
+            for (key, tile, straight) in converted {
+                self.tiles.insert(key, tile);
+                self.straight.insert(key, straight);
+            }
         } else {
             for key in missing {
                 let data = unpremul_tile(&self.tiles[&key]);
@@ -286,6 +297,7 @@ impl ActiveStrokeBuffer {
         if layer.width != self.width || layer.height != self.height {
             return (Vec::new(), 0);
         }
+        let plan = StampPlan::new(tip);
         for tref in dirty_tiles_in_dabs(self.width as usize, self.height as usize, brush, all_dabs)
         {
             let key = (
@@ -300,7 +312,7 @@ impl ActiveStrokeBuffer {
                 continue;
             };
             if let Some(tile) = self.tiles.get_mut(&key) {
-                stamp_tile(tile, tw, th, key, all_dabs, brush, eraser, tip);
+                stamp_tile(tile, tw, th, key, all_dabs, brush, eraser, tip, &plan);
             }
         }
         let mut keys: Vec<(u32, u32)> = self.tiles.keys().copied().collect();
@@ -336,6 +348,29 @@ fn unpremul_tile(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// One sparse tile's premultiplied bytes, read from the canonical layer.
+fn seed_tile_data(layer: &PixelLayer, key: (u32, u32), width: u32, height: u32) -> Option<Vec<u8>> {
+    let x = key.0.checked_mul(STROKE_TILE)?;
+    let y = key.1.checked_mul(STROKE_TILE)?;
+    let w = tile_extent(width, x);
+    let h = tile_extent(height, y);
+    if w == 0 || h == 0 || layer.width != width || layer.height != height {
+        return None;
+    }
+    let stride = layer.width as usize * 4;
+    let row_bytes = w as usize * 4;
+    let mut data = vec![0u8; row_bytes * h as usize];
+    for row in 0..h as usize {
+        let start = (y as usize + row) * stride + x as usize * 4;
+        let source = layer.pixels[start..start + row_bytes].as_chunks::<4>().0;
+        let target = data[row * row_bytes..][..row_bytes].as_chunks_mut::<4>().0;
+        for (dst, src) in target.iter_mut().zip(source) {
+            *dst = premul_pixel(src);
+        }
+    }
+    Some(data)
+}
+
 /// Tile keys one dab can stamp, using the rasterizer's own clamped stamp box.
 fn dab_tiles(dab: &RasterDab, brush: f64, width: u32, height: u32) -> Vec<(u32, u32)> {
     let r = brush / 2.0;
@@ -360,6 +395,73 @@ fn dab_tiles(dab: &RasterDab, brush: f64, width: u32, height: u32) -> Vec<(u32, 
     out
 }
 
+/// What one tip contributes that is the same for every dab and tile: its
+/// dimensions and, when every texel shares one RGB, that colour. The app's
+/// tips are an alpha mask over one colour, so the constant case is the hot one.
+#[derive(Clone)]
+struct StampPlan {
+    width: usize,
+    height: usize,
+    color: Option<[u8; 3]>,
+    /// Premultiplied source per channel and 8-bit stamp alpha, so the blend
+    /// loop does not divide for the source term on every pixel.
+    source: [[u32; 256]; 3],
+}
+
+impl StampPlan {
+    fn new(tip: &RasterTip<'_>) -> Self {
+        let color = tip
+            .data
+            .as_chunks::<4>()
+            .0
+            .split_first()
+            .and_then(|(first, rest)| {
+                let rgb = [first[0], first[1], first[2]];
+                rest.iter()
+                    .all(|px| px[0] == rgb[0] && px[1] == rgb[1] && px[2] == rgb[2])
+                    .then_some(rgb)
+            });
+        let mut source = [[0u32; 256]; 3];
+        if let Some(rgb) = color {
+            for (channel, table) in source.iter_mut().enumerate() {
+                for (alpha, slot) in table.iter_mut().enumerate() {
+                    *slot = mul_div_255(rgb[channel] as u32, alpha as u32);
+                }
+            }
+        }
+        Self {
+            width: tip.width,
+            height: tip.height,
+            color,
+            source,
+        }
+    }
+
+    fn tip<'a>(&self, data: &'a [u8]) -> RasterTip<'a> {
+        RasterTip {
+            width: self.width,
+            height: self.height,
+            data,
+        }
+    }
+}
+
+/// The non-zero mask span of one tip row, as offsets into a `tip_xs` list.
+fn mask_span(tip_xs: &[u32], mask_row: &[u8]) -> Option<(usize, usize)> {
+    let start = tip_xs
+        .iter()
+        .position(|tx| mask_row[*tx as usize * 4 + 3] != 0)?;
+    let end = tip_xs
+        .iter()
+        .rposition(|tx| mask_row[*tx as usize * 4 + 3] != 0)
+        .map(|index| index + 1)
+        .unwrap_or(start);
+    Some((start, end))
+}
+
+/// One stamp dispatch: tile key, tile buffer, and the tile's width/height.
+type StampJob = ((u32, u32), Vec<u8>, u32, u32);
+
 #[allow(clippy::too_many_arguments)] // tile identity plus the stamp record
 fn stamp_tile(
     tile: &mut [u8],
@@ -370,6 +472,7 @@ fn stamp_tile(
     brush: f64,
     eraser: bool,
     tip: &RasterTip<'_>,
+    plan: &StampPlan,
 ) {
     let tile_x = key.0 * STROKE_TILE;
     let tile_y = key.1 * STROKE_TILE;
@@ -395,24 +498,90 @@ fn stamp_tile(
             continue;
         }
         let dab_alpha = (dab.alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+        if dab_alpha == 0 {
+            continue;
+        }
         tip_xs.clear();
         tip_xs.extend((ix0..ix1).map(|px| {
             ((px as f64 + 0.5 - fx) * iw as f64 / stamp)
                 .floor()
                 .clamp(0.0, iw.saturating_sub(1) as f64) as u32
         }));
+        let column_base = (ix0 - tile_x as i64) as usize;
+        let color = plan.color;
         for py in row0..row1 {
             let tip_y = ((py as f64 + 0.5 - fy) * ih as f64 / stamp)
                 .floor()
                 .clamp(0.0, ih.saturating_sub(1) as f64) as usize;
-            let row_base = tip_y * iw;
+            let mask_row = &tip.data[tip_y * iw * 4..][..iw * 4];
             let local_row = (py - tile_y as i64) as usize * tw as usize;
-            for px in ix0..ix1 {
-                let ti = (row_base + tip_xs[(px - ix0) as usize] as usize) * 4;
-                let sa = crate::paint::raster::mul_div_255(tip.data[ti + 3] as u32, dab_alpha);
-                let di = (local_row + (px - tile_x as i64) as usize) * 4;
-                let dst = &mut tile[di..di + 4];
-                stamp_pixel(dst, &tip.data[ti..ti + 4], sa, eraser);
+            let row = &mut tile[local_row * 4..][..tw as usize * 4];
+            match color {
+                Some(color) => {
+                    let Some((start, end)) = mask_span(&tip_xs, mask_row) else {
+                        continue;
+                    };
+                    let span = &mut row[(column_base + start) * 4..(column_base + end) * 4];
+                    if eraser {
+                        for (dst, &tx) in span
+                            .as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(&tip_xs[start..end])
+                        {
+                            let sa = mul_div_255(mask_row[tx as usize * 4 + 3] as u32, dab_alpha);
+                            if sa == 0 {
+                                continue;
+                            }
+                            if sa == 255 {
+                                dst.fill(0);
+                                continue;
+                            }
+                            let inv = 255 - sa;
+                            for slot in dst.iter_mut() {
+                                *slot = mul_div_255(*slot as u32, inv) as u8;
+                            }
+                        }
+                    } else {
+                        let source = &plan.source;
+                        for (dst, &tx) in span
+                            .as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(&tip_xs[start..end])
+                        {
+                            let sa = mul_div_255(mask_row[tx as usize * 4 + 3] as u32, dab_alpha);
+                            if sa == 0 {
+                                continue;
+                            }
+                            if sa == 255 {
+                                dst[0] = color[0];
+                                dst[1] = color[1];
+                                dst[2] = color[2];
+                                dst[3] = 255;
+                                continue;
+                            }
+                            let inv = 255 - sa;
+                            let alpha = sa as usize;
+                            dst[0] =
+                                (source[0][alpha] + mul_div_255(dst[0] as u32, inv)).min(255) as u8;
+                            dst[1] =
+                                (source[1][alpha] + mul_div_255(dst[1] as u32, inv)).min(255) as u8;
+                            dst[2] =
+                                (source[2][alpha] + mul_div_255(dst[2] as u32, inv)).min(255) as u8;
+                            dst[3] = (sa + mul_div_255(dst[3] as u32, inv)).min(255) as u8;
+                        }
+                    }
+                }
+                None => {
+                    for px in ix0..ix1 {
+                        let ti = (tip_y * iw + tip_xs[(px - ix0) as usize] as usize) * 4;
+                        let sa = mul_div_255(tip.data[ti + 3] as u32, dab_alpha);
+                        let di = (local_row + (px - tile_x as i64) as usize) * 4;
+                        let dst = &mut tile[di..di + 4];
+                        stamp_pixel(dst, &tip.data[ti..ti + 4], sa, eraser);
+                    }
+                }
             }
         }
     }
@@ -552,6 +721,31 @@ mod tests {
         assert_parity(&layer, &[dab(590.0, 390.0, 0.9)], false, 64.0, &tip_data);
     }
 
+    /// A tip whose RGB varies per texel keeps the general per-pixel colour
+    /// path; it must produce the same bytes as the batch rasterizer too.
+    #[test]
+    fn incremental_commit_matches_the_batch_rasterizer_for_a_varied_tip() {
+        let edge = 7usize;
+        let mut tip_data = Vec::with_capacity(edge * edge * 4);
+        for y in 0..edge {
+            for x in 0..edge {
+                let dx = x as f64 - 3.0;
+                let dy = y as f64 - 3.0;
+                let alpha = (255.0 * (1.0 - (dx * dx + dy * dy).sqrt() / 4.0).clamp(0.0, 1.0))
+                    .round() as u8;
+                tip_data.extend_from_slice(&[
+                    (x * 31) as u8,
+                    (y * 47) as u8,
+                    ((x + y) * 17) as u8,
+                    alpha,
+                ]);
+            }
+        }
+        let layer = base_layer(600, 400);
+        assert_parity(&layer, &[dab(300.0, 180.0, 0.9)], false, 120.0, &tip_data);
+        assert_parity(&layer, &[dab(300.0, 180.0, 0.9)], true, 90.0, &tip_data);
+    }
+
     #[test]
     fn undabbed_semi_transparent_pixels_keep_the_premultiply_round_trip() {
         let tip_data = test_tip();
@@ -589,6 +783,95 @@ mod tests {
             .expect("the dab keeps tile 0,0 dirty");
         let at = ((py as usize * 256) + px as usize) * 4;
         assert_eq!(&tile.data[at..at + 4], &expected);
+    }
+
+    /// Phase breakdown for the 800 px stroke shape the input baseline uses:
+    /// a 4096x1024 layer, 40 moves across the usable width, one dab per move.
+    /// Ignored so normal `cargo test` is unaffected; run with:
+    ///   cargo test -p photrez-raster --lib stroke_buffer_bench_phases -- --ignored --nocapture
+    #[test]
+    #[ignore = "timing probe: run explicitly when changing the stroke kernels"]
+    fn stroke_buffer_bench_phases() {
+        let layer = base_layer(4096, 1024);
+        let tip_data = test_tip();
+        let tip = RasterTip {
+            width: 7,
+            height: 7,
+            data: &tip_data,
+        };
+        let brush = 800.0f64;
+        let margin = 401.0f64;
+        let usable = 4096.0 - margin * 2.0;
+        let moves = 40usize;
+        let dabs: Vec<RasterDab> = (0..moves)
+            .map(|step| {
+                let fraction = (step + 1) as f64 / moves as f64;
+                dab(margin + usable * fraction, margin, 0.8)
+            })
+            .collect();
+        // Warm the allocator and the page cache once.
+        let mut warm = ActiveStrokeBuffer::new(layer.width, layer.height);
+        warm.stamp(&layer, &dabs[..1], brush, false, &tip);
+        let _ = warm.into_patches(&layer, &dabs[..1], brush, false, &tip);
+
+        let mut buffer = ActiveStrokeBuffer::new(layer.width, layer.height);
+        for one in &dabs {
+            buffer.stamp(&layer, std::slice::from_ref(one), brush, false, &tip);
+            let _ = buffer.take_pending_tiles();
+        }
+        let premultiply_us = buffer.premultiply_us();
+        let raster_us = buffer.raster_us();
+        let (patches, patch_us) = buffer.into_patches(&layer, &dabs, brush, false, &tip);
+        println!(
+            "stroke probe (4096x1024, brush 800, {moves} moves): premultiply_us {premultiply_us}, \
+             raster_us {raster_us}, patch_us {patch_us}, patches {}",
+            patches.len()
+        );
+        // What part of raster_us is thread spawn? One scope per move with the
+        // 16 tiles an 800 px dab can touch, each thread doing nothing.
+        let spawn_started = std::time::Instant::now();
+        for _ in 0..moves {
+            std::thread::scope(|scope| {
+                for _ in 0..16 {
+                    scope.spawn(|| {});
+                }
+            });
+        }
+        println!(
+            "spawn-only probe ({} scopes x 16 empty threads): {} us",
+            moves,
+            spawn_started.elapsed().as_micros()
+        );
+        // The pool's bookkeeping alone for the same 640 tile jobs.
+        let pool = WorkerPool::bounded();
+        let dispatch_started = std::time::Instant::now();
+        let done = pool.map((0..moves * 16).collect(), |_| ());
+        println!(
+            "pool dispatch probe ({} empty jobs): {} us ({} done)",
+            moves * 16,
+            dispatch_started.elapsed().as_micros(),
+            done.len()
+        );
+        // Column mapping is one float chain per dab column, per tile.
+        let map_started = std::time::Instant::now();
+        let mut sink = 0u64;
+        for one in &dabs {
+            for tile in 0..16u32 {
+                let left = (one.x - 400.0).max(tile as f64 * 256.0);
+                for px in 0..256u32 {
+                    sink = sink.wrapping_add(
+                        ((left + px as f64 + 0.5 - (one.x - 400.0)) * 7.0 / 800.0)
+                            .floor()
+                            .clamp(0.0, 6.0) as u64,
+                    );
+                }
+            }
+        }
+        println!(
+            "tip column mapping probe ({} dabs x 16 tiles x 256 columns): {} us (sink {sink})",
+            dabs.len(),
+            map_started.elapsed().as_micros()
+        );
     }
 
     #[test]

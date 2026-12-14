@@ -813,6 +813,8 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLaye
     ) else {
         return;
     };
+    let normal = matches!(layer.blend_mode, BlendMode::Normal);
+    let opaque_opacity = layer.opacity == 255;
     for y in top..bottom {
         let layer_y = (y - offset_y) as usize;
         let source_y = (if transform.flip_v {
@@ -820,26 +822,92 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLaye
         } else {
             layer_y
         }) - source_y0;
-        for x in left..right {
-            let layer_x = (x - offset_x) as usize;
-            let source_x = (if transform.flip_h {
-                layer_width - 1 - layer_x
+        let width = (right - left) as usize;
+        let dst_start = (((y - region.y as i64) as usize * region.width as usize)
+            + (left - region.x as i64) as usize)
+            * 4;
+        let dst_row = &mut out[dst_start..][..width * 4];
+        let src_start = source_y * crop_width * 4;
+        let src_row = &source[src_start..][..width * 4];
+        if normal && opaque_opacity {
+            let all_opaque = src_row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255);
+            if all_opaque && !transform.flip_h {
+                dst_row.copy_from_slice(src_row);
+            } else if transform.flip_h {
+                for (dst, src) in dst_row
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src_row.as_chunks::<4>().0.iter().rev())
+                {
+                    over_normal_opaque(dst, *src);
+                }
             } else {
-                layer_x
-            }) - source_x0;
-            let src = (source_y * crop_width + source_x) * 4;
-            let dst = (((y - region.y as i64) as usize * region.width as usize)
-                + (x - region.x as i64) as usize)
-                * 4;
-            let Some(src_pixel) = pixel_at(&source, src) else {
-                continue;
-            };
-            let Some(dst_pixel) = pixel_at_mut(out, dst) else {
-                continue;
-            };
-            source_over(dst_pixel, src_pixel, layer.opacity, layer.blend_mode);
+                for (dst, src) in dst_row
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src_row.as_chunks::<4>().0)
+                {
+                    over_normal_opaque(dst, *src);
+                }
+            }
+        } else if transform.flip_h {
+            for (dst, src) in dst_row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src_row.as_chunks::<4>().0.iter().rev())
+            {
+                source_over(dst, *src, layer.opacity, layer.blend_mode);
+            }
+        } else {
+            for (dst, src) in dst_row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src_row.as_chunks::<4>().0)
+            {
+                source_over(dst, *src, layer.opacity, layer.blend_mode);
+            }
         }
     }
+}
+
+/// Source-over for the common case of a normal blend at full opacity: the
+/// same arithmetic as [`source_over`] with the mode and opacity work hoisted.
+fn over_normal_opaque(dst: &mut [u8; 4], src: [u8; 4]) {
+    let sa = src[3] as u32;
+    if sa == 0 {
+        return;
+    }
+    if sa == 255 {
+        *dst = src;
+        return;
+    }
+    let da = dst[3] as u32;
+    let inv = 255 - sa;
+    if da == 255 {
+        // The output alpha is 255, so the final divide by it is the identity.
+        for channel in 0..3 {
+            let src_premul = div255(src[channel] as u32 * sa);
+            dst[channel] = (src_premul + div255(dst[channel] as u32 * inv)).min(255) as u8;
+        }
+        dst[3] = 255;
+        return;
+    }
+    let out_a = (sa + div255(da * inv)).min(255);
+    for channel in 0..3 {
+        let src_premul = div255(src[channel] as u32 * sa);
+        let dst_premul = div255(dst[channel] as u32 * da);
+        let premul = (src_premul + div255(dst_premul * inv)).min(255);
+        dst[channel] = ((premul * 255 + out_a / 2) / out_a).min(255) as u8;
+    }
+    dst[3] = out_a as u8;
 }
 
 fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLayer<'_>) {
@@ -904,16 +972,33 @@ fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &Resolv
         source_x0 as f64,
         source_y0 as f64,
     );
+    // A destination pixel whose whole square maps inside the layer covers it
+    // fully; its local extents give a cheap conservative test for that.
+    let reach = cos.abs() + sin.abs();
+    let extent_u = 0.5 * reach / sx.abs();
+    let extent_v = 0.5 * reach / sy.abs();
 
     for y in y0..y1 {
+        let ry = y as f64 + 0.5 - cy;
+        // Row terms stay exact: each is one product the per-pixel expression
+        // would recompute, and the sum keeps its original order.
+        let row_sin = ry * sin;
+        let row_cos = ry * cos;
         for x in x0..x1 {
             let rx = x as f64 + 0.5 - cx;
-            let ry = y as f64 + 0.5 - cy;
-            let local_x = rx * cos + ry * sin;
-            let local_y = -rx * sin + ry * cos;
+            let local_x = rx * cos + row_sin;
+            let local_y = -rx * sin + row_cos;
             let u = local_x / sx + width / 2.0;
             let v = local_y / sy + height / 2.0;
-            let covered = coverage(x, y, width, height, cx, cy, cos, sin, sx, sy);
+            let covered = if u - extent_u >= 0.0
+                && u + extent_u <= width
+                && v - extent_v >= 0.0
+                && v + extent_v <= height
+            {
+                1.0
+            } else {
+                coverage(x, y, width, height, cx, cy, cos, sin, sx, sy)
+            };
             if covered <= 0.0 {
                 continue;
             }

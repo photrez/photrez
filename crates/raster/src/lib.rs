@@ -15,6 +15,9 @@ pub mod layer;
 pub mod paint;
 pub mod tile;
 
+/// Bounded persistent `std` worker pool shared by the pixel kernels.
+pub mod parallel;
+
 // The per-layer canonical COW seam is always compiled in (no feature gate): the
 // StateNode/TileRef/LayerState data model and the packed `TileStore` are
 // production modules used by the document engine (Arc<StateNode> pixel history).
