@@ -56,6 +56,13 @@ fn scaled_preview_patch_is_display_only_until_discarded() {
         image.push_scaled_patch(0, 0, 2, 1, 1, 1, &[0; 3]),
         Err(FrameError::LengthMismatch { .. })
     ));
+    assert!(
+        matches!(
+            image.push_scaled_patch(0, 0, 1, 1, 1, 1, &[1, 2, 3, 4, 5]),
+            Err(FrameError::LengthMismatch { .. })
+        ),
+        "a partial trailing pixel is refused, not dropped"
+    );
     let retired = image.discard_preview_patches();
     assert_eq!(retired.len(), 1);
     assert!(image.preview_patches.is_empty());
@@ -888,6 +895,29 @@ fn preview_upsert_keeps_the_old_area_covered_once() {
     assert!(
         coverage.iter().all(|&count| count == 1),
         "every preview pixel is covered exactly once"
+    );
+}
+
+#[test]
+fn a_replacing_preview_hides_the_base_tile_under_it() {
+    let mut image = CanvasImage::from_rgba(4, 2, solid(4, 2, [0, 0, 0, 255])).expect("canvas");
+    image
+        .upsert_preview_patch(0, 0, 4, 2, &solid(4, 2, [0, 0, 0, 0]))
+        .expect("transparent preview");
+    let images = super::display_images(&image);
+    assert_eq!(
+        images.len(),
+        1,
+        "only the preview paints over the tile it replaces"
+    );
+    assert_eq!(
+        images[0].0,
+        TileRect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+        }
     );
 }
 

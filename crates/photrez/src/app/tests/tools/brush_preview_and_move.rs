@@ -331,6 +331,85 @@ fn eraser_preview_matches_the_commit_on_a_lower_layer(cx: &mut gpui_kit::TestApp
     assert_preview_matches_commit(cx, ToolId::Eraser, None);
 }
 
+/// A same-size fill can land while a stroke is held. The commit must rebuild
+/// against the current layer, or the seeded tile restores pixels the fill
+/// replaced outside the dab.
+#[gpui_kit::test]
+fn a_layer_change_mid_stroke_keeps_the_new_pixels_outside_the_dab(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 1.0);
+        window.render_frame(cx);
+        let (rows, _) = layer_rows(&content, cx);
+        select_layer(&content, cx, rows[1].id);
+        window.render_frame(cx);
+        let lower_layer_id = rows[1].core_id.clone().expect("the lower layer is core");
+        let (bounds, placement) = page(window, (2, 1));
+        let at = window_point(bounds, placement, (2, 1), 0.5, 0.5);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                ..Default::default()
+            }),
+            cx,
+        );
+        // A held fill replaces both pixels of the 2x1 layer while the stroke is
+        // live; the dab only covers pixel 0.
+        content.update(cx, |app, _| {
+            let doc_id = app
+                .active_document
+                .as_ref()
+                .expect("active document")
+                .doc_id
+                .clone();
+            app.sessions
+                .get_mut(&doc_id)
+                .expect("session")
+                .loaded_document_mut()
+                .document
+                .apply_pixel_patch(
+                    &lower_layer_id,
+                    vec![photrez_core::raster::tile::TilePatch {
+                        x: 0,
+                        y: 0,
+                        w: 2,
+                        h: 1,
+                        data: vec![0, 255, 0, 255, 0, 255, 0, 255],
+                    }],
+                )
+                .expect("the fill applies");
+        });
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let (_, _, pixels) = content
+            .read(cx)
+            .core_layer_pixels_for_test(&lower_layer_id)
+            .expect("the lower layer pixels");
+        assert_eq!(
+            &pixels[4..8],
+            &[0, 255, 0, 255],
+            "the fill survives outside the dab"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn move_toggles_are_tab_reachable_and_space_operates_them(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

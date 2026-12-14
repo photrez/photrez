@@ -134,6 +134,10 @@ struct Patch {
 struct PreviewPatch {
     rect: TileRect,
     image: Arc<RenderImage>,
+    /// The patch is a full composite of its rectangle, so it replaces the base
+    /// pixels under it instead of blending over them. An eraser preview needs
+    /// this: its transparent pixels must show the checkerboard, not old ink.
+    replaces_base: bool,
 }
 
 /// Build one GPUI image from RGBA8 pixels.

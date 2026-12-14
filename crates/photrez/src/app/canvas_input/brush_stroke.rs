@@ -81,6 +81,16 @@ impl App {
                 return false;
             }
         };
+        self.brush_target_epoch = self
+            .sessions
+            .get(&target.doc_id)
+            .and_then(|session| {
+                session
+                    .loaded_document()
+                    .document
+                    .get_layer(&target.layer_id)
+            })
+            .map(|layer| layer.epoch());
         let paint_background = eraser && target.is_background;
         let (size, hardness, color, opacity, flow, smoothing) = {
             let state = self.state.read(cx);
@@ -235,11 +245,23 @@ impl App {
             commit_phases.premultiply_us = buffer.premultiply_us();
             commit_phases.raster_us = buffer.raster_us();
         }
+        let target_epoch = self.brush_target_epoch.take();
         let committed = self.sessions.get_mut(&doc_id).and_then(|session| {
             let document = &mut session.loaded_document_mut().document;
             let layer = document.get_layer(&layer_id)?;
-            let (patches, _patch_us) =
-                buffer.into_patches(layer, &dabs, brush, eraser, &raster_tip);
+            // Another writer (a bridge fill, an adjustment bake) may have changed
+            // the layer while the stroke was live; the seeded tiles would then
+            // overwrite its pixels outside the dab.
+            let stale = target_epoch.is_some_and(|epoch| layer.epoch() != epoch);
+            let (patches, _patch_us) = if stale {
+                photrez_core::raster::brush::stroke_buffer::ActiveStrokeBuffer::new(
+                    layer.width,
+                    layer.height,
+                )
+                .into_patches(layer, &dabs, brush, eraser, &raster_tip)
+            } else {
+                buffer.into_patches(layer, &dabs, brush, eraser, &raster_tip)
+            };
             #[cfg(feature = "input-measurement")]
             {
                 commit_phases.patch_us = _patch_us;
@@ -346,45 +368,93 @@ impl App {
         cx.notify();
     }
 
+    /// Push every display tile the stroke dirtied since the last preview.
+    /// Working per display tile keeps the region input, the composite output,
+    /// and the upload bounded even when a sparse diagonal spans the page.
     pub(super) fn push_brush_preview(&mut self, cx: &mut Context<Self>) -> Result<bool, String> {
-        let Some((doc_id, tile_size)) = self
-            .active_document
-            .as_ref()
-            .map(|document| (document.doc_id.clone(), document.canvas.tile_size()))
+        let Some((doc_id, tile_size, doc_width, doc_height)) =
+            self.active_document.as_ref().map(|document| {
+                let (width, height) = document.canvas.dimensions();
+                (
+                    document.doc_id.clone(),
+                    document.canvas.tile_size(),
+                    width,
+                    height,
+                )
+            })
         else {
             return Ok(false);
         };
-        let (region, rgba, layer_id) = {
-            let Some(session) = self.sessions.get(&doc_id) else {
-                return Ok(false);
-            };
-            let loaded = session.loaded_document();
+        let (layer_id, regions) = {
             let Some(stroke) = self.input.active_brush_mut() else {
                 return Ok(false);
             };
             if stroke.target.doc_id != doc_id {
                 return Err("brush stroke targets a different document".to_string());
             }
-            if stroke.buffer.dirty_tile_count() == 0 {
-                return Ok(false);
-            }
             let layer_id = stroke.target.layer_id.clone();
-            let Some(layer) = loaded.document.get_layer(&layer_id) else {
-                return Ok(false);
-            };
-            let Some((x, y, w, h)) = stroke.buffer.take_preview_rect() else {
-                return Ok(false);
-            };
             let (buffer_width, buffer_height) = stroke.buffer.dimensions();
-            let (x, y, w, h) =
-                align_preview_region(x, y, w, h, tile_size, buffer_width, buffer_height);
-            let Some(rgba) = stroke.buffer.region_rgba(layer, x, y, w, h) else {
+            let mut tiles = std::collections::BTreeSet::new();
+            for (tx, ty) in stroke.buffer.take_pending_tiles() {
+                let x = tx.saturating_mul(photrez_core::raster::brush::stroke_buffer::STROKE_TILE);
+                let y = ty.saturating_mul(photrez_core::raster::brush::stroke_buffer::STROKE_TILE);
+                tiles.insert((x / tile_size, y / tile_size));
+            }
+            let stroke_tile = photrez_core::raster::brush::stroke_buffer::STROKE_TILE;
+            let regions: Vec<(u32, u32, u32, u32)> = tiles
+                .into_iter()
+                .filter_map(|(tx, ty)| {
+                    let (x, y, width, height) = align_preview_region(
+                        tx.saturating_mul(tile_size),
+                        ty.saturating_mul(tile_size),
+                        stroke_tile,
+                        stroke_tile,
+                        tile_size,
+                        buffer_width,
+                        buffer_height,
+                        doc_width,
+                        doc_height,
+                    );
+                    (width > 0 && height > 0).then_some((x, y, width, height))
+                })
+                .collect();
+            (layer_id, regions)
+        };
+        let mut pushed = false;
+        for region in regions {
+            pushed |= self.push_brush_preview_region(&doc_id, &layer_id, region, cx)?;
+        }
+        Ok(pushed)
+    }
+
+    fn push_brush_preview_region(
+        &mut self,
+        doc_id: &str,
+        layer_id: &str,
+        region: (u32, u32, u32, u32),
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let rgba = {
+            let Some(session) = self.sessions.get(doc_id) else {
                 return Ok(false);
             };
-            ((x, y, w, h), rgba, layer_id)
+            let loaded = session.loaded_document();
+            let Some(stroke) = self.input.active_brush_mut() else {
+                return Ok(false);
+            };
+            let Some(layer) = loaded.document.get_layer(layer_id) else {
+                return Ok(false);
+            };
+            let Some(rgba) = stroke
+                .buffer
+                .region_rgba(layer, region.0, region.1, region.2, region.3)
+            else {
+                return Ok(false);
+            };
+            rgba
         };
         let composite = {
-            let Some(session) = self.sessions.get(&doc_id) else {
+            let Some(session) = self.sessions.get(doc_id) else {
                 return Ok(false);
             };
             let loaded = session.loaded_document();
@@ -400,7 +470,7 @@ impl App {
             };
             let input = StrokePreviewInput {
                 canonical: &loaded.document,
-                layer_id: &layer_id,
+                layer_id,
                 region,
                 pixels: rgba,
             };
@@ -499,31 +569,37 @@ impl App {
 }
 
 /// Grow a stroke-tile dirty rectangle to whole display tiles, clipped to the
-/// document, so a preview upsert replaces whole tiles instead of splitting them.
+/// layer buffer and the document, so a preview upsert replaces whole tiles and
+/// the compositor sees the same clipped region it hands to the layer override.
+#[allow(clippy::too_many_arguments)] // the rect, the tile edge and both clipping bounds
 fn align_preview_region(
     x: u32,
     y: u32,
     width: u32,
     height: u32,
     tile: u32,
+    buffer_width: u32,
+    buffer_height: u32,
     doc_width: u32,
     doc_height: u32,
 ) -> (u32, u32, u32, u32) {
     if tile == 0 || width == 0 || height == 0 {
         return (x, y, width, height);
     }
+    let limit_width = buffer_width.min(doc_width);
+    let limit_height = buffer_height.min(doc_height);
     let x0 = (x / tile) * tile;
     let y0 = (y / tile) * tile;
     let x1 = x
         .saturating_add(width)
         .div_ceil(tile)
         .saturating_mul(tile)
-        .min(doc_width.max(x0));
+        .min(limit_width.max(x0));
     let y1 = y
         .saturating_add(height)
         .div_ceil(tile)
         .saturating_mul(tile)
-        .min(doc_height.max(y0));
+        .min(limit_height.max(y0));
     (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
 }
 
@@ -568,30 +644,36 @@ mod tests {
     #[test]
     fn a_dirty_rect_grows_to_whole_display_tiles() {
         assert_eq!(
-            align_preview_region(256, 0, 256, 256, 512, 4096, 1024),
+            align_preview_region(256, 0, 256, 256, 512, 4096, 1024, 4096, 1024),
             (0, 0, 512, 512)
         );
         assert_eq!(
-            align_preview_region(0, 0, 512, 512, 512, 4096, 1024),
+            align_preview_region(0, 0, 512, 512, 512, 4096, 1024, 4096, 1024),
             (0, 0, 512, 512),
             "an aligned rect is unchanged"
         );
         assert_eq!(
-            align_preview_region(512, 256, 256, 256, 512, 4096, 1024),
+            align_preview_region(512, 256, 256, 256, 512, 4096, 1024, 4096, 1024),
             (512, 0, 512, 512),
             "a rect crossing a tile edge grows both ways"
         );
     }
 
     #[test]
-    fn an_edge_rect_clips_to_the_document() {
+    fn an_edge_rect_clips_to_the_buffer_and_the_document() {
         assert_eq!(
-            align_preview_region(3840, 768, 256, 256, 512, 4096, 1024),
+            align_preview_region(3840, 768, 256, 256, 512, 4096, 1024, 4096, 1024),
             (3584, 512, 512, 512)
         );
         assert_eq!(
-            align_preview_region(3840, 768, 256, 256, 512, 4000, 1000),
-            (3584, 512, 416, 488)
+            align_preview_region(3840, 768, 256, 256, 512, 4096, 1024, 4000, 1000),
+            (3584, 512, 416, 488),
+            "the document clips a larger layer buffer"
+        );
+        assert_eq!(
+            align_preview_region(3840, 768, 256, 256, 512, 3900, 900, 4096, 1024),
+            (3584, 512, 316, 388),
+            "a layer smaller than the document clips itself"
         );
     }
 }

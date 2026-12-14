@@ -27,6 +27,12 @@ pub(crate) struct ViewportCache {
 impl ViewportCache {
     /// The downsampled buffer for one layer at one display scale. `build` runs
     /// only on a miss; a hit costs one Arc clone.
+    /// Drop every buffer for a document that closed, was replaced, or stepped
+    /// its history: its layer epochs can repeat and its pixels are gone.
+    pub(crate) fn evict_document(&mut self, doc_id: &str) {
+        self.entries.retain(|key, _| key.doc_id != doc_id);
+    }
+
     pub(crate) fn layer(
         &mut self,
         doc_id: &str,
@@ -140,6 +146,22 @@ mod tests {
             .expect("scale changed");
         assert_eq!(builds, 3);
         assert!(!Arc::ptr_eq(&next_epoch, &next_scale));
+    }
+
+    #[test]
+    fn evicting_a_document_drops_only_its_buffers() {
+        let mut cache = ViewportCache::default();
+        cache.layer("doc", "a", 1, 8, 8, || Some(vec![1; 8 * 8 * 4]));
+        cache.layer("other", "a", 1, 8, 8, || Some(vec![2; 8 * 8 * 4]));
+        cache.evict_document("doc");
+        assert!(
+            cache.layer("doc", "a", 1, 8, 8, || None).is_none(),
+            "the evicted document rebuilds on the next miss"
+        );
+        assert!(
+            cache.layer("other", "a", 1, 8, 8, || None).is_some(),
+            "another document keeps its buffer"
+        );
     }
 
     #[test]

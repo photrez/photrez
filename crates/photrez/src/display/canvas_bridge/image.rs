@@ -447,6 +447,13 @@ impl CanvasImage {
         image_height: u32,
         rgba: &[u8],
     ) -> Result<(), FrameError> {
+        let expected = image_width as usize * image_height as usize * 4;
+        if rgba.len() != expected {
+            return Err(FrameError::LengthMismatch {
+                expected,
+                got: rgba.len(),
+            });
+        }
         // RGBA -> BGRA, once, at the seam.
         let mut bgra = Vec::with_capacity(rgba.len());
         for pixel in rgba.as_chunks::<4>().0.iter() {
@@ -507,6 +514,7 @@ impl CanvasImage {
                 height,
             },
             image,
+            replaces_base: false,
         });
         Ok(())
     }
@@ -537,6 +545,7 @@ impl CanvasImage {
                 height,
             },
             image,
+            replaces_base: false,
         });
         Ok(retired)
     }
@@ -599,7 +608,11 @@ impl CanvasImage {
                 }
             }
             let image = render_image(cut.width, cut.height, bgra)?;
-            self.preview_patches.push(PreviewPatch { rect: cut, image });
+            self.preview_patches.push(PreviewPatch {
+                rect: cut,
+                image,
+                replaces_base: true,
+            });
         }
         Ok(retired)
     }

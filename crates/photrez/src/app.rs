@@ -398,6 +398,9 @@ pub struct App {
     pending_brush_preview: bool,
     brush_preview_frame_pending: bool,
     brush_preview_frame_generation: u64,
+    /// The target layer's pixel epoch when the stroke began. A different epoch
+    /// at commit means the seeded tiles are stale and the stroke rebuilds.
+    brush_target_epoch: Option<u64>,
     /// Alt is held over a brush/eraser drag: sample the foreground colour
     /// instead of painting.
     alt_sampling: bool,
@@ -593,6 +596,8 @@ impl App {
                 self.document_tabs.push(doc_id.clone());
             }
         }
+        // A loaded document can reuse serialized ids and epochs.
+        self.viewport_cache.evict_document(&doc_id);
 
         let camera = if active_id.as_deref() == Some(doc_id.as_str()) {
             self.active_document

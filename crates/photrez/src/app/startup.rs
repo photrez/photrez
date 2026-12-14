@@ -430,6 +430,7 @@ impl App {
             pending_brush_preview: false,
             brush_preview_frame_pending: false,
             brush_preview_frame_generation: 0,
+            brush_target_epoch: None,
             alt_sampling: false,
             brush_adjust: None,
             canvas_capture: Rc::new(Cell::new(None)),

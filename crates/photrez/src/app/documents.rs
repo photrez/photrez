@@ -188,6 +188,7 @@ impl App {
         if self.sessions.discard(doc_id).is_err() {
             return false;
         }
+        self.viewport_cache.evict_document(doc_id);
         self.document_tabs.remove(index);
         self.tab_cameras.remove(doc_id);
         if self

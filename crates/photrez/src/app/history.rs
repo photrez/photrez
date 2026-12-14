@@ -213,6 +213,8 @@ impl App {
         if cursor_after == cursor_before {
             return Ok(false);
         }
+        // A restored layer can reuse an epoch, so no cached preview survives.
+        self.viewport_cache.evict_document(&doc_id);
         self.sessions
             .sync_dirty_to_marker(&doc_id)
             .map_err(|error| format!("dirty state failed: {error:?}"))?;

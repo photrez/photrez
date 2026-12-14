@@ -200,6 +200,7 @@ impl App {
         if self.sessions.get(doc_id).is_some() {
             let _ = self.sessions.discard(doc_id);
         }
+        self.viewport_cache.evict_document(doc_id);
         if let Some(retired) = self.active_document.take() {
             self.retired_textures.extend(retired.canvas.into_textures());
         }

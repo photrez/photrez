@@ -162,22 +162,11 @@ impl ActiveStrokeBuffer {
             .saturating_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
     }
 
-    /// The bounding rectangle of tiles changed since the last call.
-    pub fn take_preview_rect(&mut self) -> Option<(u32, u32, u32, u32)> {
-        let keys = std::mem::take(&mut self.pending_preview);
-        let first = keys.first()?;
-        let (mut tx0, mut ty0, mut tx1, mut ty1) = (first.0, first.1, first.0, first.1);
-        for key in keys {
-            tx0 = tx0.min(key.0);
-            ty0 = ty0.min(key.1);
-            tx1 = tx1.max(key.0);
-            ty1 = ty1.max(key.1);
-        }
-        let x = tx0 * STROKE_TILE;
-        let y = ty0 * STROKE_TILE;
-        let right = ((tx1 + 1) * STROKE_TILE).min(self.width);
-        let bottom = ((ty1 + 1) * STROKE_TILE).min(self.height);
-        (right > x && bottom > y).then_some((x, y, right - x, bottom - y))
+    /// The stroke tiles changed since the last call.
+    pub fn take_pending_tiles(&mut self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.pending_preview)
+            .into_iter()
+            .collect()
     }
 
     /// One document-space region with this stroke's tiles laid over the
@@ -222,15 +211,15 @@ impl ActiveStrokeBuffer {
                     continue;
                 };
                 let ix0 = tile_x.max(x);
-                let iy0 = tile_y.max(y);
+                let row0 = tile_y.max(y);
                 let ix1 = (tile_x + tw).min(x + w);
-                let iy1 = (tile_y + th).min(y + h);
-                if ix0 >= ix1 || iy0 >= iy1 {
+                let row1 = (tile_y + th).min(y + h);
+                if ix0 >= ix1 || row0 >= row1 {
                     continue;
                 }
                 let row_bytes = (ix1 - ix0) as usize * 4;
                 let straight = self.straight.get(&key);
-                for row in iy0..iy1 {
+                for row in row0..row1 {
                     let dst = (((row - y) * w + (ix0 - x)) as usize) * 4;
                     match straight {
                         Some(data) => {
@@ -400,9 +389,9 @@ fn stamp_tile(
         let py1 = (oy + brush as i64).clamp(0, th as i64 + tile_y as i64);
         let ix0 = px0.max(tile_x as i64);
         let ix1 = px1.min(tile_x as i64 + tw as i64);
-        let iy0 = py0.max(tile_y as i64);
-        let iy1 = py1.min(tile_y as i64 + th as i64);
-        if ix0 >= ix1 || iy0 >= iy1 {
+        let row0 = py0.max(tile_y as i64);
+        let row1 = py1.min(tile_y as i64 + th as i64);
+        if ix0 >= ix1 || row0 >= row1 {
             continue;
         }
         let dab_alpha = (dab.alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -412,7 +401,7 @@ fn stamp_tile(
                 .floor()
                 .clamp(0.0, iw.saturating_sub(1) as f64) as u32
         }));
-        for py in iy0..iy1 {
+        for py in row0..row1 {
             let tip_y = ((py as f64 + 0.5 - fy) * ih as f64 / stamp)
                 .floor()
                 .clamp(0.0, ih.saturating_sub(1) as f64) as usize;
@@ -507,10 +496,12 @@ mod tests {
         let mut buffer = ActiveStrokeBuffer::new(layer.width, layer.height);
         for (index, one) in dabs.iter().enumerate() {
             buffer.stamp(layer, std::slice::from_ref(one), brush, eraser, &tip);
+            let pending = buffer.take_pending_tiles();
             if index == dabs.len() / 2
-                && let Some((x, y, rw, rh)) = buffer.take_preview_rect()
+                && let Some(key) = pending.first().copied()
+                && let Some((x, y, tw, th)) = buffer.tile_dims(key)
             {
-                assert!(buffer.region_rgba(layer, x, y, rw, rh).is_some());
+                assert!(buffer.region_rgba(layer, x, y, tw, th).is_some());
             }
         }
         let (patches, _) = buffer.into_patches(layer, dabs, brush, eraser, &tip);
@@ -612,7 +603,12 @@ mod tests {
         let mut buffer = ActiveStrokeBuffer::new(layer.width, layer.height);
         let dabs = [dab(300.0, 200.0, 1.0)];
         buffer.stamp(&layer, &dabs, 24.0, false, &tip);
-        let (x, y, w, h) = buffer.take_preview_rect().expect("a preview rect");
+        let key = buffer
+            .take_pending_tiles()
+            .first()
+            .copied()
+            .expect("a tile");
+        let (x, y, w, h) = buffer.tile_dims(key).expect("tile dimensions");
         let region = buffer.region_rgba(&layer, x, y, w, h).expect("region");
         assert_eq!(region.len(), w as usize * h as usize * 4);
         // The far corner of the region is outside the stamp: canonical bytes.
