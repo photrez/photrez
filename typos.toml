@@ -20,6 +20,7 @@ extend-ignore-re = [
   '\bflate\d*',
   '\bwriteable\b',
   '\bflase\b',
+  '(?i)\blods?\b',
 ]
 extend-ignore-identifiers-re = [
   '\besy\b',
