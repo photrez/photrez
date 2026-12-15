@@ -187,35 +187,35 @@ fn arc_refcount_zero_ref_reclaimed() {
 }
 
 /// One tile's mip computed straight from LOD 0: premultiply every source
-/// pixel, then average the whole box.
+/// pixel, average the box, and store straight alpha.
 fn mip_reference(tile: &[u8], tw: usize, th: usize, lod: u32) -> Vec<u8> {
     let scale = 1usize << lod;
     let (dw, dh) = (tw.div_ceil(scale), th.div_ceil(scale));
     let mut out = vec![0u8; dw * dh * 4];
     for y in 0..dh {
         for x in 0..dw {
-            let mut sum = [0u64; 4];
+            let mut color = [0u64; 3];
+            let mut alpha = 0u64;
             let mut count = 0u64;
             for sy in (y * scale)..((y + 1) * scale).min(th) {
                 for sx in (x * scale)..((x + 1) * scale).min(tw) {
                     let at = (sy * tw + sx) * 4;
-                    let alpha = tile[at + 3] as u64;
-                    let half = alpha / 2;
-                    let pixel = [
-                        ((tile[at] as u64 * alpha + half) / 255) as u8,
-                        ((tile[at + 1] as u64 * alpha + half) / 255) as u8,
-                        ((tile[at + 2] as u64 * alpha + half) / 255) as u8,
-                        alpha as u8,
-                    ];
-                    for channel in 0..4 {
-                        sum[channel] += pixel[channel] as u64;
+                    let pixel_alpha = tile[at + 3] as u64;
+                    let half = pixel_alpha / 2;
+                    for channel in 0..3 {
+                        color[channel] += (tile[at + channel] as u64 * pixel_alpha + half) / 255;
                     }
+                    alpha += pixel_alpha;
                     count += 1;
                 }
             }
             let at = (y * dw + x) * 4;
-            for channel in 0..4 {
-                out[at + channel] = ((sum[channel] + count / 2) / count) as u8;
+            out[at + 3] = ((alpha + count / 2) / count) as u8;
+            for channel in 0..3 {
+                out[at + channel] = (color[channel] * 255 + alpha / 2)
+                    .checked_div(alpha)
+                    .unwrap_or(0)
+                    .min(255) as u8;
             }
         }
     }
@@ -244,9 +244,11 @@ fn mip_levels_are_lazy_and_match_the_box_reference() {
                 if lod == 1 {
                     assert_eq!(mip, expected, "the first level is an exact box");
                 } else {
+                    // Each level round-trips through straight alpha, so a
+                    // deeper level can differ from a direct box by a few LSB.
                     for (index, (got, want)) in mip.iter().zip(&expected).enumerate() {
                         assert!(
-                            got.abs_diff(*want) <= 1,
+                            got.abs_diff(*want) <= 2,
                             "lod {lod} tile ({tx},{ty}) byte {index}: {got} vs {want}"
                         );
                     }

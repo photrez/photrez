@@ -41,8 +41,8 @@ impl TileBlock {
 
     /// One mip level's bytes, built on first read. `None` for an invalid level.
     ///
-    /// Each level averages 2x2 pixels of the level above it. LOD 1 premultiplies
-    /// the straight-alpha LOD 0 bytes; deeper levels are already premultiplied.
+    /// Each level averages 2x2 pixels of the level above it in premultiplied
+    /// space and stores the result straight-alpha, like LOD 0.
     pub fn mip(&self, lod: u32) -> Option<&[u8]> {
         if lod == 0 {
             return Some(&self.lod0);
@@ -55,23 +55,13 @@ impl TileBlock {
     fn build_mip(&self, lod: u32) -> Vec<u8> {
         let (dw, dh) = self.mip_dims(lod);
         let (dw, dh) = (dw as usize, dh as usize);
-        let (sw, sh, source, straight) = if lod == 1 {
-            (
-                self.width as usize,
-                self.height as usize,
-                &self.lod0[..],
-                true,
-            )
+        let (sw, sh, source) = if lod == 1 {
+            (self.width as usize, self.height as usize, &self.lod0[..])
         } else {
             let (sw, sh) = self.mip_dims(lod - 1);
-            (
-                sw as usize,
-                sh as usize,
-                self.mip(lod - 1).unwrap_or(&[]),
-                false,
-            )
+            (sw as usize, sh as usize, self.mip(lod - 1).unwrap_or(&[]))
         };
-        box_halve(source, sw, sh, dw, dh, straight)
+        box_halve(source, sw, sh, dw, dh)
     }
 
     /// Bytes held by the mip levels that have been built.
@@ -92,8 +82,9 @@ impl TileBlock {
 }
 
 /// Halve a tile with a 2x2 box average. Odd edges average the pixels that exist.
-/// `straight` marks straight-alpha input, which is premultiplied while summing.
-fn box_halve(source: &[u8], sw: usize, sh: usize, dw: usize, dh: usize, straight: bool) -> Vec<u8> {
+/// The average happens in premultiplied space and is stored straight, which is
+/// the form both the compositor and the preview filter read.
+fn box_halve(source: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
     let mut out = vec![0u8; dw * dh * 4];
     for y in 0..dh {
         let sy0 = y * 2;
@@ -101,26 +92,27 @@ fn box_halve(source: &[u8], sw: usize, sh: usize, dw: usize, dh: usize, straight
         for x in 0..dw {
             let sx0 = x * 2;
             let sx1 = (x * 2 + 2).min(sw);
-            let mut sum = [0u32; 4];
+            let mut color = [0u32; 3];
+            let mut alpha = 0u32;
             let mut count = 0u32;
             for sy in sy0..sy1 {
                 for sx in sx0..sx1 {
                     let at = (sy * sw + sx) * 4;
-                    let pixel = &source[at..at + 4];
-                    let value = if straight {
-                        crate::paint::raster::premul_pixel(pixel)
-                    } else {
-                        [pixel[0], pixel[1], pixel[2], pixel[3]]
-                    };
-                    for channel in 0..4 {
-                        sum[channel] += value[channel] as u32;
+                    let pixel = crate::paint::raster::premul_pixel(&source[at..at + 4]);
+                    for channel in 0..3 {
+                        color[channel] += pixel[channel] as u32;
                     }
+                    alpha += pixel[3] as u32;
                     count += 1;
                 }
             }
             let at = (y * dw + x) * 4;
-            for channel in 0..4 {
-                out[at + channel] = ((sum[channel] + count / 2) / count) as u8;
+            out[at + 3] = ((alpha + count / 2) / count) as u8;
+            for channel in 0..3 {
+                out[at + channel] = (color[channel] * 255 + alpha / 2)
+                    .checked_div(alpha)
+                    .unwrap_or(0)
+                    .min(255) as u8;
             }
         }
     }

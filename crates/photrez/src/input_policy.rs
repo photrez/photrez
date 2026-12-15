@@ -568,13 +568,14 @@ impl DownsampleSource<'_> {
         }
     }
 
-    /// One mip pixel, already premultiplied. Row sources have no mip levels.
+    /// One mip pixel, premultiplied for the box average. Row sources have no
+    /// mip levels.
     #[inline]
     fn mip_pixel(&self, x: u32, y: u32, lod: u32) -> [u8; 4] {
         match self {
             #[cfg(test)]
             Self::Rows(_) => unreachable!("row sources have no mip levels"),
-            Self::Tiles(grid) => grid.pixel_at_lod(lod, x, y),
+            Self::Tiles(grid) => premultiply(grid.pixel_at_lod(lod, x, y)),
         }
     }
 }

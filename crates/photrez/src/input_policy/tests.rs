@@ -478,15 +478,17 @@ fn tile_downsample_matches_the_row_downsample() {
         let tiles = downsample_premultiplied_tiles(&grid, ow, oh).expect("tile downsample");
         assert_eq!(rows, tiles, "{ow}x{oh} preview bytes");
     }
-    // Scaled-down previews read mips: the box average moves by at most one
-    // rounding step per mip level in the chain.
+    // Scaled-down previews read mips: a level round-trips through straight
+    // alpha, so the box average can move by a couple of LSB.
     for (ow, oh) in [(300usize, 150usize), (64, 32)] {
         let rows = downsample_premultiplied(&source, sw, sh, 0, 0, sw, sh, ow, oh)
             .expect("row downsample");
         let tiles = downsample_premultiplied_tiles(&grid, ow, oh).expect("tile downsample");
         assert_eq!(rows.len(), tiles.len());
         let lod = preview_lod_for_scale((ow as f64 / sw as f64).max(oh as f64 / sh as f64));
-        let tolerance = if lod >= 2 { 2 } else { 1 };
+        // Each mip level round-trips through straight alpha, so allow one LSB
+        // per level against the exact LOD 0 box.
+        let tolerance = if lod == 0 { 1u8 } else { (lod + 1) as u8 };
         for (index, (exact, mip)) in rows.iter().zip(&tiles).enumerate() {
             assert!(
                 exact.abs_diff(*mip) <= tolerance,
