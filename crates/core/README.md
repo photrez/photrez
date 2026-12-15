@@ -66,7 +66,9 @@ application imports.
 - The sparse 256 px copy-on-write `TileGrid` is the sole canonical byte source.
   A blank tile is `None` and holds zero bytes. Do not add a row-major mirror or
   move pixel reads onto a second store; `to_row_major()` is for cold I/O only
-  (`.ptz` save/load, export, print) and for whole-layer host reads.
+  (`.ptz` save/load, export, print) and for whole-layer host reads. Per-tile
+  display mips are derived accelerators, never canonical: they do not feed
+  commit, save, export, print, CLI, MCP, or byte accounting.
 - `.ptz` field names and error codes do not change.
 - The move-commit interval and synchronous document opening stay unchanged.
 - Tile copy-on-write identity and one-step metadata plus pixel undo do not

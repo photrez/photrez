@@ -555,20 +555,70 @@ pub(crate) enum DownsampleSource<'a> {
 }
 
 impl DownsampleSource<'_> {
+    /// One LOD 0 source pixel as premultiplied colour with straight alpha.
     #[inline]
-    fn pixel(&self, source_width: usize, x: usize, y: usize) -> [u8; 4] {
+    fn pixel(&self, _source_width: usize, x: usize, y: usize) -> [u8; 4] {
         match self {
             #[cfg(test)]
             Self::Rows(bytes) => {
-                let index = (y * source_width + x) * 4;
-                bytes[index..index + 4].try_into().unwrap_or([0; 4])
+                let index = (y * _source_width + x) * 4;
+                premultiply(bytes[index..index + 4].try_into().unwrap_or([0; 4]))
             }
-            Self::Tiles(grid) => {
-                let _ = source_width;
-                grid.pixel_at(x as u32, y as u32)
-            }
+            Self::Tiles(grid) => premultiply(grid.pixel_at(x as u32, y as u32)),
         }
     }
+
+    /// One mip pixel, premultiplied for the box average. Row sources have no
+    /// mip levels.
+    #[inline]
+    fn mip_pixel(&self, x: u32, y: u32, lod: u32) -> [u8; 4] {
+        match self {
+            #[cfg(test)]
+            Self::Rows(_) => unreachable!("row sources have no mip levels"),
+            Self::Tiles(grid) => premultiply(grid.pixel_at_lod(lod, x, y)),
+        }
+    }
+}
+
+/// Premultiply one straight-alpha pixel with the downsample's rounding.
+#[inline]
+fn premultiply(pixel: [u8; 4]) -> [u8; 4] {
+    let alpha = pixel[3] as u32;
+    match alpha {
+        0 => [0; 4],
+        255 => pixel,
+        _ => {
+            let half = alpha / 2;
+            [
+                ((pixel[0] as u32 * alpha + half) / 255) as u8,
+                ((pixel[1] as u32 * alpha + half) / 255) as u8,
+                ((pixel[2] as u32 * alpha + half) / 255) as u8,
+                alpha as u8,
+            ]
+        }
+    }
+}
+
+/// The coarsest mip level whose pixel still covers at least one output pixel
+/// at this source-to-output scale.
+pub(crate) fn preview_lod_for_scale(scale: f64) -> u32 {
+    if !scale.is_finite() || scale <= 0.0 {
+        return 0;
+    }
+    let ratio = 1.0 / scale;
+    let mut lod = 0;
+    while lod < 3 && (1u32 << (lod + 1)) as f64 <= ratio {
+        lod += 1;
+    }
+    lod
+}
+
+fn preview_lod(out_w: usize, out_h: usize, crop_w: usize, crop_h: usize) -> u32 {
+    if out_w == 0 || out_h == 0 || crop_w == 0 || crop_h == 0 {
+        return 0;
+    }
+    let scale = (out_w as f64 / crop_w as f64).max(out_h as f64 / crop_h as f64);
+    preview_lod_for_scale(scale)
 }
 
 #[allow(clippy::too_many_arguments)] // one geometric record plus the destination row
@@ -597,14 +647,10 @@ fn downsample_row(
         for sy in sy0..sy1 {
             for sx in sx0..sx1 {
                 let pixel = source.pixel(source_width, x0 + sx, y0 + sy);
-                let a = pixel[3] as u64;
-                if a != 0 {
-                    let half = a / 2;
-                    red += (pixel[0] as u64 * a + half) / 255;
-                    green += (pixel[1] as u64 * a + half) / 255;
-                    blue += (pixel[2] as u64 * a + half) / 255;
-                    alpha += a;
-                }
+                red += pixel[0] as u64;
+                green += pixel[1] as u64;
+                blue += pixel[2] as u64;
+                alpha += pixel[3] as u64;
                 count += 1;
             }
         }
@@ -613,6 +659,81 @@ fn downsample_row(
         row[at + 1] = green.checked_div(count).unwrap_or(0) as u8;
         row[at + 2] = blue.checked_div(count).unwrap_or(0) as u8;
         row[at + 3] = alpha.checked_div(count).unwrap_or(0) as u8;
+    }
+}
+
+/// Average the mip pixels covering one output row, weighted by how much of
+/// each mip pixel's LOD 0 footprint the box filter actually covers.
+#[allow(clippy::too_many_arguments)] // one geometric record plus the destination row
+fn downsample_row_mip(
+    source: &DownsampleSource<'_>,
+    x0: usize,
+    y0: usize,
+    crop_w: usize,
+    crop_h: usize,
+    out_w: usize,
+    out_h: usize,
+    oy: usize,
+    row: &mut [u8],
+    lod: u32,
+) {
+    let sy0 = (oy * crop_h) / out_h;
+    let sy1 = (((oy + 1) * crop_h) / out_h).max(sy0 + 1).min(crop_h);
+    let (ay0, ay1) = (y0 + sy0, y0 + sy1);
+    for ox in 0..out_w {
+        let sx0 = (ox * crop_w) / out_w;
+        let sx1 = (((ox + 1) * crop_w) / out_w).max(sx0 + 1).min(crop_w);
+        let (ax0, ax1) = (x0 + sx0, x0 + sx1);
+        let mut sums = [0u64; 4];
+        let mut weight = 0u64;
+        for my in (ay0 >> lod)..(((ay1 - 1) >> lod) + 1) {
+            let wy = ((my + 1) << lod).min(ay1) - (my << lod).max(ay0);
+            for mx in (ax0 >> lod)..(((ax1 - 1) >> lod) + 1) {
+                let wx = ((mx + 1) << lod).min(ax1) - (mx << lod).max(ax0);
+                let covered = (wx * wy) as u64;
+                let pixel = source.mip_pixel(mx as u32, my as u32, lod);
+                for channel in 0..4 {
+                    sums[channel] += pixel[channel] as u64 * covered;
+                }
+                weight += covered;
+            }
+        }
+        let at = ox * 4;
+        for channel in 0..4 {
+            row[at + channel] = ((sums[channel] + weight / 2) / weight) as u8;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // one geometric record plus the destination row
+fn downsample_row_at(
+    source: &DownsampleSource<'_>,
+    source_width: usize,
+    x0: usize,
+    y0: usize,
+    crop_w: usize,
+    crop_h: usize,
+    out_w: usize,
+    out_h: usize,
+    lod: u32,
+    oy: usize,
+    row: &mut [u8],
+) {
+    if lod == 0 {
+        downsample_row(
+            source,
+            source_width,
+            x0,
+            y0,
+            crop_w,
+            crop_h,
+            out_w,
+            out_h,
+            oy,
+            row,
+        );
+    } else {
+        downsample_row_mip(source, x0, y0, crop_w, crop_h, out_w, out_h, oy, row, lod);
     }
 }
 
@@ -699,6 +820,12 @@ fn downsample_source(
     if x0.saturating_add(crop_w) > source_width || y0.saturating_add(crop_h) > source_height {
         return Err("preview source crop is outside the layer".to_owned());
     }
+    // Mip levels exist only for the tile source; the row reference stays exact.
+    let lod = match &source {
+        #[cfg(test)]
+        DownsampleSource::Rows(_) => 0,
+        DownsampleSource::Tiles(_) => preview_lod(out_w, out_h, crop_w, crop_h),
+    };
 
     let row_bytes = out_w * 4;
     let mut out = vec![0u8; out_h * row_bytes];
@@ -720,7 +847,7 @@ fn downsample_source(
                 let first_row = band_index * band_rows;
                 scope.spawn(move || {
                     for (row_index, row) in band.chunks_mut(row_bytes).enumerate() {
-                        downsample_row(
+                        downsample_row_at(
                             source,
                             source_width,
                             x0,
@@ -729,6 +856,7 @@ fn downsample_source(
                             crop_h,
                             out_w,
                             out_h,
+                            lod,
                             first_row + row_index,
                             row,
                         );
@@ -738,7 +866,7 @@ fn downsample_source(
         });
     } else {
         for (oy, row) in out.chunks_mut(row_bytes).enumerate() {
-            downsample_row(
+            downsample_row_at(
                 &source,
                 source_width,
                 x0,
@@ -747,6 +875,7 @@ fn downsample_source(
                 crop_h,
                 out_w,
                 out_h,
+                lod,
                 oy,
                 row,
             );

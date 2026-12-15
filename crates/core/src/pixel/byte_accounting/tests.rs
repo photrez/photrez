@@ -330,3 +330,25 @@ fn measure_blank_8k_store() {
     );
     assert_eq!(bytes.total_bytes, 0);
 }
+
+/// Mip levels are derived display bytes: reading them never changes the
+/// canonical tile graph the accounting reports.
+#[test]
+fn built_mips_do_not_change_the_accounted_bytes() {
+    let (reg, layer) = seeded(300, 300, 1);
+    let before = reg.get_store_bytes();
+    let grid = reg.get_layer(&layer).expect("layer").grid();
+    for lod in 1..=3 {
+        for ty in 0..grid.tiles_h() {
+            for tx in 0..grid.tiles_w() {
+                assert!(grid.tile_lod(tx, ty, lod).is_some());
+            }
+        }
+    }
+    assert!(grid.mip_bytes() > 0, "the reads built mips");
+    assert_eq!(
+        reg.get_store_bytes(),
+        before,
+        "mips are not canonical bytes"
+    );
+}

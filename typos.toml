@@ -25,4 +25,7 @@ extend-ignore-identifiers-re = [
   '\besy\b',
   '\bba\b',
 ]
+# Level-of-detail is graphics vocabulary, not a misspelling of "load".
+[default.extend-words]
+lod = "lod"
 

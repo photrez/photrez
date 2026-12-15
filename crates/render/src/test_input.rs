@@ -59,7 +59,7 @@ impl RenderInput for MapInput {
 /// tile-native path produces the row-major path's exact bytes.
 #[derive(Default)]
 pub(crate) struct GridInput {
-    layers: HashMap<String, (u32, u32, TileGrid)>,
+    layers: HashMap<String, (TileGrid, u32)>,
 }
 
 impl GridInput {
@@ -70,6 +70,18 @@ impl GridInput {
         height: u32,
         bytes: Vec<u8>,
     ) -> Result<(), String> {
+        self.add_layer_at_lod(layer_id, width, height, bytes, 0)
+    }
+
+    /// Store canonical `width x height` bytes and report the grid at `lod`.
+    pub(crate) fn add_layer_at_lod(
+        &mut self,
+        layer_id: &str,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+        lod: u32,
+    ) -> Result<(), String> {
         let expected = width as usize * height as usize * 4;
         if bytes.len() != expected {
             return Err(format!(
@@ -79,11 +91,7 @@ impl GridInput {
         }
         self.layers.insert(
             layer_id.to_string(),
-            (
-                width,
-                height,
-                TileGrid::from_row_major(width, height, &bytes),
-            ),
+            (TileGrid::from_row_major(width, height, &bytes), lod),
         );
         Ok(())
     }
@@ -95,11 +103,12 @@ impl RenderInput for GridInput {
     }
 
     fn layer_tiles(&self, layer_id: &str) -> Option<RenderLayerTiles<'_>> {
-        let (width, height, grid) = self.layers.get(layer_id)?;
+        let (grid, lod) = self.layers.get(layer_id)?;
         Some(RenderLayerTiles {
-            width: *width,
-            height: *height,
+            width: grid.mip_width(*lod),
+            height: grid.mip_height(*lod),
             grid,
+            lod: *lod,
         })
     }
 }

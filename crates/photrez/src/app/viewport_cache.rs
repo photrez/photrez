@@ -180,4 +180,23 @@ mod tests {
             "the old scale of the same layer is gone"
         );
     }
+
+    #[test]
+    fn a_scaled_layer_reads_mips_without_changing_the_canonical_bytes() {
+        let (w, h) = (512u32, 512u32);
+        let bytes: Vec<u8> = (0..(w * h * 4) as usize).map(|i| (i % 251) as u8).collect();
+        let layer = PixelLayer::new(w, h, bytes);
+        let canonical = layer.grid().allocated_bytes();
+        let mut cache = ViewportCache::default();
+        let (scaled_w, scaled_h, out) =
+            cached_layer(&mut cache, "doc", "layer", 0, &layer, 0.25).expect("scaled layer");
+        assert_eq!((scaled_w, scaled_h), (128, 128));
+        assert_eq!(out.len(), 128 * 128 * 4);
+        assert!(layer.grid().mip_bytes() > 0, "the preview built mips");
+        assert_eq!(
+            layer.grid().allocated_bytes(),
+            canonical,
+            "mips are display bytes, not canonical bytes"
+        );
+    }
 }

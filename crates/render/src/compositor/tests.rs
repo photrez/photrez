@@ -1181,3 +1181,84 @@ fn a_tiny_scaled_layer_samples_the_same_texels_from_tiles_and_rows() {
         assert_eq!(from_rows, from_tiles, "region {region:?}");
     }
 }
+
+/// A tile source read at a mip level must composite exactly like a LOD 0 grid
+/// holding the same mip bytes, on both the exact and the transformed path.
+#[test]
+fn a_mip_tile_source_composites_the_same_bytes_as_its_materialized_lod() {
+    use crate::test_input::GridInput;
+    use photrez_raster::state_node::TileGrid;
+
+    let (w, h) = (512u32, 256u32);
+    let bytes: Vec<u8> = (0..(w * h * 4) as usize)
+        .map(|i| match i % 4 {
+            3 => 200,
+            _ => (i % 251) as u8,
+        })
+        .collect();
+    let grid = TileGrid::from_row_major(w, h, &bytes);
+    let lod = 1;
+    let (mw, mh) = (grid.mip_width(lod), grid.mip_height(lod));
+    let mut mip_rows = vec![0u8; (mw * mh * 4) as usize];
+    for y in 0..mh {
+        let start = (y * mw * 4) as usize;
+        grid.read_row_into_lod(
+            lod,
+            0,
+            y,
+            mw,
+            &mut mip_rows[start..start + (mw * 4) as usize],
+        );
+    }
+
+    let mut mip_input = GridInput::default();
+    mip_input
+        .add_layer_at_lod("layer", w, h, bytes, lod)
+        .expect("mip input");
+    let mut materialized = GridInput::default();
+    materialized
+        .add_layer("layer", mw, mh, mip_rows)
+        .expect("lod 0 input");
+
+    let region = CompositeRegion {
+        x: 0,
+        y: 0,
+        width: mw,
+        height: mh,
+    };
+    for transform in [
+        Transform2D {
+            x: 0.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        },
+        Transform2D {
+            x: 3.0,
+            y: 5.0,
+            scale_x: 1.7,
+            scale_y: 0.6,
+            rotation: 13.0,
+            flip_h: true,
+            flip_v: false,
+        },
+    ] {
+        let mut layer = raster_layer("layer", f64::from(mw), f64::from(mh), 0.8, true);
+        layer.transform = transform;
+        let mut content = document(vec![layer]);
+        // The compositor clips to the document, so it must span the region the
+        // comparison reads or the transformed case never samples the layer.
+        content.width = f64::from(mw);
+        content.height = f64::from(mh);
+        let from_mip =
+            composite_layers_in_region_with_font_data(&content, &mip_input, None, region)
+                .expect("mip composite");
+        let from_lod0 =
+            composite_layers_in_region_with_font_data(&content, &materialized, None, region)
+                .expect("lod 0 composite");
+        assert_eq!(from_mip, from_lod0, "{:?}", content.layers[0].transform);
+    }
+}

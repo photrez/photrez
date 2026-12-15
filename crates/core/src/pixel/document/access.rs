@@ -137,6 +137,7 @@ impl crate::render::input::RenderInput for Document {
             width: layer.width,
             height: layer.height,
             grid: layer.grid(),
+            lod: 0,
         })
     }
 }
