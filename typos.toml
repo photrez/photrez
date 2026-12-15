@@ -20,10 +20,12 @@ extend-ignore-re = [
   '\bflate\d*',
   '\bwriteable\b',
   '\bflase\b',
-  '(?i)\blods?\b',
 ]
 extend-ignore-identifiers-re = [
   '\besy\b',
   '\bba\b',
 ]
+# Level-of-detail is graphics vocabulary, not a misspelling of "load".
+[default.extend-words]
+lod = "lod"
 
