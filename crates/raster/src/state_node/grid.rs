@@ -55,13 +55,26 @@ impl TileBlock {
     fn build_mip(&self, lod: u32) -> Vec<u8> {
         let (dw, dh) = self.mip_dims(lod);
         let (dw, dh) = (dw as usize, dh as usize);
-        let (sw, sh, source) = if lod == 1 {
-            (self.width as usize, self.height as usize, &self.lod0[..])
+        let (sw, sh, source, source_scale) = if lod == 1 {
+            (self.width as usize, self.height as usize, &self.lod0[..], 1)
         } else {
             let (sw, sh) = self.mip_dims(lod - 1);
-            (sw as usize, sh as usize, self.mip(lod - 1).unwrap_or(&[]))
+            (
+                sw as usize,
+                sh as usize,
+                self.mip(lod - 1).unwrap_or(&[]),
+                1u32 << (lod - 1),
+            )
         };
-        box_halve(source, sw, sh, dw, dh)
+        box_halve(
+            source,
+            sw,
+            sh,
+            dw,
+            dh,
+            source_scale,
+            (self.width, self.height),
+        )
     }
 
     /// Bytes held by the mip levels that have been built.
@@ -84,7 +97,19 @@ impl TileBlock {
 /// Halve a tile with a 2x2 box average. Odd edges average the pixels that exist.
 /// The average happens in premultiplied space and is stored straight, which is
 /// the form both the compositor and the preview filter read.
-fn box_halve(source: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
+///
+/// `source_scale` is the canonical pixel span of one source cell before
+/// clipping, so a clipped edge cell counts only the pixels it really covers.
+fn box_halve(
+    source: &[u8],
+    sw: usize,
+    sh: usize,
+    dw: usize,
+    dh: usize,
+    source_scale: u32,
+    full: (u32, u32),
+) -> Vec<u8> {
+    let (full_w, full_h) = (full.0 as usize, full.1 as usize);
     let mut out = vec![0u8; dw * dh * 4];
     for y in 0..dh {
         let sy0 = y * 2;
@@ -92,22 +117,27 @@ fn box_halve(source: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u
         for x in 0..dw {
             let sx0 = x * 2;
             let sx1 = (x * 2 + 2).min(sw);
-            let mut color = [0u32; 3];
-            let mut alpha = 0u32;
-            let mut count = 0u32;
+            let mut color = [0u64; 3];
+            let mut alpha = 0u64;
+            let mut weight = 0u64;
             for sy in sy0..sy1 {
+                let span_y = (((sy as u32 + 1) * source_scale).min(full_h as u32)
+                    - sy as u32 * source_scale) as u64;
                 for sx in sx0..sx1 {
+                    let span_x = (((sx as u32 + 1) * source_scale).min(full_w as u32)
+                        - sx as u32 * source_scale) as u64;
+                    let cell = span_x * span_y;
                     let at = (sy * sw + sx) * 4;
                     let pixel = crate::paint::raster::premul_pixel(&source[at..at + 4]);
                     for channel in 0..3 {
-                        color[channel] += pixel[channel] as u32;
+                        color[channel] += pixel[channel] as u64 * cell;
                     }
-                    alpha += pixel[3] as u32;
-                    count += 1;
+                    alpha += pixel[3] as u64 * cell;
+                    weight += cell;
                 }
             }
             let at = (y * dw + x) * 4;
-            out[at + 3] = ((alpha + count / 2) / count) as u8;
+            out[at + 3] = ((alpha + weight / 2) / weight) as u8;
             for channel in 0..3 {
                 out[at + channel] = (color[channel] * 255 + alpha / 2)
                     .checked_div(alpha)

@@ -121,9 +121,15 @@ impl photrez_core::render::RenderInput for LodProjectionInput<'_> {
 /// The mip level for one raster layer in a projection. It follows the layer's
 /// own source-to-output scale, so a layer already at 1:1 keeps LOD 0, and it is
 /// never coarser than the viewport level. A 1:1 projection (viewport LOD 0)
-/// never samples mips.
-fn projection_layer_lod(viewport_lod: u32, scaled_scale_x: f64, scaled_scale_y: f64) -> u32 {
-    if viewport_lod == 0 {
+/// never samples mips. A layer with a live adjustment stays on LOD 0: the
+/// adjustment is applied after the sample, so averaging first changes its result.
+fn projection_layer_lod(
+    viewport_lod: u32,
+    scaled_scale_x: f64,
+    scaled_scale_y: f64,
+    adjusted: bool,
+) -> u32 {
+    if viewport_lod == 0 || adjusted {
         return 0;
     }
     let effective = scaled_scale_x.abs().max(scaled_scale_y.abs());
@@ -563,10 +569,16 @@ fn projection_work(
         let Some(source) = input.layers.iter().find(|source| source.id == layer.id) else {
             continue;
         };
+        let adjusted = layer.basic_adjustment.as_ref().is_some_and(|adjustment| {
+            adjustment.brightness != 0.0
+                || adjustment.contrast != 0.0
+                || adjustment.saturation != 0.0
+        });
         let lod = projection_layer_lod(
             viewport_lod,
             layer.transform.scale_x,
             layer.transform.scale_y,
+            adjusted,
         );
         let (mip_w, mip_h) = (
             source.state.grid.mip_width(lod),
@@ -2135,28 +2147,33 @@ mod tests {
     #[test]
     fn projection_layer_lod_follows_the_effective_layer_scale() {
         assert_eq!(
-            projection_layer_lod(1, 0.5, 0.5),
+            projection_layer_lod(1, 0.5, 0.5, false),
             1,
             "half-size layer at half zoom picks LOD 1"
         );
         assert_eq!(
-            projection_layer_lod(1, 1.0, 1.0),
+            projection_layer_lod(1, 0.5, 0.5, true),
+            0,
+            "an adjusted layer stays on LOD 0"
+        );
+        assert_eq!(
+            projection_layer_lod(1, 1.0, 1.0, false),
             0,
             "a layer already at 1:1 keeps LOD 0"
         );
         assert_eq!(
-            projection_layer_lod(1, 0.25, 0.25),
+            projection_layer_lod(1, 0.25, 0.25, false),
             1,
             "never coarser than the viewport level"
         );
-        assert_eq!(projection_layer_lod(2, 0.5, 0.5), 1);
+        assert_eq!(projection_layer_lod(2, 0.5, 0.5, false), 1);
         assert_eq!(
-            projection_layer_lod(0, 0.125, 0.125),
+            projection_layer_lod(0, 0.125, 0.125, false),
             0,
             "a 1:1 projection never samples mips"
         );
         assert_eq!(
-            projection_layer_lod(3, 0.2, 0.2),
+            projection_layer_lod(3, 0.2, 0.2, false),
             2,
             "the layer scale can be less aggressive than the viewport"
         );
