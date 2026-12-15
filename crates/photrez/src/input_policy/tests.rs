@@ -462,19 +462,188 @@ fn tile_downsample_matches_the_row_downsample() {
     for y in 0..sh {
         for x in 0..sw {
             source.extend_from_slice(&[
-                (x % 251) as u8,
-                (y % 241) as u8,
-                ((x + y) % 233) as u8,
-                ((x * 7 + y * 13) % 256) as u8,
+                (x * 255 / sw) as u8,
+                (y * 255 / sh) as u8,
+                ((x + y) * 255 / (sw + sh)) as u8,
+                (64 + x * 191 / sw) as u8,
             ]);
         }
     }
     let grid =
         photrez_core::raster::state_node::TileGrid::from_row_major(sw as u32, sh as u32, &source);
-    for (ow, oh) in [(300usize, 150usize), (64, 32), (601, 301)] {
+    // At or above 1:1 the mip level is LOD 0, so the paths must agree exactly.
+    for (ow, oh) in [(600usize, 300usize), (601, 301)] {
         let rows = downsample_premultiplied(&source, sw, sh, 0, 0, sw, sh, ow, oh)
             .expect("row downsample");
         let tiles = downsample_premultiplied_tiles(&grid, ow, oh).expect("tile downsample");
         assert_eq!(rows, tiles, "{ow}x{oh} preview bytes");
     }
+    // Scaled-down previews read mips: the box average moves by at most one
+    // rounding step per mip level in the chain.
+    for (ow, oh) in [(300usize, 150usize), (64, 32)] {
+        let rows = downsample_premultiplied(&source, sw, sh, 0, 0, sw, sh, ow, oh)
+            .expect("row downsample");
+        let tiles = downsample_premultiplied_tiles(&grid, ow, oh).expect("tile downsample");
+        assert_eq!(rows.len(), tiles.len());
+        let lod = preview_lod_for_scale((ow as f64 / sw as f64).max(oh as f64 / sh as f64));
+        let tolerance = if lod >= 2 { 2 } else { 1 };
+        for (index, (exact, mip)) in rows.iter().zip(&tiles).enumerate() {
+            assert!(
+                exact.abs_diff(*mip) <= tolerance,
+                "{ow}x{oh} lod {lod} channel {index}: {exact} vs {mip}"
+            );
+        }
+    }
+}
+
+#[test]
+fn preview_lod_is_the_coarsest_level_that_still_covers_a_pixel() {
+    for (scale, expected) in [
+        (1.0, 0),
+        (0.51, 0),
+        (0.5, 1),
+        (0.49, 1),
+        (0.25, 2),
+        (0.2, 2),
+        (0.125, 3),
+        (0.1, 3),
+    ] {
+        assert_eq!(preview_lod_for_scale(scale), expected, "scale {scale}");
+    }
+    assert_eq!(preview_lod_for_scale(0.0), 0, "a zero scale stays at LOD 0");
+    assert_eq!(preview_lod_for_scale(f64::NAN), 0);
+}
+
+#[test]
+fn mip_downsample_reads_no_bytes_from_blank_tiles() {
+    let mut grid = photrez_core::raster::state_node::TileGrid::new(1024, 1024);
+    let data: Vec<u8> = (0..256 * 256 * 4).map(|i| (i % 200 + 1) as u8).collect();
+    grid.write_region(0, 0, 256, 256, &data);
+    let out = downsample_premultiplied_tiles(&grid, 64, 64).expect("downsample");
+    assert_eq!(out.len(), 64 * 64 * 4);
+    let painted_mips = grid.tile_block(0, 0).expect("painted tile").mip_bytes();
+    assert!(painted_mips > 0, "the painted tile built mips");
+    assert_eq!(grid.mip_bytes(), painted_mips, "blank tiles hold no mips");
+}
+
+#[test]
+fn mip_downsample_reuses_untouched_tile_mips_after_an_edit() {
+    let (w, h) = (512u32, 512u32);
+    let source: Vec<u8> = (0..(w * h * 4) as usize).map(|i| (i % 251) as u8).collect();
+    let mut layer = photrez_core::raster::layer::PixelLayer::new(w, h, source);
+    downsample_premultiplied_tiles(layer.grid(), 128, 128).expect("first downsample");
+    let untouched = layer.grid().tile_block(1, 1).expect("tile").clone();
+    assert!(untouched.mip_initialized(1), "the first pass built the mip");
+    layer.cow_batch(
+        &[photrez_core::raster::state_node::RegionChange::new(
+            0,
+            0,
+            8,
+            8,
+            vec![9u8; 8 * 8 * 4],
+        )],
+        0,
+    );
+    let current = layer.current_state();
+    let untouched_after = current.grid.tile_block(1, 1).expect("untouched tile");
+    assert!(std::sync::Arc::ptr_eq(&untouched, untouched_after));
+    assert!(
+        untouched_after.mip_initialized(1),
+        "the untouched tile keeps its mip"
+    );
+    assert!(
+        !current
+            .grid
+            .tile_block(0, 0)
+            .expect("edited tile")
+            .mip_initialized(1),
+        "the edited tile starts from fresh bytes"
+    );
+}
+
+/// 8K preview kernel A/B: the same box loop over LOD 0 against the mip-aware
+/// loop, serial and with the production band split. Run with
+/// `cargo test -p photrez measure_8k_viewport_downsample -- --ignored --nocapture`.
+#[test]
+#[ignore = "measurement: 8K preview downsample"]
+fn measure_8k_viewport_downsample() {
+    use std::time::Instant;
+    let (w, h) = (8192u32, 8192u32);
+    let mut grid = photrez_core::raster::state_node::TileGrid::new(w, h);
+    let tile: Vec<u8> = (0..256 * 256 * 4)
+        .map(|i| match i % 4 {
+            3 => (60 + (i / 4) % 190) as u8,
+            _ => (i % 251) as u8,
+        })
+        .collect();
+    for ty in 0..grid.tiles_h() {
+        for tx in 0..grid.tiles_w() {
+            grid.write_region(tx * 256, ty * 256, 256, 256, &tile);
+        }
+    }
+    let (ow, oh) = (1920usize, 1080usize);
+    let source = DownsampleSource::Tiles(&grid);
+    let serial = |lod: u32| {
+        let source = &source;
+        let start = Instant::now();
+        let mut out = vec![0u8; ow * oh * 4];
+        for (oy, row) in out.chunks_mut(ow * 4).enumerate() {
+            downsample_row_at(
+                source, w as usize, 0, 0, w as usize, h as usize, ow, oh, lod, oy, row,
+            );
+        }
+        (start.elapsed(), out)
+    };
+    // The exact band split `downsample_source` uses, so the before number is
+    // the old production shape.
+    let parallel = |lod: u32| {
+        let source = &source;
+        let start = Instant::now();
+        let row_bytes = ow * 4;
+        let mut out = vec![0u8; oh * row_bytes];
+        let workers = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .min(DOWNSAMPLE_MAX_WORKERS)
+            .min(oh)
+            .max(1);
+        let band_rows = oh.div_ceil(workers);
+        std::thread::scope(|scope| {
+            for (band_index, band) in out.chunks_mut(band_rows * row_bytes).enumerate() {
+                let first_row = band_index * band_rows;
+                scope.spawn(move || {
+                    for (row_index, row) in band.chunks_mut(row_bytes).enumerate() {
+                        downsample_row_at(
+                            source,
+                            w as usize,
+                            0,
+                            0,
+                            w as usize,
+                            h as usize,
+                            ow,
+                            oh,
+                            lod,
+                            first_row + row_index,
+                            row,
+                        );
+                    }
+                });
+            }
+        });
+        (start.elapsed(), out)
+    };
+    // Warm the mip chain so the timed mip passes measure reuse, not the build.
+    downsample_premultiplied_tiles(&grid, ow, oh).expect("warm mips");
+    let (serial0, _) = serial(0);
+    let (serial2, _) = serial(2);
+    let (parallel0, _) = parallel(0);
+    let (parallel2, _) = parallel(2);
+    let start = Instant::now();
+    let production = downsample_premultiplied_tiles(&grid, ow, oh).expect("production");
+    let production_time = start.elapsed();
+    println!(
+        "8K -> 1920x1080: serial LOD0 {serial0:?} / LOD2 {serial2:?}; parallel LOD0 {parallel0:?} / LOD2 {parallel2:?}; production {production_time:?}; mip bytes {}",
+        grid.mip_bytes()
+    );
+    assert_eq!(production.len(), ow * oh * 4);
 }

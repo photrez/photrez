@@ -15,10 +15,15 @@ pub struct RenderLayerPixels<'a> {
 
 /// One layer's canonical pixels as a sparse 256 px tile grid. A `None` tile is
 /// all-zero transparent, so the compositor skips it without reading bytes.
+///
+/// `lod` selects a derived display mip level (1/2, 1/4, 1/8). The grid keeps
+/// its canonical dimensions; `lod` only changes which level a read samples.
+/// LOD 0 is the canonical bytes and the default for every exact render.
 pub struct RenderLayerTiles<'a> {
     pub width: u32,
     pub height: u32,
     pub grid: &'a TileGrid,
+    pub lod: u32,
 }
 
 /// A document-space region of one layer supplied by a live edit. The

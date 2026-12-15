@@ -78,6 +78,35 @@ impl photrez_core::render::RenderInput for ProjectionInput {
             width: layer.width,
             height: layer.height,
             grid: &layer.state.grid,
+            lod: 0,
+        })
+    }
+}
+
+/// One projection's read of the cached layer states at a display mip level.
+/// LOD 0 is the canonical bytes, so an exact render wraps the input unchanged.
+struct LodProjectionInput<'a> {
+    inner: &'a ProjectionInput,
+    lod: u32,
+}
+
+impl photrez_core::render::RenderInput for LodProjectionInput<'_> {
+    fn layer_pixels(&self, _layer_id: &str) -> Option<photrez_core::render::RenderLayerPixels<'_>> {
+        None
+    }
+
+    fn layer_tiles(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerTiles<'_>> {
+        let layer = self
+            .inner
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)?;
+        let grid = &layer.state.grid;
+        Some(photrez_core::render::RenderLayerTiles {
+            width: grid.mip_width(self.lod),
+            height: grid.mip_height(self.lod),
+            grid,
+            lod: self.lod,
         })
     }
 }
@@ -488,6 +517,9 @@ fn projection_work(
     let scaled_h = (doc_h * scale).round().max(1.0);
     let scale_x = scaled_w / doc_w;
     let scale_y = scaled_h / doc_h;
+    // A scaled-down projection may sample a display mip level; a 1:1 render
+    // (scale 1.0) always stays on the canonical LOD 0 bytes.
+    let lod = crate::input_policy::preview_lod_for_scale(scale_x.max(scale_y));
     let region = photrez_core::render::compositor::CompositeRegion {
         x: (doc_left * scale_x).floor().clamp(0.0, scaled_w - 1.0) as u32,
         y: (doc_top * scale_y).floor().clamp(0.0, scaled_h - 1.0) as u32,
@@ -505,10 +537,30 @@ fn projection_work(
         layer.transform.y *= scale_y;
         layer.transform.scale_x *= scale_x;
         layer.transform.scale_y *= scale_y;
+        if lod == 0 || !layer.width.is_finite() || !layer.height.is_finite() {
+            continue;
+        }
+        let Some(source) = input.layers.iter().find(|source| source.id == layer.id) else {
+            continue;
+        };
+        let (mip_w, mip_h) = (
+            source.state.grid.mip_width(lod),
+            source.state.grid.mip_height(lod),
+        );
+        if mip_w == 0 || mip_h == 0 || layer.width <= 0.0 || layer.height <= 0.0 {
+            continue;
+        }
+        // Keep the document-space rectangle: a smaller source needs the
+        // matching larger transform scale.
+        layer.transform.scale_x *= layer.width / f64::from(mip_w);
+        layer.transform.scale_y *= layer.height / f64::from(mip_h);
+        layer.width = f64::from(mip_w);
+        layer.height = f64::from(mip_h);
     }
+    let lod_input = LodProjectionInput { inner: &input, lod };
     let output = photrez_core::render::compositor::composite_layers_in_region_with_font_data(
         &content,
-        &*input,
+        &lod_input,
         Some(crate::INTER),
         region,
     )
@@ -2019,6 +2071,35 @@ mod tests {
         assert!(
             bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0),
             "the projection carries the layer's opaque pixels"
+        );
+    }
+
+    /// At half scale the projection samples LOD 1, but the rectangle it covers
+    /// in document space must not move: the mip layer is drawn with the
+    /// matching larger transform.
+    #[test]
+    fn projection_work_keeps_the_document_rect_when_it_samples_mips() {
+        let (mut content, input) = crop_preview_fixture();
+        content.width = 1000.0;
+        content.height = 500.0;
+        let camera = Camera::new(0.0, 0.0, 0.5).expect("valid camera");
+        let (x, y, width, height, image) =
+            projection_work(content, Arc::new(input), (600.0, 300.0), camera)
+                .expect("a half-scale projection");
+        assert_eq!(
+            (x, y),
+            (0, 0),
+            "the whole document projects from the origin"
+        );
+        assert_eq!(
+            (width, height),
+            (1000, 500),
+            "the document rectangle is unchanged"
+        );
+        let bytes = image.as_bytes(0).expect("one frame");
+        assert!(
+            bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0),
+            "the mip layer still paints"
         );
     }
 }

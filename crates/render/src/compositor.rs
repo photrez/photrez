@@ -239,14 +239,14 @@ fn parallel_workers(region: CompositeRegion) -> usize {
 /// tile grid the document stores.
 enum LayerSource<'a> {
     Rows(Cow<'a, [u8]>),
-    Tiles(&'a TileGrid),
+    Tiles { grid: &'a TileGrid, lod: u32 },
 }
 
 impl LayerSource<'_> {
     fn rows(&self) -> Option<&[u8]> {
         match self {
             Self::Rows(rows) => Some(rows),
-            Self::Tiles(_) => None,
+            Self::Tiles { .. } => None,
         }
     }
 }
@@ -441,7 +441,7 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
         }
         // A tile-backed layer with no stored tile is transparent everywhere;
         // skip it without visiting a pixel.
-        if let LayerSource::Tiles(grid) = &source
+        if let LayerSource::Tiles { grid, .. } = &source
             && grid.tile_count() == 0
         {
             continue;
@@ -565,7 +565,14 @@ fn layer_source<'a>(
                         layer_id: layer.id.clone(),
                     });
                 }
-                return Ok((width, height, LayerSource::Tiles(tiles.grid)));
+                return Ok((
+                    width,
+                    height,
+                    LayerSource::Tiles {
+                        grid: tiles.grid,
+                        lod: tiles.lod,
+                    },
+                ));
             }
             let source =
                 pixels
@@ -892,7 +899,7 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLaye
                 blend_exact_row(dst_row, src_row, layer);
             }
         }
-        LayerSource::Tiles(grid) => {
+        LayerSource::Tiles { grid, lod } => {
             // Stream one source row at a time: a full-layer composite never
             // materializes the whole layer.
             let mut row = vec![0u8; width * 4];
@@ -903,7 +910,13 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLaye
                 } else {
                     layer_y
                 };
-                grid.read_row_into(source_x0 as u32, source_y as u32, width as u32, &mut row);
+                grid.read_row_into_lod(
+                    *lod,
+                    source_x0 as u32,
+                    source_y as u32,
+                    width as u32,
+                    &mut row,
+                );
                 if let Some(kernel) = &kernel {
                     kernel.apply(&mut row);
                 }
@@ -1084,7 +1097,7 @@ fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &Resolv
                 sample_bilinear(&source, crop_width, crop_height, u - offset_x, v - offset_y)
             });
         }
-        LayerSource::Tiles(grid) => {
+        LayerSource::Tiles { grid, lod } => {
             let kernel = layer
                 .adjustment
                 .filter(|adjustment| !adjustment_is_zero(adjustment))
@@ -1098,7 +1111,8 @@ fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &Resolv
             composite_sampled_window(out, region, layer, (x0, y0, x1, y1), &geometry, |u, v| {
                 sample_bilinear_from(
                     |x, y| {
-                        let pixel = grid.pixel_at((source_x0 + x) as u32, (source_y0 + y) as u32);
+                        let pixel =
+                            grid.pixel_at_lod(*lod, (source_x0 + x) as u32, (source_y0 + y) as u32);
                         match &kernel {
                             Some(kernel) => kernel.apply_pixel(pixel),
                             None => pixel,
