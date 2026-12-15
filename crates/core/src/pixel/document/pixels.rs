@@ -55,9 +55,6 @@ impl Document {
         let version = self
             .history
             .apply_pixel_patch(layer_id, before_arc, after_arc);
-        for t in &after {
-            layer.write_tile(t);
-        }
         let epoch_after = layer.bump_epoch();
         Some((after, epoch_after, version))
     }
@@ -168,20 +165,11 @@ impl Document {
         // Canonical store is straight-alpha; the rasterizer composites in
         // premultiplied space, so premultiply only the crop before handing it over.
         let started = Instant::now();
-        let mut base_premult = Vec::with_capacity(crop_w.saturating_mul(crop_h).saturating_mul(4));
-        let row_bytes = crop_w * 4;
-        for row in crop_y..crop_y + crop_h {
-            let start = (row * w + crop_x) * 4;
-            let end = start + row_bytes;
-            let mut i = start;
-            while i < end {
-                let p = premul(&layer.pixels, i);
-                base_premult.push(p[0]);
-                base_premult.push(p[1]);
-                base_premult.push(p[2]);
-                base_premult.push(p[3]);
-                i += 4;
-            }
+        let base = layer.read_region(crop_x as u32, crop_y as u32, crop_w as u32, crop_h as u32);
+        let mut base_premult = Vec::with_capacity(base.len());
+        for i in (0..base.len()).step_by(4) {
+            let p = premul(&base, i);
+            base_premult.extend_from_slice(&p);
         }
         phases.premultiply_us = micros(started);
         let shifted: Vec<RasterDab> = dabs
@@ -220,10 +208,11 @@ impl Document {
         tip: &RasterTip,
     ) -> Option<Vec<TilePatch>> {
         let layer = self.layers.get(layer_id)?;
-        let mut base_premult = Vec::with_capacity(layer.pixels.len());
+        let row_major = layer.to_row_major();
+        let mut base_premult = Vec::with_capacity(row_major.len());
         let mut i = 0;
-        while i < layer.pixels.len() {
-            let p = premul(&layer.pixels, i);
+        while i < row_major.len() {
+            let p = premul(&row_major, i);
             base_premult.push(p[0]);
             base_premult.push(p[1]);
             base_premult.push(p[2]);
@@ -302,13 +291,8 @@ impl Document {
         match res {
             (Some(layer_id), Some(tiles), Some(node)) => {
                 let layer = self.layers.get_mut(&layer_id)?;
-                for t in &tiles {
-                    layer.write_tile(t);
-                }
+                layer.set_current(node);
                 let epoch_after = layer.bump_epoch();
-                if let Some(ls) = self.state_nodes.get_mut(&layer_id) {
-                    ls.set_current(node);
-                }
                 Some((layer_id, tiles, epoch_after, self.history.version()))
             }
             _ => None,
@@ -322,13 +306,8 @@ impl Document {
         match res {
             (Some(layer_id), Some(tiles), Some(node)) => {
                 let layer = self.layers.get_mut(&layer_id)?;
-                for t in &tiles {
-                    layer.write_tile(t);
-                }
+                layer.set_current(node);
                 let epoch_after = layer.bump_epoch();
-                if let Some(ls) = self.state_nodes.get_mut(&layer_id) {
-                    ls.set_current(node);
-                }
                 Some((layer_id, tiles, epoch_after, self.history.version()))
             }
             _ => None,

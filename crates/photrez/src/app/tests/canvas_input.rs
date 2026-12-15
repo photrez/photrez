@@ -928,7 +928,7 @@ fn metadata_edits_reuse_projection_source_pixels(cx: &mut gpui_kit::TestAppConte
 
     let copies_after_seed = cx
         .update_window(window.into(), |_, _window, cx| {
-            content.read(cx).projection_pixel_copies_for_test()
+            content.read(cx).projection_source_rebuilds_for_test()
         })
         .expect("test window remains open");
     assert!(
@@ -966,7 +966,7 @@ fn metadata_edits_reuse_projection_source_pixels(cx: &mut gpui_kit::TestAppConte
 
     cx.update_window(window.into(), |_, _window, cx| {
         assert_eq!(
-            content.read(cx).projection_pixel_copies_for_test(),
+            content.read(cx).projection_source_rebuilds_for_test(),
             copies_after_seed,
             "a metadata edit reuses the shared layer buffer"
         );

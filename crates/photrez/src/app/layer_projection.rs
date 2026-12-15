@@ -339,7 +339,12 @@ impl App {
             for layer in content.layers {
                 let image = if matches!(layer.layer_type, LayerType::Raster) {
                     loaded.document.get_layer(&layer.id).and_then(|canonical| {
-                        thumbnail_image(canonical.width, canonical.height, &canonical.pixels, 34)
+                        thumbnail_image(
+                            canonical.width,
+                            canonical.height,
+                            &canonical.to_row_major(),
+                            34,
+                        )
                     })
                 } else {
                     None

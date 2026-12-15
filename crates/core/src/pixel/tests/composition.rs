@@ -133,7 +133,7 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
     assert_eq!(l.has_adjustments, Some(false), "has_adjustments false");
 
     // Pixels remain the baked bytes (composition did not touch pixel content).
-    let px = reg.layers.get(BAKE_LAYER).unwrap().pixels.clone();
+    let px = reg.layers.get(BAKE_LAYER).unwrap().to_row_major().clone();
     assert_eq!(px, baked, "pixels are the baked region");
 
     // The engine layer is the document: the explicit `has_adjustments:
@@ -174,7 +174,7 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
         "adjustment restored"
     );
     assert_eq!(l.has_adjustments, Some(true), "has_adjustments restored");
-    let px = reg.layers.get(BAKE_LAYER).unwrap().pixels.clone();
+    let px = reg.layers.get(BAKE_LAYER).unwrap().to_row_major().clone();
     assert_eq!(px, baked, "pixels untouched by Native undo");
 
     // (d) The host history presents ONE user step; the engine stream is two entries
@@ -185,7 +185,7 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
         .undo_pixel()
         .expect("undo_pixel restores pre-bake tiles");
     assert_eq!(v4, 4, "undo_pixel bumps version");
-    let px = reg.layers.get(BAKE_LAYER).unwrap().pixels.clone();
+    let px = reg.layers.get(BAKE_LAYER).unwrap().to_row_major().clone();
     assert_eq!(px, initial, "pre-bake tiles restored");
 
     // (e) Redo both entries, restoring the full (b) state.
@@ -214,7 +214,7 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
         Some(false),
         "has_adjustments false after redo"
     );
-    let px = reg.layers.get(BAKE_LAYER).unwrap().pixels.clone();
+    let px = reg.layers.get(BAKE_LAYER).unwrap().to_row_major().clone();
     assert_eq!(px, baked, "baked tiles restored after redo");
     let q = reg.history.history_query();
     assert_eq!(q.cursor, 2, "cursor back at tip");

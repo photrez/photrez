@@ -146,12 +146,12 @@ fn undo_command_writes_the_before_pixels_into_the_canonical_buffer() {
     let mut reg = Document::new();
     reg.add_layer("L1", 1, 1, vec![0, 0, 0, 255]).unwrap();
     reg.apply_pixel_patch("L1", vec![tile(0, 0, 1, 1, 11)]);
-    assert_eq!(reg.get_layer("L1").unwrap().pixels[0], 11);
+    assert_eq!(reg.get_layer("L1").unwrap().to_row_major()[0], 11);
 
     let res: CommandResult = reg.apply_command(envelope(Command::Undo)).expect("undo");
     assert!(res.pixel_patches.is_some(), "tiles handed back");
     assert_eq!(
-        reg.get_layer("L1").unwrap().pixels[0],
+        reg.get_layer("L1").unwrap().to_row_major()[0],
         0,
         "canonical buffer must carry the restored pixels"
     );
@@ -163,7 +163,7 @@ fn undo_command_writes_the_before_pixels_into_the_canonical_buffer() {
         epoch_after_undo + 1,
         "each pixel step bumps the layer epoch so the host cache re-reads"
     );
-    assert_eq!(reg.get_layer("L1").unwrap().pixels[0], 11);
+    assert_eq!(reg.get_layer("L1").unwrap().to_row_major()[0], 11);
 }
 
 /// A metadata tip keeps the existing walker behaviour: no pixel handoff at

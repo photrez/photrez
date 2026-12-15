@@ -386,7 +386,7 @@ impl Agent {
                                 message: format!("{OP}: source layer {id} has no raster buffer"),
                                 next_action: next_action("invalid_input"),
                             })?;
-                    (canonical.width, canonical.height, canonical.pixels.clone())
+                    (canonical.width, canonical.height, canonical.to_row_major())
                 };
                 seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
             }

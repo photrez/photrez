@@ -35,10 +35,10 @@ application imports.
 - `engine` owns the live document: `DocumentCore`, its history stream, command
   dispatch, the structural and canvas families, and the structural-sharing
   `LayerSet`. `document` is only the re-export of `photrez-document`.
-- `raster` holds the pixel buffer, tiles, the copy-on-write state-node seam, the
-  compute kernels, and the paint and brush geometry. It uses no `engine`,
-  `document`, `pixel`, `wire`, or `protocol` type, and an inherent method of a
-  raster type lives in `raster`.
+- `raster` holds the sparse canonical tile grid, the copy-on-write state
+  snapshot, the compute kernels, and the paint and brush geometry. It uses no
+  `engine`, `document`, `pixel`, `wire`, or `protocol` type, and an inherent
+  method of a raster type lives in `raster`.
 - `pixel` holds the standalone document owner, `Document`, and the test-only
   byte accounting. It may use `raster`, never the reverse, and it re-exports
   `photrez-format`'s `export` so the host's save path keeps one entry point.
@@ -63,8 +63,10 @@ application imports.
 ## Invariants
 
 - The tile edge is 256 (`raster::state_node::TILE`).
-- The row-major `PixelLayer` is the canonical byte source. Do not move pixel
-  reads onto the packed tile store or the state-node seam.
+- The sparse 256 px copy-on-write `TileGrid` is the sole canonical byte source.
+  A blank tile is `None` and holds zero bytes. Do not add a row-major mirror or
+  move pixel reads onto a second store; `to_row_major()` is for cold I/O only
+  (`.ptz` save/load, export, print) and for whole-layer host reads.
 - `.ptz` field names and error codes do not change.
 - The move-commit interval and synchronous document opening stay unchanged.
 - Tile copy-on-write identity and one-step metadata plus pixel undo do not
@@ -83,14 +85,11 @@ application imports.
 ## Known limits
 
 - `raster` is its own package (`photrez-raster`). Core's reach into it is a named
-  contract, not an open door: `state_node`, `tile::TilePatch`, `layer::PixelLayer`
-  with `write_tile` and `bump_epoch`, and `TileRef::identity_key`. Do not add a
-  path through it without a caller that needs it, and keep `protocol` free of the
-  write path. `PixelLayer` itself is still nameable by the host through this crate
-  and carries public `pixels`, so the gate limits the package edge, not every
-  method on a re-exported type.
-- `Document` keeps its layer map, history and state canon private. Add a typed
-  method instead of widening a field.
+  contract, not an open door: `state_node`, `tile::TilePatch`, and
+  `layer::PixelLayer` with its grid reads. Do not add a path through it without
+  a caller that needs it, and keep `protocol` free of the write path.
+- `Document` keeps its layer map and history private. Add a typed method instead
+  of widening a field.
 - `pixel::document -> raster::paint::raster` is a real composition edge. Do not
   extend it.
 

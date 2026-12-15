@@ -182,7 +182,7 @@ impl App {
                 .sessions
                 .get(&payload.source_doc_id)
                 .and_then(|session| session.loaded_document().document.get_layer(core_id))
-                .map(|layer| (layer.width, layer.height, layer.pixels.clone()))
+                .map(|layer| (layer.width, layer.height, layer.to_row_major()))
                 .ok_or_else(|| "the source layer has no pixel store".to_string())?;
             self.seed_layer(&target_doc_id, &new_id, pixels.0, pixels.1, pixels.2)?;
         }

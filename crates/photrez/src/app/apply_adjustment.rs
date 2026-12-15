@@ -32,7 +32,7 @@ impl App {
                 width: f64::from(canonical.width),
                 height: f64::from(canonical.height),
                 rgba: photrez_core::raster::kernel::apply_basic_adjustment(
-                    &canonical.pixels,
+                    &canonical.to_row_major(),
                     adjustment.brightness,
                     adjustment.contrast,
                     adjustment.saturation,

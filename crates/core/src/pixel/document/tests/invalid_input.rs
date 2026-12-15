@@ -30,7 +30,7 @@ fn observable_layer_state(r: &Document, layer_id: &str) -> ObservableLayerState 
     ObservableLayerState {
         width: layer.width,
         height: layer.height,
-        bytes: layer.pixels.clone(),
+        bytes: layer.to_row_major(),
         epoch: r.get_epoch(layer_id).expect("epoch exists"),
         cursor: r.history_cursor(),
         version: r.history_version(),
@@ -95,7 +95,7 @@ fn zero_by_zero_empty_layer_remains_valid() {
 
     let layer = r.get_layer("layer").expect("empty layer exists");
     assert_eq!((layer.width, layer.height), (0, 0));
-    assert!(layer.pixels.is_empty());
+    assert!(layer.to_row_major().is_empty());
     assert_eq!(r.get_epoch("layer").unwrap(), 0);
     assert_eq!(r.history_cursor(), 0);
     assert_eq!(r.history.entries.len(), 0);

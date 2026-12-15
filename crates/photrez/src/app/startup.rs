@@ -453,7 +453,7 @@ impl App {
             #[cfg(test)]
             region_refreshes: Cell::new(0),
             #[cfg(test)]
-            projection_pixel_copies: Cell::new(0),
+            projection_source_rebuilds: Cell::new(0),
             #[cfg(test)]
             preview_pushes: Cell::new(0),
             autosave_task: None,

@@ -74,9 +74,9 @@ fn resize_layer_recreates_dimensions() {
     let layer = r.get_layer("L1").unwrap();
     assert_eq!(layer.width, 32);
     assert_eq!(layer.height, 32);
-    assert_eq!(layer.pixels.len(), 32 * 32 * 4);
+    assert_eq!(layer.to_row_major().len(), 32 * 32 * 4);
     // Old 64x64 offset (row 1 at x0,y64) is now out of bounds for the new buffer.
-    assert_eq!(layer.pixels[0], 1);
+    assert_eq!(layer.to_row_major()[0], 1);
 }
 
 #[test]
@@ -85,13 +85,25 @@ fn same_layer_id_in_different_documents_isolated() {
     let mut b = reg();
     a.add_layer("L", 64, 64, vec![0; 64 * 64 * 4]).unwrap();
     b.add_layer("L", 64, 64, vec![0; 64 * 64 * 4]).unwrap();
-    // Mutate only A's "L".
-    a.get_layer_mut("L").unwrap().pixels[0] = 42;
+    // Mutate only A's "L" through the canonical COW seam.
+    a.get_layer_mut("L").unwrap().cow_batch(
+        &[crate::raster::state_node::RegionChange::new(
+            0,
+            0,
+            1,
+            1,
+            vec![42, 42, 42, 42],
+        )],
+        1,
+    );
     // B's "L" canonical must be unchanged (still all-zero).
     let b_layer = b.get_layer("L").unwrap();
-    assert!(b_layer.pixels.iter().all(|&v| v == 0), "B isolated from A");
+    assert!(
+        b_layer.to_row_major().iter().all(|&v| v == 0),
+        "B isolated from A"
+    );
     let a_layer = a.get_layer("L").unwrap();
-    assert_eq!(a_layer.pixels[0], 42);
+    assert_eq!(a_layer.to_row_major()[0], 42);
 }
 
 // -- Epoch --

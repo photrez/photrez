@@ -306,7 +306,7 @@ impl App {
                     new_id,
                     canonical.width,
                     canonical.height,
-                    canonical.pixels.clone(),
+                    canonical.to_row_major(),
                 )
                 .map_err(ApplyFailure::rejected)?;
                 seeded.push(new_id.clone());

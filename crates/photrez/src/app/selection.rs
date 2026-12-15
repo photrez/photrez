@@ -404,6 +404,7 @@ impl App {
         } = self.selection_target(true, cx)?;
         let doc_w = canonical.width as usize;
         let doc_h = canonical.height as usize;
+        let canonical_pixels = canonical.to_row_major();
         let (x0, y0, x1, y1) = mask.window(canonical.width, canonical.height);
         let crop_w = (x1 - x0) as usize;
         let crop_h = (y1 - y0) as usize;
@@ -421,8 +422,8 @@ impl App {
                 }
                 let src = (dy * doc_w + dx) * 4;
                 let dst = (row * crop_w + col) * 4;
-                crop[dst..dst + 4].copy_from_slice(&canonical.pixels[src..src + 4]);
-                if canonical.pixels[src + 3] != 0 {
+                crop[dst..dst + 4].copy_from_slice(&canonical_pixels[src..src + 4]);
+                if canonical_pixels[src + 3] != 0 {
                     any = true;
                 }
             }
@@ -466,7 +467,7 @@ impl App {
         let width = canonical.width as usize;
         let height = canonical.height as usize;
         let (x0, y0, x1, y1) = mask.window(canonical.width, canonical.height);
-        let mut pixels = canonical.pixels.clone();
+        let mut pixels = canonical.to_row_major();
         let mut changed = false;
         for row in y0..y1 {
             for col in x0..x1 {

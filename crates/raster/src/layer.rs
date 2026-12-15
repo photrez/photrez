@@ -1,83 +1,136 @@
-//! The canonical per-layer pixel buffer: row-major RGBA bytes plus the
-//! monotonic cache-validity epoch the host-side derived cache tracks.
+//! The canonical per-layer pixel owner: one sparse copy-on-write tile grid
+//! plus the monotonic cache-validity epoch the host-side derived cache tracks.
 
-use crate::tile::TilePatch;
+use std::sync::Arc;
 
-/// Authoritative pixel owner for one layer. Exactly one `pixels` buffer exists
-/// per layer. Pixel history lives in the document's `DocumentCore` (bounded to
-/// `max_depth`); this struct keeps only the canonical buffer + `epoch`. `epoch`
-/// is bumped on every canonical mutation so the host's derived cache can detect
-/// staleness.
+use crate::state_node::{RegionChange, StateNode, TileGrid};
+
+/// Authoritative pixel owner for one layer. The current `StateNode` is shared
+/// with the document's pixel history, so an undo is an `Arc` swap, not a byte
+/// copy. `epoch` is bumped on every canonical mutation so the host's derived
+/// cache can detect staleness.
 pub struct PixelLayer {
     pub width: u32,
     pub height: u32,
-    pub pixels: Vec<u8>,
+    current: Arc<StateNode>,
     /// Monotonic cache-validity counter. 0 at creation; +1 per canonical mutation.
-    pub(crate) epoch: u64,
+    epoch: u64,
 }
 
 impl PixelLayer {
     /// `pixels` must be exactly `width*height*4` RGBA bytes (the seeding source).
+    /// All-zero tiles are dropped, so a blank layer holds no pixel bytes.
     pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Self {
         assert_eq!(
             pixels.len(),
             width as usize * height as usize * 4,
             "pixel buffer size mismatch"
         );
+        let grid = TileGrid::from_row_major(width, height, &pixels);
         Self {
             width,
             height,
-            pixels,
+            current: Arc::new(StateNode::new(grid, 0)),
             epoch: 0,
         }
     }
 
-    /// Write one tile into the canonical buffer. The core document owner is the
-    /// only caller: a host outside `photrez-core` must not hold a mutable
-    /// canonical buffer, and the boundary guard keeps `photrez` off this package.
-    pub fn write_tile(&mut self, t: &TilePatch) {
-        let x = t.x as usize;
-        let y = t.y as usize;
-        let w = t.w;
-        let h = t.h;
-        let stride = self.width as usize * 4;
-        for row in 0..h {
-            let dst = (y + row) * stride + x * 4;
-            let src = row * w * 4;
-            self.pixels[dst..dst + w * 4].copy_from_slice(&t.data[src..src + w * 4]);
+    /// Rebuild the owner around an existing immutable state, used when a baked
+    /// command changes the layer's bitmap size.
+    pub fn from_state(node: Arc<StateNode>) -> Self {
+        Self {
+            width: node.grid.width(),
+            height: node.grid.height(),
+            current: node,
+            epoch: 0,
         }
+    }
+
+    pub fn grid(&self) -> &TileGrid {
+        &self.current.grid
+    }
+
+    /// The live immutable state; history entries hold the same allocation.
+    pub fn current_state(&self) -> Arc<StateNode> {
+        Arc::clone(&self.current)
+    }
+
+    /// Re-anchor to a state owned by the history stream (undo/redo): O(1).
+    pub fn set_current(&mut self, node: Arc<StateNode>) {
+        self.width = node.grid.width();
+        self.height = node.grid.height();
+        self.current = node;
+    }
+
+    /// COW change regions into the current state and return the
+    /// `(before, after)` pair for a history entry. Untouched tiles keep their
+    /// `Arc` identity; only intersecting tiles are rebuilt.
+    pub fn cow_batch(
+        &mut self,
+        changes: &[RegionChange],
+        epoch: u64,
+    ) -> (Arc<StateNode>, Arc<StateNode>) {
+        let before = Arc::clone(&self.current);
+        let after = Arc::new(StateNode::new(before.grid.cow_batch(changes), epoch));
+        self.current = Arc::clone(&after);
+        (before, after)
+    }
+
+    pub fn tile(&self, tx: u32, ty: u32) -> Option<&Arc<[u8]>> {
+        self.current.grid.tile(tx, ty)
+    }
+
+    pub fn tile_dims(&self, tx: u32, ty: u32) -> (u32, u32) {
+        self.current.grid.tile_dims(tx, ty)
+    }
+
+    pub fn pixel_at(&self, x: u32, y: u32) -> [u8; 4] {
+        self.current.grid.pixel_at(x, y)
+    }
+
+    pub fn read_region(&self, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
+        self.current.grid.read_region(x, y, w, h)
+    }
+
+    pub fn read_row_into(&self, x: u32, y: u32, w: u32, out: &mut [u8]) {
+        self.current.grid.read_row_into(x, y, w, out);
     }
 
     /// Read back a region for verification/transport (bounded by the caller).
     pub fn snapshot_region(&self, x: i64, y: i64, w: usize, h: usize) -> Vec<u8> {
-        let stride = self.width as usize * 4;
-        let mut out = vec![0u8; w * h * 4];
-        for row in 0..h {
-            let dst = row * w * 4;
-            let src = ((y + row as i64) as usize) * stride + (x as usize) * 4;
-            out[dst..dst + w * 4].copy_from_slice(&self.pixels[src..src + w * 4]);
-        }
-        out
+        assert!(x >= 0 && y >= 0, "snapshot region must be non-negative");
+        self.current
+            .grid
+            .read_region(x as u32, y as u32, w as u32, h as u32)
     }
 
-    /// Enumerate every tile of the layer (256-grid) as absolute TilePatches.
+    /// Cold materialization for save, export, print, and whole-layer reads.
+    pub fn to_row_major(&self) -> Vec<u8> {
+        self.current.grid.to_row_major()
+    }
+
+    /// Enumerate every tile of the layer (256-grid) as absolute TilePatches,
+    /// blank tiles included as zero bytes.
     #[cfg(test)]
-    pub fn all_tiles(&self) -> Vec<TilePatch> {
-        const TW: usize = 256;
-        let cols = (self.width as usize).div_ceil(TW);
-        let rows = (self.height as usize).div_ceil(TW);
+    pub fn all_tiles(&self) -> Vec<crate::tile::TilePatch> {
+        use crate::state_node::TILE;
+        use crate::tile::TilePatch;
         let mut out = Vec::new();
-        for ty in 0..rows {
-            for tx in 0..cols {
-                let x = (tx * TW) as i64;
-                let y = (ty * TW) as i64;
-                let w = (TW).min(self.width as usize - tx * TW);
-                let h = (TW).min(self.height as usize - ty * TW);
+        let tiles_w = self.width.div_ceil(TILE);
+        let tiles_h = self.height.div_ceil(TILE);
+        for ty in 0..tiles_h {
+            for tx in 0..tiles_w {
+                let (w, h) = self.tile_dims(tx, ty);
                 if w == 0 || h == 0 {
                     continue;
                 }
-                let data = self.snapshot_region(x, y, w, h);
-                out.push(TilePatch { x, y, w, h, data });
+                out.push(TilePatch {
+                    x: (tx * TILE) as i64,
+                    y: (ty * TILE) as i64,
+                    w: w as usize,
+                    h: h as usize,
+                    data: self.read_region(tx * TILE, ty * TILE, w, h),
+                });
             }
         }
         out
@@ -87,19 +140,9 @@ impl PixelLayer {
         self.epoch
     }
 
-    /// Record one canonical mutation and return the new counter. Every write to
-    /// `pixels` or `width`/`height` must go through this, or a derived cache
-    /// keeps serving bytes that no longer match the buffer.
+    /// Record one canonical mutation and return the new counter.
     pub fn bump_epoch(&mut self) -> u64 {
         self.epoch += 1;
         self.epoch
-    }
-
-    /// The row-major buffer's own length, in bytes. O(1), and exact for the
-    /// mirror: the buffer is allocated at `width*height*4` and never resized
-    /// afterwards (a tile write copies into it, it does not grow it).
-    #[cfg(any(test, feature = "test-reference"))]
-    pub fn row_major_bytes(&self) -> u64 {
-        self.pixels.len() as u64
     }
 }

@@ -30,7 +30,7 @@ impl App {
         let session = self.sessions.get(doc_id)?;
         let loaded = session.loaded_document();
         let canonical = loaded.document.get_layer("layer-1")?;
-        Some((canonical.pixels.len(), loaded.display_rgba.len()))
+        Some((canonical.to_row_major().len(), loaded.display_rgba.len()))
     }
 
     #[cfg(test)]

@@ -1039,3 +1039,101 @@ fn compositor_bench_four_megapixels() {
         }
     }
 }
+
+/// The sparse tile source must reproduce the row-major source byte for byte on
+/// every compositing path: exact with flips, transformed with an adjustment,
+/// and a sub-region.
+#[test]
+fn tile_backed_layers_match_row_major_composites_bit_for_bit() {
+    use crate::test_input::GridInput;
+
+    let (w, h) = (600u32, 300u32);
+    let mut rows = MapInput::default();
+    let mut grid = GridInput::default();
+
+    // Whole blank tiles alternate with painted ones, so `None` tiles are real.
+    let mut bottom = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            if (x / 256 + y / 256) % 2 == 0 {
+                continue;
+            }
+            let i = (y * w as usize + x) * 4;
+            bottom[i..i + 4].copy_from_slice(&[
+                (x % 255) as u8,
+                (y % 255) as u8,
+                ((x + y) % 255) as u8,
+                255,
+            ]);
+        }
+    }
+    rows.add_layer("bottom", w, h, bottom.clone())
+        .expect("bottom rows");
+    grid.add_layer("bottom", w, h, bottom).expect("bottom grid");
+
+    let top: Vec<u8> = (0..(w * h * 4))
+        .map(|i| match i % 4 {
+            3 => 128,
+            _ => (i % 200) as u8,
+        })
+        .collect();
+    rows.add_layer("top", w, h, top.clone()).expect("top rows");
+    grid.add_layer("top", w, h, top).expect("top grid");
+
+    let mut bottom_layer = raster_layer("bottom", f64::from(w), f64::from(h), 1.0, true);
+    bottom_layer.transform.x = 3.0;
+    bottom_layer.transform.y = 5.0;
+    let mut flipped = raster_layer("top", f64::from(w), f64::from(h), 0.8, true);
+    flipped.transform.x = 11.0;
+    flipped.transform.y = 3.0;
+    flipped.transform.flip_h = true;
+    flipped.blend_mode = BlendMode::Screen;
+    let mut rotated = raster_layer("top", f64::from(w), f64::from(h), 0.65, true);
+    rotated.transform.rotation = 17.0;
+    rotated.transform.scale_x = 0.9;
+    rotated.transform.scale_y = 0.7;
+    rotated.transform.x = 40.0;
+    rotated.transform.y = 12.0;
+    rotated.blend_mode = BlendMode::Multiply;
+    rotated.basic_adjustment = Some(BasicAdjustment {
+        brightness: 12.0,
+        contrast: -8.0,
+        saturation: 20.0,
+    });
+
+    let content = PtzDocumentContent {
+        id: "tile-parity".to_owned(),
+        name: "Tile parity".to_owned(),
+        width: f64::from(w),
+        height: f64::from(h),
+        layers: vec![rotated, flipped, bottom_layer],
+        selection: None,
+    };
+
+    for region in [
+        CompositeRegion {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        },
+        CompositeRegion {
+            x: 100,
+            y: 40,
+            width: 300,
+            height: 200,
+        },
+        CompositeRegion {
+            x: 250,
+            y: 250,
+            width: 350,
+            height: 50,
+        },
+    ] {
+        let from_rows = composite_layers_in_region_with_font_data(&content, &rows, None, region)
+            .expect("row composite");
+        let from_tiles = composite_layers_in_region_with_font_data(&content, &grid, None, region)
+            .expect("tile composite");
+        assert_eq!(from_rows, from_tiles, "region {region:?}");
+    }
+}

@@ -168,8 +168,7 @@ fn composite_seed_reassertion_drops_the_pixel_entry_it_just_opened() {
         .layers
         .get(SEED_LAYER)
         .expect("destination present")
-        .pixels
-        .clone();
+        .to_row_major();
     assert_eq!(
         stored, composite,
         "the destination holds the composite bytes after the re-assertion"

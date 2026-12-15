@@ -103,7 +103,7 @@ pub(super) fn inspect_canonical(
         height: layer.height,
         epoch,
         version,
-        pixels: layer.pixels.clone(),
+        pixels: layer.to_row_major(),
         foreground: app.state.read(cx).fg_color,
     })
 }

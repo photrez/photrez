@@ -454,3 +454,27 @@ fn parallel_downsample_matches_the_row_reference() {
     }
     assert_eq!(got, expected);
 }
+
+#[test]
+fn tile_downsample_matches_the_row_downsample() {
+    let (sw, sh) = (600usize, 300usize);
+    let mut source = Vec::with_capacity(sw * sh * 4);
+    for y in 0..sh {
+        for x in 0..sw {
+            source.extend_from_slice(&[
+                (x % 251) as u8,
+                (y % 241) as u8,
+                ((x + y) % 233) as u8,
+                ((x * 7 + y * 13) % 256) as u8,
+            ]);
+        }
+    }
+    let grid =
+        photrez_core::raster::state_node::TileGrid::from_row_major(sw as u32, sh as u32, &source);
+    for (ow, oh) in [(300usize, 150usize), (64, 32), (601, 301)] {
+        let rows = downsample_premultiplied(&source, sw, sh, 0, 0, sw, sh, ow, oh)
+            .expect("row downsample");
+        let tiles = downsample_premultiplied_tiles(&grid, ow, oh).expect("tile downsample");
+        assert_eq!(rows, tiles, "{ow}x{oh} preview bytes");
+    }
+}

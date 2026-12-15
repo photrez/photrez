@@ -1416,7 +1416,7 @@ impl Agent {
                         next_action: next_action("invalid_input"),
                     })?;
             let (width, height, pixels) =
-                (canonical.width, canonical.height, canonical.pixels.clone());
+                (canonical.width, canonical.height, canonical.to_row_major());
             seed_pixels(&mut document, new_id, width, height, pixels, OP)?;
         }
         let document_id = document.document_id().to_owned();
@@ -1764,7 +1764,7 @@ impl Agent {
                 width: f64::from(canonical.width),
                 height: f64::from(canonical.height),
                 rgba: photrez_core::raster::kernel::apply_basic_adjustment(
-                    &canonical.pixels,
+                    &canonical.to_row_major(),
                     adjustment.brightness,
                     adjustment.contrast,
                     adjustment.saturation,
@@ -1987,9 +1987,7 @@ mod tests {
         let preflight = duplicate
             .find("require_duplicate_decoded_bytes(current_bytes, added_bytes, OP)?")
             .expect("decoded-size preflight");
-        let clone = duplicate
-            .find("pixels.clone()")
-            .expect("raster pixel clone");
+        let clone = duplicate.find("to_row_major()").expect("raster pixel copy");
         assert!(
             preflight < clone,
             "preflight must run before the pixel copy"

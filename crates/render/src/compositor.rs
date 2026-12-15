@@ -14,7 +14,8 @@ use photrez_document::content::{
     BlendMode, DocumentView, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
 };
 use photrez_document::layer_params::BasicAdjustment;
-use photrez_raster::kernel::apply_basic_adjustment;
+use photrez_raster::kernel::{BasicAdjustmentKernel, apply_basic_adjustment};
+use photrez_raster::state_node::TileGrid;
 use std::borrow::{Borrow, Cow};
 use std::fmt;
 
@@ -234,10 +235,26 @@ fn parallel_workers(region: CompositeRegion) -> usize {
         .max(1)
 }
 
+/// The read-only form of one layer's pixels: contiguous rows, or the sparse
+/// tile grid the document stores.
+enum LayerSource<'a> {
+    Rows(Cow<'a, [u8]>),
+    Tiles(&'a TileGrid),
+}
+
+impl LayerSource<'_> {
+    fn rows(&self) -> Option<&[u8]> {
+        match self {
+            Self::Rows(rows) => Some(rows),
+            Self::Tiles(_) => None,
+        }
+    }
+}
+
 /// One resolved layer: its source pixels read once from `RenderInput`, plus the
 /// geometry and blend parameters every band reuses.
 struct ResolvedLayer<'a> {
-    source: Cow<'a, [u8]>,
+    source: LayerSource<'a>,
     width: usize,
     height: usize,
     transform: &'a Transform2D,
@@ -394,7 +411,7 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
                 None => Cow::Borrowed(region_pixels.pixels),
             };
             resolved.push(ResolvedLayer {
-                source,
+                source: LayerSource::Rows(source),
                 width: region.width as usize,
                 height: region.height as usize,
                 transform: &layer.transform,
@@ -418,8 +435,15 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
         } else {
             None
         };
-        let (width, height, source) = layer_pixels(layer, pixels, font_data)?;
+        let (width, height, source) = layer_source(layer, pixels, font_data)?;
         if width == 0 && height == 0 {
+            continue;
+        }
+        // A tile-backed layer with no stored tile is transparent everywhere;
+        // skip it without visiting a pixel.
+        if let LayerSource::Tiles(grid) = &source
+            && grid.tile_count() == 0
+        {
             continue;
         }
         let bounds = if exact_offsets.is_some() {
@@ -471,10 +495,12 @@ fn adjustment_is_zero(adjustment: &BasicAdjustment) -> bool {
     adjustment.brightness == 0.0 && adjustment.contrast == 0.0 && adjustment.saturation == 0.0
 }
 
-/// The layer pixels one band can read, adjusted once over the crop only, with
-/// the crop width. A full-layer crop keeps the source buffer without a copy.
-fn source_crop<'l>(
+/// The contiguous rows one band can read, adjusted once over the crop only,
+/// with the crop width. A full-layer crop keeps the source buffer without a
+/// copy.
+fn rows_crop<'l>(
     layer: &'l ResolvedLayer<'_>,
+    source: &'l [u8],
     x: usize,
     y: usize,
     width: usize,
@@ -496,12 +522,12 @@ fn source_crop<'l>(
             width,
             match adjustment {
                 Some(adjustment) => Cow::Owned(apply_basic_adjustment(
-                    &layer.source,
+                    source,
                     adjustment.brightness,
                     adjustment.contrast,
                     adjustment.saturation,
                 )),
-                None => Cow::Borrowed(layer.source.as_ref()),
+                None => Cow::Borrowed(source),
             },
         ));
     }
@@ -509,7 +535,7 @@ fn source_crop<'l>(
     for row in y..bottom {
         let start = (row * layer.width + x) * 4;
         let end = start + width * 4;
-        crop.extend_from_slice(layer.source.get(start..end)?);
+        crop.extend_from_slice(source.get(start..end)?);
     }
     if let Some(adjustment) = adjustment {
         crop = apply_basic_adjustment(
@@ -522,16 +548,24 @@ fn source_crop<'l>(
     Some((width, Cow::Owned(crop)))
 }
 
-fn layer_pixels<'a>(
+fn layer_source<'a>(
     layer: &PtzLayer,
     pixels: &'a dyn RenderInput,
     font_data: Option<&[u8]>,
-) -> Result<(u32, u32, Cow<'a, [u8]>), CompositeError> {
+) -> Result<(u32, u32, LayerSource<'a>), CompositeError> {
     match layer.layer_type {
         LayerType::Raster => {
             let (width, height) = layer_dimensions(layer)?;
             if width == 0 && height == 0 {
-                return Ok((width, height, Cow::Borrowed(&[])));
+                return Ok((width, height, LayerSource::Rows(Cow::Borrowed(&[]))));
+            }
+            if let Some(tiles) = pixels.layer_tiles(&layer.id) {
+                if tiles.width != width || tiles.height != height {
+                    return Err(CompositeError::PixelDimensionMismatch {
+                        layer_id: layer.id.clone(),
+                    });
+                }
+                return Ok((width, height, LayerSource::Tiles(tiles.grid)));
             }
             let source =
                 pixels
@@ -553,7 +587,11 @@ fn layer_pixels<'a>(
                     layer_id: layer.id.clone(),
                 });
             }
-            Ok((width, height, Cow::Borrowed(source.pixels)))
+            Ok((
+                width,
+                height,
+                LayerSource::Rows(Cow::Borrowed(source.pixels)),
+            ))
         }
         LayerType::Shape => {
             let params =
@@ -567,7 +605,11 @@ fn layer_pixels<'a>(
                 shape::rasterize_shape(params).map_err(|_| CompositeError::InvalidShape {
                     layer_id: layer.id.clone(),
                 })?;
-            Ok((bitmap.width, bitmap.height, Cow::Owned(bitmap.pixels)))
+            Ok((
+                bitmap.width,
+                bitmap.height,
+                LayerSource::Rows(Cow::Owned(bitmap.pixels)),
+            ))
         }
         LayerType::Text => {
             let data = layer
@@ -579,14 +621,18 @@ fn layer_pixels<'a>(
             // A fresh text session starts with empty `content`; the layer
             // paints nothing until the first glyph arrives.
             if data.content.is_empty() {
-                return Ok((1, 1, Cow::Owned(vec![0, 0, 0, 0])));
+                return Ok((1, 1, LayerSource::Rows(Cow::Owned(vec![0, 0, 0, 0]))));
             }
             let bitmap = text::rasterize_text(data, font_data, 1.0).map_err(|_| {
                 CompositeError::InvalidText {
                     layer_id: layer.id.clone(),
                 }
             })?;
-            Ok((bitmap.width, bitmap.height, Cow::Owned(bitmap.pixels)))
+            Ok((
+                bitmap.width,
+                bitmap.height,
+                LayerSource::Rows(Cow::Owned(bitmap.pixels)),
+            ))
         }
         _ => Err(CompositeError::UnsupportedLayerType {
             layer_id: layer.id.clone(),
@@ -749,12 +795,15 @@ fn composite_region_override(
     if right <= left || bottom <= top {
         return;
     }
+    let Some(source_rows) = layer.source.rows() else {
+        return;
+    };
     for y in top..bottom {
         for x in left..right {
             let src = (((y - origin.1) as usize * layer.width) + (x - origin.0) as usize) * 4;
             let dst =
                 (((y - region.y) as usize * region.width as usize) + (x - region.x) as usize) * 4;
-            let Some(src_pixel) = pixel_at(&layer.source, src) else {
+            let Some(src_pixel) = pixel_at(source_rows, src) else {
                 continue;
             };
             let Some(dst_pixel) = pixel_at_mut(out, dst) else {
@@ -796,74 +845,98 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLaye
     } else {
         ((left - offset_x) as usize, (right - offset_x) as usize)
     };
-    let (source_y0, source_y1) = if transform.flip_v {
-        (
-            layer_height - (bottom - offset_y) as usize,
-            layer_height - (top - offset_y) as usize,
-        )
-    } else {
-        ((top - offset_y) as usize, (bottom - offset_y) as usize)
-    };
-    let Some((crop_width, source)) = source_crop(
-        layer,
-        source_x0,
-        source_y0,
-        source_x1 - source_x0,
-        source_y1 - source_y0,
-    ) else {
-        return;
-    };
+    let width = (right - left) as usize;
+    let kernel = layer
+        .adjustment
+        .filter(|adjustment| !adjustment_is_zero(adjustment))
+        .map(|adjustment| {
+            BasicAdjustmentKernel::new(
+                adjustment.brightness,
+                adjustment.contrast,
+                adjustment.saturation,
+            )
+        });
+    match &layer.source {
+        LayerSource::Rows(rows) => {
+            let (source_y0, source_y1) = if transform.flip_v {
+                (
+                    layer_height - (bottom - offset_y) as usize,
+                    layer_height - (top - offset_y) as usize,
+                )
+            } else {
+                ((top - offset_y) as usize, (bottom - offset_y) as usize)
+            };
+            let Some((crop_width, source)) = rows_crop(
+                layer,
+                rows,
+                source_x0,
+                source_y0,
+                source_x1 - source_x0,
+                source_y1 - source_y0,
+            ) else {
+                return;
+            };
+            for y in top..bottom {
+                let layer_y = (y - offset_y) as usize;
+                let source_y = (if transform.flip_v {
+                    layer_height - 1 - layer_y
+                } else {
+                    layer_y
+                }) - source_y0;
+                let dst_start = (((y - region.y as i64) as usize * region.width as usize)
+                    + (left - region.x as i64) as usize)
+                    * 4;
+                let dst_row = &mut out[dst_start..][..width * 4];
+                let src_start = source_y * crop_width * 4;
+                let src_row = &source[src_start..][..width * 4];
+                blend_exact_row(dst_row, src_row, layer);
+            }
+        }
+        LayerSource::Tiles(grid) => {
+            // Stream one source row at a time: a full-layer composite never
+            // materializes the whole layer.
+            let mut row = vec![0u8; width * 4];
+            for y in top..bottom {
+                let layer_y = (y - offset_y) as usize;
+                let source_y = if transform.flip_v {
+                    layer_height - 1 - layer_y
+                } else {
+                    layer_y
+                };
+                grid.read_row_into(source_x0 as u32, source_y as u32, width as u32, &mut row);
+                if let Some(kernel) = &kernel {
+                    kernel.apply(&mut row);
+                }
+                let dst_start = (((y - region.y as i64) as usize * region.width as usize)
+                    + (left - region.x as i64) as usize)
+                    * 4;
+                let dst_row = &mut out[dst_start..][..width * 4];
+                blend_exact_row(dst_row, &row, layer);
+            }
+        }
+    }
+}
+
+/// Blend one already-oriented source row into the destination row.
+fn blend_exact_row(dst_row: &mut [u8], src_row: &[u8], layer: &ResolvedLayer<'_>) {
     let normal = matches!(layer.blend_mode, BlendMode::Normal);
     let opaque_opacity = layer.opacity == 255;
-    for y in top..bottom {
-        let layer_y = (y - offset_y) as usize;
-        let source_y = (if transform.flip_v {
-            layer_height - 1 - layer_y
-        } else {
-            layer_y
-        }) - source_y0;
-        let width = (right - left) as usize;
-        let dst_start = (((y - region.y as i64) as usize * region.width as usize)
-            + (left - region.x as i64) as usize)
-            * 4;
-        let dst_row = &mut out[dst_start..][..width * 4];
-        let src_start = source_y * crop_width * 4;
-        let src_row = &source[src_start..][..width * 4];
-        if normal && opaque_opacity {
-            let all_opaque = src_row
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|pixel| pixel[3] == 255);
-            if all_opaque && !transform.flip_h {
-                dst_row.copy_from_slice(src_row);
-            } else if transform.flip_h {
-                for (dst, src) in dst_row
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(src_row.as_chunks::<4>().0.iter().rev())
-                {
-                    over_normal_opaque(dst, *src);
-                }
-            } else {
-                for (dst, src) in dst_row
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(src_row.as_chunks::<4>().0)
-                {
-                    over_normal_opaque(dst, *src);
-                }
-            }
-        } else if transform.flip_h {
+    if normal && opaque_opacity {
+        let all_opaque = src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255);
+        if all_opaque && !layer.transform.flip_h {
+            dst_row.copy_from_slice(src_row);
+        } else if layer.transform.flip_h {
             for (dst, src) in dst_row
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
                 .zip(src_row.as_chunks::<4>().0.iter().rev())
             {
-                source_over(dst, *src, layer.opacity, layer.blend_mode);
+                over_normal_opaque(dst, *src);
             }
         } else {
             for (dst, src) in dst_row
@@ -872,8 +945,26 @@ fn composite_exact(out: &mut [u8], region: CompositeRegion, layer: &ResolvedLaye
                 .iter_mut()
                 .zip(src_row.as_chunks::<4>().0)
             {
-                source_over(dst, *src, layer.opacity, layer.blend_mode);
+                over_normal_opaque(dst, *src);
             }
+        }
+    } else if layer.transform.flip_h {
+        for (dst, src) in dst_row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src_row.as_chunks::<4>().0.iter().rev())
+        {
+            source_over(dst, *src, layer.opacity, layer.blend_mode);
+        }
+    } else {
+        for (dst, src) in dst_row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(src_row.as_chunks::<4>().0)
+        {
+            source_over(dst, *src, layer.opacity, layer.blend_mode);
         }
     }
 }
@@ -938,46 +1029,125 @@ fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &Resolv
     if x0 >= x1 || y0 >= y1 {
         return;
     }
-
-    // Source bbox the destination window can sample: inverse-map its corners
-    // and keep one bilinear margin. Adjusting only this crop keeps a sub-region
-    // composite from allocating the whole layer.
-    let (mut min_u, mut min_v) = (f64::INFINITY, f64::INFINITY);
-    let (mut max_u, mut max_v) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for (corner_x, corner_y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-        let rx = corner_x as f64 + 0.5 - cx;
-        let ry = corner_y as f64 + 0.5 - cy;
-        let u = (rx * cos + ry * sin) / sx + width / 2.0;
-        let v = (-rx * sin + ry * cos) / sy + height / 2.0;
-        min_u = min_u.min(u);
-        min_v = min_v.min(v);
-        max_u = max_u.max(u);
-        max_v = max_v.max(v);
-    }
-    let source_x0 = (min_u.floor() - SAMPLE_MARGIN).clamp(0.0, width) as usize;
-    let source_y0 = (min_v.floor() - SAMPLE_MARGIN).clamp(0.0, height) as usize;
-    let source_x1 = (max_u.ceil() + SAMPLE_MARGIN).clamp(0.0, width) as usize;
-    let source_y1 = (max_v.ceil() + SAMPLE_MARGIN).clamp(0.0, height) as usize;
-    let Some((crop_width, source)) = source_crop(
-        layer,
-        source_x0,
-        source_y0,
-        source_x1.saturating_sub(source_x0),
-        source_y1.saturating_sub(source_y0),
-    ) else {
-        return;
-    };
-    let (crop_height, offset_x, offset_y) = (
-        (source_y1 - source_y0) as f64,
-        source_x0 as f64,
-        source_y0 as f64,
-    );
     // A destination pixel whose whole square maps inside the layer covers it
     // fully; its local extents give a cheap conservative test for that.
     let reach = cos.abs() + sin.abs();
-    let extent_u = 0.5 * reach / sx.abs();
-    let extent_v = 0.5 * reach / sy.abs();
+    let geometry = SampleGeometry {
+        cx,
+        cy,
+        cos,
+        sin,
+        sx,
+        sy,
+        width,
+        height,
+        extent_u: 0.5 * reach / sx.abs(),
+        extent_v: 0.5 * reach / sy.abs(),
+    };
 
+    match &layer.source {
+        LayerSource::Rows(rows) => {
+            // Source bbox the destination window can sample: inverse-map its
+            // corners and keep one bilinear margin.
+            let (mut min_u, mut min_v) = (f64::INFINITY, f64::INFINITY);
+            let (mut max_u, mut max_v) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for (corner_x, corner_y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                let rx = corner_x as f64 + 0.5 - cx;
+                let ry = corner_y as f64 + 0.5 - cy;
+                let u = (rx * cos + ry * sin) / sx + width / 2.0;
+                let v = (-rx * sin + ry * cos) / sy + height / 2.0;
+                min_u = min_u.min(u);
+                min_v = min_v.min(v);
+                max_u = max_u.max(u);
+                max_v = max_v.max(v);
+            }
+            let source_x0 = (min_u.floor() - SAMPLE_MARGIN).clamp(0.0, width) as usize;
+            let source_y0 = (min_v.floor() - SAMPLE_MARGIN).clamp(0.0, height) as usize;
+            let source_x1 = (max_u.ceil() + SAMPLE_MARGIN).clamp(0.0, width) as usize;
+            let source_y1 = (max_v.ceil() + SAMPLE_MARGIN).clamp(0.0, height) as usize;
+            let Some((crop_width, source)) = rows_crop(
+                layer,
+                rows,
+                source_x0,
+                source_y0,
+                source_x1.saturating_sub(source_x0),
+                source_y1.saturating_sub(source_y0),
+            ) else {
+                return;
+            };
+            let (crop_height, offset_x, offset_y) = (
+                source_y1.saturating_sub(source_y0),
+                source_x0 as f64,
+                source_y0 as f64,
+            );
+            composite_sampled_window(out, region, layer, (x0, y0, x1, y1), &geometry, |u, v| {
+                sample_bilinear(&source, crop_width, crop_height, u - offset_x, v - offset_y)
+            });
+        }
+        LayerSource::Tiles(grid) => {
+            let kernel = layer
+                .adjustment
+                .filter(|adjustment| !adjustment_is_zero(adjustment))
+                .map(|adjustment| {
+                    BasicAdjustmentKernel::new(
+                        adjustment.brightness,
+                        adjustment.contrast,
+                        adjustment.saturation,
+                    )
+                });
+            composite_sampled_window(out, region, layer, (x0, y0, x1, y1), &geometry, |u, v| {
+                sample_bilinear_from(
+                    |x, y| {
+                        let pixel = grid.pixel_at(x as u32, y as u32);
+                        match &kernel {
+                            Some(kernel) => kernel.apply_pixel(pixel),
+                            None => pixel,
+                        }
+                    },
+                    layer_width,
+                    layer_height,
+                    u,
+                    v,
+                )
+            });
+        }
+    }
+}
+
+struct SampleGeometry {
+    cx: f64,
+    cy: f64,
+    cos: f64,
+    sin: f64,
+    sx: f64,
+    sy: f64,
+    width: f64,
+    height: f64,
+    extent_u: f64,
+    extent_v: f64,
+}
+
+#[allow(clippy::too_many_arguments)] // window geometry plus the sampling closure
+fn composite_sampled_window(
+    out: &mut [u8],
+    region: CompositeRegion,
+    layer: &ResolvedLayer<'_>,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    geometry: &SampleGeometry,
+    mut sample: impl FnMut(f64, f64) -> [u8; 4],
+) {
+    let SampleGeometry {
+        cx,
+        cy,
+        cos,
+        sin,
+        sx,
+        sy,
+        width,
+        height,
+        extent_u,
+        extent_v,
+    } = *geometry;
     for y in y0..y1 {
         let ry = y as f64 + 0.5 - cy;
         // Row terms stay exact: each is one product the per-pixel expression
@@ -1002,13 +1172,7 @@ fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &Resolv
             if covered <= 0.0 {
                 continue;
             }
-            let mut src_pixel = sample_bilinear(
-                &source,
-                crop_width,
-                crop_height as usize,
-                u - offset_x,
-                v - offset_y,
-            );
+            let mut src_pixel = sample(u, v);
             let alpha = (src_pixel[3] as f64 * covered).round().clamp(0.0, 255.0) as u8;
             if alpha == 0 {
                 continue;
@@ -1036,6 +1200,28 @@ fn pixel_at_mut(bytes: &mut [u8], index: usize) -> Option<&mut [u8; 4]> {
 }
 
 fn sample_bilinear(source: &[u8], width: usize, height: usize, u: f64, v: f64) -> [u8; 4] {
+    sample_bilinear_from(
+        |x, y| {
+            let index = (y * width + x) * 4;
+            source[index..index + 4].try_into().unwrap_or([0; 4])
+        },
+        width,
+        height,
+        u,
+        v,
+    )
+}
+
+/// Bilinear sample over an arbitrary pixel accessor, with the original
+/// arithmetic order preserved so a tile-backed sample is byte-identical to the
+/// row-major one.
+fn sample_bilinear_from(
+    mut pixel: impl FnMut(usize, usize) -> [u8; 4],
+    width: usize,
+    height: usize,
+    u: f64,
+    v: f64,
+) -> [u8; 4] {
     let x = (u - 0.5).clamp(0.0, (width - 1) as f64);
     let y = (v - 0.5).clamp(0.0, (height - 1) as f64);
     let x0 = x.floor() as usize;
@@ -1057,12 +1243,12 @@ fn sample_bilinear(source: &[u8], width: usize, height: usize, u: f64, v: f64) -
         if weight <= 0.0 {
             continue;
         }
-        let index = (sample_y * width + sample_x) * 4;
-        let sample_alpha = source[index + 3] as f64;
+        let source = pixel(sample_x, sample_y);
+        let sample_alpha = source[3] as f64;
         alpha += weight * sample_alpha;
-        red += weight * source[index] as f64 * sample_alpha;
-        green += weight * source[index + 1] as f64 * sample_alpha;
-        blue += weight * source[index + 2] as f64 * sample_alpha;
+        red += weight * source[0] as f64 * sample_alpha;
+        green += weight * source[1] as f64 * sample_alpha;
+        blue += weight * source[2] as f64 * sample_alpha;
     }
     if alpha <= 0.0 {
         return [0, 0, 0, 0];

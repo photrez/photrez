@@ -11,10 +11,10 @@ Photrez is a native Rust desktop image editor built with GPUI.
 - crates/document provides photrez-document: the persisted layer content model, the
   layer parameters, and the layer metadata value the engine stores in history. It is a
   leaf and depends on no other package in this workspace.
-- crates/raster provides photrez-raster: the canonical pixel buffer, the packed tile
-  store, the copy-on-write state nodes, the compute kernels, and the paint
-  rasterizer and brush geometry that prepare a stamp. It is a leaf and holds no
-  document state.
+- crates/raster provides photrez-raster: the canonical pixel owner over a sparse
+  copy-on-write tile grid, the compute kernels, and the paint rasterizer and
+  brush geometry that prepare a stamp. It is a leaf and holds no document
+  state.
 - crates/format provides photrez-format: the `.ptz` envelope, its writer and reader,
   the seed-payload validation, and the image payload codecs. It depends on
   `photrez-document` only.

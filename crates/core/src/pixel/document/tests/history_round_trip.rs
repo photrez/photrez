@@ -52,7 +52,7 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
         .commit_pixels("L", base.clone(), W, H, false, 2.0, &brush_dabs, &brush_tip)
         .expect("brush commit");
 
-    let painted = r.get_layer("L").unwrap().pixels.clone();
+    let painted = r.get_layer("L").unwrap().to_row_major().clone();
     assert_eq!(
         splice(&base, &brush_after),
         painted,
@@ -66,13 +66,13 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
     assert_eq!(r.history_version(), 1);
 
     let (_, _, _, undo_version) = r.undo_pixel().expect("brush undo");
-    assert_eq!(r.get_layer("L").unwrap().pixels, base);
+    assert_eq!(r.get_layer("L").unwrap().to_row_major(), base);
     assert_eq!(r.history_cursor(), 0);
     assert_eq!(undo_version, 2);
     assert_eq!(r.history_version(), 2);
 
     let (_, _, _, redo_version) = r.redo_pixel().expect("brush redo");
-    assert_eq!(r.get_layer("L").unwrap().pixels, painted);
+    assert_eq!(r.get_layer("L").unwrap().to_row_major(), painted);
     assert_eq!(r.history_cursor(), 1);
     assert_eq!(redo_version, 3);
     assert_eq!(r.history_version(), 3);
@@ -101,7 +101,7 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
         )
         .expect("eraser commit");
 
-    let erased = r.get_layer("L").unwrap().pixels.clone();
+    let erased = r.get_layer("L").unwrap().to_row_major().clone();
     assert_eq!(
         splice(&painted, &erase_after),
         erased,
@@ -115,13 +115,13 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
     assert_eq!(r.history_version(), 4);
 
     let (_, _, _, undo_erase_version) = r.undo_pixel().expect("eraser undo");
-    assert_eq!(r.get_layer("L").unwrap().pixels, painted);
+    assert_eq!(r.get_layer("L").unwrap().to_row_major(), painted);
     assert_eq!(r.history_cursor(), 1);
     assert_eq!(undo_erase_version, 5);
     assert_eq!(r.history_version(), 5);
 
     let (_, _, _, redo_erase_version) = r.redo_pixel().expect("eraser redo");
-    assert_eq!(r.get_layer("L").unwrap().pixels, erased);
+    assert_eq!(r.get_layer("L").unwrap().to_row_major(), erased);
     assert_eq!(r.history_cursor(), 2);
     assert_eq!(redo_erase_version, 6);
     assert_eq!(r.history_version(), 6);
@@ -160,7 +160,7 @@ fn undo_redo_rebuilt_digest_byte_identical() {
     r.add_layer("L", N as u32, N as u32, vec![0u8; N * N * 4])
         .unwrap();
 
-    let empty_digest = layer_digest(&r.get_layer("L").unwrap().pixels, N, N);
+    let empty_digest = layer_digest(&r.get_layer("L").unwrap().to_row_major(), N, N);
 
     let mut patch = vec![0u8; 16 * 16 * 4];
     for (i, b) in patch.iter_mut().enumerate() {
@@ -168,21 +168,21 @@ fn undo_redo_rebuilt_digest_byte_identical() {
     }
     r.write_region("L", 8, 8, 16, 16, patch).unwrap();
 
-    let d1 = layer_digest(&r.get_layer("L").unwrap().pixels, N, N);
+    let d1 = layer_digest(&r.get_layer("L").unwrap().to_row_major(), N, N);
     assert_ne!(
         d1, empty_digest,
         "write_region must actually change the pixel digest, else D1==D2 is vacuous"
     );
 
     r.undo_pixel();
-    let d_undo = layer_digest(&r.get_layer("L").unwrap().pixels, N, N);
+    let d_undo = layer_digest(&r.get_layer("L").unwrap().to_row_major(), N, N);
     assert_eq!(
         d_undo, empty_digest,
         "undo must restore the exact pre-patch pixels"
     );
 
     r.redo_pixel();
-    let d2 = layer_digest(&r.get_layer("L").unwrap().pixels, N, N);
+    let d2 = layer_digest(&r.get_layer("L").unwrap().to_row_major(), N, N);
     assert_eq!(
         d2, d1,
         "undo->redo must rebuild the byte-identical pixel digest (D2 == D1)"
