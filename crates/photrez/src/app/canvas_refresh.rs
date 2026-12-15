@@ -87,7 +87,9 @@ impl photrez_core::render::RenderInput for ProjectionInput {
 /// LOD 0 is the canonical bytes, so an exact render wraps the input unchanged.
 struct LodProjectionInput<'a> {
     inner: &'a ProjectionInput,
-    lod: u32,
+    /// Layers that project from a mip, with their chosen level. A layer not
+    /// listed reads LOD 0.
+    lods: &'a [(String, u32)],
 }
 
 impl photrez_core::render::RenderInput for LodProjectionInput<'_> {
@@ -101,14 +103,31 @@ impl photrez_core::render::RenderInput for LodProjectionInput<'_> {
             .layers
             .iter()
             .find(|layer| layer.id == layer_id)?;
+        let lod = self
+            .lods
+            .iter()
+            .find(|(id, _)| id == layer_id)
+            .map_or(0, |(_, lod)| *lod);
         let grid = &layer.state.grid;
         Some(photrez_core::render::RenderLayerTiles {
-            width: grid.mip_width(self.lod),
-            height: grid.mip_height(self.lod),
+            width: grid.mip_width(lod),
+            height: grid.mip_height(lod),
             grid,
-            lod: self.lod,
+            lod,
         })
     }
+}
+
+/// The mip level for one raster layer in a projection. It follows the layer's
+/// own source-to-output scale, so a layer already at 1:1 keeps LOD 0, and it is
+/// never coarser than the viewport level. A 1:1 projection (viewport LOD 0)
+/// never samples mips.
+fn projection_layer_lod(viewport_lod: u32, scaled_scale_x: f64, scaled_scale_y: f64) -> u32 {
+    if viewport_lod == 0 {
+        return 0;
+    }
+    let effective = scaled_scale_x.abs().max(scaled_scale_y.abs());
+    crate::input_policy::preview_lod_for_scale(effective).min(viewport_lod)
 }
 
 /// At this size a full composite and tile rebuild no longer belong on the window
@@ -519,7 +538,7 @@ fn projection_work(
     let scale_y = scaled_h / doc_h;
     // A scaled-down projection may sample a display mip level; a 1:1 render
     // (scale 1.0) always stays on the canonical LOD 0 bytes.
-    let lod = crate::input_policy::preview_lod_for_scale(scale_x.max(scale_y));
+    let viewport_lod = crate::input_policy::preview_lod_for_scale(scale_x.max(scale_y));
     let region = photrez_core::render::compositor::CompositeRegion {
         x: (doc_left * scale_x).floor().clamp(0.0, scaled_w - 1.0) as u32,
         y: (doc_top * scale_y).floor().clamp(0.0, scaled_h - 1.0) as u32,
@@ -532,22 +551,28 @@ fn projection_work(
     };
     content.width = scaled_w;
     content.height = scaled_h;
+    let mut layer_lods: Vec<(String, u32)> = Vec::new();
     for layer in &mut content.layers {
         layer.transform.x *= scale_x;
         layer.transform.y *= scale_y;
         layer.transform.scale_x *= scale_x;
         layer.transform.scale_y *= scale_y;
-        if lod == 0 || !layer.width.is_finite() || !layer.height.is_finite() {
+        if !layer.width.is_finite() || !layer.height.is_finite() {
             continue;
         }
         let Some(source) = input.layers.iter().find(|source| source.id == layer.id) else {
             continue;
         };
+        let lod = projection_layer_lod(
+            viewport_lod,
+            layer.transform.scale_x,
+            layer.transform.scale_y,
+        );
         let (mip_w, mip_h) = (
             source.state.grid.mip_width(lod),
             source.state.grid.mip_height(lod),
         );
-        if mip_w == 0 || mip_h == 0 || layer.width <= 0.0 || layer.height <= 0.0 {
+        if lod == 0 || mip_w == 0 || mip_h == 0 || layer.width <= 0.0 || layer.height <= 0.0 {
             continue;
         }
         // Keep the document-space rectangle: a smaller source needs the
@@ -556,8 +581,12 @@ fn projection_work(
         layer.transform.scale_y *= layer.height / f64::from(mip_h);
         layer.width = f64::from(mip_w);
         layer.height = f64::from(mip_h);
+        layer_lods.push((layer.id.clone(), lod));
     }
-    let lod_input = LodProjectionInput { inner: &input, lod };
+    let lod_input = LodProjectionInput {
+        inner: &input,
+        lods: &layer_lods,
+    };
     let output = photrez_core::render::compositor::composite_layers_in_region_with_font_data(
         &content,
         &lod_input,
@@ -2100,6 +2129,36 @@ mod tests {
         assert!(
             bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0),
             "the mip layer still paints"
+        );
+    }
+
+    #[test]
+    fn projection_layer_lod_follows_the_effective_layer_scale() {
+        assert_eq!(
+            projection_layer_lod(1, 0.5, 0.5),
+            1,
+            "half-size layer at half zoom picks LOD 1"
+        );
+        assert_eq!(
+            projection_layer_lod(1, 1.0, 1.0),
+            0,
+            "a layer already at 1:1 keeps LOD 0"
+        );
+        assert_eq!(
+            projection_layer_lod(1, 0.25, 0.25),
+            1,
+            "never coarser than the viewport level"
+        );
+        assert_eq!(projection_layer_lod(2, 0.5, 0.5), 1);
+        assert_eq!(
+            projection_layer_lod(0, 0.125, 0.125),
+            0,
+            "a 1:1 projection never samples mips"
+        );
+        assert_eq!(
+            projection_layer_lod(3, 0.2, 0.2),
+            2,
+            "the layer scale can be less aggressive than the viewport"
         );
     }
 }

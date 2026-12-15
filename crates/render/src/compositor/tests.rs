@@ -1248,7 +1248,11 @@ fn a_mip_tile_source_composites_the_same_bytes_as_its_materialized_lod() {
     ] {
         let mut layer = raster_layer("layer", f64::from(mw), f64::from(mh), 0.8, true);
         layer.transform = transform;
-        let content = document(vec![layer]);
+        let mut content = document(vec![layer]);
+        // The compositor clips to the document, so it must span the region the
+        // comparison reads or the transformed case never samples the layer.
+        content.width = f64::from(mw);
+        content.height = f64::from(mh);
         let from_mip =
             composite_layers_in_region_with_font_data(&content, &mip_input, None, region)
                 .expect("mip composite");
