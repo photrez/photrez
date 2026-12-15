@@ -1045,41 +1045,41 @@ fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &Resolv
         extent_v: 0.5 * reach / sy.abs(),
     };
 
+    // Source bbox the destination window can sample: inverse-map its corners
+    // and keep one bilinear margin. Both source kinds clamp to this bbox, so a
+    // tile-backed sample is byte-identical to the row-backed one.
+    let (mut min_u, mut min_v) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_u, mut max_v) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (corner_x, corner_y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let rx = corner_x as f64 + 0.5 - cx;
+        let ry = corner_y as f64 + 0.5 - cy;
+        let u = (rx * cos + ry * sin) / sx + width / 2.0;
+        let v = (-rx * sin + ry * cos) / sy + height / 2.0;
+        min_u = min_u.min(u);
+        min_v = min_v.min(v);
+        max_u = max_u.max(u);
+        max_v = max_v.max(v);
+    }
+    let source_x0 = (min_u.floor() - SAMPLE_MARGIN).clamp(0.0, width) as usize;
+    let source_y0 = (min_v.floor() - SAMPLE_MARGIN).clamp(0.0, height) as usize;
+    let source_x1 = (max_u.ceil() + SAMPLE_MARGIN).clamp(0.0, width) as usize;
+    let source_y1 = (max_v.ceil() + SAMPLE_MARGIN).clamp(0.0, height) as usize;
+    let (crop_width, crop_height) = (
+        source_x1.saturating_sub(source_x0),
+        source_y1.saturating_sub(source_y0),
+    );
+    if crop_width == 0 || crop_height == 0 {
+        return;
+    }
+    let (offset_x, offset_y) = (source_x0 as f64, source_y0 as f64);
+
     match &layer.source {
         LayerSource::Rows(rows) => {
-            // Source bbox the destination window can sample: inverse-map its
-            // corners and keep one bilinear margin.
-            let (mut min_u, mut min_v) = (f64::INFINITY, f64::INFINITY);
-            let (mut max_u, mut max_v) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-            for (corner_x, corner_y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-                let rx = corner_x as f64 + 0.5 - cx;
-                let ry = corner_y as f64 + 0.5 - cy;
-                let u = (rx * cos + ry * sin) / sx + width / 2.0;
-                let v = (-rx * sin + ry * cos) / sy + height / 2.0;
-                min_u = min_u.min(u);
-                min_v = min_v.min(v);
-                max_u = max_u.max(u);
-                max_v = max_v.max(v);
-            }
-            let source_x0 = (min_u.floor() - SAMPLE_MARGIN).clamp(0.0, width) as usize;
-            let source_y0 = (min_v.floor() - SAMPLE_MARGIN).clamp(0.0, height) as usize;
-            let source_x1 = (max_u.ceil() + SAMPLE_MARGIN).clamp(0.0, width) as usize;
-            let source_y1 = (max_v.ceil() + SAMPLE_MARGIN).clamp(0.0, height) as usize;
-            let Some((crop_width, source)) = rows_crop(
-                layer,
-                rows,
-                source_x0,
-                source_y0,
-                source_x1.saturating_sub(source_x0),
-                source_y1.saturating_sub(source_y0),
-            ) else {
+            let Some((crop_width, source)) =
+                rows_crop(layer, rows, source_x0, source_y0, crop_width, crop_height)
+            else {
                 return;
             };
-            let (crop_height, offset_x, offset_y) = (
-                source_y1.saturating_sub(source_y0),
-                source_x0 as f64,
-                source_y0 as f64,
-            );
             composite_sampled_window(out, region, layer, (x0, y0, x1, y1), &geometry, |u, v| {
                 sample_bilinear(&source, crop_width, crop_height, u - offset_x, v - offset_y)
             });
@@ -1098,16 +1098,16 @@ fn composite_transformed(out: &mut [u8], region: CompositeRegion, layer: &Resolv
             composite_sampled_window(out, region, layer, (x0, y0, x1, y1), &geometry, |u, v| {
                 sample_bilinear_from(
                     |x, y| {
-                        let pixel = grid.pixel_at(x as u32, y as u32);
+                        let pixel = grid.pixel_at((source_x0 + x) as u32, (source_y0 + y) as u32);
                         match &kernel {
                             Some(kernel) => kernel.apply_pixel(pixel),
                             None => pixel,
                         }
                     },
-                    layer_width,
-                    layer_height,
-                    u,
-                    v,
+                    crop_width,
+                    crop_height,
+                    u - offset_x,
+                    v - offset_y,
                 )
             });
         }

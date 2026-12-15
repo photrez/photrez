@@ -24,7 +24,8 @@ use gpui_kit::{
 use photrez_core::document::content::LayerType;
 
 use crate::display::canvas_bridge::{
-    Camera, CanvasImage, CanvasOverlay, CheckerCache, GradientLine, TransformFrame, thumbnail_image,
+    Camera, CanvasImage, CanvasOverlay, CheckerCache, GradientLine, TransformFrame,
+    thumbnail_image_from_grid,
 };
 use crate::services;
 use crate::services::document::LoadedDocument;

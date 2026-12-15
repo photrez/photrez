@@ -450,3 +450,20 @@ fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
     let pixels = &reg.layers[&background_id].to_row_major();
     assert_eq!(&pixels[20..24], &[0, 0, 255, 255]);
 }
+
+/// Two same-size fill bakes must keep the layer epoch monotonic: a reset would
+/// let a derived cache serve the first crop after the second.
+#[test]
+fn repeated_same_size_fill_bakes_keep_the_epoch_monotonic() {
+    let mut reg = seeded_store_with(255);
+    reg.apply_command(envelope(crop_with(true, Some([0, 0, 255, 255]))))
+        .expect("first crop with fill");
+    let first = reg.get_epoch("bg").expect("epoch after the first bake");
+    reg.apply_command(envelope(crop_with(true, Some([0, 0, 255, 255]))))
+        .expect("second crop with fill");
+    let second = reg.get_epoch("bg").expect("epoch after the second bake");
+    assert!(
+        second > first,
+        "a replacement bake must advance the epoch, not reset it ({first} -> {second})"
+    );
+}

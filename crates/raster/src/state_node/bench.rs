@@ -45,7 +45,8 @@ fn bench_sparse_tile_grid() {
 
     let t2 = Instant::now();
     let region = RegionChange::new(0, 0, 512, 512, vec![7u8; 512 * 512 * 4]);
-    let (before, after) = PixelLayer::new(w, h, bytes).cow_batch(&[region], 0);
+    let mut owner = PixelLayer::new(w, h, bytes);
+    let (before, after) = owner.cow_batch(&[region], 0);
     eprintln!(
         "[bench_sparse_tile_grid] cow_batch 512x512 region: {:.3} ms",
         t2.elapsed().as_secs_f64() * 1e3

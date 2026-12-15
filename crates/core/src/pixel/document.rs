@@ -261,15 +261,21 @@ impl Document {
                         doc_h,
                         fill.color,
                     );
-                    let mut layer = PixelLayer::new(doc_w, doc_h, bytes);
-                    layer.bump_epoch();
-                    let after = layer.current_state();
-                    self.layers.insert(fill.layer_id.clone(), layer);
-                    deltas.push(PixelDelta {
-                        layer_id: fill.layer_id.clone(),
-                        before,
-                        after,
-                    });
+                    if let Some(layer) = self.layers.get_mut(&fill.layer_id) {
+                        // Keep the existing owner so its epoch stays monotonic
+                        // and a derived cache cannot reuse a pre-crop buffer.
+                        let grid = crate::raster::state_node::TileGrid::from_row_major(
+                            doc_w, doc_h, &bytes,
+                        );
+                        let after = Arc::new(StateNode::new(grid, layer.epoch()));
+                        layer.set_current(after.clone());
+                        layer.bump_epoch();
+                        deltas.push(PixelDelta {
+                            layer_id: fill.layer_id.clone(),
+                            before,
+                            after,
+                        });
+                    }
                 }
             }
         }
@@ -325,14 +331,8 @@ impl Document {
         let Some(layer) = self.layers.get_mut(layer_id) else {
             return 0;
         };
-        if layer.width != node.grid.width() || layer.height != node.grid.height() {
-            // A baked Background may change bitmap size; the state carries the
-            // whole new grid, so re-seat the owner instead of replaying tiles.
-            let mut replacement = PixelLayer::from_state(node.clone());
-            let epoch = replacement.bump_epoch();
-            self.layers.insert(layer_id.to_string(), replacement);
-            return epoch;
-        }
+        // `set_current` also re-seats a baked Background whose bitmap size
+        // changed, and it keeps the epoch counter monotonic for derived caches.
         layer.set_current(node.clone());
         layer.bump_epoch()
     }

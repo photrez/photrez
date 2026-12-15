@@ -1137,3 +1137,47 @@ fn tile_backed_layers_match_row_major_composites_bit_for_bit() {
         assert_eq!(from_rows, from_tiles, "region {region:?}");
     }
 }
+
+/// A 1x1 layer far from its sample centre must composite the same edge texels
+/// from a tile source as from a row source: both share one source bbox and one
+/// clamp.
+#[test]
+fn a_tiny_scaled_layer_samples_the_same_texels_from_tiles_and_rows() {
+    use crate::test_input::GridInput;
+
+    let mut rows = MapInput::default();
+    let mut grid = GridInput::default();
+    let pixel = [200u8, 100, 50, 255];
+    rows.add_layer("tiny", 1, 1, pixel.to_vec())
+        .expect("tiny rows");
+    grid.add_layer("tiny", 1, 1, pixel.to_vec())
+        .expect("tiny grid");
+
+    let mut tiny = raster_layer("tiny", 1.0, 1.0, 1.0, true);
+    tiny.transform.scale_x = 0.125;
+    tiny.transform.scale_y = 0.125;
+    tiny.transform.x = 2.0;
+    tiny.transform.y = 2.0;
+    let content = document(vec![tiny]);
+
+    for region in [
+        CompositeRegion {
+            x: 0,
+            y: 0,
+            width: GOLDEN_WIDTH,
+            height: GOLDEN_HEIGHT,
+        },
+        CompositeRegion {
+            x: 2,
+            y: 2,
+            width: 1,
+            height: 1,
+        },
+    ] {
+        let from_rows = composite_layers_in_region_with_font_data(&content, &rows, None, region)
+            .expect("row composite");
+        let from_tiles = composite_layers_in_region_with_font_data(&content, &grid, None, region)
+            .expect("tile composite");
+        assert_eq!(from_rows, from_tiles, "region {region:?}");
+    }
+}

@@ -35,17 +35,6 @@ impl PixelLayer {
         }
     }
 
-    /// Rebuild the owner around an existing immutable state, used when a baked
-    /// command changes the layer's bitmap size.
-    pub fn from_state(node: Arc<StateNode>) -> Self {
-        Self {
-            width: node.grid.width(),
-            height: node.grid.height(),
-            current: node,
-            epoch: 0,
-        }
-    }
-
     pub fn grid(&self) -> &TileGrid {
         &self.current.grid
     }
