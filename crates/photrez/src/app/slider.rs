@@ -396,7 +396,9 @@ impl App {
             .mark_history_dirty(doc_id)
             .map_err(|error| format!("dirty state failed: {error:?}"))?;
         self.project_layers_with_selection(None, cx);
-        self.refresh_active_canvas_async(cx)
+        // The normal edit seam: a large document projects its viewport instead
+        // of cloning every layer and rebuilding the full base.
+        self.refresh_after_edit(cx)
     }
 
     fn preview_snapshot(
@@ -636,15 +638,10 @@ impl App {
         let mut scaled_layers = Vec::with_capacity(snapshot.layers.len());
         let mut scaled_pixels: PreviewLayers = Vec::with_capacity(snapshot.layers.len());
         for layer in snapshot.layers {
-            let Some(canonical) =
-                photrez_core::render::RenderInput::layer_pixels(&loaded.document, &layer.id)
-            else {
+            let Some(canonical) = loaded.document.get_layer(&layer.id) else {
                 return false;
             };
-            let layer_epoch = match loaded.document.get_layer(&layer.id) {
-                Some(layer) => layer.epoch(),
-                None => return false,
-            };
+            let layer_epoch = canonical.epoch();
             let Some((scaled_pw, scaled_ph, bytes)) = crate::app::viewport_cache::cached_layer(
                 &mut self.viewport_cache,
                 &doc_id,

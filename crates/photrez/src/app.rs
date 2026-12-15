@@ -24,7 +24,8 @@ use gpui_kit::{
 use photrez_core::document::content::LayerType;
 
 use crate::display::canvas_bridge::{
-    Camera, CanvasImage, CanvasOverlay, CheckerCache, GradientLine, TransformFrame, thumbnail_image,
+    Camera, CanvasImage, CanvasOverlay, CheckerCache, GradientLine, TransformFrame,
+    thumbnail_image_from_grid,
 };
 use crate::services;
 use crate::services::document::LoadedDocument;
@@ -449,7 +450,7 @@ pub struct App {
     region_refreshes: Cell<usize>,
     /// Raster layer buffers copied into the projection source cache.
     #[cfg(test)]
-    projection_pixel_copies: Cell<usize>,
+    projection_source_rebuilds: Cell<usize>,
     /// The 60 s auto-save loop; dropping the task cancels it.
     autosave_task: Option<gpui_kit::Task<()>>,
     /// Hover-to-switch while dragging a layer across document tabs: a

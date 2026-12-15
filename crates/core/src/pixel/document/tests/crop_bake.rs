@@ -66,13 +66,13 @@ fn seeded_store_with(alpha: u8) -> Document {
 /// visible in the bytes.
 fn seeded_store_gradient() -> Document {
     let mut reg = seeded_store_with(255);
-    let layer = reg.layers.get_mut("bg").expect("layer pixels");
+    let mut pixels = reg.layers.get("bg").expect("layer pixels").to_row_major();
     for x in 0..8u32 {
         for y in 0..8u32 {
-            let at = ((y * 8 + x) * 4) as usize;
-            layer.pixels[at] = (x * 10) as u8;
+            pixels[((y * 8 + x) * 4) as usize] = (x * 10) as u8;
         }
     }
+    reg.init_layer("bg", 8, 8, pixels);
     reg
 }
 
@@ -80,16 +80,16 @@ fn pixel_at(reg: &Document, x: u32, y: u32) -> [u8; 4] {
     let layer = reg.layers.get("bg").expect("layer pixels");
     let at = ((y * layer.width + x) * 4) as usize;
     [
-        layer.pixels[at],
-        layer.pixels[at + 1],
-        layer.pixels[at + 2],
-        layer.pixels[at + 3],
+        layer.to_row_major()[at],
+        layer.to_row_major()[at + 1],
+        layer.to_row_major()[at + 2],
+        layer.to_row_major()[at + 3],
     ]
 }
 
 fn alpha_at(reg: &Document, x: u32, y: u32) -> u8 {
     let layer = reg.layers.get("bg").expect("layer pixels");
-    layer.pixels[((y * layer.width + x) * 4) as usize + 3]
+    layer.to_row_major()[((y * layer.width + x) * 4) as usize + 3]
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn fill_background_creates_a_background_when_missing_and_round_trips_history() {
     assert_eq!((pixels.width, pixels.height), (4, 4));
     assert!(
         pixels
-            .pixels
+            .to_row_major()
             .as_chunks::<4>()
             .0
             .iter()
@@ -336,7 +336,7 @@ fn fill_background_creates_a_background_when_missing_and_round_trips_history() {
     assert_eq!((pixels.width, pixels.height), (4, 4));
     assert!(
         pixels
-            .pixels
+            .to_row_major()
             .as_chunks::<4>()
             .0
             .iter()
@@ -409,14 +409,18 @@ fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
         .expect("created Background pixels");
     assert!(
         pixels
-            .pixels
+            .to_row_major()
             .as_chunks::<4>()
             .0
             .iter()
             .all(|pixel| *pixel == [255, 0, 0, 255])
     );
     assert_eq!(
-        store.layers.get(normal_id).expect("normal pixels").pixels,
+        store
+            .layers
+            .get(normal_id)
+            .expect("normal pixels")
+            .to_row_major(),
         normal_pixels
     );
 
@@ -425,7 +429,7 @@ fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
     reg.apply_command(envelope(Command::Undo))
         .expect("undo Background edit");
     assert_eq!(
-        &reg.layers[&background_id].pixels[20..24],
+        &reg.layers[&background_id].to_row_major()[20..24],
         &[255, 0, 0, 255]
     );
 
@@ -443,6 +447,23 @@ fn fill_background_with_normal_layers_keeps_pixel_history_after_creation() {
         .expect("redo crop");
     reg.apply_command(envelope(Command::Redo))
         .expect("redo Background edit");
-    let pixels = &reg.layers[&background_id].pixels;
+    let pixels = &reg.layers[&background_id].to_row_major();
     assert_eq!(&pixels[20..24], &[0, 0, 255, 255]);
+}
+
+/// Two same-size fill bakes must keep the layer epoch monotonic: a reset would
+/// let a derived cache serve the first crop after the second.
+#[test]
+fn repeated_same_size_fill_bakes_keep_the_epoch_monotonic() {
+    let mut reg = seeded_store_with(255);
+    reg.apply_command(envelope(crop_with(true, Some([0, 0, 255, 255]))))
+        .expect("first crop with fill");
+    let first = reg.get_epoch("bg").expect("epoch after the first bake");
+    reg.apply_command(envelope(crop_with(true, Some([0, 0, 255, 255]))))
+        .expect("second crop with fill");
+    let second = reg.get_epoch("bg").expect("epoch after the second bake");
+    assert!(
+        second > first,
+        "a replacement bake must advance the epoch, not reset it ({first} -> {second})"
+    );
 }

@@ -749,7 +749,7 @@ impl App {
             layer_id: layer.id,
             width: canonical.width,
             height: canonical.height,
-            base_pixels: canonical.pixels.clone(),
+            base_pixels: canonical.to_row_major(),
         })
     }
 }

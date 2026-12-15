@@ -224,7 +224,7 @@ fn valid_single_raster_loads_as_a_detached_candidate_with_canonical_rgba() {
     assert_eq!(loaded.document_id(), "doc-1");
     assert_eq!((loaded.display_width, loaded.display_height), (1, 1));
     assert_eq!(loaded.display_rgba.len(), 4);
-    assert_eq!(loaded.display_rgba, layer.pixels);
+    assert_eq!(loaded.display_rgba, layer.to_row_major());
     assert_eq!(loaded.document.view().layers.len(), 1);
 }
 
@@ -840,7 +840,7 @@ fn failed_candidate_load_does_not_mutate_a_caller_owned_document() {
     let pixels_before = active
         .get_layer("active-layer")
         .expect("active layer exists")
-        .pixels
+        .to_row_major()
         .clone();
 
     assert_validation(rejected(
@@ -852,7 +852,7 @@ fn failed_candidate_load_does_not_mutate_a_caller_owned_document() {
         active
             .get_layer("active-layer")
             .expect("active layer remains")
-            .pixels,
+            .to_row_major(),
         pixels_before
     );
 }
@@ -936,7 +936,7 @@ fn zero_by_zero_empty_raster_is_preserved_without_a_png_entry() {
         .expect("empty canonical layer exists");
 
     assert_eq!((layer.width, layer.height), (0, 0));
-    assert!(layer.pixels.is_empty());
+    assert!(layer.to_row_major().is_empty());
     assert!(loaded.display_rgba.is_empty());
 }
 

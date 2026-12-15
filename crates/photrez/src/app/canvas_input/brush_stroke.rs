@@ -635,6 +635,10 @@ impl photrez_core::render::RenderInput for StrokePreviewInput<'_> {
         self.canonical.layer_pixels(layer_id)
     }
 
+    fn layer_tiles(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerTiles<'_>> {
+        self.canonical.layer_tiles(layer_id)
+    }
+
     fn layer_region(
         &self,
         layer_id: &str,

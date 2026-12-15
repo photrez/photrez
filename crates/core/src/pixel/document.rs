@@ -3,16 +3,16 @@ use std::sync::Arc;
 
 use crate::engine::DocumentCore;
 use crate::raster::layer::PixelLayer;
-use crate::raster::state_node::{LayerState, RegionChange, StateNode};
+use crate::raster::state_node::{RegionChange, StateNode};
 use crate::raster::tile::TilePatch;
 
 use crate::engine::history::PixelDelta;
 
-/// Standalone document owner: one `PixelLayer` per raster layer id plus the
-/// document's authoritative history stream.
+/// Standalone document owner: the canonical `PixelLayer` per raster layer id
+/// plus the document's authoritative history stream.
 ///
-/// The raw layer map, the history engine and the per-layer state canon stay
-/// inaccessible outside this crate.
+/// The raw layer map and the history engine stay inaccessible outside this
+/// crate.
 ///
 /// ```compile_fail,E0616
 /// use photrez_core::pixel::Document;
@@ -30,14 +30,6 @@ use crate::engine::history::PixelDelta;
 /// }
 /// ```
 ///
-/// ```compile_fail,E0616
-/// use photrez_core::pixel::Document;
-/// fn main() {
-///     let document = Document::new();
-///     let _ = document.state_nodes;
-/// }
-/// ```
-///
 /// ```compile_fail,E0599
 /// use photrez_core::pixel::Document;
 /// fn main() {
@@ -48,11 +40,9 @@ use crate::engine::history::PixelDelta;
 pub struct Document {
     pub(crate) layers: HashMap<String, PixelLayer>,
     /// Single authoritative history cursor for this document. Pixel deltas are
-    /// stored as `EntryPayload::Pixel` entries here.
+    /// stored as `EntryPayload::Pixel` entries here, holding the same
+    /// `Arc<StateNode>` allocations the layers re-anchor to.
     pub(crate) history: DocumentCore,
-    /// Per-layer immutable `StateNode` COW seam, kept in sync with `PixelLayer`
-    /// and re-anchored on undo/redo.
-    pub(crate) state_nodes: HashMap<String, LayerState>,
 }
 
 impl Default for Document {
@@ -66,28 +56,25 @@ impl Document {
         Self {
             layers: HashMap::new(),
             history: DocumentCore::new(),
-            state_nodes: HashMap::new(),
         }
     }
 
     /// Seed or replace the canonical buffer, which is how a failed commit
-    /// recovers. A re-seed invalidates the StateNode canon and pixel history:
-    /// cached before/after nodes would replay stale bytes.
+    /// recovers. A re-seed invalidates pixel history: cached before/after nodes
+    /// would replay stale bytes.
     fn init_layer(&mut self, layer_id: &str, w: u32, h: u32, bytes: Vec<u8>) {
         self.layers
             .insert(layer_id.to_string(), PixelLayer::new(w, h, bytes));
-        self.state_nodes.remove(layer_id);
         self.history.invalidate_layer(layer_id);
     }
 
     /// Drop the layer's pixel storage (layer removed).
     pub fn remove_layer(&mut self, layer_id: &str) {
         self.layers.remove(layer_id);
-        self.state_nodes.remove(layer_id);
     }
 
-    /// Resize: recreate the buffer and invalidate the StateNode canon and pixel
-    /// history, since replaying a stale-dim node onto it is a real crash repro.
+    /// Resize: recreate the buffer and invalidate pixel history, since
+    /// replaying a stale-dim node onto it is a real crash repro.
     pub fn resize_layer(
         &mut self,
         layer_id: &str,
@@ -98,37 +85,14 @@ impl Document {
         access::validate_layer_pixels(w, h, bytes.len())?;
         self.layers
             .insert(layer_id.to_string(), PixelLayer::new(w, h, bytes));
-        self.state_nodes.remove(layer_id);
         self.history.invalidate_layer(layer_id);
         Ok(())
     }
 
-    /// Get-or-create the per-layer canon, seeded lazily from `PixelLayer` (the
-    /// only full ingest). `None` when the layer has no pixel storage.
-    pub(crate) fn layer_state(&mut self, layer_id: &str) -> Option<&mut LayerState> {
-        // Dims snapshot for the desync cross-check below.
-        let (lw, lh) = {
-            let layer = self.layers.get(layer_id)?;
-            (layer.width, layer.height)
-        };
-        if !self.state_nodes.contains_key(layer_id) {
-            let layer = self.layers.get(layer_id)?;
-            let ls = LayerState::new(layer.width, layer.height, &layer.pixels, layer.epoch());
-            self.state_nodes.insert(layer_id.to_string(), ls);
-        }
-        let ls = self.state_nodes.get_mut(layer_id)?;
-        // Desync cross-check (I1/I9): the per-layer canon must track the live
-        // PixelLayer dims; a stale-dim canon would panic on replay.
-        let cur = ls.current_state();
-        debug_assert_eq!(cur.meta.width, lw, "StateNode canon width != PixelLayer");
-        debug_assert_eq!(cur.meta.height, lh, "StateNode canon height != PixelLayer");
-        Some(ls)
-    }
-
-    /// COW the change regions into the current state and return the
+    /// COW the change regions into the layer's canonical grid and return the
     /// `(before, after)` pair for a commit. Malformed patch geometry (zero w/h,
     /// OOB, or len != w*h*4) returns `None`, so the commit is skipped instead of
-    /// tripping `cow_batch`'s asserts.
+    /// tripping the grid's asserts.
     fn cow_tiles(
         &mut self,
         layer_id: &str,
@@ -139,7 +103,6 @@ impl Document {
             let layer = self.layers.get(layer_id)?;
             (layer.width, layer.height)
         };
-        // Validate before COW. Any invalid patch -> None (graceful skip).
         for t in after {
             if t.w == 0 || t.h == 0 {
                 return None;
@@ -154,7 +117,6 @@ impl Document {
                 return None;
             }
         }
-        let ls = self.layer_state(layer_id)?;
         let regions: Vec<RegionChange> = after
             .iter()
             .map(|t| {
@@ -167,11 +129,12 @@ impl Document {
                 )
             })
             .collect();
-        Some(ls.cow_batch(&regions, epoch))
+        let layer = self.layers.get_mut(layer_id)?;
+        Some(layer.cow_batch(&regions, epoch))
     }
 
-    /// Apply one typed command and complete any parked pixel step: replay
-    /// tiles, re-anchor the canon, bump the epoch and report tiles on
+    /// Apply one typed command and complete any parked pixel step: re-anchor the
+    /// canon to the entry's state, bump the epoch and report tiles on
     /// `pixel_patches`. The host must upload them and not run its own pixel
     /// step, or one press undoes twice.
     pub fn apply_command(
@@ -197,10 +160,7 @@ impl Document {
         }
         let mut handoffs = Vec::with_capacity(pending.len());
         for (layer_id, tiles, node) in pending {
-            let epoch = self.write_restored_tiles(&layer_id, &tiles, &node);
-            if let Some(ls) = self.state_nodes.get_mut(&layer_id) {
-                ls.set_current(node);
-            }
+            let epoch = self.write_restored_tiles(&layer_id, &node);
             handoffs.push(crate::wire::command::PixelPatchHandoff {
                 layer_id,
                 tiles,
@@ -218,8 +178,8 @@ impl Document {
         self.init_layer(&plan.layer_id, plan.width, plan.height, plan.rgba);
     }
 
-    /// Write the baked bytes and fold the before/after pair into
-    /// `pixel_deltas`, so undo restores the pixels too.
+    /// COW the baked bytes and fold the before/after pair into `pixel_deltas`,
+    /// so undo restores the pixels too.
     fn apply_adjustment_bake(&mut self, plan: crate::engine::adjustment_bake::ApplyAdjustmentPlan) {
         let Some((w, h, epoch)) = self
             .layers
@@ -250,7 +210,6 @@ impl Document {
             return;
         };
         if let Some(px) = self.layers.get_mut(&plan.layer_id) {
-            px.write_tile(&patch);
             px.bump_epoch();
         }
         self.history.attach_pixel_deltas(
@@ -285,9 +244,13 @@ impl Document {
                 self.init_layer(&fill.layer_id, doc_w, doc_h, bytes);
             } else {
                 let before = self
-                    .layer_state(&fill.layer_id)
-                    .map(|ls| ls.current_state().clone());
-                let source = self.layers.get(&fill.layer_id).map(|px| px.pixels.clone());
+                    .layers
+                    .get(&fill.layer_id)
+                    .map(|layer| layer.current_state());
+                let source = self
+                    .layers
+                    .get(&fill.layer_id)
+                    .map(|layer| layer.to_row_major());
                 if let (Some(before), Some(source)) = (before, source) {
                     let bytes = crate::engine::crop_bake::composite_layer_over_fill(
                         &source,
@@ -298,15 +261,15 @@ impl Document {
                         doc_h,
                         fill.color,
                     );
-                    self.state_nodes.remove(&fill.layer_id);
                     if let Some(layer) = self.layers.get_mut(&fill.layer_id) {
-                        layer.width = doc_w;
-                        layer.height = doc_h;
-                        layer.pixels = bytes;
+                        // Keep the existing owner so its epoch stays monotonic
+                        // and a derived cache cannot reuse a pre-crop buffer.
+                        let grid = crate::raster::state_node::TileGrid::from_row_major(
+                            doc_w, doc_h, &bytes,
+                        );
+                        let after = Arc::new(StateNode::new(grid, layer.epoch()));
+                        layer.set_current(after.clone());
                         layer.bump_epoch();
-                    }
-                    if let Some(ls) = self.layer_state(&fill.layer_id) {
-                        let after = ls.current_state().clone();
                         deltas.push(PixelDelta {
                             layer_id: fill.layer_id.clone(),
                             before,
@@ -324,7 +287,7 @@ impl Document {
             if w == 0 || h == 0 {
                 continue;
             }
-            let mut bytes = px.pixels.clone();
+            let mut bytes = px.to_row_major();
             let discarded = crate::engine::crop_bake::discard_outside_document(
                 &mut bytes,
                 w,
@@ -349,7 +312,6 @@ impl Document {
                 continue;
             };
             if let Some(px) = self.layers.get_mut(&layer.layer_id) {
-                px.write_tile(&patch);
                 px.bump_epoch();
             }
             deltas.push(PixelDelta {
@@ -363,47 +325,16 @@ impl Document {
         }
     }
 
-    /// Write replayed tiles into the canonical buffer and bump its epoch. A
-    /// layer with no buffer reports epoch 0; the cursor move stays authoritative.
-    fn write_restored_tiles(
-        &mut self,
-        layer_id: &str,
-        tiles: &[TilePatch],
-        node: &Arc<StateNode>,
-    ) -> u64 {
-        let (node_w, node_h) = (node.meta.width, node.meta.height);
-        let needs_resize = self
-            .layers
-            .get(layer_id)
-            .is_some_and(|layer| layer.width != node_w || layer.height != node_h);
-        if needs_resize {
-            // A baked Background may change bitmap size; tiles are meaningless
-            // across sizes, so replay the whole state and re-seed the canon.
-            let bytes = node.to_row_major();
-            self.state_nodes.remove(layer_id);
-            let epoch = match self.layers.get_mut(layer_id) {
-                Some(layer) => {
-                    *layer = PixelLayer::new(node_w, node_h, bytes);
-                    layer.bump_epoch()
-                }
-                None => 0,
-            };
-            if self.layer_state(layer_id).is_some()
-                && let Some(ls) = self.state_nodes.get_mut(layer_id)
-            {
-                ls.set_current(node.clone());
-            }
-            return epoch;
-        }
-        match self.layers.get_mut(layer_id) {
-            Some(layer) => {
-                for t in tiles {
-                    layer.write_tile(t);
-                }
-                layer.bump_epoch()
-            }
-            None => 0,
-        }
+    /// Re-anchor the layer to a replayed state and bump its epoch. A layer with
+    /// no buffer reports epoch 0; the cursor move stays authoritative.
+    fn write_restored_tiles(&mut self, layer_id: &str, node: &Arc<StateNode>) -> u64 {
+        let Some(layer) = self.layers.get_mut(layer_id) else {
+            return 0;
+        };
+        // `set_current` also re-seats a baked Background whose bitmap size
+        // changed, and it keeps the epoch counter monotonic for derived caches.
+        layer.set_current(node.clone());
+        layer.bump_epoch()
     }
 }
 

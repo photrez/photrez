@@ -21,5 +21,5 @@ fn all_tiles_covers_full_layer() {
             cover[dst..dst + t.w * 4].copy_from_slice(&t.data[src..src + t.w * 4]);
         }
     }
-    assert_eq!(cover, layer.pixels);
+    assert_eq!(cover, layer.to_row_major());
 }

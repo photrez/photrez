@@ -29,8 +29,9 @@ fn tile(x: i64, y: i64, w: usize, h: usize, fill: u8) -> TilePatch {
 fn snapshot_region_matches_canonical() {
     let w = 128u32;
     let h = 128u32;
-    let mut layer = PixelLayer::new(w, h, vec![0u8; w as usize * h as usize * 4]);
-    layer.pixels[0..4].copy_from_slice(&[42, 42, 42, 42]);
+    let mut pixels = vec![0u8; w as usize * h as usize * 4];
+    pixels[0..4].copy_from_slice(&[42, 42, 42, 42]);
+    let layer = PixelLayer::new(w, h, pixels);
     let region = layer.snapshot_region(0, 0, 64, 64);
     assert_eq!(region[0], 42);
     assert_eq!(region.len(), 64 * 64 * 4);
@@ -52,7 +53,7 @@ fn apply_pixel_patch_moves_cursor_and_bumps_version_once() {
     let _ = r.apply_pixel_patch("L1", vec![tile(0, 0, 8, 8, 30)]);
     assert_eq!(r.history_cursor(), 3);
     assert_eq!(r.history_version(), 3);
-    assert_eq!(r.get_layer("L1").unwrap().pixels[0], 30);
+    assert_eq!(r.get_layer("L1").unwrap().to_row_major()[0], 30);
 }
 
 #[test]
@@ -68,27 +69,27 @@ fn mixed_brush_adjustment_brush_undo_redo_exact() {
     r.apply_pixel_patch("L1", vec![tile(0, 0, 1, 1, 33)]);
 
     assert_eq!(r.history_cursor(), 3);
-    assert_eq!(r.get_layer("L1").unwrap().pixels[0], 33);
+    assert_eq!(r.get_layer("L1").unwrap().to_row_major()[0], 33);
 
     // undo -> B (22)
     let u = r.undo_pixel().unwrap();
     assert_eq!(u.0, "L1");
-    assert_eq!(r.get_layer("L1").unwrap().pixels[0], 22);
+    assert_eq!(r.get_layer("L1").unwrap().to_row_major()[0], 22);
     assert_eq!(r.history_cursor(), 2);
 
     // undo -> A (11)
     let _ = r.undo_pixel().unwrap();
-    assert_eq!(r.get_layer("L1").unwrap().pixels[0], 11);
+    assert_eq!(r.get_layer("L1").unwrap().to_row_major()[0], 11);
     assert_eq!(r.history_cursor(), 1);
 
     // redo -> B (22)
     let _ = r.redo_pixel().unwrap();
-    assert_eq!(r.get_layer("L1").unwrap().pixels[0], 22);
+    assert_eq!(r.get_layer("L1").unwrap().to_row_major()[0], 22);
     assert_eq!(r.history_cursor(), 2);
 
     // redo -> C (33)
     let _ = r.redo_pixel().unwrap();
-    assert_eq!(r.get_layer("L1").unwrap().pixels[0], 33);
+    assert_eq!(r.get_layer("L1").unwrap().to_row_major()[0], 33);
     assert_eq!(r.history_cursor(), 3);
 }
 
@@ -101,8 +102,8 @@ fn cross_layer_undo_reverts_only_last_entry_layer() {
     r.apply_pixel_patch("L2", vec![tile(0, 0, 1, 1, 22)]);
     // undo reverts L2 only
     r.undo_pixel().unwrap();
-    assert_eq!(r.get_layer("L2").unwrap().pixels[0], 0);
-    assert_eq!(r.get_layer("L1").unwrap().pixels[0], 11);
+    assert_eq!(r.get_layer("L2").unwrap().to_row_major()[0], 0);
+    assert_eq!(r.get_layer("L1").unwrap().to_row_major()[0], 11);
 }
 
 #[test]
@@ -139,7 +140,7 @@ fn new_command_after_undo_invalidates_redo() {
     assert_eq!(r.history_cursor(), 2);
     // redo must be inert (truncated)
     assert!(r.redo_pixel().is_none());
-    assert_eq!(r.get_layer("L1").unwrap().pixels[0], 9);
+    assert_eq!(r.get_layer("L1").unwrap().to_row_major()[0], 9);
 }
 
 #[test]
@@ -157,13 +158,13 @@ fn deep_history_cursor_unchanged_across_many_entries() {
         let _ = r.undo_pixel().unwrap();
         assert_eq!(r.history_cursor(), k as usize);
     }
-    assert_eq!(r.get_layer("L1").unwrap().pixels[0], 0);
+    assert_eq!(r.get_layer("L1").unwrap().to_row_major()[0], 0);
     // redo all the way up
     for k in 1..=n {
         let _ = r.redo_pixel().unwrap();
         assert_eq!(r.history_cursor(), k as usize);
     }
-    assert_eq!(r.get_layer("L1").unwrap().pixels[0], n);
+    assert_eq!(r.get_layer("L1").unwrap().to_row_major()[0], n);
 }
 
 // -- Bug 1: overlapping strokes must composite onto canonical, not wipe --
@@ -190,9 +191,9 @@ fn commit_pixels_composites_onto_canonical_overlapping() {
         .commit_pixels("L", vec![0; 4 * 4 * 4], 4, 4, false, 2.0, &dab, &tip_a)
         .unwrap();
     let l = r.get_layer("L").unwrap();
-    assert_eq!(l.pixels[0], 255); // R
-    assert_eq!(l.pixels[1], 0); // G (red) at corner (0,0)
-    assert_eq!(l.pixels[(3 * 4 + 3) * 4 + 1], 255); // far corner white
+    assert_eq!(l.to_row_major()[0], 255); // R
+    assert_eq!(l.to_row_major()[1], 0); // G (red) at corner (0,0)
+    assert_eq!(l.to_row_major()[(3 * 4 + 3) * 4 + 1], 255); // far corner white
 
     // stroke B: 1x1 blue opaque dab at (1,1) -- overlaps A within the same tile.
     let tip_b = RasterTip {
@@ -207,12 +208,13 @@ fn commit_pixels_composites_onto_canonical_overlapping() {
     // Bug 1 assertion: A's pixel (0,0) must SURVIVE B's tile REPLACE
     // (G stays 0 red, NOT 255 white). Old dab-on-white path would wipe it.
     assert_eq!(
-        l2.pixels[1], 0,
+        l2.to_row_major()[1],
+        0,
         "A's pixel wiped by overlapping B tile REPLACE"
     );
-    assert_eq!(l2.pixels[20], 0); // overlap (1,1) now blue R==0
-    assert_eq!(l2.pixels[22], 255); // blue B==255
-    assert_eq!(l2.pixels[(3 * 4 + 3) * 4 + 1], 255); // far corner still white
+    assert_eq!(l2.to_row_major()[20], 0); // overlap (1,1) now blue R==0
+    assert_eq!(l2.to_row_major()[22], 255); // blue B==255
+    assert_eq!(l2.to_row_major()[(3 * 4 + 3) * 4 + 1], 255); // far corner still white
 }
 
 #[test]
@@ -291,7 +293,7 @@ fn bounded_commit_matches_the_full_layer_pass() {
             expected[dst..dst + patch.w * 4].copy_from_slice(&patch.data[src..src + patch.w * 4]);
         }
     }
-    assert_eq!(bounded_reg.get_layer("L").unwrap().pixels, expected);
+    assert_eq!(bounded_reg.get_layer("L").unwrap().to_row_major(), expected);
 }
 
 #[test]
@@ -366,7 +368,7 @@ fn commit_pixels_reinit_after_drop_is_idempotent() {
     let _ = r
         .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip)
         .unwrap();
-    assert_eq!(r.get_layer("L").unwrap().pixels[0], 10);
+    assert_eq!(r.get_layer("L").unwrap().to_row_major()[0], 10);
     // Dropping the owner releases the store, like closing a document did.
     r = Document::new();
     assert!(r.get_layer("L").is_none());
@@ -374,7 +376,7 @@ fn commit_pixels_reinit_after_drop_is_idempotent() {
     let _ = r
         .commit_pixels("L", vec![255; 16], 2, 2, false, 1.0, &dab, &tip)
         .unwrap();
-    assert_eq!(r.get_layer("L").unwrap().pixels[0], 10);
+    assert_eq!(r.get_layer("L").unwrap().to_row_major()[0], 10);
 }
 
 #[test]
@@ -397,12 +399,12 @@ fn commit_pixels_document_owners_are_independent() {
         .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip)
         .unwrap();
     // B must be unaffected (separate owner).
-    assert_eq!(b.get_layer("L").unwrap().pixels[0], 255);
+    assert_eq!(b.get_layer("L").unwrap().to_row_major()[0], 255);
     let _ = b
         .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip)
         .unwrap();
-    assert_eq!(b.get_layer("L").unwrap().pixels[0], 1);
-    assert_eq!(a.get_layer("L").unwrap().pixels[0], 1);
+    assert_eq!(b.get_layer("L").unwrap().to_row_major()[0], 1);
+    assert_eq!(a.get_layer("L").unwrap().to_row_major()[0], 1);
 }
 
 // -- Fill write_region --
@@ -418,7 +420,7 @@ fn write_region_writes_canonical_and_advances_history_once() {
         c.copy_from_slice(&[255, 0, 0, 255]);
     }
     let (a, epoch, version) = r.write_region("L", 2, 2, 4, 4, rgba).expect("write");
-    let px = r.get_layer("L").unwrap().pixels.clone();
+    let px = r.get_layer("L").unwrap().to_row_major().clone();
     assert_eq!(px[108], 255, "inside region ->† filled");
     assert_eq!(px[0], 0, "outside region ->† untouched");
     // Exactly ONE history step + ONE epoch bump.
@@ -458,13 +460,13 @@ fn write_region_undo_redo_roundtrip() {
         c.copy_from_slice(&[1, 2, 3, 255]);
     }
     r.write_region("L", 2, 2, 4, 4, rgba).unwrap();
-    assert_eq!(r.get_layer("L").unwrap().pixels[108], 1);
+    assert_eq!(r.get_layer("L").unwrap().to_row_major()[108], 1);
     let (_lid, _tiles, _e, _v) = r.undo_pixel().expect("undo");
     let after_undo = r.get_layer("L").unwrap().snapshot_region(0, 0, 8, 8);
     assert_eq!(after_undo, before, "undo restores pre-fill canonical");
     let _ = r.redo_pixel().expect("redo");
     assert_eq!(
-        r.get_layer("L").unwrap().pixels[108],
+        r.get_layer("L").unwrap().to_row_major()[108],
         1,
         "redo re-applies fill"
     );
@@ -545,14 +547,14 @@ fn dirty_region_brush_contract() {
     assert_eq!(version, 1);
     assert_eq!(after.len(), 1, "after = one tile patch for the dirty rect");
     // Canonical pixels are the source of truth (TilePatch.data is raw RGBA).
-    let at =
-        r.get_layer("L").unwrap().pixels[(40 * 256 + 40) * 4..(40 * 256 + 40) * 4 + 4].to_vec();
+    let at = r.get_layer("L").unwrap().to_row_major()[(40 * 256 + 40) * 4..(40 * 256 + 40) * 4 + 4]
+        .to_vec();
     assert_eq!(
         at,
         vec![255, 0, 0, 255],
         "stroke 1 region painted red in canonical"
     );
-    let untouched = r.get_layer("L").unwrap().pixels[0..4].to_vec();
+    let untouched = r.get_layer("L").unwrap().to_row_major()[0..4].to_vec();
     assert_eq!(untouched, vec![0, 0, 0, 0], "outside dirty rect stays zero");
     // stroke 2: DISCONNECTED region (200,200,30,30) painted blue -> both accumulate
     let mut blue = vec![0u8; 30 * 30 * 4];
@@ -562,15 +564,16 @@ fn dirty_region_brush_contract() {
     let res2 = r.write_region("L", 200, 200, 30, 30, blue.clone()).unwrap();
     assert_eq!(res2.1, 2);
     assert_eq!(res2.2, 2);
-    let px =
-        r.get_layer("L").unwrap().pixels[(40 * 256 + 40) * 4..(40 * 256 + 40) * 4 + 4].to_vec();
+    let px = r.get_layer("L").unwrap().to_row_major()[(40 * 256 + 40) * 4..(40 * 256 + 40) * 4 + 4]
+        .to_vec();
     assert_eq!(
         px,
         vec![255, 0, 0, 255],
         "region 1 preserved after disconnected region 2"
     );
-    let px2 =
-        r.get_layer("L").unwrap().pixels[(200 * 256 + 200) * 4..(200 * 256 + 200) * 4 + 4].to_vec();
+    let px2 = r.get_layer("L").unwrap().to_row_major()
+        [(200 * 256 + 200) * 4..(200 * 256 + 200) * 4 + 4]
+        .to_vec();
     assert_eq!(
         px2,
         vec![0, 0, 255, 255],
@@ -606,29 +609,41 @@ fn resize_invalidates_layer_undo_history_no_stale_resurrect() {
     let l = r.get_layer("L").unwrap();
     assert_eq!(l.width, 100);
     assert_eq!(l.height, 100);
-    assert_eq!(l.pixels.len(), 100 * 100 * 4);
-    assert_eq!(l.pixels[0], 9, "resized seed stays, no stale resurrect");
+    assert_eq!(l.to_row_major().len(), 100 * 100 * 4);
+    assert_eq!(
+        l.to_row_major()[0],
+        9,
+        "resized seed stays, no stale resurrect"
+    );
     assert_eq!(r.history_cursor(), 0);
 }
 
-// Desync guard: a DIRECT write via `get_layer_mut` is invisible to the
-// per-layer StateNode canon; the next commit must re-seed the canon from the
-// mutated bytes so undo restores the direct-mutated value (not a stale base).
+// A COW through `get_layer_mut` is canonical: the next commit builds on it,
+// so undo restores the COW bytes (not a stale base).
 #[test]
-fn direct_mutation_via_get_layer_mut_forces_state_node_reseed() {
+fn a_cow_through_get_layer_mut_is_the_base_of_the_next_commit() {
     let mut r = reg();
     r.add_layer("L", 8, 8, vec![0u8; 8 * 8 * 4]).unwrap();
     let mut rgba0 = vec![0u8; 4 * 4 * 4];
     rgba0[0] = 10;
     r.write_region("L", 0, 0, 4, 4, rgba0).unwrap();
-    r.get_layer_mut("L").unwrap().pixels[0] = 42;
+    r.get_layer_mut("L").unwrap().cow_batch(
+        &[crate::raster::state_node::RegionChange::new(
+            0,
+            0,
+            1,
+            1,
+            vec![42, 42, 42, 42],
+        )],
+        1,
+    );
     let mut rgba1 = vec![0u8; 4 * 4 * 4];
     rgba1[0] = 99;
     r.write_region("L", 0, 0, 4, 4, rgba1).unwrap();
     assert!(r.undo_pixel().is_some());
-    assert_eq!(r.get_layer("L").unwrap().pixels[0], 42);
+    assert_eq!(r.get_layer("L").unwrap().to_row_major()[0], 42);
     assert!(r.undo_pixel().is_some());
-    assert_eq!(r.get_layer("L").unwrap().pixels[0], 0);
+    assert_eq!(r.get_layer("L").unwrap().to_row_major()[0], 0);
 }
 
 // Spot-check: with the row-major default (flag OFF) the commit's before/
@@ -732,7 +747,7 @@ fn write_region_edge_clip_right_bottom_tile() {
     );
 
     let l = r.get_layer("L").unwrap();
-    let pix = &l.pixels;
+    let pix = &l.to_row_major();
     let at = |x: usize, y: usize| {
         let i = (y * w as usize + x) * 4;
         &pix[i..i + 4]
@@ -772,5 +787,84 @@ fn write_region_bytes_match_reference_copy() {
     fill(500, 500, 8, 8, [9, 8, 7, 255]);
 
     let l = r.get_layer("L").unwrap();
-    assert_byte_eq(&l.pixels, &reference, "write_region canonical bytes");
+    assert_byte_eq(
+        &l.to_row_major(),
+        &reference,
+        "write_region canonical bytes",
+    );
+}
+
+// One canonical state: the layer's current `Arc<StateNode>` is the SAME
+// allocation the history entry holds, so undo/redo is an Arc swap.
+#[test]
+fn a_pixel_commit_shares_its_state_with_the_history_entry() {
+    let mut r = reg();
+    r.add_layer("L", 512, 512, vec![0u8; 512 * 512 * 4])
+        .unwrap();
+    r.apply_pixel_patch("L", vec![tile(0, 0, 16, 16, 9)])
+        .unwrap();
+    let current = r.get_layer("L").unwrap().current_state();
+    let after = match &r.history.entries.last().unwrap().payload {
+        crate::engine::history::EntryPayload::Pixel { after, .. } => after.clone(),
+        _ => panic!("the commit opens a Pixel entry"),
+    };
+    assert!(
+        std::sync::Arc::ptr_eq(&current, &after),
+        "one state, one owner"
+    );
+}
+
+#[test]
+fn undo_and_redo_swap_the_layer_between_the_entry_states() {
+    let mut r = reg();
+    r.add_layer("L", 512, 512, vec![0u8; 512 * 512 * 4])
+        .unwrap();
+    r.apply_pixel_patch("L", vec![tile(0, 0, 16, 16, 9)])
+        .unwrap();
+    let (before, after) = match &r.history.entries.last().unwrap().payload {
+        crate::engine::history::EntryPayload::Pixel { before, after, .. } => {
+            (before.clone(), after.clone())
+        }
+        _ => panic!("the commit opens a Pixel entry"),
+    };
+    assert!(std::sync::Arc::ptr_eq(
+        &r.get_layer("L").unwrap().current_state(),
+        &after
+    ));
+    r.undo_pixel().expect("undo");
+    assert!(
+        std::sync::Arc::ptr_eq(&r.get_layer("L").unwrap().current_state(), &before),
+        "undo re-anchors onto the entry's before state"
+    );
+    r.redo_pixel().expect("redo");
+    assert!(
+        std::sync::Arc::ptr_eq(&r.get_layer("L").unwrap().current_state(), &after),
+        "redo re-anchors onto the entry's after state"
+    );
+}
+
+#[test]
+fn untouched_tiles_stay_shared_between_committed_states() {
+    let mut r = reg();
+    r.add_layer("L", 512, 512, vec![1u8; 512 * 512 * 4])
+        .unwrap();
+    let first = r.get_layer("L").unwrap().current_state();
+    r.apply_pixel_patch("L", vec![tile(0, 0, 16, 16, 9)])
+        .unwrap();
+    let second = r.get_layer("L").unwrap().current_state();
+    let untouched = (1, 0);
+    assert!(
+        std::sync::Arc::ptr_eq(
+            first.grid.tile(untouched.0, untouched.1).unwrap(),
+            second.grid.tile(untouched.0, untouched.1).unwrap()
+        ),
+        "a tile outside the change keeps its allocation"
+    );
+    assert!(
+        !std::sync::Arc::ptr_eq(
+            first.grid.tile(0, 0).unwrap(),
+            second.grid.tile(0, 0).unwrap()
+        ),
+        "the changed tile is a fresh allocation"
+    );
 }

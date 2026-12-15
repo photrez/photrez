@@ -172,9 +172,9 @@ fn build_base(cfg: &Config) -> Result<(u32, u32, Vec<u8>), String> {
         })?;
         pixels.resize(bytes, 255);
         let layer = PixelLayer::new(width, height, pixels);
-        // The display seam consumes the layer's buffer; `snapshot_region` would
-        // duplicate 64 MiB at 4096 without exercising the display path.
-        return Ok((width, height, layer.pixels));
+        // The display seam consumes a row-major buffer; this fixture is built
+        // once, so the cold materialization is the honest way to read it back.
+        return Ok((width, height, layer.to_row_major()));
     }
     layered_fixture(width, height, cfg.layers)
 }

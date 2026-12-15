@@ -64,7 +64,10 @@ impl Document {
                     .layers
                     .get(&layer.id)
                     .ok_or_else(|| format!("pixel layer not initialized: {}", layer.id))?;
-                validate_layer_pixels(pixels.width, pixels.height, pixels.pixels.len())?;
+                if pixels.grid().width() != pixels.width || pixels.grid().height() != pixels.height
+                {
+                    return Err(format!("pixel dimensions mismatch: {}", layer.id));
+                }
                 if layer.width != f64::from(pixels.width)
                     || layer.height != f64::from(pixels.height)
                 {
@@ -109,9 +112,6 @@ impl Document {
 
     #[cfg(test)]
     pub fn get_layer_mut(&mut self, layer_id: &str) -> Option<&mut PixelLayer> {
-        // Desync guard: a direct write bypasses the StateNode canon, so drop it
-        // and let the next commit re-seed from the mutated bytes.
-        self.state_nodes.remove(layer_id);
         self.layers.get_mut(layer_id)
     }
 
@@ -123,14 +123,20 @@ impl Document {
 }
 
 impl crate::render::input::RenderInput for Document {
-    /// The committed canonical pixels of one layer: the render path's whole
-    /// view, with no access to the mutable store or history.
-    fn layer_pixels(&self, layer_id: &str) -> Option<crate::render::input::RenderLayerPixels<'_>> {
-        let layer = self.get_layer(layer_id)?;
-        Some(crate::render::input::RenderLayerPixels {
+    /// The sparse canonical grid is the whole byte source; there is no
+    /// row-major mirror to hand out.
+    fn layer_pixels(&self, _layer_id: &str) -> Option<crate::render::input::RenderLayerPixels<'_>> {
+        None
+    }
+
+    /// The committed tiles of one layer: the render path's whole view, with no
+    /// access to the mutable store or history.
+    fn layer_tiles(&self, layer_id: &str) -> Option<crate::render::input::RenderLayerTiles<'_>> {
+        let layer = self.layers.get(layer_id)?;
+        Some(crate::render::input::RenderLayerTiles {
             width: layer.width,
             height: layer.height,
-            pixels: &layer.pixels,
+            grid: layer.grid(),
         })
     }
 }

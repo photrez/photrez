@@ -322,7 +322,7 @@ impl LoadedDocument {
             // A validated 0x0 raster carries no pixels and no archive entry.
             // Check it before the decoder limit, which rejects zero dimensions.
             if width == 0 {
-                if !canonical.pixels.is_empty() {
+                if canonical.grid().tile_count() > 0 {
                     return Err(validation("an empty raster must not carry pixel bytes"));
                 }
                 continue;
@@ -331,12 +331,15 @@ impl LoadedDocument {
                 ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))?;
             let expected_size = usize::try_from(expected_size)
                 .map_err(|_| resource_limit("canonical raster size does not fit in memory"))?;
-            if canonical.pixels.len() != expected_size {
+            // The save boundary is a cold I/O path: materialize the sparse grid
+            // once for the encoder.
+            let row_major = canonical.to_row_major();
+            if row_major.len() != expected_size {
                 return Err(validation(
                     "canonical raster byte count does not match its dimensions",
                 ));
             }
-            let png = encode_image(width, height, &canonical.pixels, "png", 100)
+            let png = encode_image(width, height, &row_major, "png", 100)
                 .map_err(|error| validation(format!("cannot encode raster PNG: {error}")))?;
             layers.push((layer.id.clone(), png));
         }

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use photrez_core::render::RenderLayerPixels;
+use photrez_core::raster::layer::PixelLayer;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ViewportKey {
@@ -69,43 +69,29 @@ impl ViewportCache {
 }
 
 /// Downsample one canonical layer for the ViewportCache. Returns the scaled
-/// dimensions with the cached bytes.
+/// dimensions with the cached bytes. The sparse grid is read in place, so a
+/// large layer never materializes row-major just to be scaled.
 pub(crate) fn cached_layer(
     cache: &mut ViewportCache,
     doc_id: &str,
     layer_id: &str,
     pixel_epoch: u64,
-    canonical: RenderLayerPixels<'_>,
+    layer: &PixelLayer,
     scale: f64,
 ) -> Option<(u32, u32, Arc<Vec<u8>>)> {
-    let (pw, ph) = (canonical.width, canonical.height);
-    let expected = (pw as usize)
-        .checked_mul(ph as usize)
-        .and_then(|count| count.checked_mul(4))?;
-    if canonical.pixels.len() != expected {
-        return None;
-    }
+    let (pw, ph) = (layer.width, layer.height);
     if pw == 0 || ph == 0 {
-        if canonical.pixels.is_empty() {
-            let bytes = cache.layer(doc_id, layer_id, pixel_epoch, 0, 0, || Some(Vec::new()))?;
-            return Some((0, 0, bytes));
-        }
-        return None;
+        let bytes = cache.layer(doc_id, layer_id, pixel_epoch, 0, 0, || Some(Vec::new()))?;
+        return Some((0, 0, bytes));
     }
     let scaled_pw = ((pw as f64 * scale).round().max(1.0)) as u32;
     let scaled_ph = ((ph as f64 * scale).round().max(1.0)) as u32;
     let bytes = cache.layer(doc_id, layer_id, pixel_epoch, scaled_pw, scaled_ph, || {
         if scaled_pw == pw && scaled_ph == ph {
-            return Some(canonical.pixels.to_vec());
+            return Some(layer.to_row_major());
         }
-        crate::input_policy::downsample_premultiplied(
-            canonical.pixels,
-            pw as usize,
-            ph as usize,
-            0,
-            0,
-            pw as usize,
-            ph as usize,
+        crate::input_policy::downsample_premultiplied_tiles(
+            layer.grid(),
             scaled_pw as usize,
             scaled_ph as usize,
         )

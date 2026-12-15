@@ -43,8 +43,8 @@ impl App {
     }
 
     #[cfg(test)]
-    pub(crate) fn projection_pixel_copies_for_test(&self) -> usize {
-        self.projection_pixel_copies.get()
+    pub(crate) fn projection_source_rebuilds_for_test(&self) -> usize {
+        self.projection_source_rebuilds.get()
     }
 
     #[cfg(test)]
@@ -160,7 +160,7 @@ impl App {
             .iter()
             .find(|layer| matches!(layer.layer_type, LayerType::Raster))?;
         let canonical = loaded.document.get_layer(&layer.id)?;
-        Some((canonical.width, canonical.height, canonical.pixels.clone()))
+        Some((canonical.width, canonical.height, canonical.to_row_major()))
     }
 
     #[cfg(test)]
@@ -226,7 +226,7 @@ impl App {
             .loaded_document()
             .document
             .get_layer(layer_id)?;
-        Some((layer.width, layer.height, layer.pixels.clone()))
+        Some((layer.width, layer.height, layer.to_row_major()))
     }
 
     #[cfg(test)]

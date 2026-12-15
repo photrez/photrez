@@ -958,3 +958,45 @@ fn preview_upsert_allows_a_partial_tile_with_no_prior_patch() {
         .expect("the same region fully replaces its patch");
     assert_eq!(image.preview_patches.len(), 1);
 }
+
+/// The grid thumbnail must match the row-major nearest sampling it replaced,
+/// including zero for whole blank tiles.
+#[test]
+fn grid_thumbnail_matches_row_major_nearest_sampling() {
+    use photrez_core::raster::state_node::TileGrid;
+
+    let (w, h) = (300u32, 200u32);
+    let mut source = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            if x < 100 || y < 60 {
+                continue;
+            }
+            let i = (y * w as usize + x) * 4;
+            source[i..i + 4].copy_from_slice(&[
+                (x % 251) as u8,
+                (y % 241) as u8,
+                ((x + y) % 233) as u8,
+                if (x + y) % 7 == 0 { 100 } else { 255 },
+            ]);
+        }
+    }
+    let grid = TileGrid::from_row_major(w, h, &source);
+    let edge = 34u32;
+    let got = thumbnail_bgra_from_grid(w, h, &grid, edge).expect("thumbnail");
+
+    let mut expected = vec![0u8; edge as usize * edge as usize * 4];
+    for y in 0..edge {
+        let src_y = (y as u64 * h as u64 / edge as u64) as u32;
+        for x in 0..edge {
+            let src_x = (x as u64 * w as u64 / edge as u64) as u32;
+            let src = ((src_y as usize * w as usize) + src_x as usize) * 4;
+            let dst = ((y as usize * edge as usize) + x as usize) * 4;
+            expected[dst] = source[src + 2];
+            expected[dst + 1] = source[src + 1];
+            expected[dst + 2] = source[src];
+            expected[dst + 3] = source[src + 3];
+        }
+    }
+    assert_eq!(got, expected);
+}

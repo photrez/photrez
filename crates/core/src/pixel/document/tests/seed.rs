@@ -138,7 +138,7 @@ fn snapshot(r: &Document, layer_ids: &[&str]) -> SeedSnapshot {
                     id: (*id).to_string(),
                     width: layer.width,
                     height: layer.height,
-                    pixels: layer.pixels.clone(),
+                    pixels: layer.to_row_major().clone(),
                     epoch: r.get_epoch(id).expect("observed epoch exists"),
                 }
             })
@@ -181,7 +181,7 @@ fn seed_document_succeeds_for_pristine_empty_layer_candidate() {
     assert_eq!(readback.layers[0].width, 0.0);
     let pixels = r.get_layer("empty-layer").unwrap();
     assert_eq!((pixels.width, pixels.height), (0, 0));
-    assert!(pixels.pixels.is_empty());
+    assert!(pixels.to_row_major().is_empty());
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn seed_rejects_id_and_dimension_mismatches_without_mutation() {
     r.seed(seed_content("seed-doc", "pixels", 2.0, 1.0))
         .expect("baseline seed");
 
-    let before_pixels = r.get_layer("pixels").unwrap().pixels.clone();
+    let before_pixels = r.get_layer("pixels").unwrap().to_row_major().clone();
     let before_cursor = r.history_cursor();
     let before_version = r.history_version();
     let before_entries = r.history.entries.len();
@@ -211,7 +211,7 @@ fn seed_rejects_id_and_dimension_mismatches_without_mutation() {
 
     for invalid in [wrong_layer_id, wrong_dimensions, wrong_document_id] {
         assert!(r.seed(invalid).is_err());
-        assert_eq!(r.get_layer("pixels").unwrap().pixels, before_pixels);
+        assert_eq!(r.get_layer("pixels").unwrap().to_row_major(), before_pixels);
         assert_eq!(r.history_cursor(), before_cursor);
         assert_eq!(r.history_version(), before_version);
         assert_eq!(r.history.entries.len(), before_entries);

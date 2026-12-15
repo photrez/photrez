@@ -59,7 +59,8 @@ fn baked_adjustment_replaces_canonical_pixels_and_one_undo_restores_both() {
     {
         let layer = &reg.layers["layer-1"];
         assert_eq!(
-            layer.pixels, BAKED,
+            layer.to_row_major(),
+            BAKED,
             "the bake replaces the canonical buffer"
         );
     }
@@ -77,7 +78,8 @@ fn baked_adjustment_replaces_canonical_pixels_and_one_undo_restores_both() {
 
     let layer = &reg.layers["layer-1"];
     assert_eq!(
-        layer.pixels, PRE_BAKE,
+        layer.to_row_major(),
+        PRE_BAKE,
         "one undo restores the pre-bake pixels"
     );
     let metas = &reg.history.view().layers;
@@ -109,7 +111,8 @@ fn apply_basic_adjustment_with_zero_adjustment_drops_metadata_without_touching_p
     .expect("apply zero adjustment");
     let layer = &reg.layers["layer-1"];
     assert_eq!(
-        layer.pixels, PRE_BAKE,
+        layer.to_row_major(),
+        PRE_BAKE,
         "a zero-adjustment bake writes no pixels"
     );
     let metas = &reg.history.view().layers;

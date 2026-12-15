@@ -231,15 +231,14 @@ impl App {
         for layer_id in layer_ids {
             let session = self.sessions.get(doc_id)?;
             let loaded = session.loaded_document();
-            let canonical =
-                photrez_core::render::RenderInput::layer_pixels(&loaded.document, &layer_id)?;
-            let epoch = loaded.document.get_layer(&layer_id)?.epoch();
+            let layer = loaded.document.get_layer(&layer_id)?;
+            let epoch = layer.epoch();
             let (scaled_w, scaled_h, bytes) = crate::app::viewport_cache::cached_layer(
                 &mut self.viewport_cache,
                 doc_id,
                 &layer_id,
                 epoch,
-                canonical,
+                layer,
                 scale,
             )?;
             layers.push((layer_id, scaled_w, scaled_h, bytes));

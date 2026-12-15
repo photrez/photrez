@@ -5,7 +5,8 @@
 //! proof in `photrez-core`:
 //! `engine::tests::structural::rasterized_layers_composite_from_the_store`.
 
-use crate::input::{RenderInput, RenderLayerPixels};
+use crate::input::{RenderInput, RenderLayerPixels, RenderLayerTiles};
+use photrez_raster::state_node::TileGrid;
 use std::collections::HashMap;
 
 /// One layer's committed buffer: width, height, then `width*height*4` RGBA bytes.
@@ -50,6 +51,55 @@ impl RenderInput for MapInput {
             width: *width,
             height: *height,
             pixels: pixels.as_slice(),
+        })
+    }
+}
+
+/// The same layers stored as sparse tile grids, so a test can prove the
+/// tile-native path produces the row-major path's exact bytes.
+#[derive(Default)]
+pub(crate) struct GridInput {
+    layers: HashMap<String, (u32, u32, TileGrid)>,
+}
+
+impl GridInput {
+    pub(crate) fn add_layer(
+        &mut self,
+        layer_id: &str,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        let expected = width as usize * height as usize * 4;
+        if bytes.len() != expected {
+            return Err(format!(
+                "layer {layer_id} buffer is {} bytes, expected {expected}",
+                bytes.len()
+            ));
+        }
+        self.layers.insert(
+            layer_id.to_string(),
+            (
+                width,
+                height,
+                TileGrid::from_row_major(width, height, &bytes),
+            ),
+        );
+        Ok(())
+    }
+}
+
+impl RenderInput for GridInput {
+    fn layer_pixels(&self, _layer_id: &str) -> Option<RenderLayerPixels<'_>> {
+        None
+    }
+
+    fn layer_tiles(&self, layer_id: &str) -> Option<RenderLayerTiles<'_>> {
+        let (width, height, grid) = self.layers.get(layer_id)?;
+        Some(RenderLayerTiles {
+            width: *width,
+            height: *height,
+            grid,
         })
     }
 }

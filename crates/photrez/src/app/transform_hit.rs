@@ -78,8 +78,7 @@ impl App {
             if lx >= pixels.width as usize || ly >= pixels.height as usize {
                 continue;
             }
-            let index = (ly * pixels.width as usize + lx) * 4;
-            let alpha = pixels.pixels.get(index + 3).copied().unwrap_or(0);
+            let alpha = pixels.pixel_at(lx as u32, ly as u32)[3];
             if f32::from(alpha) / 255.0 < 0.1 {
                 continue;
             }

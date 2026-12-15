@@ -214,16 +214,29 @@ pub(crate) fn display_images(canvas_image: &CanvasImage) -> Vec<(TileRect, Arc<R
     paint_list::display_images(canvas_image)
 }
 
-/// A 34x34 layer thumbnail: nearest-sample the layer's RGBA pixels into a
-/// BGRA `RenderImage` for the row. Non-raster or empty layers return `None`.
-pub(crate) fn thumbnail_image(
+/// A 34x34 layer thumbnail: nearest-sample the sparse grid into a BGRA
+/// `RenderImage` for the row. Non-raster or empty layers return `None`.
+pub(crate) fn thumbnail_image_from_grid(
     width: u32,
     height: u32,
-    rgba: &[u8],
+    grid: &photrez_core::raster::state_node::TileGrid,
     edge: u32,
 ) -> Option<Arc<RenderImage>> {
-    if width == 0 || height == 0 || edge == 0 || rgba.len() != width as usize * height as usize * 4
-    {
+    render_image(
+        edge,
+        edge,
+        thumbnail_bgra_from_grid(width, height, grid, edge)?,
+    )
+    .ok()
+}
+
+fn thumbnail_bgra_from_grid(
+    width: u32,
+    height: u32,
+    grid: &photrez_core::raster::state_node::TileGrid,
+    edge: u32,
+) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || edge == 0 {
         return None;
     }
     let mut bgra = vec![0u8; edge as usize * edge as usize * 4];
@@ -231,15 +244,15 @@ pub(crate) fn thumbnail_image(
         let src_y = (y as u64 * height as u64 / edge as u64) as u32;
         for x in 0..edge {
             let src_x = (x as u64 * width as u64 / edge as u64) as u32;
-            let src = ((src_y as usize * width as usize) + src_x as usize) * 4;
+            let [red, green, blue, alpha] = grid.pixel_at(src_x, src_y);
             let dst = ((y as usize * edge as usize) + x as usize) * 4;
-            bgra[dst] = rgba[src + 2];
-            bgra[dst + 1] = rgba[src + 1];
-            bgra[dst + 2] = rgba[src];
-            bgra[dst + 3] = rgba[src + 3];
+            bgra[dst] = blue;
+            bgra[dst + 1] = green;
+            bgra[dst + 2] = red;
+            bgra[dst + 3] = alpha;
         }
     }
-    render_image(edge, edge, bgra).ok()
+    Some(bgra)
 }
 
 /// Converts an element-relative placement origin into the window coordinates

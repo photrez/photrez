@@ -217,7 +217,6 @@ impl ActiveStrokeBuffer {
             }
         }
         self.fill_straight(&keys);
-        let stride = layer.width as usize * 4;
         let mut out = vec![0u8; w as usize * h as usize * 4];
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
@@ -242,9 +241,12 @@ impl ActiveStrokeBuffer {
                             out[dst..dst + row_bytes].copy_from_slice(&data[src..src + row_bytes]);
                         }
                         None => {
-                            let src = row as usize * stride + ix0 as usize * 4;
-                            out[dst..dst + row_bytes]
-                                .copy_from_slice(&layer.pixels[src..src + row_bytes]);
+                            layer.read_row_into(
+                                ix0,
+                                row,
+                                ix1 - ix0,
+                                &mut out[dst..dst + row_bytes],
+                            );
                         }
                     }
                 }
@@ -349,6 +351,7 @@ fn unpremul_tile(data: &[u8]) -> Vec<u8> {
 }
 
 /// One sparse tile's premultiplied bytes, read from the canonical layer.
+/// The stroke tile edge equals `TILE`, so the key names the canonical tile.
 fn seed_tile_data(layer: &PixelLayer, key: (u32, u32), width: u32, height: u32) -> Option<Vec<u8>> {
     let x = key.0.checked_mul(STROKE_TILE)?;
     let y = key.1.checked_mul(STROKE_TILE)?;
@@ -357,12 +360,13 @@ fn seed_tile_data(layer: &PixelLayer, key: (u32, u32), width: u32, height: u32) 
     if w == 0 || h == 0 || layer.width != width || layer.height != height {
         return None;
     }
-    let stride = layer.width as usize * 4;
     let row_bytes = w as usize * 4;
     let mut data = vec![0u8; row_bytes * h as usize];
+    let Some(tile) = layer.tile(key.0, key.1) else {
+        return Some(data);
+    };
     for row in 0..h as usize {
-        let start = (y as usize + row) * stride + x as usize * 4;
-        let source = layer.pixels[start..start + row_bytes].as_chunks::<4>().0;
+        let source = tile[row * row_bytes..][..row_bytes].as_chunks::<4>().0;
         let target = data[row * row_bytes..][..row_bytes].as_chunks_mut::<4>().0;
         for (dst, src) in target.iter_mut().zip(source) {
             *dst = premul_pixel(src);
@@ -625,8 +629,9 @@ mod tests {
     }
 
     fn premultiplied_base(layer: &PixelLayer) -> Vec<u8> {
-        let mut out = Vec::with_capacity(layer.pixels.len());
-        for px in layer.pixels.as_chunks::<4>().0 {
+        let row_major = layer.to_row_major();
+        let mut out = Vec::with_capacity(row_major.len());
+        for px in row_major.as_chunks::<4>().0 {
             out.extend_from_slice(&premul_pixel(px));
         }
         out
@@ -762,7 +767,7 @@ mod tests {
         'search: for py in 0..100u32 {
             for px in 0..100u32 {
                 let i = ((py * layer.width + px) as usize) * 4;
-                let original = &layer.pixels[i..i + 4];
+                let original = layer.pixel_at(px, py);
                 let expected = unpremul(&base, i);
                 if original != expected {
                     lossy = Some((px, py, original.to_vec(), expected));
@@ -965,9 +970,10 @@ mod tests {
             let (cx, cy, cw, ch) = crop_rect(w, h, brush, &dabs);
             let mut crop_base = Vec::with_capacity(cw * ch * 4);
             for row in cy..cy + ch {
-                for col in cx..cx + cw {
-                    let i = (row * w + col) * 4;
-                    crop_base.extend_from_slice(&premul_pixel(&layer.pixels[i..i + 4]));
+                let row_bytes = layer.snapshot_region(cx as i64, row as i64, cw, 1);
+                for col in 0..cw {
+                    let i = col * 4;
+                    crop_base.extend_from_slice(&premul_pixel(&row_bytes[i..i + 4]));
                 }
             }
             let shifted: Vec<RasterDab> = dabs

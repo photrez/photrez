@@ -5,7 +5,6 @@ use photrez_core::document::content::{LayerType, PtzDocumentContent, Transform2D
 use photrez_core::protocol::Command;
 
 use super::App;
-use super::slider::PreviewInput;
 use crate::display::canvas_bridge::{Camera, CanvasImage, image_from_rgba};
 
 pub(super) struct ProjectionCache {
@@ -53,15 +52,15 @@ impl From<crate::crop_geometry::CropSnapshot> for CropPreviewTransform {
     }
 }
 
-/// One raster layer's source pixels; a cache keeps the same shared buffer while
-/// the layer's pixel epoch is unchanged, so metadata edits never copy pixels on
-/// the window thread.
+/// One raster layer's immutable state; a cache keeps the same shared `Arc`
+/// while the layer's pixel epoch is unchanged, so metadata edits never copy
+/// pixels on the window thread.
 struct ProjectionLayer {
     id: String,
     width: u32,
     height: u32,
     epoch: u64,
-    pixels: Arc<Vec<u8>>,
+    state: Arc<photrez_core::raster::state_node::StateNode>,
 }
 
 struct ProjectionInput {
@@ -69,12 +68,16 @@ struct ProjectionInput {
 }
 
 impl photrez_core::render::RenderInput for ProjectionInput {
-    fn layer_pixels(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerPixels<'_>> {
+    fn layer_pixels(&self, _layer_id: &str) -> Option<photrez_core::render::RenderLayerPixels<'_>> {
+        None
+    }
+
+    fn layer_tiles(&self, layer_id: &str) -> Option<photrez_core::render::RenderLayerTiles<'_>> {
         let layer = self.layers.iter().find(|layer| layer.id == layer_id)?;
-        Some(photrez_core::render::RenderLayerPixels {
+        Some(photrez_core::render::RenderLayerTiles {
             width: layer.width,
             height: layer.height,
-            pixels: &layer.pixels,
+            grid: &layer.state.grid,
         })
     }
 }
@@ -1062,13 +1065,13 @@ impl App {
                         && cached.width == canonical.width
                         && cached.height == canonical.height
                 });
-            let pixels = match reused {
-                Some(cached) => Arc::clone(&cached.pixels),
+            let state = match reused {
+                Some(cached) => Arc::clone(&cached.state),
                 None => {
                     #[cfg(test)]
-                    self.projection_pixel_copies
-                        .set(self.projection_pixel_copies.get() + 1);
-                    Arc::new(canonical.pixels.clone())
+                    self.projection_source_rebuilds
+                        .set(self.projection_source_rebuilds.get() + 1);
+                    canonical.current_state()
                 }
             };
             layers.push(ProjectionLayer {
@@ -1076,7 +1079,7 @@ impl App {
                 width: canonical.width,
                 height: canonical.height,
                 epoch,
-                pixels,
+                state,
             });
         }
         let cache = Arc::new(ProjectionCache {
@@ -1234,10 +1237,10 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let (doc_id, loaded) = self.active_loaded()?;
-        let (content, pixels, version) = {
+        let (content, input, version) = {
             let content = loaded.content_snapshot().to_ptz_content();
             let version = loaded.document.history_version();
-            let mut pixels = Vec::with_capacity(content.layers.len());
+            let mut layers = Vec::with_capacity(content.layers.len());
             for layer in content
                 .layers
                 .iter()
@@ -1247,14 +1250,15 @@ impl App {
                     .document
                     .get_layer(&layer.id)
                     .ok_or_else(|| "loaded layer pixels are missing".to_string())?;
-                pixels.push((
-                    layer.id.clone(),
-                    canonical.width,
-                    canonical.height,
-                    std::sync::Arc::new(canonical.pixels.to_vec()),
-                ));
+                layers.push(ProjectionLayer {
+                    id: layer.id.clone(),
+                    width: canonical.width,
+                    height: canonical.height,
+                    epoch: canonical.epoch(),
+                    state: canonical.current_state(),
+                });
             }
-            (content, pixels, version)
+            (content, ProjectionInput { layers }, version)
         };
         self.canvas_refresh_generation = self.canvas_refresh_generation.wrapping_add(1);
         self.canvas_refresh_active = true;
@@ -1269,7 +1273,6 @@ impl App {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let input = PreviewInput { layers: pixels };
                     let composite =
                         photrez_core::render::compositor::composite_layers_with_font_data(
                             &content,
@@ -1338,6 +1341,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use photrez_core::raster::state_node::{StateNode, TileGrid};
 
     fn crop_preview_fixture() -> (PtzDocumentContent, ProjectionInput) {
         use photrez_core::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
@@ -1386,10 +1390,25 @@ mod tests {
                 width: 3,
                 height: 3,
                 epoch: 1,
-                pixels: Arc::new(pixels),
+                state: Arc::new(StateNode::new(TileGrid::from_row_major(3, 3, &pixels), 1)),
             }],
         };
         (content, input)
+    }
+
+    fn state_of(width: u32, height: u32, bytes: &[u8]) -> Arc<StateNode> {
+        Arc::new(StateNode::new(
+            TileGrid::from_row_major(width, height, bytes),
+            1,
+        ))
+    }
+
+    fn grid_bytes(layer: &ProjectionLayer) -> Vec<u8> {
+        layer.state.grid.to_row_major()
+    }
+
+    fn set_pixels(input: &mut ProjectionInput, index: usize, bytes: &[u8]) {
+        input.layers[index].state = state_of(3, 3, bytes);
     }
 
     /// The window-thread region budget is the parallel compositor's 4.5 MP.
@@ -1534,7 +1553,10 @@ mod tests {
         )
         .expect("transformed-layer preview");
         assert_eq!(preview.2, composited.pixels);
-        assert_ne!(preview.2.as_slice(), input.layers[0].pixels.as_slice());
+        assert_ne!(
+            preview.2.as_slice(),
+            grid_bytes(&input.layers[0]).as_slice()
+        );
     }
 
     #[test]
@@ -1699,7 +1721,7 @@ mod tests {
                     (((apply_region[1] as u32 + y) * 3 + apply_region[0] as u32 + x) * 4) as usize;
                 assert_eq!(
                     &preview.2[preview_index..preview_index + 4],
-                    &input.layers[0].pixels[source_index..source_index + 4],
+                    &grid_bytes(&input.layers[0])[source_index..source_index + 4],
                     "preview landmark ({x}, {y}) must come from the applied crop region"
                 );
             }
@@ -1733,10 +1755,12 @@ mod tests {
     #[test]
     fn crop_preview_samples_the_unscaled_composite_at_fractional_zoom_and_pan() {
         let (content, mut input) = crop_preview_fixture();
-        input.layers[0].pixels = Arc::new(
-            (0..9)
+        set_pixels(
+            &mut input,
+            0,
+            &(0..9)
                 .flat_map(|index| [u8::from(index % 3 == 1) * 255, 0, 0, 255])
-                .collect(),
+                .collect::<Vec<_>>(),
         );
         let camera = Camera::new(2.25, 0.75, 1.5).expect("valid camera");
         let preview = crop_preview_pixels(
@@ -1765,10 +1789,12 @@ mod tests {
     #[test]
     fn crop_preview_rounds_negative_half_screen_edges_like_the_oracle() {
         let (content, mut input) = crop_preview_fixture();
-        input.layers[0].pixels = Arc::new(
-            (0..9)
+        set_pixels(
+            &mut input,
+            0,
+            &(0..9)
                 .flat_map(|index| [u8::from(index % 3 == 1) * 255, 0, 0, 255])
-                .collect(),
+                .collect::<Vec<_>>(),
         );
         let camera = Camera::new(0.0, 0.0, 1.0).expect("valid camera");
         let preview = crop_preview_pixels(
@@ -1801,7 +1827,7 @@ mod tests {
                 _ => [255, 0, 0, 0],
             })
             .collect::<Vec<_>>();
-        input.layers[0].pixels = Arc::new(transparent_red_and_opaque_red);
+        set_pixels(&mut input, 0, &transparent_red_and_opaque_red);
 
         let mut upper = content.layers[0].clone();
         upper.id = "preview-upper".to_owned();
@@ -1814,14 +1840,14 @@ mod tests {
             width: 3,
             height: 3,
             epoch: 2,
-            pixels: Arc::new(upper_pixels),
+            state: state_of(3, 3, &upper_pixels),
         });
 
         let content_before = content.clone();
         let input_before = input
             .layers
             .iter()
-            .map(|layer| Arc::clone(&layer.pixels))
+            .map(|layer| Arc::clone(&layer.state))
             .collect::<Vec<_>>();
         let camera = Camera::new(0.0, 0.0, 1.0).expect("valid camera");
         let preview = crop_preview_pixels(
@@ -1854,17 +1880,19 @@ mod tests {
                 .layers
                 .iter()
                 .zip(input_before)
-                .all(|(layer, before)| layer.pixels.as_slice() == before.as_slice())
+                .all(|(layer, before)| Arc::ptr_eq(&layer.state, &before))
         );
     }
 
     #[test]
     fn crop_preview_uses_the_oracle_rounded_frame_for_its_rotation_pivot() {
         let (content, mut input) = crop_preview_fixture();
-        input.layers[0].pixels = Arc::new(
-            (0..9)
+        set_pixels(
+            &mut input,
+            0,
+            &(0..9)
                 .flat_map(|index| [u8::from(index % 3 == 1) * 255, 0, 0, 255])
-                .collect(),
+                .collect::<Vec<_>>(),
         );
         let camera = Camera::new(2.25, 0.75, 1.5).expect("valid camera");
         let preview = crop_preview_pixels(

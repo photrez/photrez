@@ -1,7 +1,7 @@
-//! Raster primitives: the canonical per-layer pixel buffer, the packed
-//! tile-major store, the per-layer copy-on-write `StateNode` seam, the compute
-//! kernels, the paint rasterizer and brush geometry that prepare a stamp, and
-//! the independent reference copy the tests compare against.
+//! Raster primitives: the canonical per-layer pixel owner over a sparse
+//! copy-on-write tile grid, the compute kernels, the paint rasterizer and brush
+//! geometry that prepare a stamp, and the independent reference copy the tests
+//! compare against.
 //!
 //! These types hold pixels and no document state. No command, history entry, or
 //! document identity reaches this package: `photrez-core` owns the registry, the
@@ -18,14 +18,14 @@ pub mod tile;
 /// Bounded persistent `std` worker pool shared by the pixel kernels.
 pub mod parallel;
 
-// The per-layer canonical COW seam is always compiled in (no feature gate): the
-// StateNode/TileRef/LayerState data model and the packed `TileStore` are
-// production modules used by the document engine (Arc<StateNode> pixel history).
+// The per-layer canonical COW model is always compiled in (no feature gate):
+// `PixelLayer` owns the live `StateNode`, and the document engine's pixel
+// history holds the same `Arc<StateNode>` allocations.
 pub mod state_node;
 
 // The independent-copy reference module exists for tests, not for a production
 // path. `photrez-core` enables `test-reference` from its dev-dependencies to
-// check the packed canon against a copy that shares no code with it; the
+// check the sparse canon against a copy that shares no code with it; the
 // shipped build compiles it out.
 #[cfg(any(test, feature = "test-reference"))]
 pub mod reference;

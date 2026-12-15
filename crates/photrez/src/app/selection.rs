@@ -407,6 +407,9 @@ impl App {
         let (x0, y0, x1, y1) = mask.window(canonical.width, canonical.height);
         let crop_w = (x1 - x0) as usize;
         let crop_h = (y1 - y0) as usize;
+        // Only the mask window is read; an inverted selection's window is the
+        // whole layer, so it still reads everything it needs.
+        let window = canonical.read_region(x0, y0, x1 - x0, y1 - y0);
         let mut crop = vec![0u8; crop_w * crop_h * 4];
         let mut any = false;
         for row in 0..crop_h {
@@ -419,10 +422,9 @@ impl App {
                 if !mask.covers(dx as u32, dy as u32) {
                     continue;
                 }
-                let src = (dy * doc_w + dx) * 4;
-                let dst = (row * crop_w + col) * 4;
-                crop[dst..dst + 4].copy_from_slice(&canonical.pixels[src..src + 4]);
-                if canonical.pixels[src + 3] != 0 {
+                let at = (row * crop_w + col) * 4;
+                crop[at..at + 4].copy_from_slice(&window[at..at + 4]);
+                if window[at + 3] != 0 {
                     any = true;
                 }
             }
@@ -463,17 +465,19 @@ impl App {
             canonical,
             mask,
         } = self.selection_target(false, cx)?;
-        let width = canonical.width as usize;
-        let height = canonical.height as usize;
         let (x0, y0, x1, y1) = mask.window(canonical.width, canonical.height);
-        let mut pixels = canonical.pixels.clone();
+        let region_w = (x1 - x0) as usize;
+        let region_h = (y1 - y0) as usize;
+        let mut pixels = canonical.read_region(x0, y0, x1 - x0, y1 - y0);
         let mut changed = false;
-        for row in y0..y1 {
-            for col in x0..x1 {
-                if !mask.covers(col, row) {
+        for row in 0..region_h {
+            for col in 0..region_w {
+                let gx = x0 + col as u32;
+                let gy = y0 + row as u32;
+                if !mask.covers(gx, gy) {
                     continue;
                 }
-                let index = (row as usize * width + col as usize) * 4;
+                let index = (row * region_w + col) * 4;
                 if pixels[index..index + 4] != [0, 0, 0, 0] {
                     pixels[index..index + 4].copy_from_slice(&[0, 0, 0, 0]);
                     changed = true;
@@ -489,7 +493,7 @@ impl App {
             .ok_or_else(|| "active session is missing".to_string())?
             .loaded_document_mut()
             .document
-            .write_region(&layer.id, 0, 0, width, height, pixels)
+            .write_region(&layer.id, x0 as i64, y0 as i64, region_w, region_h, pixels)
             .ok_or_else(|| "pixel region write was refused".to_string())?;
         let _ = written;
         self.sessions

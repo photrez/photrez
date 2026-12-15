@@ -1,6 +1,6 @@
 use super::*;
 use crate::engine::DocumentCore;
-use crate::raster::state_node::{StateMeta, TileRef};
+use crate::raster::state_node::{StateNode, TileGrid};
 use std::sync::Arc;
 
 fn env(cmd: Command) -> (Command, Option<DocumentVersion>) {
@@ -16,8 +16,7 @@ fn sn(v: u8) -> Arc<StateNode> {
     let w = 1u32;
     let h = 1u32;
     let data = vec![v; (w * h * 4) as usize];
-    let tile = TileRef::owning(0, 0, w, h, &data);
-    Arc::new(StateNode::new(vec![tile], StateMeta::new(w, h, 0)))
+    Arc::new(StateNode::new(TileGrid::from_row_major(w, h, &data), 0))
 }
 
 #[test]

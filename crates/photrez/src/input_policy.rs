@@ -546,9 +546,34 @@ fn resize_tip_premultiplied(tip: &BrushTip, edge: u32) -> Vec<u8> {
 const DOWNSAMPLE_PARALLEL_MIN: usize = 65_536;
 const DOWNSAMPLE_MAX_WORKERS: usize = 8;
 
+/// One preview pixel source: contiguous rows (tests only), or the sparse
+/// canonical grid.
+pub(crate) enum DownsampleSource<'a> {
+    #[cfg(test)]
+    Rows(&'a [u8]),
+    Tiles(&'a photrez_core::raster::state_node::TileGrid),
+}
+
+impl DownsampleSource<'_> {
+    #[inline]
+    fn pixel(&self, source_width: usize, x: usize, y: usize) -> [u8; 4] {
+        match self {
+            #[cfg(test)]
+            Self::Rows(bytes) => {
+                let index = (y * source_width + x) * 4;
+                bytes[index..index + 4].try_into().unwrap_or([0; 4])
+            }
+            Self::Tiles(grid) => {
+                let _ = source_width;
+                grid.pixel_at(x as u32, y as u32)
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // one geometric record plus the destination row
 fn downsample_row(
-    source: &[u8],
+    source: &DownsampleSource<'_>,
     source_width: usize,
     x0: usize,
     y0: usize,
@@ -570,15 +595,14 @@ fn downsample_row(
         let mut alpha = 0u64;
         let mut count = 0u64;
         for sy in sy0..sy1 {
-            let source_row = (y0 + sy) * source_width;
             for sx in sx0..sx1 {
-                let index = (source_row + x0 + sx) * 4;
-                let a = source[index + 3] as u64;
+                let pixel = source.pixel(source_width, x0 + sx, y0 + sy);
+                let a = pixel[3] as u64;
                 if a != 0 {
                     let half = a / 2;
-                    red += (source[index] as u64 * a + half) / 255;
-                    green += (source[index + 1] as u64 * a + half) / 255;
-                    blue += (source[index + 2] as u64 * a + half) / 255;
+                    red += (pixel[0] as u64 * a + half) / 255;
+                    green += (pixel[1] as u64 * a + half) / 255;
+                    blue += (pixel[2] as u64 * a + half) / 255;
                     alpha += a;
                 }
                 count += 1;
@@ -592,6 +616,7 @@ fn downsample_row(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // source/crop/destination are one geometric record
 pub(crate) fn downsample_premultiplied(
     source: &[u8],
@@ -604,15 +629,70 @@ pub(crate) fn downsample_premultiplied(
     out_w: usize,
     out_h: usize,
 ) -> Result<Vec<u8>, String> {
+    downsample_source(
+        DownsampleSource::Rows(source),
+        source_width,
+        source_height,
+        x0,
+        y0,
+        crop_w,
+        crop_h,
+        out_w,
+        out_h,
+    )
+}
+
+/// Downsample the sparse canonical grid without materializing it row-major.
+pub(crate) fn downsample_premultiplied_tiles(
+    grid: &photrez_core::raster::state_node::TileGrid,
+    out_w: usize,
+    out_h: usize,
+) -> Result<Vec<u8>, String> {
+    let (width, height) = (grid.width() as usize, grid.height() as usize);
+    downsample_source(
+        DownsampleSource::Tiles(grid),
+        width,
+        height,
+        0,
+        0,
+        width,
+        height,
+        out_w,
+        out_h,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // source/crop/destination are one geometric record
+fn downsample_source(
+    source: DownsampleSource<'_>,
+    source_width: usize,
+    source_height: usize,
+    x0: i64,
+    y0: i64,
+    crop_w: usize,
+    crop_h: usize,
+    out_w: usize,
+    out_h: usize,
+) -> Result<Vec<u8>, String> {
     if out_w == 0 || out_h == 0 || crop_w == 0 || crop_h == 0 {
         return Err("preview downsample dimensions are zero".to_owned());
     }
-    let expected = source_width
-        .checked_mul(source_height)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| "preview source size overflow".to_owned())?;
-    if source.len() != expected {
-        return Err("preview source buffer length mismatch".to_owned());
+    match &source {
+        #[cfg(test)]
+        DownsampleSource::Rows(bytes) => {
+            let expected = source_width
+                .checked_mul(source_height)
+                .and_then(|pixels| pixels.checked_mul(4))
+                .ok_or_else(|| "preview source size overflow".to_owned())?;
+            if bytes.len() != expected {
+                return Err("preview source buffer length mismatch".to_owned());
+            }
+        }
+        DownsampleSource::Tiles(grid) => {
+            if grid.width() as usize != source_width || grid.height() as usize != source_height {
+                return Err("preview source grid dimensions mismatch".to_owned());
+            }
+        }
     }
     let x0 = usize::try_from(x0).map_err(|_| "preview source x is negative".to_owned())?;
     let y0 = usize::try_from(y0).map_err(|_| "preview source y is negative".to_owned())?;
@@ -634,6 +714,7 @@ pub(crate) fn downsample_premultiplied(
     };
     if workers > 1 {
         let band_rows = out_h.div_ceil(workers);
+        let source = &source;
         std::thread::scope(|scope| {
             for (band_index, band) in out.chunks_mut(band_rows * row_bytes).enumerate() {
                 let first_row = band_index * band_rows;
@@ -658,7 +739,7 @@ pub(crate) fn downsample_premultiplied(
     } else {
         for (oy, row) in out.chunks_mut(row_bytes).enumerate() {
             downsample_row(
-                source,
+                &source,
                 source_width,
                 x0,
                 y0,
