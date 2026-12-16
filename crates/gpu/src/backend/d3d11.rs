@@ -387,7 +387,9 @@ impl GpuBackend {
             read = write;
             write = 1 - write;
             self.stats.layers += 1;
-            if active > 0 && index + 1 == active {
+            // A deferred frame has not finished the layers below: caching it
+            // would replay a partial composite on the next frame.
+            if active > 0 && index + 1 == active && !self.stats.uploads_deferred {
                 self.store_below(read, below_key);
             }
         }

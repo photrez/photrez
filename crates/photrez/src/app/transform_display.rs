@@ -79,6 +79,10 @@ impl App {
         transform: &Transform2D,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        // The GPU viewport draws the previewed transform from its own frame.
+        if self.gpu_viewport.healthy() {
+            return Ok(());
+        }
         let (doc_id, content, region) =
             self.preview_plan_single(layer_id, base_transform, transform)?;
         if self.install_transform_preview(&doc_id, content.clone(), region, cx) {
@@ -102,6 +106,10 @@ impl App {
         previews: &[(String, Transform2D)],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        // The GPU viewport draws the previewed transforms from its own frame.
+        if self.gpu_viewport.healthy() {
+            return Ok(());
+        }
         let (doc_id, content, region) = self.preview_plan_group(starts, previews)?;
         if self.install_transform_preview(&doc_id, content.clone(), region, cx) {
             return Ok(());

@@ -500,19 +500,6 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<GpuPresent> {
-        // A live brush stroke paints preview patches on the CPU canvas, which
-        // the GPU frame cannot see. Keep that canvas current and paint it.
-        if self.input.active_brush().is_some() {
-            if self
-                .active_document
-                .as_ref()
-                .is_some_and(|active| active.canvas_stale)
-                && let Err(error) = self.refresh_active_canvas(cx)
-            {
-                self.set_status_error(Some(format!("Brush preview: {error}")), cx);
-            }
-            return None;
-        }
         let bounds = match self.canvas_bounds.get() {
             Some(bounds) => bounds,
             None => {

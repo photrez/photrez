@@ -75,6 +75,40 @@ fn scaled_preview_patch_is_display_only_until_discarded() {
 }
 
 #[test]
+fn preview_overlays_preserve_rect_image_and_replacement() {
+    let mut scaled = CanvasImage::from_rgba(2, 1, vec![0; 2 * 4]).expect("canvas");
+    scaled
+        .push_scaled_patch(0, 0, 2, 1, 1, 1, &solid(1, 1, [255, 0, 0, 255]))
+        .expect("scaled preview");
+    let overlays = super::paint_list::preview_overlays(&scaled);
+    assert_eq!(overlays.len(), 1);
+    assert_eq!(
+        overlays[0].0,
+        TileRect {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 1,
+        }
+    );
+    assert!(Arc::ptr_eq(
+        &overlays[0].1,
+        &scaled.preview_patches[0].image
+    ));
+    assert!(!overlays[0].2, "a scaled preview blends over the base");
+
+    let mut exact = CanvasImage::from_rgba(2, 1, vec![0; 2 * 4]).expect("canvas");
+    exact
+        .upsert_preview_patch(0, 0, 2, 1, &solid(2, 1, [0, 255, 0, 255]))
+        .expect("exact preview");
+    let overlays = super::paint_list::preview_overlays(&exact);
+    assert_eq!(overlays.len(), 1);
+    assert_eq!(overlays[0].0, exact.preview_patches[0].rect);
+    assert!(Arc::ptr_eq(&overlays[0].1, &exact.preview_patches[0].image));
+    assert!(overlays[0].2, "an exact upsert replaces the base");
+}
+
+#[test]
 fn the_bgra_preview_entry_point_matches_the_rgba_one() {
     let rgba = [10, 20, 30, 40, 50, 60, 70, 80];
     let mut from_rgba = CanvasImage::from_rgba(2, 1, vec![0; 8]).expect("canvas");

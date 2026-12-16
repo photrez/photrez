@@ -404,6 +404,30 @@ fn below_cache_reuses_unchanged_layers() {
     assert!(!third.below_cache_hit);
 }
 
+#[test]
+fn a_deferred_frame_does_not_store_the_below_cache() {
+    let Some((_device, mut backend)) = backend("below-defer") else {
+        return;
+    };
+    let frame = two_layer_frame(BlendMode::Normal);
+    backend.set_upload_budget(Duration::ZERO);
+    let (_, first) = compose_and_read(&mut backend, &frame, Some(1));
+    assert!(first.uploads_deferred, "the budget deferred layer 0");
+    assert!(
+        !first.below_cache_stored,
+        "an incomplete below composite is not cached"
+    );
+    backend.set_upload_budget(Duration::MAX);
+    let (gpu, second) = compose_and_read(&mut backend, &frame, Some(1));
+    assert!(
+        !second.below_cache_hit,
+        "the next frame recomposites layer 0"
+    );
+    assert!(second.tile_uploads > 0, "layer 0 uploads its tiles");
+    let cpu = reference::render(&frame, frame.viewport);
+    assert_parity("below deferral", &gpu, &cpu);
+}
+
 /// A gradient input texture for the colour pass.
 fn gradient_texture(device: &ID3D11Device, width: u32, height: u32) -> (ID3D11Texture2D, Vec<u8>) {
     let mut pixels = vec![0u8; (width * height * 4) as usize];

@@ -414,6 +414,7 @@ fn canvas_element_inner(
     // order, so the main canvas paints the viewport projection exactly where
     // the projection already replaces stale base tiles.
     let images: Vec<(TileRect, Arc<RenderImage>)> = paint_list::display_images(canvas_image);
+    let previews = paint_list::preview_overlays(canvas_image);
     let crop_preview = overlay
         .crop_preview_active
         .then(|| canvas_image.crop_preview.clone())
@@ -447,32 +448,65 @@ fn canvas_element_inner(
             let (page_x, page_y) =
                 page_origin(bounds.origin.x.into(), bounds.origin.y.into(), x, y);
             let scale = window.scale_factor();
-            if let Some(checker) = &checker {
-                let page_bounds = Bounds {
-                    origin: point(px(page_x), px(page_y)),
-                    size: size(px(w), px(h)),
-                };
+            let page_bounds = Bounds {
+                origin: point(px(page_x), px(page_y)),
+                size: size(px(w), px(h)),
+            };
+            let checker_image = checker.as_ref().and_then(|checker| {
                 let viewport_w: f32 = bounds.size.width.into();
                 let viewport_h: f32 = bounds.size.height.into();
-                if let Some(image) = checker.borrow_mut().image_for(viewport_w, viewport_h) {
-                    let destination = if crop_preview.is_some() {
-                        bounds
-                    } else {
-                        page_bounds
-                    };
-                    let _ = window.paint_image(
-                        destination,
-                        bounds,
-                        Corners::default(),
-                        image,
-                        0,
-                        false,
-                    );
-                }
+                checker.borrow_mut().image_for(viewport_w, viewport_h)
+            });
+            if let Some(image) = &checker_image {
+                let destination = if crop_preview.is_some() {
+                    bounds
+                } else {
+                    page_bounds
+                };
+                let _ = window.paint_image(
+                    destination,
+                    bounds,
+                    Corners::default(),
+                    Arc::clone(image),
+                    0,
+                    false,
+                );
             }
             let mut reported_error = false;
             if let Some(gpu) = &gpu_present {
                 gpu.paint(window, bounds);
+                // The GPU frame carries no live stroke patch, so the preview
+                // overlays paint on top of it. An eraser preview replaces the
+                // base, so the checker masks the old GPU ink under it first.
+                for (rect, image, replaces_base) in previews {
+                    let Some((left, top, tile_w, tile_h)) =
+                        tile_destination(page_x, page_y, w, h, doc_w, doc_h, rect, scale)
+                    else {
+                        continue;
+                    };
+                    let tile_bounds = Bounds {
+                        origin: point(px(left), px(top)),
+                        size: size(px(tile_w), px(tile_h)),
+                    };
+                    if replaces_base
+                        && let Some(checker) = &checker_image
+                        && let Err(error) = window.paint_image(
+                            page_bounds,
+                            tile_bounds.intersect(&bounds),
+                            Corners::default(),
+                            Arc::clone(checker),
+                            0,
+                            false,
+                        )
+                    {
+                        eprintln!("photrez: preview mask paint failed: {error:#}");
+                    }
+                    if let Err(error) =
+                        window.paint_image(tile_bounds, bounds, Corners::default(), image, 0, false)
+                    {
+                        eprintln!("photrez: preview overlay paint failed: {error:#}");
+                    }
+                }
             } else if let Some(image) = &crop_preview {
                 if let Err(error) = window.paint_image(
                     bounds,
@@ -509,10 +543,6 @@ fn canvas_element_inner(
                     }
                 }
             }
-            let page_bounds = Bounds {
-                origin: point(px(page_x), px(page_y)),
-                size: size(px(w), px(h)),
-            };
             if crop_preview.is_none() {
                 painted_artboard_chrome(window, page_bounds);
             }
