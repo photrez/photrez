@@ -57,6 +57,7 @@ pub(crate) struct GpuViewport {
     backend: Option<GpuBackend>,
     failed: bool,
     last_frame_ok: bool,
+    uploads_deferred: bool,
     #[cfg(windows)]
     generation: Option<u64>,
 }
@@ -73,6 +74,7 @@ impl GpuViewport {
             backend: None,
             failed: false,
             last_frame_ok: false,
+            uploads_deferred: false,
             #[cfg(windows)]
             generation: None,
         }
@@ -82,6 +84,16 @@ impl GpuViewport {
     /// canvas may stay stale only while this is true.
     pub(crate) fn healthy(&self) -> bool {
         self.enabled && !self.failed && self.last_frame_ok
+    }
+
+    /// Whether the opt-in flag enabled the GPU path for this window.
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Whether the last frame skipped an upload for its time budget.
+    pub(crate) fn uploads_deferred(&self) -> bool {
+        self.uploads_deferred
     }
 
     /// Compose the frame, or refuse it and leave the CPU path in charge.
@@ -94,6 +106,7 @@ impl GpuViewport {
         active_layer: Option<usize>,
     ) -> Option<GpuPresent> {
         self.last_frame_ok = false;
+        self.uploads_deferred = false;
         if !self.enabled || self.failed {
             return None;
         }
@@ -120,6 +133,7 @@ impl GpuViewport {
         match backend.compose(frame, viewport, active_layer) {
             Ok(presented) => {
                 self.last_frame_ok = true;
+                self.uploads_deferred = backend.stats().uploads_deferred;
                 Some(GpuPresent {
                     view: presented.view().clone(),
                     size: size(
@@ -147,6 +161,7 @@ impl GpuViewport {
         _active_layer: Option<usize>,
     ) -> Option<GpuPresent> {
         self.last_frame_ok = false;
+        self.uploads_deferred = false;
         None
     }
 }
@@ -167,7 +182,8 @@ impl GpuDocumentFrame {
     /// text layers keep the CPU path, whose rasterized tiles stay cached.
     pub(crate) fn new(content: &DocumentView<'_>, document: &Document) -> Option<Self> {
         let mut layers = Vec::with_capacity(content.layers.len());
-        for layer in content.layers.iter() {
+        // Content lists layers top first; the compositor paints bottom first.
+        for layer in content.layers.iter().rev() {
             if !layer.visible {
                 continue;
             }
@@ -183,7 +199,7 @@ impl GpuDocumentFrame {
                     opacity: (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
                     blend: blend_mode(&layer.blend_mode),
                     adjustment: adjustment(layer.basic_adjustment.as_ref()),
-                    transform: transform(&layer.transform),
+                    transform: layer_transform(&layer.transform),
                 },
                 state: canonical.current_state(),
             });
@@ -214,6 +230,13 @@ impl GpuDocumentFrame {
     pub(crate) fn override_opacity(&mut self, layer: usize, value: f32) {
         if let Some(layer) = self.layers.get_mut(layer) {
             layer.desc.opacity = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+
+    /// Preview a transform drag without touching the document.
+    pub(crate) fn override_transform(&mut self, layer: usize, transform: &Transform2D) {
+        if let Some(layer) = self.layers.get_mut(layer) {
+            layer.desc.transform = layer_transform(transform);
         }
     }
 }
@@ -303,7 +326,7 @@ fn adjustment(
     }
 }
 
-fn transform(transform: &Transform2D) -> LayerTransform {
+fn layer_transform(transform: &Transform2D) -> LayerTransform {
     LayerTransform {
         x: transform.x as f32,
         y: transform.y as f32,
@@ -319,6 +342,67 @@ fn transform(transform: &Transform2D) -> LayerTransform {
 mod tests {
     use super::*;
     use gpui_kit::{point, px};
+    use photrez_core::document::content::PtzLayer;
+
+    fn raster_layer(id: &str) -> PtzLayer {
+        PtzLayer {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            layer_type: LayerType::Raster,
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            is_background: None,
+            lock_transparency: None,
+            lock_position: None,
+            lock_rotation: None,
+            has_adjustments: None,
+            basic_adjustment: None,
+            resource_id: None,
+            blend_mode: CoreBlendMode::Normal,
+            transform: Transform2D {
+                x: 0.0,
+                y: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
+            },
+            width: 4.0,
+            height: 4.0,
+            shape_params: None,
+            text_data: None,
+        }
+    }
+
+    #[test]
+    fn the_bottom_layer_is_index_zero() {
+        let layers: Vec<Arc<PtzLayer>> = ["top", "middle", "bottom"]
+            .into_iter()
+            .map(|id| Arc::new(raster_layer(id)))
+            .collect();
+        let view = DocumentView {
+            id: "doc",
+            name: "Doc",
+            width: 4.0,
+            height: 4.0,
+            layers: &layers,
+            selection: None,
+        };
+        let mut document = Document::new();
+        for id in ["top", "middle", "bottom"] {
+            document
+                .resize_layer(id, 4, 4, vec![0; 4 * 4 * 4])
+                .expect("layer");
+        }
+        let frame = GpuDocumentFrame::new(&view, &document).expect("frame");
+        let order: Vec<u64> = frame.layers.iter().map(|layer| layer.desc.uid).collect();
+        assert_eq!(
+            order,
+            [layer_uid("bottom"), layer_uid("middle"), layer_uid("top")]
+        );
+    }
 
     #[test]
     fn layer_ids_hash_stably_and_distinctly() {

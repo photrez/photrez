@@ -280,6 +280,116 @@ fn resident_tiles_are_not_uploaded_twice() {
 }
 
 #[test]
+fn resident_tiles_render_when_the_upload_budget_is_spent() {
+    let Some((_device, mut backend)) = backend("budget") else {
+        return;
+    };
+    let frame = two_layer_frame(BlendMode::Normal);
+    // The bottom layer as the active one keeps the below-layer cache out of
+    // the measurement, so the second compose must redraw every layer.
+    let (fully_uploaded, first) = compose_and_read(&mut backend, &frame, Some(0));
+    assert!(first.tile_uploads > 0);
+    backend.set_upload_budget(Duration::ZERO);
+    let (budget_spent, second) = compose_and_read(&mut backend, &frame, Some(0));
+    assert_eq!(second.tile_uploads, 0, "nothing new can be uploaded");
+    assert!(
+        budget_spent == fully_uploaded,
+        "resident tiles still sample their slices"
+    );
+}
+
+#[test]
+fn a_blank_tile_never_reads_a_reused_slice() {
+    let Some((_device, mut backend)) = backend("blank-reuse") else {
+        return;
+    };
+    backend.pool = TilePool::new(1);
+    let mut frame = TestFrame::new(viewport());
+    frame.push(layer(256, 256, BlendMode::Normal, 255), 1, 1);
+    // The bottom layer as the active one keeps the below-layer cache from
+    // serving a stored copy instead of the pool.
+    let (painted, _) = compose_and_read(&mut backend, &frame, Some(0));
+    assert!(painted.iter().any(|byte| *byte != 0), "the tile painted");
+    frame.layers[0].tiles[0] = None;
+    let (_, first_blank) = compose_and_read(&mut backend, &frame, Some(0));
+    assert_eq!(first_blank.tile_uploads, 0, "a blank tile uploads nothing");
+    let (second_blank, _) = compose_and_read(&mut backend, &frame, Some(0));
+    assert!(
+        second_blank.iter().all(|byte| *byte == 0),
+        "a blank tile never samples the slice it reused"
+    );
+}
+
+#[test]
+fn a_layer_past_the_document_edge_does_not_bleed_into_the_pasteboard() {
+    let Some((_device, mut backend)) = backend("pasteboard") else {
+        return;
+    };
+    let viewport = Viewport {
+        texture_width: 200,
+        texture_height: 200,
+        document_width: 100,
+        document_height: 100,
+        page_x: 50.0,
+        page_y: 50.0,
+        page_width: 100.0,
+        page_height: 100.0,
+    };
+    let mut frame = TestFrame::new(viewport);
+    frame.push(layer(100, 100, BlendMode::Normal, 255), 1, 1);
+    frame.layers[0].desc.transform = LayerTransform {
+        x: -60.0,
+        y: -60.0,
+        scale_x: 2.0,
+        scale_y: 2.0,
+        rotation_degrees: 0.0,
+        flip_h: false,
+        flip_v: false,
+    };
+    let (gpu, _) = compose_and_read(&mut backend, &frame, None);
+    for y in 0..200u32 {
+        for x in 0..200u32 {
+            if (50..150).contains(&x) && (50..150).contains(&y) {
+                continue;
+            }
+            let at = ((y * 200 + x) * 4) as usize;
+            assert_eq!(
+                &gpu[at..at + 4],
+                &[0, 0, 0, 0],
+                "pasteboard pixel ({x}, {y}) stays clear"
+            );
+        }
+    }
+    let inside = ((100 * 200 + 100) * 4) as usize;
+    assert!(
+        gpu[inside..inside + 4].iter().any(|byte| *byte != 0),
+        "the shifted layer still paints inside the document"
+    );
+}
+
+#[test]
+fn the_below_cache_key_tracks_flips() {
+    let Some((_device, backend)) = backend("below-key") else {
+        return;
+    };
+    let mut frame = two_layer_frame(BlendMode::Normal);
+    let base = backend.below_cache_key(&frame, frame.viewport, 0, 1);
+    frame.layers[0].desc.transform.flip_h = true;
+    assert_ne!(
+        backend.below_cache_key(&frame, frame.viewport, 0, 1),
+        base,
+        "flip_h changes the below-layer key"
+    );
+    frame.layers[0].desc.transform.flip_h = false;
+    frame.layers[0].desc.transform.flip_v = true;
+    assert_ne!(
+        backend.below_cache_key(&frame, frame.viewport, 0, 1),
+        base,
+        "flip_v changes the below-layer key"
+    );
+}
+
+#[test]
 fn below_cache_reuses_unchanged_layers() {
     let Some((_device, mut backend)) = backend("below") else {
         return;

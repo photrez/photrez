@@ -500,6 +500,19 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<GpuPresent> {
+        // A live brush stroke paints preview patches on the CPU canvas, which
+        // the GPU frame cannot see. Keep that canvas current and paint it.
+        if self.input.active_brush().is_some() {
+            if self
+                .active_document
+                .as_ref()
+                .is_some_and(|active| active.canvas_stale)
+                && let Err(error) = self.refresh_active_canvas(cx)
+            {
+                self.set_status_error(Some(format!("Brush preview: {error}")), cx);
+            }
+            return None;
+        }
         let bounds = match self.canvas_bounds.get() {
             Some(bounds) => bounds,
             None => {
@@ -549,14 +562,44 @@ impl App {
                 }
             }
         }
+        // Transform drags preview on the canvas only until they commit, so
+        // mirror the previewed transforms into this frame.
+        if let Some(drag) = &self.transform_drag
+            && let Some(index) = frame.index_of(Some(&drag.layer_id))
+        {
+            frame.override_transform(index, &drag.preview);
+        }
+        if let Some(drag) = &self.group_transform_drag {
+            for (id, preview) in &drag.previews {
+                if let Some(index) = frame.index_of(Some(id)) {
+                    frame.override_transform(index, preview);
+                }
+            }
+        }
         let viewport = crate::display::gpu_viewport::viewport(
             bounds,
             window.scale_factor(),
             (doc_w, doc_h),
             (page_x, page_y, page_w, page_h),
         );
-        self.gpu_viewport
-            .present(window, Some(&frame), viewport, active_layer)
+        let presented = self
+            .gpu_viewport
+            .present(window, Some(&frame), viewport, active_layer);
+        if self.gpu_viewport.uploads_deferred() {
+            window.request_animation_frame();
+        }
+        // A refusal leaves the CPU path in charge; a stale canvas needs a
+        // frame to rebuild before it can paint.
+        if presented.is_none()
+            && self.gpu_viewport.enabled()
+            && self
+                .active_document
+                .as_ref()
+                .is_some_and(|active| active.canvas_stale)
+        {
+            window.request_animation_frame();
+        }
+        presented
     }
 
     /// Drain finished draws and fold them into the dev frame readout.

@@ -301,9 +301,17 @@ uint blended_channel(uint mode, uint dst, uint src, uint sa, uint da, uint inv, 
 float4 ps_composite(float4 position : SV_Position) : SV_Target
 {
     float2 pixel = position.xy;
+    // The pasteboard is outside the document: a transformed layer may map
+    // there, but nothing paints there.
+    float2 document = texture_to_document(pixel);
+    if (document.x < 0.0 || document.y < 0.0
+        || document.x >= viewport.z || document.y >= viewport.w)
+    {
+        return destination.Load(int3(int2(pixel), 0));
+    }
     float mip_scale = exp2(layer_size.w);
     uint2 mip_dimensions = uint2(ceil(layer_size.xy / mip_scale));
-    float2 layer_position = document_to_layer(texture_to_document(pixel)) / mip_scale;
+    float2 layer_position = document_to_layer(document) / mip_scale;
     float4 sampled = sample_layer(layer_position, mip_dimensions);
     float covered = layer_coverage(pixel);
     uint4 src = uint4(round(clamp(sampled, 0.0, 1.0) * 255.0));

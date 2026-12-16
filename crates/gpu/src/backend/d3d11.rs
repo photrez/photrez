@@ -99,6 +99,8 @@ pub struct FrameStats {
     pub tiles_resident: u32,
     pub below_cache_hit: bool,
     pub below_cache_stored: bool,
+    /// A tile needed an upload that the frame budget skipped.
+    pub uploads_deferred: bool,
 }
 
 /// The view the host paints, plus the device generation it belongs to.
@@ -516,13 +518,16 @@ impl GpuBackend {
                     if start.elapsed() >= self.upload_budget {
                         return;
                     }
-                    self.stream_coarse_tile(source, index, &layer, PRELOAD_LOD, tx, ty);
+                    self.stream_coarse_tile(source, index, &layer, PRELOAD_LOD, tx, ty, start);
                 }
             }
         }
     }
 
     /// Upload one coarse tile if it is not resident, returning its slice.
+    /// Resident tiles return before the budget check, so a spent budget only
+    /// defers new bytes, never hides tiles already in the pool.
+    #[allow(clippy::too_many_arguments)] // tile address plus the frame clock
     fn stream_coarse_tile(
         &mut self,
         source: &dyn FrameSource,
@@ -531,6 +536,7 @@ impl GpuBackend {
         lod: u32,
         tx: u32,
         ty: u32,
+        start: Instant,
     ) -> Option<u32> {
         let hash = crate::mips::coarse_hash(source, index, layer, lod, tx, ty);
         let key = TileKey {
@@ -540,13 +546,22 @@ impl GpuBackend {
             tx,
             ty,
         };
-        match self.pool.acquire(key)? {
-            Resident::Hit(slice) => Some(slice),
+        if let Some(slice) = self.pool.get(&key) {
+            return Some(slice);
+        }
+        if start.elapsed() >= self.upload_budget {
+            self.stats.uploads_deferred = true;
+            return None;
+        }
+        let tile = crate::mips::assemble(source, index, layer, lod, tx, ty)?;
+        // A blank tile takes no slice: an entry with no bytes would alias
+        // whatever the slice held before.
+        if !tile.has_content {
+            return None;
+        }
+        let slice = match self.pool.acquire(key)? {
+            Resident::Hit(slice) => slice,
             Resident::Upload(slice) => {
-                let tile = crate::mips::assemble(source, index, layer, lod, tx, ty)?;
-                if !tile.has_content {
-                    return None;
-                }
                 let pitch = tile.width * 4;
                 let depth = pitch * tile.height;
                 let subresource = subresource_index(0, slice, 1);
@@ -571,9 +586,10 @@ impl GpuBackend {
                     );
                 }
                 self.stats.tile_uploads += 1;
-                Some(slice)
+                slice
             }
-        }
+        };
+        Some(slice)
     }
 
     #[allow(clippy::too_many_arguments)] // pass geometry plus both ping-pong targets
@@ -602,10 +618,9 @@ impl GpuBackend {
         let mut resident: HashMap<(u32, u32), u32> = HashMap::new();
         for ty in ty0..ty1 {
             for tx in tx0..tx1 {
-                if start.elapsed() >= self.upload_budget {
-                    continue;
-                }
-                if let Some(slice) = self.stream_coarse_tile(source, index, layer, lod, tx, ty) {
+                if let Some(slice) =
+                    self.stream_coarse_tile(source, index, layer, lod, tx, ty, start)
+                {
                     resident.insert((tx, ty), slice);
                 }
             }
@@ -754,6 +769,8 @@ impl GpuBackend {
             bytes.extend_from_slice(&layer.transform.scale_x.to_bits().to_le_bytes());
             bytes.extend_from_slice(&layer.transform.scale_y.to_bits().to_le_bytes());
             bytes.extend_from_slice(&layer.transform.rotation_degrees.to_bits().to_le_bytes());
+            bytes.push(u8::from(layer.transform.flip_h));
+            bytes.push(u8::from(layer.transform.flip_v));
             if let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, &layer, lod) {
                 for ty in ty0..ty1 {
                     for tx in tx0..tx1 {
