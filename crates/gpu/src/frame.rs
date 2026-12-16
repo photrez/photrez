@@ -226,6 +226,8 @@ pub(crate) mod tests {
 
     /// A frame backed by owned test data.
     pub struct TestFrame {
+        // Only the Windows differential tests read the viewport.
+        #[cfg_attr(not(windows), allow(dead_code))]
         pub viewport: Viewport,
         pub layers: Vec<TestLayer>,
     }

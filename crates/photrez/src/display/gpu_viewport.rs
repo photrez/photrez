@@ -10,7 +10,9 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{Bounds, DevicePixels, Pixels, Size, Window, size};
+#[cfg(windows)]
+use gpui_kit::size;
+use gpui_kit::{Bounds, DevicePixels, Pixels, Size, Window};
 use photrez_core::document::content::{
     BlendMode as CoreBlendMode, DocumentView, LayerType, Transform2D,
 };

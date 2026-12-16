@@ -32,6 +32,7 @@ pub struct FrameStats {
     pub tiles_resident: u32,
     pub below_cache_hit: bool,
     pub below_cache_stored: bool,
+    pub uploads_deferred: bool,
 }
 
 /// The view the host would paint.

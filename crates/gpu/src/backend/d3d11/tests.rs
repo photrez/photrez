@@ -109,9 +109,27 @@ fn parity(gpu: &[u8], cpu: &[u8]) -> (f64, u8) {
     (max_weighted, max_alpha)
 }
 
+/// Whether a parity result stays inside the 1/255 contract: one alpha step is
+/// allowed, and it can shift the alpha-weighted colour by its own step.
+fn within_parity(weighted: f64, alpha: u8) -> bool {
+    alpha <= 1 && weighted <= 1.0 + f64::from(alpha)
+}
+
+#[test]
+fn one_step_rounding_survives_a_one_step_alpha_delta() {
+    assert!(
+        within_parity(1.125_490_196_078_431, 1),
+        "a one-step channel delta under a one-step alpha delta"
+    );
+    assert!(within_parity(1.0, 0));
+    assert!(!within_parity(1.2, 0), "a channel step alone still fails");
+    assert!(!within_parity(2.1, 1), "two channel steps still fail");
+    assert!(!within_parity(0.5, 2), "an alpha step alone still fails");
+}
+
 fn assert_parity(name: &str, gpu: &[u8], cpu: &[u8]) {
     let (weighted, alpha) = parity(gpu, cpu);
-    if weighted > 1.0 || alpha > 1 {
+    if !within_parity(weighted, alpha) {
         let first = gpu
             .as_chunks::<4>()
             .0

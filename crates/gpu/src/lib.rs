@@ -23,7 +23,8 @@ pub mod shader_cache;
 pub mod tile_pool;
 
 mod backend;
-#[cfg(test)]
+// The reference compositor only backs the Windows D3D11 differential tests.
+#[cfg(all(test, windows))]
 mod reference;
 
 pub use adjustment::BasicAdjustment;
