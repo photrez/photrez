@@ -75,6 +75,32 @@ fn scaled_preview_patch_is_display_only_until_discarded() {
 }
 
 #[test]
+fn preview_paint_rects_put_the_image_on_its_own_rectangle() {
+    let tile = Bounds {
+        origin: point(px(10.), px(20.)),
+        size: size(px(100.), px(80.)),
+    };
+    let page = Bounds {
+        origin: point(px(5.), px(15.)),
+        size: size(px(90.), px(70.)),
+    };
+    let bounds = Bounds {
+        origin: point(px(0.), px(0.)),
+        size: size(px(60.), px(50.)),
+    };
+    assert_eq!(
+        preview_paint_rects(tile, page, bounds, true),
+        (tile.intersect(&page).intersect(&bounds), bounds),
+        "the eraser mask clips the checker but keeps its natural image rect"
+    );
+    assert_eq!(
+        preview_paint_rects(tile, page, bounds, false),
+        (bounds, tile),
+        "a preview patch maps onto its tile and clips to the canvas"
+    );
+}
+
+#[test]
 fn preview_overlays_preserve_rect_image_and_replacement() {
     let mut scaled = CanvasImage::from_rgba(2, 1, vec![0; 2 * 4]).expect("canvas");
     scaled

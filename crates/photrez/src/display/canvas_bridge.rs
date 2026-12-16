@@ -318,6 +318,22 @@ fn tile_destination(
     Some((left, top, width, height))
 }
 
+/// The `(clip, image bounds)` pair for one preview overlay paint. An eraser
+/// mask shows the checker at its natural size, clipped to the patch; a normal
+/// preview maps its image onto the tile and clips to the canvas.
+fn preview_paint_rects(
+    tile: Bounds<Pixels>,
+    page: Bounds<Pixels>,
+    bounds: Bounds<Pixels>,
+    replaces_base: bool,
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    if replaces_base {
+        (tile.intersect(&page).intersect(&bounds), bounds)
+    } else {
+        (bounds, tile)
+    }
+}
+
 /// The document viewport: paints the checkerboard, the base tiles, then any
 /// live patch overlays, through the single `paint_image` seam.
 ///
@@ -488,21 +504,24 @@ fn canvas_element_inner(
                         origin: point(px(left), px(top)),
                         size: size(px(tile_w), px(tile_h)),
                     };
-                    if replaces_base
-                        && let Some(checker) = &checker_image
-                        && let Err(error) = window.paint_image(
-                            page_bounds,
-                            tile_bounds.intersect(&bounds),
+                    if replaces_base && let Some(checker) = &checker_image {
+                        let (clip, image_bounds) =
+                            preview_paint_rects(tile_bounds, page_bounds, bounds, true);
+                        if let Err(error) = window.paint_image(
+                            clip,
+                            image_bounds,
                             Corners::default(),
                             Arc::clone(checker),
                             0,
                             false,
-                        )
-                    {
-                        eprintln!("photrez: preview mask paint failed: {error:#}");
+                        ) {
+                            eprintln!("photrez: preview mask paint failed: {error:#}");
+                        }
                     }
+                    let (clip, image_bounds) =
+                        preview_paint_rects(tile_bounds, page_bounds, bounds, false);
                     if let Err(error) =
-                        window.paint_image(tile_bounds, bounds, Corners::default(), image, 0, false)
+                        window.paint_image(clip, image_bounds, Corners::default(), image, 0, false)
                     {
                         eprintln!("photrez: preview overlay paint failed: {error:#}");
                     }

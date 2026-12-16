@@ -135,6 +135,13 @@ pub trait FrameSource {
     fn layer(&self, index: usize) -> LayerDesc;
     /// The tile at `(tx, ty)` of `layer`, at mip `lod`, or `None` when blank.
     fn tile(&self, layer: usize, lod: u32, tx: u32, ty: u32) -> Option<TileData<'_>>;
+
+    /// Identity of the tile's owning block at `(tx, ty)`, without reading mip
+    /// pixels. Sources that can answer from their block index override this so
+    /// a hash never forces mip generation.
+    fn tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
+        self.tile(layer, 0, tx, ty).map(|tile| tile.block_id)
+    }
 }
 
 #[cfg(test)]

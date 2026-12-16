@@ -261,6 +261,12 @@ impl FrameSource for GpuDocumentFrame {
             pixels: block.mip(lod)?,
         })
     }
+
+    fn tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
+        let state = &self.layers.get(layer)?.state;
+        let block = state.grid.tile_block(tx, ty)?;
+        Some(Arc::as_ptr(block) as usize as u64)
+    }
 }
 
 /// Viewport for a canvas element: the page rectangle in device pixels.

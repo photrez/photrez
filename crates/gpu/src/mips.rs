@@ -71,9 +71,7 @@ pub fn coarse_hash(
     mix(&mut hash, u64::from(cx));
     mix(&mut hash, u64::from(cy));
     for_each_sub_tile(layout, cx, cy, tiles_x, tiles_y, |sub_x, sub_y, tx, ty| {
-        let block = source
-            .tile(layer_index, lod, tx, ty)
-            .map_or(0, |tile| tile.block_id);
+        let block = source.tile_block_id(layer_index, tx, ty).unwrap_or(0);
         mix(&mut hash, block);
         mix(&mut hash, u64::from(sub_x) << 32 | u64::from(sub_y));
     });
@@ -154,6 +152,7 @@ mod tests {
     use super::*;
     use crate::adjustment::BasicAdjustment;
     use crate::blend::BlendMode;
+    use crate::frame::TileData;
     use crate::frame::tests::TestFrame;
     use crate::frame::{LayerTransform, Viewport};
 
@@ -210,6 +209,41 @@ mod tests {
         let furthest = 3;
         let tile = assemble(&frame, 0, &layer, 1, furthest, 0).expect("tile");
         assert_eq!(tile.width, 256);
+    }
+
+    /// A source that can name its blocks but refuses to produce mip pixels.
+    struct HashOnlySource {
+        tile_calls: std::cell::Cell<usize>,
+    }
+
+    impl FrameSource for HashOnlySource {
+        fn layer_count(&self) -> usize {
+            1
+        }
+
+        fn layer(&self, _index: usize) -> LayerDesc {
+            layer(2048, 2048)
+        }
+
+        fn tile(&self, _layer: usize, _lod: u32, _tx: u32, _ty: u32) -> Option<TileData<'_>> {
+            self.tile_calls.set(self.tile_calls.get() + 1);
+            panic!("coarse_hash must not read mip pixels");
+        }
+
+        fn tile_block_id(&self, _layer: usize, tx: u32, ty: u32) -> Option<u64> {
+            Some((u64::from(tx) << 32) | u64::from(ty) | 1)
+        }
+    }
+
+    #[test]
+    fn coarse_hash_reads_block_ids_without_mip_pixels() {
+        let source = HashOnlySource {
+            tile_calls: std::cell::Cell::new(0),
+        };
+        let desc = layer(2048, 2048);
+        let hash = coarse_hash(&source, 0, &desc, 2, 0, 0);
+        assert_eq!(source.tile_calls.get(), 0, "no tile() call at a coarse LOD");
+        assert_ne!(hash, FNV_OFFSET);
     }
 
     #[test]
