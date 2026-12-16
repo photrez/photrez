@@ -328,7 +328,14 @@ fn tile_destination(
 /// polychrome sprites per atlas texture, so the image count does not imply one
 /// GPU draw call per tile.
 pub fn canvas_element(canvas_image: &CanvasImage) -> impl IntoElement {
-    canvas_element_inner(canvas_image, None, None, None, CanvasOverlay::default())
+    canvas_element_inner(
+        canvas_image,
+        None,
+        None,
+        None,
+        CanvasOverlay::default(),
+        None,
+    )
 }
 
 /// The display seam with its laid-out bounds published to `bounds` and the
@@ -344,8 +351,16 @@ pub(crate) fn canvas_element_with_bounds(
     camera: Option<Camera>,
     checker: Option<Rc<RefCell<CheckerCache>>>,
     overlay: CanvasOverlay,
+    gpu_present: Option<crate::display::gpu_viewport::GpuPresent>,
 ) -> impl IntoElement {
-    canvas_element_inner(canvas_image, Some(bounds), camera, checker, overlay)
+    canvas_element_inner(
+        canvas_image,
+        Some(bounds),
+        camera,
+        checker,
+        overlay,
+        gpu_present,
+    )
 }
 
 /// One cached screen-space checkerboard image, keyed by logical viewport size.
@@ -393,6 +408,7 @@ fn canvas_element_inner(
     camera: Option<Camera>,
     checker: Option<Rc<RefCell<CheckerCache>>>,
     overlay: CanvasOverlay,
+    gpu_present: Option<crate::display::gpu_viewport::GpuPresent>,
 ) -> impl IntoElement {
     // The shared paint list decides which page images paint and in what
     // order, so the main canvas paints the viewport projection exactly where
@@ -402,6 +418,9 @@ fn canvas_element_inner(
         .crop_preview_active
         .then(|| canvas_image.crop_preview.clone())
         .flatten();
+    // A crop preview replaces the page, and the GPU texture already includes
+    // every visible layer, so only one of the two paths paints.
+    let gpu_present = gpu_present.filter(|_| crop_preview.is_none());
     let doc_w = canvas_image.width as f32;
     let doc_h = canvas_image.height as f32;
     let bounds_sink = bounds_sink.clone();
@@ -452,7 +471,9 @@ fn canvas_element_inner(
                 }
             }
             let mut reported_error = false;
-            if let Some(image) = &crop_preview {
+            if let Some(gpu) = &gpu_present {
+                gpu.paint(window, bounds);
+            } else if let Some(image) = &crop_preview {
                 if let Err(error) = window.paint_image(
                     bounds,
                     bounds,

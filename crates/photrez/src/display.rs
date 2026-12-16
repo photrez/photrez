@@ -8,5 +8,6 @@
 //! (`views/`), or input policy (`input_policy/`).
 
 pub mod canvas_bridge;
+pub(crate) mod gpu_viewport;
 #[cfg(test)]
 mod invalid_input;

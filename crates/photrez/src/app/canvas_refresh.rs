@@ -1079,6 +1079,22 @@ impl App {
     /// paint a viewport-resolution projection instead, and the exact base is rebuilt
     /// only when a reader asks for it.
     pub(crate) fn refresh_after_edit(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        // A healthy GPU viewport consumes the document directly: keep the CPU
+        // canvas marked stale (rebuilt only on fallback) and skip the CPU
+        // projection composite entirely.
+        if self.gpu_viewport.healthy() {
+            if let Some(active) = self.active_document.as_mut() {
+                active.canvas_stale = true;
+                if let Some(retired) = active.canvas.clear_projection() {
+                    self.retired_textures.push(retired);
+                }
+            }
+            self.projection_key = None;
+            self.project_history(cx);
+            self.project_tabs(cx);
+            cx.notify();
+            return Ok(());
+        }
         let (large, dims_match) = self
             .active_document
             .as_ref()
@@ -1203,6 +1219,9 @@ impl App {
     /// Queue one viewport-resolution composite for the current camera and document
     /// version; the full-resolution base stays untouched.
     pub(crate) fn maybe_schedule_viewport_projection(&mut self, cx: &mut Context<Self>) {
+        if self.gpu_viewport.healthy() {
+            return;
+        }
         let Some(active) = self.active_document.as_ref() else {
             return;
         };
@@ -1281,6 +1300,11 @@ impl App {
     /// Bring the exact base tiles up to date; projection-only edits leave the base
     /// stale, so tools that read its pixels call this first.
     pub(crate) fn ensure_canvas_current(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        // The GPU viewport reads the canonical tiles directly, so no CPU base
+        // is built while it is healthy; a later refusal rebuilds lazily.
+        if self.gpu_viewport.healthy() {
+            return Ok(());
+        }
         if self
             .active_document
             .as_ref()

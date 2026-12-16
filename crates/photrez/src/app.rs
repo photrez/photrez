@@ -27,6 +27,7 @@ use crate::display::canvas_bridge::{
     Camera, CanvasImage, CanvasOverlay, CheckerCache, GradientLine, TransformFrame,
     thumbnail_image_from_grid,
 };
+use crate::display::gpu_viewport::{GpuDocumentFrame, GpuPresent, GpuViewport};
 use crate::services;
 use crate::services::document::LoadedDocument;
 use crate::services::file_io::{FileIo, LocalFileIo};
@@ -242,6 +243,9 @@ pub struct App {
     /// Focus target for the colour picker's hex field and keys.
     pub(crate) picker_focus: gpui_kit::FocusHandle,
     pub(crate) active_document: Option<ActiveDocument>,
+    /// Opt-in GPU viewport state: the backend, its device generation and the
+    /// last frame's health. Default OFF unless `PHOTREZ_GPU_VIEWPORT=1`.
+    pub(crate) gpu_viewport: GpuViewport,
     /// Open-document tab order and per-document camera (the viewport is
     /// session state, restored when the tab becomes active again).
     document_tabs: Vec<String>,
@@ -288,6 +292,9 @@ pub struct App {
     /// Downscaled raster stack for the live slider drag, built on the first
     /// move and dropped on pointer-up when the exact value commits.
     slider_preview: Option<slider::SliderPreview>,
+    /// The slider drag is previewed through the GPU constant buffer; core is
+    /// written once on release.
+    gpu_slider_preview: bool,
     /// Latest value shown as a preview during the drag; committed to core
     /// once on pointer-up.
     last_slider_preview_update: Option<slider::PendingSliderUpdate>,
@@ -483,6 +490,73 @@ fn register_global_action<A: gpui_kit::Action>(
 impl App {
     fn remember_bounds(&mut self, window: &Window) {
         self.live = Some(restorable_geometry(window));
+    }
+
+    /// Compose the active document on the GPU for this frame, if the opt-in
+    /// path is enabled and healthy. The returned texture is painted over the
+    /// canvas; the CPU canvas is only rebuilt after a refusal.
+    fn gpu_viewport_present(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<GpuPresent> {
+        let bounds = match self.canvas_bounds.get() {
+            Some(bounds) => bounds,
+            None => {
+                // The canvas publishes its bounds during paint, so a window
+                // that idles right after opening needs one more frame before
+                // the GPU viewport can size itself.
+                if self.active_document.is_some() {
+                    window.request_animation_frame();
+                }
+                return None;
+            }
+        };
+        let (doc_w, doc_h) = self.active_document.as_ref()?.canvas.dimensions();
+        let camera = self.effective_camera();
+        let (page_x, page_y, page_w, page_h) = crate::display::canvas_bridge::camera_placement(
+            bounds.size.width.into(),
+            bounds.size.height.into(),
+            doc_w as f32,
+            doc_h as f32,
+            camera,
+        )?;
+        let doc_id = self.active_document.as_ref()?.doc_id.clone();
+        let selected = self
+            .state
+            .read(cx)
+            .paint_target_core_id
+            .clone()
+            .or_else(|| self.selected_layer(cx).ok().map(|(_, layer)| layer.id));
+        let (mut frame, active_layer) = {
+            let loaded = self.sessions.get(&doc_id)?.loaded_document();
+            let content = loaded.content_snapshot();
+            let frame = GpuDocumentFrame::new(&content, &loaded.document)?;
+            let active_layer = frame.index_of(selected.as_deref());
+            (frame, active_layer)
+        };
+        // A slider drag previews its value here; core stays untouched until
+        // the pointer is released.
+        if let Some(index) = active_layer
+            && let Some(update) = self.last_slider_preview_update
+        {
+            match update {
+                slider::PendingSliderUpdate::Adjustment { channel, value } => {
+                    frame.override_adjustment(index, channel, value as f32);
+                }
+                slider::PendingSliderUpdate::Opacity { value } => {
+                    frame.override_opacity(index, value as f32);
+                }
+            }
+        }
+        let viewport = crate::display::gpu_viewport::viewport(
+            bounds,
+            window.scale_factor(),
+            (doc_w, doc_h),
+            (page_x, page_y, page_w, page_h),
+        );
+        self.gpu_viewport
+            .present(window, Some(&frame), viewport, active_layer)
     }
 
     /// Drain finished draws and fold them into the dev frame readout.
@@ -892,6 +966,9 @@ impl Render for App {
         }
         self.native_ring_active = native;
         let overlay = self.canvas_overlay(cx);
+        // Compose the GPU viewport before the canvas borrow below; a refusal
+        // leaves the CPU paint list in charge.
+        let gpu_present = self.gpu_viewport_present(window, cx);
         let has_pixel_selection = self.pixel_selection_present();
         let has_copyable_selection = has_pixel_selection && self.active_layer_has_bitmap(cx);
         let has_selection_clipboard = self.selection_clipboard_present();
@@ -918,6 +995,7 @@ impl Render for App {
             &self.state,
             window,
             canvas,
+            gpu_present,
             camera,
             overlay,
             Rc::clone(&self.canvas_bounds),
