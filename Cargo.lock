@@ -2430,7 +2430,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.13"
-source = "git+https://github.com/photrez/gpui-fast?rev=d5af71f0cfdbcf7fa1878d85cbf09569f8574c81#d5af71f0cfdbcf7fa1878d85cbf09569f8574c81"
+source = "git+https://github.com/photrez/gpui-fast?rev=a1a2f45766a94be9168c585683b02be467d2cd67#a1a2f45766a94be9168c585683b02be467d2cd67"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2541,7 +2541,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-linux"
 version = "0.1.13"
-source = "git+https://github.com/photrez/gpui-fast?rev=d5af71f0cfdbcf7fa1878d85cbf09569f8574c81#d5af71f0cfdbcf7fa1878d85cbf09569f8574c81"
+source = "git+https://github.com/photrez/gpui-fast?rev=a1a2f45766a94be9168c585683b02be467d2cd67#a1a2f45766a94be9168c585683b02be467d2cd67"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2713,8 +2713,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-windows"
 version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "088654835f1408e1aaa79afcc316530461a14fa1c4e543d47b1881b6ced63f19"
+source = "git+https://github.com/photrez/gpui-fast?rev=a1a2f45766a94be9168c585683b02be467d2cd67#a1a2f45766a94be9168c585683b02be467d2cd67"
 dependencies = [
  "accesskit",
  "accesskit_windows",
