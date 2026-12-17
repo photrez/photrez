@@ -189,6 +189,7 @@ impl App {
             return false;
         }
         self.viewport_cache.evict_document(doc_id);
+        self.gpu_viewport.evict_document(doc_id);
         self.document_tabs.remove(index);
         self.tab_cameras.remove(doc_id);
         if self

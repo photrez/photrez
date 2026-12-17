@@ -17,7 +17,7 @@ use photrez_core::document::content::{
     BlendMode as CoreBlendMode, DocumentView, LayerType, Transform2D,
 };
 use photrez_core::pixel::Document;
-use photrez_core::raster::state_node::StateNode;
+use photrez_core::raster::state_node::{StateNode, TileGrid};
 use photrez_gpu::{
     BasicAdjustment, BlendMode, FrameSource, LayerDesc, LayerTransform, TileData, Viewport,
 };
@@ -74,6 +74,7 @@ pub(crate) struct GpuViewport {
     uploads_deferred: bool,
     #[cfg(windows)]
     generation: Option<u64>,
+    shape_text: ShapeTextCache,
 }
 
 impl GpuViewport {
@@ -91,7 +92,28 @@ impl GpuViewport {
             uploads_deferred: false,
             #[cfg(windows)]
             generation: None,
+            shape_text: ShapeTextCache::new(),
         }
+    }
+
+    /// Whether the opt-in GPU path is configured for this window.
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Build the frame this viewport would compose, reusing cached shape and
+    /// text bitmaps.
+    pub(crate) fn frame(
+        &mut self,
+        content: &DocumentView<'_>,
+        document: &Document,
+    ) -> Option<GpuDocumentFrame> {
+        GpuDocumentFrame::new(content, document, &mut self.shape_text)
+    }
+
+    /// Drop every bitmap cached for one document, as on close or replace.
+    pub(crate) fn evict_document(&mut self, doc_id: &str) {
+        self.shape_text.evict_document(doc_id);
     }
 
     /// Whether the GPU path is active and its last frame composed. The CPU
@@ -181,6 +203,117 @@ impl GpuViewport {
     }
 }
 
+/// Bounded cache of rasterized shape and text layers for the GPU tile pool.
+///
+/// Keys cover layer content only. Transform, opacity, blend, and adjustment
+/// live in `LayerDesc`, so previewing them reuses one bitmap and one set of
+/// tile identities.
+pub(crate) struct ShapeTextCache {
+    entries: Vec<ShapeTextEntry>,
+    bytes: u64,
+    max_bytes: u64,
+    rasters: u64,
+}
+
+struct ShapeTextEntry {
+    doc_id: String,
+    layer_id: String,
+    content_hash: u64,
+    width: u32,
+    height: u32,
+    state: Arc<StateNode>,
+}
+
+impl ShapeTextCache {
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    const MAX_ENTRIES: usize = 32;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            bytes: 0,
+            max_bytes: Self::MAX_BYTES,
+            rasters: 0,
+        }
+    }
+
+    /// Rasterizations performed so far.
+    #[cfg(test)]
+    fn rasters(&self) -> u64 {
+        self.rasters
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Drop every bitmap cached for one document, as on close or replace.
+    pub(crate) fn evict_document(&mut self, doc_id: &str) {
+        let mut kept = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.drain(..) {
+            if entry.doc_id == doc_id {
+                self.bytes -= entry_bytes(&entry);
+            } else {
+                kept.push(entry);
+            }
+        }
+        self.entries = kept;
+    }
+
+    /// The cached bitmap for this content, or a fresh rasterization of it.
+    fn cached(
+        &mut self,
+        doc_id: &str,
+        layer_id: &str,
+        content_hash: u64,
+        build: impl FnOnce() -> Option<(u32, u32, Vec<u8>)>,
+    ) -> Option<(u32, u32, Arc<StateNode>)> {
+        if let Some(index) = self.entries.iter().position(|entry| {
+            entry.doc_id == doc_id
+                && entry.layer_id == layer_id
+                && entry.content_hash == content_hash
+        }) {
+            let entry = self.entries.remove(index);
+            let hit = (entry.width, entry.height, Arc::clone(&entry.state));
+            self.entries.push(entry);
+            return Some(hit);
+        }
+        let (width, height, pixels) = build()?;
+        let state = state_from_bitmap(width, height, &pixels)?;
+        self.rasters += 1;
+        self.bytes += u64::from(width) * u64::from(height) * 4;
+        self.entries.push(ShapeTextEntry {
+            doc_id: doc_id.to_owned(),
+            layer_id: layer_id.to_owned(),
+            content_hash,
+            width,
+            height,
+            state: Arc::clone(&state),
+        });
+        while self.entries.len() > 1
+            && (self.bytes > self.max_bytes || self.entries.len() > Self::MAX_ENTRIES)
+        {
+            let oldest = self.entries.remove(0);
+            self.bytes -= entry_bytes(&oldest);
+        }
+        Some((width, height, state))
+    }
+}
+
+fn entry_bytes(entry: &ShapeTextEntry) -> u64 {
+    u64::from(entry.width) * u64::from(entry.height) * 4
+}
+
+/// Wrap one rasterized straight-alpha bitmap as an immutable tile state.
+fn state_from_bitmap(width: u32, height: u32, pixels: &[u8]) -> Option<Arc<StateNode>> {
+    if width == 0 || height == 0 || pixels.len() != width as usize * height as usize * 4 {
+        return None;
+    }
+    let grid = TileGrid::from_row_major(width, height, pixels);
+    Some(Arc::new(StateNode::new(grid, 0)))
+}
+
 /// One layer of an owned frame: metadata plus the immutable tile state.
 struct GpuLayer {
     desc: LayerDesc,
@@ -193,30 +326,57 @@ pub(crate) struct GpuDocumentFrame {
 }
 
 impl GpuDocumentFrame {
-    /// Build a frame when every visible layer is a raster layer. Shape and
-    /// text layers keep the CPU path, whose rasterized tiles stay cached.
-    pub(crate) fn new(content: &DocumentView<'_>, document: &Document) -> Option<Self> {
+    /// Build a frame from a raster, shape, or text layer stack. Shape and text
+    /// layers rasterize through the same CPU routines the compositor uses, and
+    /// the cache keeps one bitmap per unchanged content.
+    pub(crate) fn new(
+        content: &DocumentView<'_>,
+        document: &Document,
+        cache: &mut ShapeTextCache,
+    ) -> Option<Self> {
         let mut layers = Vec::with_capacity(content.layers.len());
         // Content lists layers top first; the compositor paints bottom first.
         for layer in content.layers.iter().rev() {
             if !layer.visible {
                 continue;
             }
-            if layer.layer_type != LayerType::Raster {
-                return None;
-            }
-            let canonical = document.get_layer(&layer.id)?;
+            let (width, height, state) = match layer.layer_type {
+                LayerType::Raster => {
+                    let canonical = document.get_layer(&layer.id)?;
+                    (canonical.width, canonical.height, canonical.current_state())
+                }
+                LayerType::Shape => {
+                    let params = layer.shape_params.as_ref()?;
+                    let hash = fnv(&serde_json::to_vec(params).ok()?);
+                    cache.cached(content.id, &layer.id, hash, || {
+                        photrez_core::render::rasterize_shape_preview(params)
+                    })?
+                }
+                LayerType::Text => {
+                    let data = layer.text_data.as_ref()?;
+                    let hash = fnv(&serde_json::to_vec(data).ok()?);
+                    cache.cached(content.id, &layer.id, hash, || {
+                        // A fresh text session paints nothing until the first
+                        // glyph arrives; the compositor draws it as 1x1 clear.
+                        if data.content.is_empty() {
+                            return Some((1, 1, vec![0, 0, 0, 0]));
+                        }
+                        photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
+                    })?
+                }
+                _ => return None,
+            };
             layers.push(GpuLayer {
                 desc: LayerDesc {
                     uid: layer_uid(&layer.id),
-                    width: canonical.width,
-                    height: canonical.height,
+                    width,
+                    height,
                     opacity: (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
                     blend: blend_mode(&layer.blend_mode),
                     adjustment: adjustment(layer.basic_adjustment.as_ref()),
                     transform: layer_transform(&layer.transform),
                 },
-                state: canonical.current_state(),
+                state,
             });
         }
         Some(Self { layers })
@@ -310,6 +470,15 @@ fn device_edge(value: Pixels, scale_factor: f32) -> u32 {
 fn layer_uid(id: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -416,7 +585,8 @@ mod tests {
                 .resize_layer(id, 4, 4, vec![0; 4 * 4 * 4])
                 .expect("layer");
         }
-        let frame = GpuDocumentFrame::new(&view, &document).expect("frame");
+        let frame =
+            GpuDocumentFrame::new(&view, &document, &mut ShapeTextCache::new()).expect("frame");
         let order: Vec<u64> = frame.layers.iter().map(|layer| layer.desc.uid).collect();
         assert_eq!(
             order,
@@ -450,13 +620,13 @@ mod tests {
         document
             .resize_layer("only", 4, 4, vec![3; 4 * 4 * 4])
             .expect("layer");
-        let first = GpuDocumentFrame::new(&view, &document)
+        let first = GpuDocumentFrame::new(&view, &document, &mut ShapeTextCache::new())
             .expect("frame")
             .tile_block_id(0, 0, 0);
         document
             .resize_layer("only", 4, 4, vec![7; 4 * 4 * 4])
             .expect("layer");
-        let second = GpuDocumentFrame::new(&view, &document)
+        let second = GpuDocumentFrame::new(&view, &document, &mut ShapeTextCache::new())
             .expect("frame")
             .tile_block_id(0, 0, 0);
         assert!(first.is_some());
@@ -507,5 +677,212 @@ mod tests {
         assert_eq!((viewport.page_x, viewport.page_y), (20.0, 40.0));
         assert_eq!((viewport.page_width, viewport.page_height), (100.0, 80.0));
         assert_eq!(viewport.scale(), 100.0 / 300.0);
+    }
+
+    fn shape_params() -> photrez_core::document::layer_params::ShapeParams {
+        use photrez_core::document::layer_params::{
+            ShapeFill, ShapeFillKind, ShapeKind, ShapeParams,
+        };
+        ShapeParams {
+            kind: ShapeKind::Rect,
+            width: 6.0,
+            height: 5.0,
+            radius: 1.0,
+            fill: ShapeFill {
+                kind: ShapeFillKind::Solid,
+                color: "#ff0000".to_owned(),
+                gradient: None,
+            },
+            ..ShapeParams::default()
+        }
+    }
+
+    fn text_data(content: &str) -> photrez_core::document::layer_params::TextData {
+        photrez_core::document::layer_params::TextData {
+            content: content.to_owned(),
+            font_size: 18.0,
+            ..Default::default()
+        }
+    }
+
+    fn shape_layer(
+        id: &str,
+        params: photrez_core::document::layer_params::ShapeParams,
+    ) -> PtzLayer {
+        let mut layer = raster_layer(id);
+        layer.layer_type = LayerType::Shape;
+        layer.shape_params = Some(params);
+        layer
+    }
+
+    fn text_layer(id: &str, data: photrez_core::document::layer_params::TextData) -> PtzLayer {
+        let mut layer = raster_layer(id);
+        layer.layer_type = LayerType::Text;
+        layer.text_data = Some(data);
+        layer
+    }
+
+    fn view_of(layers: &[Arc<PtzLayer>]) -> DocumentView<'_> {
+        DocumentView {
+            id: "doc",
+            name: "Doc",
+            width: 64.0,
+            height: 64.0,
+            layers,
+            selection: None,
+        }
+    }
+
+    #[test]
+    fn a_mixed_stack_rasterizes_shape_and_text_like_the_compositor() {
+        let shape = shape_params();
+        let text = text_data("Hi");
+        let layers = [
+            Arc::new(text_layer("text", text.clone())),
+            Arc::new(shape_layer("shape", shape.clone())),
+            Arc::new(raster_layer("raster")),
+        ];
+        let view = view_of(&layers);
+        let mut document = Document::new();
+        document
+            .resize_layer("raster", 4, 4, vec![9; 4 * 4 * 4])
+            .expect("layer");
+        let mut cache = ShapeTextCache::new();
+        let frame = GpuDocumentFrame::new(&view, &document, &mut cache).expect("mixed frame");
+        assert_eq!(frame.layer_count(), 3);
+
+        let (shape_w, shape_h, shape_px) =
+            photrez_core::render::rasterize_shape_preview(&shape).expect("shape bitmap");
+        let desc = frame.layer(1);
+        assert_eq!((desc.width, desc.height), (shape_w, shape_h));
+        let tile = frame.tile(1, 0, 0, 0).expect("shape tile");
+        assert_eq!((tile.width, tile.height), (shape_w, shape_h));
+        assert_eq!(tile.pixels, shape_px.as_slice());
+
+        let (text_w, text_h, text_px) =
+            photrez_core::render::rasterize_text_preview(&text, Some(crate::INTER))
+                .expect("text bitmap");
+        let desc = frame.layer(2);
+        assert_eq!((desc.width, desc.height), (text_w, text_h));
+        let tile = frame.tile(2, 0, 0, 0).expect("text tile");
+        assert_eq!((tile.width, tile.height), (text_w, text_h));
+        assert_eq!(tile.pixels, text_px.as_slice());
+    }
+
+    #[test]
+    fn empty_text_is_a_one_pixel_clear_layer() {
+        let layers = [Arc::new(text_layer("text", text_data("")))];
+        let frame = GpuDocumentFrame::new(
+            &view_of(&layers),
+            &Document::new(),
+            &mut ShapeTextCache::new(),
+        )
+        .expect("frame");
+        let desc = frame.layer(0);
+        assert_eq!((desc.width, desc.height), (1, 1));
+        assert_eq!(
+            frame.tile_block_id(0, 0, 0),
+            None,
+            "clear text owns no tile"
+        );
+    }
+
+    #[test]
+    fn previews_reuse_the_cached_bitmap_and_tile_identity() {
+        let shape = shape_params();
+        let document = Document::new();
+        let mut cache = ShapeTextCache::new();
+        let first_layers = [Arc::new(shape_layer("shape", shape.clone()))];
+        let first =
+            GpuDocumentFrame::new(&view_of(&first_layers), &document, &mut cache).expect("frame");
+        let id = first.tile_block_id(0, 0, 0);
+        assert!(id.is_some());
+        assert_eq!(cache.rasters(), 1);
+
+        let mut moved = shape_layer("shape", shape);
+        moved.transform.x = 12.0;
+        moved.opacity = 0.5;
+        moved.blend_mode = CoreBlendMode::Multiply;
+        let moved_layers = [Arc::new(moved)];
+        let mut second =
+            GpuDocumentFrame::new(&view_of(&moved_layers), &document, &mut cache).expect("frame");
+        assert_eq!(second.tile_block_id(0, 0, 0), id);
+        assert_eq!(
+            cache.rasters(),
+            1,
+            "a transform preview does not re-rasterize"
+        );
+
+        second.override_opacity(0, 0.3);
+        second.override_adjustment(0, 0, 8.0);
+        let transform = Transform2D {
+            x: 3.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
+        second.override_transform(0, &transform);
+        assert_eq!(second.tile_block_id(0, 0, 0), id);
+        assert_eq!(cache.rasters(), 1, "slider previews do not re-rasterize");
+    }
+
+    #[test]
+    fn a_shape_edit_or_text_edit_invalidates_the_cached_bitmap() {
+        let document = Document::new();
+        let mut cache = ShapeTextCache::new();
+
+        let layers = [Arc::new(shape_layer("shape", shape_params()))];
+        let before = GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache)
+            .expect("frame")
+            .tile_block_id(0, 0, 0);
+        let mut edited = shape_params();
+        edited.width = 9.0;
+        let edited_layers = [Arc::new(shape_layer("shape", edited))];
+        let after = GpuDocumentFrame::new(&view_of(&edited_layers), &document, &mut cache)
+            .expect("frame")
+            .tile_block_id(0, 0, 0);
+        assert_ne!(before, after);
+        assert_eq!(cache.rasters(), 2);
+
+        let text_layers = [Arc::new(text_layer("text", text_data("A")))];
+        let before = GpuDocumentFrame::new(&view_of(&text_layers), &document, &mut cache)
+            .expect("frame")
+            .tile_block_id(0, 0, 0);
+        let edited_text = [Arc::new(text_layer("text", text_data("AB")))];
+        let after =
+            GpuDocumentFrame::new(&view_of(&edited_text), &document, &mut cache).expect("frame");
+        assert_ne!(before, after.tile_block_id(0, 0, 0), "no stale glyph layer");
+        assert_eq!(cache.rasters(), 4);
+    }
+
+    #[test]
+    fn closing_a_document_evicts_its_cached_bitmaps() {
+        let document = Document::new();
+        let mut cache = ShapeTextCache::new();
+        let layers = [Arc::new(shape_layer("shape", shape_params()))];
+        GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+        assert_eq!(cache.len(), 1);
+        cache.evict_document("doc");
+        assert_eq!(cache.len(), 0);
+        GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+        assert_eq!(cache.rasters(), 2, "an evicted bitmap is rebuilt on demand");
+    }
+
+    #[test]
+    fn the_cache_stays_bounded_and_evicts_the_least_recently_used() {
+        let document = Document::new();
+        let mut cache = ShapeTextCache::new();
+        cache.max_bytes = 1;
+        for width in 1..=3 {
+            let mut params = shape_params();
+            params.width = f64::from(width);
+            let layers = [Arc::new(shape_layer("shape", params))];
+            GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+        }
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.rasters(), 3);
     }
 }
