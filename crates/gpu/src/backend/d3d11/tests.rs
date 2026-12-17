@@ -260,6 +260,32 @@ fn rotated_and_scaled_layer_matches_the_reference() {
 }
 
 #[test]
+fn a_mixed_layer_stack_matches_the_reference() {
+    let Some((_device, mut backend)) = backend("mixed") else {
+        return;
+    };
+    // A frame shaped like a mixed raster, shape and text stack: three bitmap
+    // sizes, a transform, an adjustment and a blend mode each.
+    let mut frame = TestFrame::new(viewport());
+    frame.push(layer(300, 260, BlendMode::Normal, 255), 2, 2);
+    frame.push(layer(64, 48, BlendMode::Multiply, 200), 1, 1);
+    frame.push(layer(180, 96, BlendMode::Screen, 160), 1, 1);
+    frame.layers[1].desc.transform = LayerTransform {
+        x: 30.0,
+        y: 40.0,
+        ..LayerTransform::IDENTITY
+    };
+    frame.layers[2].desc.adjustment = BasicAdjustment {
+        brightness: 12.0,
+        contrast: -8.0,
+        saturation: 20.0,
+    };
+    let (gpu, _) = compose_and_read(&mut backend, &frame, Some(1));
+    let cpu = reference::render(&frame, frame.viewport);
+    assert_parity("mixed", &gpu, &cpu);
+}
+
+#[test]
 fn lod_one_sampling_matches_the_reference() {
     let Some((_device, mut backend)) = backend("lod") else {
         return;

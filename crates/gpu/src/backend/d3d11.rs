@@ -525,7 +525,9 @@ impl GpuBackend {
         viewport: Viewport,
         start: Instant,
     ) {
-        if active_lod == 0 || active_lod >= PRELOAD_LOD {
+        // The coarse pool is only sampled at its own LOD; warming it at a
+        // finer LOD pays mip builds the draw never reads.
+        if active_lod == 0 || active_lod != PRELOAD_LOD {
             return;
         }
         for index in 0..source.layer_count() {
@@ -581,7 +583,14 @@ impl GpuBackend {
             self.stats.uploads_deferred = true;
             return None;
         }
-        let tile = crate::mips::assemble(source, index, layer, lod, tx, ty)?;
+        let deadline = start.checked_add(self.upload_budget);
+        let tile = crate::mips::assemble(source, index, layer, lod, tx, ty, deadline)?;
+        if !tile.complete {
+            // The gather stopped at the frame deadline; its built mips stay
+            // cached and the next frame resumes from them.
+            self.stats.uploads_deferred = true;
+            return None;
+        }
         // A blank tile takes no slice: an entry with no bytes would alias
         // whatever the slice held before.
         if !tile.has_content {
