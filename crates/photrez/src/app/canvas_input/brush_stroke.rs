@@ -316,7 +316,11 @@ impl App {
             if let Err(error) = self.sessions.mark_history_dirty(&doc_id) {
                 self.set_status_error(Some(format!("Brush: dirty state failed: {error:?}")), cx);
             } else {
-                let display = if single_layer {
+                // A healthy GPU viewport reads canonical tiles, so the CPU
+                // canvas stays stale and is rebuilt only on a refusal.
+                let display = if self.gpu_viewport.healthy() {
+                    self.refresh_after_edit(cx)
+                } else if single_layer {
                     self.display_after_brush(&doc_id, &after, cx)
                 } else {
                     self.display_after_tile_edit(&doc_id, &layer_id, &after, cx)

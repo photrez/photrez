@@ -54,6 +54,8 @@ deny = [
         "photrez-bench",
     ] },
     { crate = "photrez-storage", wrappers = ["photrez", "photrez-agent"] },
+    # The GPU viewport is a derived display accelerator owned by the app only.
+    { crate = "photrez-gpu", wrappers = ["photrez"] },
 ]
 
 [advisories]

@@ -120,6 +120,7 @@ pub(crate) fn render(
     state: &Entity<AppState>,
     window: &mut Window,
     canvas: Option<&CanvasImage>,
+    gpu_present: Option<crate::display::gpu_viewport::GpuPresent>,
     camera: Option<Camera>,
     overlay: canvas_bridge::CanvasOverlay,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -339,6 +340,7 @@ pub(crate) fn render(
                                                     camera,
                                                     Some(Rc::clone(&checker)),
                                                     overlay,
+                                                    gpu_present,
                                                 ))
                                                 .child(canvas_hitbox(
                                                     Rc::clone(&canvas_bounds),

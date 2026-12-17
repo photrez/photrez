@@ -318,6 +318,22 @@ fn tile_destination(
     Some((left, top, width, height))
 }
 
+/// The `(clip, image bounds)` pair for one preview overlay paint. An eraser
+/// mask shows the checker at its natural size, clipped to the patch; a normal
+/// preview maps its image onto the tile and clips to the canvas.
+fn preview_paint_rects(
+    tile: Bounds<Pixels>,
+    page: Bounds<Pixels>,
+    bounds: Bounds<Pixels>,
+    replaces_base: bool,
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    if replaces_base {
+        (tile.intersect(&page).intersect(&bounds), bounds)
+    } else {
+        (bounds, tile)
+    }
+}
+
 /// The document viewport: paints the checkerboard, the base tiles, then any
 /// live patch overlays, through the single `paint_image` seam.
 ///
@@ -328,7 +344,14 @@ fn tile_destination(
 /// polychrome sprites per atlas texture, so the image count does not imply one
 /// GPU draw call per tile.
 pub fn canvas_element(canvas_image: &CanvasImage) -> impl IntoElement {
-    canvas_element_inner(canvas_image, None, None, None, CanvasOverlay::default())
+    canvas_element_inner(
+        canvas_image,
+        None,
+        None,
+        None,
+        CanvasOverlay::default(),
+        None,
+    )
 }
 
 /// The display seam with its laid-out bounds published to `bounds` and the
@@ -344,8 +367,16 @@ pub(crate) fn canvas_element_with_bounds(
     camera: Option<Camera>,
     checker: Option<Rc<RefCell<CheckerCache>>>,
     overlay: CanvasOverlay,
+    gpu_present: Option<crate::display::gpu_viewport::GpuPresent>,
 ) -> impl IntoElement {
-    canvas_element_inner(canvas_image, Some(bounds), camera, checker, overlay)
+    canvas_element_inner(
+        canvas_image,
+        Some(bounds),
+        camera,
+        checker,
+        overlay,
+        gpu_present,
+    )
 }
 
 /// One cached screen-space checkerboard image, keyed by logical viewport size.
@@ -393,15 +424,20 @@ fn canvas_element_inner(
     camera: Option<Camera>,
     checker: Option<Rc<RefCell<CheckerCache>>>,
     overlay: CanvasOverlay,
+    gpu_present: Option<crate::display::gpu_viewport::GpuPresent>,
 ) -> impl IntoElement {
     // The shared paint list decides which page images paint and in what
     // order, so the main canvas paints the viewport projection exactly where
     // the projection already replaces stale base tiles.
     let images: Vec<(TileRect, Arc<RenderImage>)> = paint_list::display_images(canvas_image);
+    let previews = paint_list::preview_overlays(canvas_image);
     let crop_preview = overlay
         .crop_preview_active
         .then(|| canvas_image.crop_preview.clone())
         .flatten();
+    // A crop preview replaces the page, and the GPU texture already includes
+    // every visible layer, so only one of the two paths paints.
+    let gpu_present = gpu_present.filter(|_| crop_preview.is_none());
     let doc_w = canvas_image.width as f32;
     let doc_h = canvas_image.height as f32;
     let bounds_sink = bounds_sink.clone();
@@ -428,31 +464,69 @@ fn canvas_element_inner(
             let (page_x, page_y) =
                 page_origin(bounds.origin.x.into(), bounds.origin.y.into(), x, y);
             let scale = window.scale_factor();
-            if let Some(checker) = &checker {
-                let page_bounds = Bounds {
-                    origin: point(px(page_x), px(page_y)),
-                    size: size(px(w), px(h)),
-                };
+            let page_bounds = Bounds {
+                origin: point(px(page_x), px(page_y)),
+                size: size(px(w), px(h)),
+            };
+            let checker_image = checker.as_ref().and_then(|checker| {
                 let viewport_w: f32 = bounds.size.width.into();
                 let viewport_h: f32 = bounds.size.height.into();
-                if let Some(image) = checker.borrow_mut().image_for(viewport_w, viewport_h) {
-                    let destination = if crop_preview.is_some() {
-                        bounds
-                    } else {
-                        page_bounds
-                    };
-                    let _ = window.paint_image(
-                        destination,
-                        bounds,
-                        Corners::default(),
-                        image,
-                        0,
-                        false,
-                    );
-                }
+                checker.borrow_mut().image_for(viewport_w, viewport_h)
+            });
+            if let Some(image) = &checker_image {
+                let destination = if crop_preview.is_some() {
+                    bounds
+                } else {
+                    page_bounds
+                };
+                let _ = window.paint_image(
+                    destination,
+                    bounds,
+                    Corners::default(),
+                    Arc::clone(image),
+                    0,
+                    false,
+                );
             }
             let mut reported_error = false;
-            if let Some(image) = &crop_preview {
+            if let Some(gpu) = &gpu_present {
+                gpu.paint(window, bounds);
+                // The GPU frame carries no live stroke patch, so the preview
+                // overlays paint on top of it. An eraser preview replaces the
+                // base, so the checker masks the old GPU ink under it first.
+                for (rect, image, replaces_base) in previews {
+                    let Some((left, top, tile_w, tile_h)) =
+                        tile_destination(page_x, page_y, w, h, doc_w, doc_h, rect, scale)
+                    else {
+                        continue;
+                    };
+                    let tile_bounds = Bounds {
+                        origin: point(px(left), px(top)),
+                        size: size(px(tile_w), px(tile_h)),
+                    };
+                    if replaces_base && let Some(checker) = &checker_image {
+                        let (clip, image_bounds) =
+                            preview_paint_rects(tile_bounds, page_bounds, bounds, true);
+                        if let Err(error) = window.paint_image(
+                            clip,
+                            image_bounds,
+                            Corners::default(),
+                            Arc::clone(checker),
+                            0,
+                            false,
+                        ) {
+                            eprintln!("photrez: preview mask paint failed: {error:#}");
+                        }
+                    }
+                    let (clip, image_bounds) =
+                        preview_paint_rects(tile_bounds, page_bounds, bounds, false);
+                    if let Err(error) =
+                        window.paint_image(clip, image_bounds, Corners::default(), image, 0, false)
+                    {
+                        eprintln!("photrez: preview overlay paint failed: {error:#}");
+                    }
+                }
+            } else if let Some(image) = &crop_preview {
                 if let Err(error) = window.paint_image(
                     bounds,
                     bounds,
@@ -488,10 +562,6 @@ fn canvas_element_inner(
                     }
                 }
             }
-            let page_bounds = Bounds {
-                origin: point(px(page_x), px(page_y)),
-                size: size(px(w), px(h)),
-            };
             if crop_preview.is_none() {
                 painted_artboard_chrome(window, page_bounds);
             }

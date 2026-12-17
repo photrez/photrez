@@ -162,6 +162,20 @@ impl App {
             &mut self.slider_preview_job_active,
             &mut self.slider_preview_job_generation,
         );
+        if std::mem::take(&mut self.gpu_slider_preview) {
+            // A CPU preview installed after a mid-drag GPU failure must be
+            // retired here: this branch never reaches the cleanup below.
+            if self.slider_preview.take().is_some() {
+                self.discard_slider_preview_patches(cx);
+            }
+            // The GPU preview never touched core; commit the final value once.
+            if let Some(final_update) = pending.or(last) {
+                self.apply_core_slider_update_async(final_update, cx);
+            }
+            self.slider_frame_pending = false;
+            self.slider_frame_generation = self.slider_frame_generation.wrapping_add(1);
+            return;
+        }
         if self.slider_preview.take().is_some() {
             // Commit the previewed value to core exactly once, then drop
             // the overlay so the exact composite replaces it. The
@@ -280,6 +294,7 @@ impl App {
     fn discard_slider_drag(&mut self, cx: &mut Context<Self>) {
         self.last_slider_preview_update = None;
         self.slider_preview_next = None;
+        self.gpu_slider_preview = false;
         if self.slider_preview.take().is_some() {
             self.discard_slider_preview_patches(cx);
         }
@@ -293,6 +308,23 @@ impl App {
     }
 
     fn apply_slider_update(&mut self, update: PendingSliderUpdate, cx: &mut Context<Self>) {
+        // The GPU viewport previews the value from the constant buffer and
+        // commits to core once on release, so no CPU composite runs per move.
+        if self.gpu_viewport.healthy() {
+            self.gpu_slider_preview = true;
+            self.last_slider_preview_update = Some(update);
+            self.slider_preview_next = Some(update);
+            self.state.update(cx, |state, _| match update {
+                PendingSliderUpdate::Adjustment { channel, value } => match channel {
+                    0 => state.adjustment_brightness = value,
+                    1 => state.adjustment_contrast = value,
+                    _ => state.adjustment_saturation = value,
+                },
+                PendingSliderUpdate::Opacity { value } => state.layer_opacity = value,
+            });
+            cx.notify();
+            return;
+        }
         if self.schedule_slider_preview(update, cx) {
             self.set_status_error(None, cx);
             return;
@@ -465,6 +497,24 @@ impl App {
             .as_ref()
             .map(|document| document.doc_id.clone());
         active_doc_id.as_deref() == Some(preview.doc_id.as_str())
+    }
+
+    /// Reinstall the active preview on the CPU after the GPU viewport refuses
+    /// mid-drag: the canvas no longer shows the constant-buffer value.
+    pub(crate) fn restore_cpu_slider_preview(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.gpu_slider_preview) {
+            return;
+        }
+        let Some(update) = self
+            .last_slider_preview_update
+            .or(self.pending_slider_update)
+        else {
+            return;
+        };
+        if !self.schedule_slider_preview(update, cx) {
+            // Keep the value pending so the release still commits it.
+            self.pending_slider_update = Some(update);
+        }
     }
 
     fn schedule_slider_preview(

@@ -54,6 +54,18 @@ pub(super) fn display_images(canvas_image: &CanvasImage) -> Vec<(TileRect, Arc<R
     images
 }
 
+/// The live preview overlays in paint order: document-space rect, image, and
+/// whether the patch replaces the base pixels under it.
+pub(super) fn preview_overlays(
+    canvas_image: &CanvasImage,
+) -> Vec<(TileRect, Arc<RenderImage>, bool)> {
+    canvas_image
+        .preview_patches
+        .iter()
+        .map(|patch| (patch.rect, Arc::clone(&patch.image), patch.replaces_base))
+        .collect()
+}
+
 pub(super) fn rects_intersect(a: TileRect, b: TileRect) -> bool {
     a.x < b.x.saturating_add(b.width)
         && b.x < a.x.saturating_add(a.width)

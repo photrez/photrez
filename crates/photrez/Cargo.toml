@@ -37,6 +37,7 @@ gpui-component = { version = "=0.9.0", default-features = false, features = [
   "gpui-fast",
 ] }
 photrez-core = { path = "../core" }
+photrez-gpu = { path = "../gpu" }
 photrez-storage = { path = "../storage" }
 # `rust-i18n` 4.2 is already in the lockfile via gpui-component; the direct edge
 # pins the application catalog API.

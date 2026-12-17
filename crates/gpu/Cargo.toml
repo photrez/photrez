@@ -1,0 +1,29 @@
+[package]
+name = "photrez-gpu"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Opt-in GPU viewport compositor for Photrez"
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+# The presentation device and the shader compiler come from the GPUI stack's
+# own Windows dependency set, so this edge adds no package to Cargo.lock.
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Direct3D_Fxc",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+] }

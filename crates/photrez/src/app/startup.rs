@@ -348,6 +348,7 @@ impl App {
             pending_new_document_focus: false,
             picker_focus: cx.focus_handle(),
             active_document: None,
+            gpu_viewport: crate::display::gpu_viewport::GpuViewport::new(),
             document_tabs: Vec::new(),
             tab_cameras: HashMap::new(),
             layer_thumbs: Vec::new(),
@@ -371,6 +372,7 @@ impl App {
             slider_frame_pending: false,
             slider_frame_generation: 0,
             slider_preview: None,
+            gpu_slider_preview: false,
             last_slider_preview_update: None,
             #[cfg(feature = "input-measurement")]
             frame_samples: std::collections::VecDeque::new(),

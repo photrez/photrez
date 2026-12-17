@@ -5403,6 +5403,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "photrez-agent",
  "photrez-core",
+ "photrez-gpu",
  "photrez-storage",
  "rust-i18n",
  "serde_json",
@@ -5465,6 +5466,13 @@ dependencies = [
  "photrez-document",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "photrez-gpu"
+version = "0.1.0"
+dependencies = [
+ "windows 0.62.2",
 ]
 
 [[package]]

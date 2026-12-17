@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use super::TILE;
@@ -5,12 +6,16 @@ use super::TILE;
 /// Lazily built display mip levels below LOD 0: 1/2, 1/4, 1/8.
 pub const MIP_LEVELS: usize = 3;
 
+/// Never reused, so a display cache can key on it after the block drops.
+static NEXT_BLOCK_ID: AtomicU64 = AtomicU64::new(1);
+
 /// One stored tile: the canonical LOD 0 bytes plus lazily built display mips.
 ///
 /// The mips are derived display accelerators. LOD 0 stays the only canonical
 /// byte source for commit, save, export, print, and byte accounting.
 #[derive(Debug)]
 pub struct TileBlock {
+    id: u64,
     width: u32,
     height: u32,
     lod0: Arc<[u8]>,
@@ -21,11 +26,18 @@ impl TileBlock {
     fn new(width: u32, height: u32, bytes: Arc<[u8]>) -> Self {
         debug_assert_eq!(bytes.len(), width as usize * height as usize * 4);
         Self {
+            id: NEXT_BLOCK_ID.fetch_add(1, Ordering::Relaxed),
             width,
             height,
             lod0: bytes,
             mips: std::array::from_fn(|_| OnceLock::new()),
         }
+    }
+
+    /// Monotonic identity for display caches. Unlike an address it is never
+    /// reused after this block drops.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The canonical LOD 0 bytes.
