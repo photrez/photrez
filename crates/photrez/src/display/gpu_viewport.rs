@@ -316,7 +316,9 @@ impl ShapeTextCache {
     }
 
     fn trim(&mut self) {
-        while self.entries.len() > 1
+        // A caller-owned Arc keeps the current frame drawable, so the cache
+        // may empty fully under a budget smaller than one bitmap.
+        while !self.entries.is_empty()
             && (self.bytes > self.max_bytes || self.entries.len() > Self::MAX_ENTRIES)
         {
             let oldest = self.entries.remove(0);
@@ -949,15 +951,34 @@ mod tests {
     fn the_cache_stays_bounded_and_evicts_the_least_recently_used() {
         let document = Document::new();
         let mut cache = ShapeTextCache::new();
-        cache.max_bytes = 1;
-        for width in 1..=3 {
-            let mut params = shape_params();
-            params.width = f64::from(width);
-            let layers = [Arc::new(shape_layer("shape", params))];
+        let layers = [Arc::new(text_layer("first", text_data("A")))];
+        GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+        // Every bitmap has the same size, so this budget fits exactly one.
+        cache.set_max_bytes(cache.bytes());
+        for id in ["second", "third"] {
+            let layers = [Arc::new(text_layer(id, text_data("A")))];
             GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+            assert_eq!(cache.len(), 1, "each insert evicts the previous bitmap");
         }
-        assert_eq!(cache.len(), 1);
         assert_eq!(cache.rasters(), 3);
+    }
+
+    #[test]
+    fn a_budget_below_one_bitmap_empties_the_cache() {
+        let document = Document::new();
+        let mut cache = ShapeTextCache::new();
+        let layers = [Arc::new(shape_layer("shape", shape_params()))];
+        GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+        assert_eq!(cache.len(), 1);
+        cache.set_max_bytes(0);
+        assert_eq!(
+            cache.len(),
+            0,
+            "the last bitmap is evictable under pressure"
+        );
+        assert_eq!(cache.bytes(), 0);
+        GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+        assert_eq!(cache.rasters(), 2, "an evicted bitmap is rebuilt on demand");
     }
 
     /// Whether one pixel stays inside the 1/255 contract used by the GPU
