@@ -500,6 +500,10 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<GpuPresent> {
+        // Recovery only follows the loss of a working GPU frame. Without this,
+        // a permanently refused document would recompose its preview on every
+        // render and request frames forever.
+        let was_healthy = self.gpu_viewport.healthy();
         let bounds = match self.canvas_bounds.get() {
             Some(bounds) => bounds,
             None => {
@@ -547,7 +551,9 @@ impl App {
         };
         let Some(mut frame) = frame else {
             self.gpu_viewport.refuse();
-            self.recover_cpu_after_gpu_refusal(window, cx);
+            if was_healthy {
+                self.recover_cpu_after_gpu_refusal(window, cx);
+            }
             return None;
         };
         let active_layer = frame.index_of(selected.as_deref());
@@ -591,7 +597,7 @@ impl App {
         if self.gpu_viewport.uploads_deferred() {
             window.request_animation_frame();
         }
-        if presented.is_none() && self.gpu_viewport.enabled() {
+        if presented.is_none() && was_healthy {
             self.recover_cpu_after_gpu_refusal(window, cx);
         }
         presented

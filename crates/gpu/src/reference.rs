@@ -21,6 +21,9 @@ pub fn render(source: &dyn FrameSource, viewport: Viewport) -> Vec<u8> {
     // source-over order stays bottom-up, so the result is unchanged.
     for index in 0..source.layer_count() {
         let desc = source.layer(index);
+        // An adjusted layer samples LOD 0, like the backend and the CPU
+        // projection: the adjustment runs after the sample.
+        let layer_lod = if desc.adjustment.is_zero() { lod } else { 0 };
         let kernel = if desc.adjustment.is_zero() {
             None
         } else {
@@ -30,7 +33,7 @@ pub fn render(source: &dyn FrameSource, viewport: Viewport) -> Vec<u8> {
                 f64::from(desc.adjustment.saturation),
             ))
         };
-        let (coarse_x, coarse) = coarse_tiles(source, index, &desc, lod);
+        let (coarse_x, coarse) = coarse_tiles(source, index, &desc, layer_lod);
         let prepared = PreparedLayer {
             desc,
             kernel,
@@ -39,7 +42,7 @@ pub fn render(source: &dyn FrameSource, viewport: Viewport) -> Vec<u8> {
         };
         for y in 0..height {
             for x in 0..width {
-                let pixel = composite_layer(&prepared, viewport, lod, x as u32, y as u32);
+                let pixel = composite_layer(&prepared, viewport, layer_lod, x as u32, y as u32);
                 let at = (y * width + x) * 4;
                 let mut dst: [u8; 4] = out[at..at + 4].try_into().unwrap_or([0; 4]);
                 source_over(&mut dst, pixel, u32::from(desc.opacity), desc.blend);

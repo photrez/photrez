@@ -100,11 +100,6 @@ impl GpuViewport {
         self.enabled && !self.failed && self.last_frame_ok
     }
 
-    /// Whether the opt-in flag enabled the GPU path for this window.
-    pub(crate) fn enabled(&self) -> bool {
-        self.enabled
-    }
-
     /// Whether the last frame skipped an upload for its time budget.
     pub(crate) fn uploads_deferred(&self) -> bool {
         self.uploads_deferred
@@ -437,7 +432,7 @@ mod tests {
         viewport.last_frame_ok = true;
         viewport.refuse();
         assert!(!viewport.healthy());
-        assert!(viewport.enabled(), "a refusal is not a permanent failure");
+        assert!(viewport.enabled, "a refusal is not a permanent failure");
     }
 
     #[test]

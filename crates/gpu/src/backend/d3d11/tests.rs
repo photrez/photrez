@@ -582,6 +582,27 @@ impl crate::frame::FrameSource for LodRecordingSource {
 }
 
 #[test]
+fn an_adjusted_layer_matches_the_reference_at_a_coarse_lod() {
+    let Some((_device, mut backend)) = backend("adjusted-lod-ref") else {
+        return;
+    };
+    let mut viewport = viewport();
+    viewport.page_width = 150.0;
+    viewport.page_height = 130.0;
+    assert_eq!(crate::lod::select_lod(viewport.scale()), 1);
+    let mut frame = TestFrame::new(viewport);
+    frame.push(layer(300, 260, BlendMode::Normal, 255), 2, 2);
+    frame.layers[0].desc.adjustment = BasicAdjustment {
+        brightness: 25.0,
+        contrast: 60.0,
+        saturation: 20.0,
+    };
+    let (gpu, _) = compose_and_read(&mut backend, &frame, None);
+    let cpu = reference::render(&frame, frame.viewport);
+    assert_parity("adjusted lod", &gpu, &cpu);
+}
+
+#[test]
 fn an_adjusted_layer_samples_lod_zero() {
     let Some((_device, mut backend)) = backend("adjusted-lod") else {
         return;
@@ -737,7 +758,7 @@ fn read_texture(
 struct BenchSource {
     layers: Vec<LayerDesc>,
     mips: Vec<Vec<u8>>,
-    brightness: std::cell::Cell<f32>,
+    opacity: std::cell::Cell<u8>,
 }
 
 impl BenchSource {
@@ -768,18 +789,17 @@ impl BenchSource {
                     BlendMode::Overlay,
                     BlendMode::SoftLight,
                 ][index % 3],
-                adjustment: BasicAdjustment {
-                    brightness: 10.0,
-                    contrast: 20.0,
-                    saturation: -10.0,
-                },
+                // An adjusted layer pins LOD 0, and an 8K fit layer then needs
+                // every pool slice; the adjustment path has its own parity
+                // tests, so this workload measures blends and transforms.
+                adjustment: BasicAdjustment::NONE,
                 transform: LayerTransform::IDENTITY,
             })
             .collect();
         Self {
             layers,
             mips,
-            brightness: std::cell::Cell::new(0.0),
+            opacity: std::cell::Cell::new(255),
         }
     }
 }
@@ -791,7 +811,7 @@ impl crate::frame::FrameSource for BenchSource {
 
     fn layer(&self, index: usize) -> LayerDesc {
         let mut layer = self.layers[index];
-        layer.adjustment.brightness = self.brightness.get();
+        layer.opacity = self.opacity.get();
         layer
     }
 
@@ -877,12 +897,12 @@ fn bench_gpu_submit_eight_k() {
 
             let mut drag_uploads = 0;
             for step in 0..30 {
-                source.brightness.set(step as f32);
+                source.opacity.set(254 - step as u8);
                 let _ = backend.compose(&source, viewport, Some(0)).expect("drag");
                 drag_uploads += backend.stats().tile_uploads;
             }
             println!("layers={layers} fit={fit}: tile_uploads_during_drag={drag_uploads}");
-            assert_eq!(drag_uploads, 0, "an adjustment drag uploads no tiles");
+            assert_eq!(drag_uploads, 0, "an opacity drag uploads no tiles");
         }
     }
 }
