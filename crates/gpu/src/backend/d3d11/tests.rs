@@ -13,8 +13,8 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    D3D11_USAGE_DEFAULT, D3D11CreateDevice,
 };
 
 /// A real device, or a loud failure: tests that silently return would let
@@ -188,7 +188,8 @@ fn compose_and_read(
         presented.texture(),
         presented.width(),
         presented.height(),
-    );
+    )
+    .expect("readback");
     (bytes, backend.stats())
 }
 
@@ -257,6 +258,32 @@ fn rotated_and_scaled_layer_matches_the_reference() {
     let (gpu, _) = compose_and_read(&mut backend, &frame, None);
     let cpu = reference::render(&frame, frame.viewport);
     assert_parity("transform", &gpu, &cpu);
+}
+
+#[test]
+fn a_mixed_layer_stack_matches_the_reference() {
+    let Some((_device, mut backend)) = backend("mixed") else {
+        return;
+    };
+    // A frame shaped like a mixed raster, shape and text stack: three bitmap
+    // sizes, a transform, an adjustment and a blend mode each.
+    let mut frame = TestFrame::new(viewport());
+    frame.push(layer(300, 260, BlendMode::Normal, 255), 2, 2);
+    frame.push(layer(64, 48, BlendMode::Multiply, 200), 1, 1);
+    frame.push(layer(180, 96, BlendMode::Screen, 160), 1, 1);
+    frame.layers[1].desc.transform = LayerTransform {
+        x: 30.0,
+        y: 40.0,
+        ..LayerTransform::IDENTITY
+    };
+    frame.layers[2].desc.adjustment = BasicAdjustment {
+        brightness: 12.0,
+        contrast: -8.0,
+        saturation: 20.0,
+    };
+    let (gpu, _) = compose_and_read(&mut backend, &frame, Some(1));
+    let cpu = reference::render(&frame, frame.viewport);
+    assert_parity("mixed", &gpu, &cpu);
 }
 
 #[test]
@@ -676,7 +703,7 @@ fn color_adjust_parity(device: &ID3D11Device, backend: &mut GpuBackend) {
         .run_color_adjust(&input, width, height, &identity)
         .expect("color pass");
     assert_eq!(
-        read_texture(device, &backend.context, &output, width, height),
+        read_texture(device, &backend.context, &output, width, height).expect("readback"),
         pixels,
         "identity LUT"
     );
@@ -689,7 +716,7 @@ fn color_adjust_parity(device: &ID3D11Device, backend: &mut GpuBackend) {
     let (output, _view) = backend
         .run_color_adjust(&input, width, height, &invert)
         .expect("color pass");
-    let read = read_texture(device, &backend.context, &output, width, height);
+    let read = read_texture(device, &backend.context, &output, width, height).expect("readback");
     for (got, source) in read
         .as_chunks::<4>()
         .0
@@ -709,48 +736,6 @@ fn the_color_adjust_pass_applies_a_lookup_table() {
         return;
     };
     color_adjust_parity(&device, &mut backend);
-}
-
-fn read_texture(
-    device: &ID3D11Device,
-    context: &ID3D11DeviceContext,
-    texture: &ID3D11Texture2D,
-    width: u32,
-    height: u32,
-) -> Vec<u8> {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_STAGING,
-        BindFlags: 0,
-        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        MiscFlags: 0,
-    };
-    let mut staging = None;
-    unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging)) }.expect("staging");
-    let staging: ID3D11Texture2D = staging.expect("staging");
-    unsafe { context.CopyResource(&staging, texture) };
-    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.expect("map");
-    let mut out = vec![0u8; (width * height * 4) as usize];
-    for row in 0..height as usize {
-        let source = unsafe {
-            std::slice::from_raw_parts(
-                (mapped.pData as *const u8).add(row * mapped.RowPitch as usize),
-                (width * 4) as usize,
-            )
-        };
-        out[row * width as usize * 4..(row + 1) * width as usize * 4].copy_from_slice(source);
-    }
-    unsafe { context.Unmap(&staging, 0) };
-    out
 }
 
 /// A synthetic 8K source for the submit benchmark: one shared tile per mip

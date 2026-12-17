@@ -27,7 +27,7 @@ use crate::display::canvas_bridge::{
     Camera, CanvasImage, CanvasOverlay, CheckerCache, GradientLine, TransformFrame,
     thumbnail_image_from_grid,
 };
-use crate::display::gpu_viewport::{GpuDocumentFrame, GpuPresent, GpuViewport};
+use crate::display::gpu_viewport::{GpuPresent, GpuViewport};
 use crate::services;
 use crate::services::document::LoadedDocument;
 use crate::services::file_io::{FileIo, LocalFileIo};
@@ -500,6 +500,9 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<GpuPresent> {
+        if !self.gpu_viewport.enabled() {
+            return None;
+        }
         // Recovery only follows the loss of a working GPU frame. Without this,
         // a permanently refused document would recompose its preview on every
         // render and request frames forever.
@@ -547,7 +550,7 @@ impl App {
         let frame = {
             let loaded = self.sessions.get(&doc_id)?.loaded_document();
             let content = loaded.content_snapshot();
-            GpuDocumentFrame::new(&content, &loaded.document)
+            self.gpu_viewport.frame(&content, &loaded.document)
         };
         let Some(mut frame) = frame else {
             self.gpu_viewport.refuse();
@@ -738,6 +741,7 @@ impl App {
         }
         // A loaded document can reuse serialized ids and epochs.
         self.viewport_cache.evict_document(&doc_id);
+        self.gpu_viewport.evict_document(&doc_id);
 
         let camera = if active_id.as_deref() == Some(doc_id.as_str()) {
             self.active_document

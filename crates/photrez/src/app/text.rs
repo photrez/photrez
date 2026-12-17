@@ -326,6 +326,17 @@ impl App {
         let Some(session) = self.state.read(cx).text_edit.clone() else {
             return;
         };
+        // The preview blends into the canvas tiles it reads. A healthy GPU
+        // viewport leaves those tiles stale after an edit, and the opaque
+        // preview would then hide the edit under its rectangle.
+        let stale = self
+            .active_document
+            .as_ref()
+            .is_some_and(|active| active.canvas_stale);
+        if stale && let Err(error) = self.refresh_active_canvas(cx) {
+            self.set_status_error(Some(format!("Text preview: {error}")), cx);
+            return;
+        }
         let mut data = session.data.clone();
         data.content = session.content.clone();
         let shot = if data.content.is_empty() {

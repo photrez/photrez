@@ -74,7 +74,7 @@ fn coarse_tiles(
     let mut tiles = Vec::with_capacity((coarse_x * coarse_y) as usize);
     for cy in 0..coarse_y {
         for cx in 0..coarse_x {
-            tiles.push(assemble(source, index, layer, lod, cx, cy));
+            tiles.push(assemble(source, index, layer, lod, cx, cy, None));
         }
     }
     (coarse_x, tiles)

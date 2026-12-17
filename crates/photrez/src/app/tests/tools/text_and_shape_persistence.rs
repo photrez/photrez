@@ -467,6 +467,89 @@ fn ctrl_z_undoes_typing_inside_the_text_editor(cx: &mut gpui_kit::TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_live_text_edit_leaves_no_stale_gpu_glyph_layer(cx: &mut gpui_kit::TestAppContext) {
+    use photrez_gpu::FrameSource;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let layer_id = open_existing_text_session(window, &content, cx);
+        let block_id = |content: &Entity<App>, cx: &mut gpui_kit::App| {
+            content.update(cx, |app, _| {
+                let doc_id = app.active_document.as_ref()?.doc_id.clone();
+                let loaded = app.sessions.get(&doc_id)?.loaded_document();
+                let view = loaded.content_snapshot();
+                let frame = app.gpu_viewport.frame(&view, &loaded.document)?;
+                let index = frame.index_of(Some(&layer_id))?;
+                frame.tile_block_id(index, 0, 0)
+            })
+        };
+        let committed_before = block_id(&content, cx).expect("the text layer has a GPU tile");
+        window.press("b", cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some("ab"),
+            "the session buffer grew"
+        );
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_content_for_test(&layer_id)
+                .as_deref(),
+            Some("a"),
+            "typing does not commit to the layer"
+        );
+        assert_eq!(
+            block_id(&content, cx),
+            Some(committed_before),
+            "the live buffer is an overlay, not a document edit"
+        );
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_content_for_test(&layer_id)
+                .as_deref(),
+            Some("ab")
+        );
+        assert_ne!(
+            block_id(&content, cx),
+            Some(committed_before),
+            "the committed glyphs replace the cached layer"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_text_preview_rebuilds_a_stale_canvas_before_reading_it(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_existing_text_session(window, &content, cx);
+        // A healthy GPU viewport leaves the CPU canvas stale after an edit.
+        content.update(cx, |app, _| {
+            app.active_document
+                .as_mut()
+                .expect("an active document")
+                .canvas_stale = true;
+        });
+        window.press("b", cx);
+        assert!(
+            !content
+                .read(cx)
+                .active_document
+                .as_ref()
+                .expect("an active document")
+                .canvas_stale,
+            "the preview rebuilds the canvas before reading its tiles"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn switching_tools_commits_an_open_text_session(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

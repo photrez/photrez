@@ -7,6 +7,7 @@
 
 use crate::frame::{FrameSource, LayerDesc};
 use crate::lod::mip_dim;
+use std::time::Instant;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -105,10 +106,15 @@ pub struct CoarseTile {
     pub pixels: Vec<u8>,
     pub hash: u64,
     pub has_content: bool,
+    /// False when the caller's deadline expired mid-gather. The mips built so
+    /// far stay cached, so the next attempt resumes cheaper.
+    pub complete: bool,
 }
 
 /// Gather the mips of one coarse tile into a contiguous straight-alpha buffer.
-/// `None` when the tile lies outside the layer's mip.
+/// `None` when the tile lies outside the layer's mip. `deadline` bounds the
+/// gather between sub-tiles; an expired deadline returns a partial tile with
+/// `complete == false` and no uploadable bytes.
 pub fn assemble(
     source: &dyn FrameSource,
     layer_index: usize,
@@ -116,6 +122,7 @@ pub fn assemble(
     lod: u32,
     cx: u32,
     cy: u32,
+    deadline: Option<Instant>,
 ) -> Option<CoarseTile> {
     let mip_width = mip_dim(layer.width, lod);
     let mip_height = mip_dim(layer.height, lod);
@@ -131,7 +138,12 @@ pub fn assemble(
     let tiles_x = layer.width.div_ceil(256);
     let tiles_y = layer.height.div_ceil(256);
     let mut has_content = false;
+    let mut complete = true;
     for_each_sub_tile(layout, cx, cy, tiles_x, tiles_y, |sub_x, sub_y, tx, ty| {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            complete = false;
+            return;
+        }
         let Some(tile) = source.tile(layer_index, lod, tx, ty) else {
             return;
         };
@@ -164,6 +176,7 @@ pub fn assemble(
         pixels,
         hash: coarse_hash(source, layer_index, layer, lod, cx, cy),
         has_content,
+        complete,
     })
 }
 
@@ -210,7 +223,7 @@ mod tests {
     #[test]
     fn lod_zero_is_the_tile_itself() {
         let frame = frame(300, 260);
-        let tile = assemble(&frame, 0, &frame.layer(0), 0, 1, 1).expect("tile");
+        let tile = assemble(&frame, 0, &frame.layer(0), 0, 1, 1, None).expect("tile");
         assert_eq!((tile.width, tile.height), (44, 4));
         assert!(tile.has_content);
         assert_eq!(tile.hash, coarse_hash(&frame, 0, &frame.layer(0), 0, 1, 1));
@@ -220,14 +233,14 @@ mod tests {
     fn lod_one_gathers_four_tiles_into_one_slice() {
         let frame = frame(2048, 2048);
         let layer = frame.layer(0);
-        let tile = assemble(&frame, 0, &layer, 1, 0, 0).expect("tile");
+        let tile = assemble(&frame, 0, &layer, 1, 0, 0, None).expect("tile");
         assert_eq!((tile.width, tile.height), (256, 256));
         // The top-left pixel is the top-left sub-tile's LOD 1 mip pixel.
         let sub = frame.tile(0, 1, 0, 0).expect("sub-tile mip").pixels[..4].to_vec();
         assert_eq!(&tile.pixels[..4], &sub[..]);
         // The furthest coarse tile is the last full slice.
         let furthest = 3;
-        let tile = assemble(&frame, 0, &layer, 1, furthest, 0).expect("tile");
+        let tile = assemble(&frame, 0, &layer, 1, furthest, 0, None).expect("tile");
         assert_eq!(tile.width, 256);
     }
 
@@ -288,8 +301,26 @@ mod tests {
     fn blank_source_tiles_leave_no_content() {
         let mut frame = frame(300, 260);
         frame.layers[0].tiles.fill(None);
-        let tile = assemble(&frame, 0, &frame.layer(0), 0, 0, 0).expect("tile");
+        let tile = assemble(&frame, 0, &frame.layer(0), 0, 0, 0, None).expect("tile");
         assert!(!tile.has_content);
         assert!(tile.pixels.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn an_expired_deadline_defers_between_sub_tiles_and_a_full_gather_resumes() {
+        use std::time::{Duration, Instant};
+
+        let frame = frame(2048, 2048);
+        let layer = frame.layer(0);
+        let expired = Instant::now().checked_sub(Duration::from_millis(1));
+        let partial = assemble(&frame, 0, &layer, 1, 0, 0, expired).expect("tile");
+        assert!(!partial.complete, "the deadline stops the gather");
+        assert!(
+            partial.pixels.iter().all(|byte| *byte == 0),
+            "an expired deadline copies nothing"
+        );
+        let full = assemble(&frame, 0, &layer, 1, 0, 0, None).expect("tile");
+        assert!(full.complete);
+        assert!(full.has_content);
     }
 }

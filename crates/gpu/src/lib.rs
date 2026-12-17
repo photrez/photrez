@@ -28,6 +28,8 @@ mod backend;
 mod reference;
 
 pub use adjustment::BasicAdjustment;
+#[cfg(all(feature = "test-support", windows))]
+pub use backend::create_test_device;
 pub use backend::{FrameStats, GpuBackend, GpuError, PresentedTexture};
 pub use blend::BlendMode;
 pub use frame::{FrameSource, LayerDesc, LayerTransform, TileData, Viewport};
