@@ -523,6 +523,33 @@ fn a_live_text_edit_leaves_no_stale_gpu_glyph_layer(cx: &mut gpui_kit::TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_text_preview_rebuilds_a_stale_canvas_before_reading_it(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_existing_text_session(window, &content, cx);
+        // A healthy GPU viewport leaves the CPU canvas stale after an edit.
+        content.update(cx, |app, _| {
+            app.active_document
+                .as_mut()
+                .expect("an active document")
+                .canvas_stale = true;
+        });
+        window.press("b", cx);
+        assert!(
+            !content
+                .read(cx)
+                .active_document
+                .as_ref()
+                .expect("an active document")
+                .canvas_stale,
+            "the preview rebuilds the canvas before reading its tiles"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn switching_tools_commits_an_open_text_session(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
