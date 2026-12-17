@@ -27,6 +27,9 @@ pub(crate) struct DocumentSession {
 struct HistoryMarker {
     cursor: u64,
     tip_seq: Option<u64>,
+    /// Floor at the cursor when the marker was taken: `None` is the document
+    /// base, `Some(seq)` is the after-state of an entry a trim dropped.
+    floor_seq: Option<u64>,
 }
 
 impl DocumentSession {
@@ -80,8 +83,26 @@ impl DocumentSession {
             return true;
         }
         match self.saved_marker {
-            Some(saved) => self.current_marker() != Some(saved),
+            Some(_) => !self.at_saved_marker(),
             None => self.revision != self.saved_revision,
+        }
+    }
+
+    /// Whether the current state is exactly the saved one. A saved entry that
+    /// a trim removed is unreachable, and a saved floor that moved is a
+    /// different state even at cursor 0.
+    fn at_saved_marker(&self) -> bool {
+        let Some(saved) = self.saved_marker else {
+            return false;
+        };
+        let query = self.loaded.document.history_query();
+        match saved.tip_seq {
+            Some(seq) => query
+                .entries
+                .iter()
+                .position(|entry| entry.seq == seq)
+                .is_some_and(|index| query.cursor == index as u64 + 1),
+            None => query.cursor == 0 && query.floor_seq == saved.floor_seq,
         }
     }
 
@@ -94,15 +115,14 @@ impl DocumentSession {
                 .checked_sub(1)
                 .and_then(|index| query.entries.get(index as usize))
                 .map(|entry| entry.seq),
+            floor_seq: query.floor_seq,
         })
     }
 
     /// A history step that lands back on the saved marker is clean; every
     /// other step counts as an edit.
     fn sync_dirty_to_marker(&mut self) -> Result<(), ServiceError> {
-        if let Some(saved) = self.saved_marker
-            && self.current_marker() == Some(saved)
-        {
+        if self.at_saved_marker() {
             self.revision = self.saved_revision;
             return Ok(());
         }
@@ -481,5 +501,56 @@ mod tests {
             .expect("discard closes session");
         assert!(registry.get("bounded-raster-doc").is_none());
         assert!(registry.dirty_sessions().is_empty());
+    }
+
+    #[test]
+    fn a_trim_below_the_saved_state_keeps_the_session_dirty() {
+        use photrez_core::protocol::Command;
+
+        let (_directory, _files, mut registry, _) = session_fixture();
+        let session = registry.get_mut("bounded-raster-doc").unwrap();
+        assert!(!session.is_dirty());
+        let layer_id = session.loaded_document().content_snapshot().layers[0]
+            .id
+            .clone();
+        let (width, height) = {
+            let layer = session
+                .loaded_document()
+                .document
+                .get_layer(&layer_id)
+                .expect("layer");
+            (layer.width, layer.height)
+        };
+        for value in [7u8, 9u8] {
+            session
+                .loaded_document_mut()
+                .document
+                .write_region(
+                    &layer_id,
+                    0,
+                    0,
+                    width as usize,
+                    height as usize,
+                    vec![value; width as usize * height as usize * 4],
+                )
+                .expect("pixel write opens one history entry");
+        }
+        // Leave the cursor on the first entry: the second is redo.
+        session
+            .loaded_document_mut()
+            .document
+            .apply_command((Command::Undo, None))
+            .expect("undo");
+        assert!(session.is_dirty());
+        // Dropping the entry under the cursor moves the floor, so the saved
+        // base marker can no longer match even though the cursor is 0.
+        session
+            .loaded_document_mut()
+            .document
+            .trim_to_byte_budget(0);
+        assert!(
+            session.is_dirty(),
+            "the saved state is no longer reachable, so the tab stays dirty"
+        );
     }
 }

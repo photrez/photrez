@@ -113,6 +113,15 @@ fn catalog_matches_reference_plus_named_deltas() {
         "properties.alignCenter",
         "properties.alignLeft",
         "properties.alignRight",
+        // The Performance settings section is native-only.
+        "settings.historyStates",
+        "settings.memoryAuto",
+        "settings.memoryLimit",
+        "settings.memoryUsage",
+        "settings.performance",
+        "settings.viewportAuto",
+        "settings.viewportCpu",
+        "settings.viewportRenderer",
         "tools.options.fillGradient",
         "tools.options.fillNone",
         "tools.options.fillSolid",
@@ -435,7 +444,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            489,
+            497,
             "{} leaf count",
             locale.code()
         );

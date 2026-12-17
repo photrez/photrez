@@ -386,6 +386,10 @@ impl App {
                 .document
                 .set_history_label(if eraser { "Eraser" } else { "Brush" });
         }
+        if committed_ok {
+            // The commit added history, whichever display arm ran above.
+            self.enforce_memory_policy();
+        }
         self.project_history(cx);
         cx.notify();
     }

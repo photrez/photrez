@@ -67,6 +67,27 @@ struct ProjectionInput {
     layers: Vec<ProjectionLayer>,
 }
 
+impl ProjectionCache {
+    /// Unique tile bytes held by the cached layer states.
+    pub(super) fn bytes(&self) -> u64 {
+        let mut seen = std::collections::HashSet::new();
+        let mut bytes = 0u64;
+        for layer in &self.input.layers {
+            for ty in 0..layer.state.grid.tiles_h() {
+                for tx in 0..layer.state.grid.tiles_w() {
+                    let Some(block) = layer.state.grid.tile_block(tx, ty) else {
+                        continue;
+                    };
+                    if seen.insert(block.id()) {
+                        bytes += block.lod0().len() as u64;
+                    }
+                }
+            }
+        }
+        bytes
+    }
+}
+
 impl photrez_core::render::RenderInput for ProjectionInput {
     fn layer_pixels(&self, _layer_id: &str) -> Option<photrez_core::render::RenderLayerPixels<'_>> {
         None
@@ -844,6 +865,8 @@ impl App {
                 }
                 EditRefresh::Full => self.refresh_after_edit(cx)?,
             }
+            // The command added history; the cap applies after every arm.
+            self.enforce_memory_policy();
         }
         Ok(())
     }
@@ -1103,6 +1126,7 @@ impl App {
             self.project_history(cx);
             self.project_tabs(cx);
             cx.notify();
+            self.enforce_memory_policy();
             return Ok(());
         }
         let (large, dims_match) = self
@@ -1126,7 +1150,7 @@ impl App {
                 )
             })
             .unwrap_or((false, true));
-        if large && dims_match {
+        let result = if large && dims_match {
             if let Some(active) = self.active_document.as_mut() {
                 active.canvas_stale = true;
                 if let Some(retired) = active.canvas.clear_projection() {
@@ -1143,13 +1167,19 @@ impl App {
             self.refresh_active_canvas_async(cx)
         } else {
             self.refresh_active_canvas(cx)
-        }
+        };
+        self.enforce_memory_policy();
+        result
     }
 
     /// Build or reuse the full-resolution source cache for a projection; buffers are
     /// keyed by layer epoch, so an edit that leaves a layer's pixels untouched reuses
     /// the shared buffer instead of copying it.
-    fn projection_cache_for(&mut self, doc_id: &str, version: u64) -> Option<Arc<ProjectionCache>> {
+    pub(super) fn projection_cache_for(
+        &mut self,
+        doc_id: &str,
+        version: u64,
+    ) -> Option<Arc<ProjectionCache>> {
         if let Some(cache) = &self.projection_cache
             && cache.doc_id == doc_id
             && cache.version == version

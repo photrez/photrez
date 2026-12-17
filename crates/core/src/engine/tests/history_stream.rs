@@ -229,6 +229,168 @@ fn pixel_history_eviction_bounds_at_50() {
     assert!(e.entries.len() <= 50, "still bounded");
 }
 
+// History bytes count only the tile blocks a step actually changed. A
+// untouched live tile is shared by before/after and costs nothing, so one
+// small edit on a large layer cannot evict the whole history.
+#[test]
+fn history_bytes_ignores_untouched_tiles_of_a_multi_tile_layer() {
+    use crate::pixel::Document;
+
+    let (width, height) = (512u32, 256u32);
+    let mut pattern = vec![0u8; (width * height * 4) as usize];
+    for (index, pixel) in pattern.chunks_mut(4).enumerate() {
+        pixel[0] = (index % 251) as u8;
+        pixel[3] = 255;
+    }
+    let mut document = Document::new();
+    document
+        .resize_layer("L", width, height, pattern)
+        .expect("layer");
+    document
+        .write_region("L", 0, 0, 256, 256, vec![9; 256 * 256 * 4])
+        .expect("one tile edited");
+
+    // Only the edited tile's before and after blocks are retained. The other
+    // tile is untouched and still owned by the live layer.
+    let tile_bytes = 256u64 * 256 * 4;
+    assert_eq!(document.history_bytes(), 2 * tile_bytes);
+    assert!(
+        document.approximate_history_bytes() >= document.history_bytes(),
+        "the per-entry estimate is an upper bound of the de-duplicated total"
+    );
+
+    // A budget above the changed tiles keeps the entry: the untouched tile
+    // never made history look bigger than it is.
+    document.trim_to_byte_budget(2 * tile_bytes);
+    assert_eq!(document.history_bytes(), 2 * tile_bytes);
+    assert_eq!(document.history_cursor(), 1);
+}
+
+// Causal FIFO: pixel-bearing entries are counted against `max_depth`, and
+// eviction always takes the oldest entry, even when it is metadata. A
+// metadata step is never skipped over to keep a newer pixel entry.
+#[test]
+fn pixel_depth_counts_only_pixel_bearing_entries_and_evicts_from_zero() {
+    let mut e = DocumentCore::new();
+    e.set_max_depth(2);
+    e.apply_pixel_patch("L", sn(0), sn(1)); // pixel
+    e.apply(env(Command::AddLayer {
+        id: "meta-id".to_string(),
+        name: "meta".into(),
+        width: 4.0,
+        height: 4.0,
+        index: 0,
+        x: None,
+        y: None,
+        layer_type: None,
+        shape_params: None,
+        text_data: None,
+    }))
+    .unwrap(); // metadata
+    e.apply_pixel_patch("L", sn(1), sn(2)); // pixel
+    assert_eq!(e.entries.len(), 3, "two pixel entries fit the depth");
+    e.apply_pixel_patch("L", sn(2), sn(3)); // third pixel evicts the oldest
+    assert_eq!(e.entries[0].label, "Add Layer", "the oldest entry survived");
+    assert_eq!(
+        e.entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+        vec![2, 3, 4]
+    );
+    e.apply_pixel_patch("L", sn(3), sn(4)); // fourth pixel
+    assert_eq!(
+        e.entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+        vec![4, 5],
+        "strict FIFO drops the metadata entry before the newer pixels"
+    );
+    assert_eq!(e.cursor(), 2);
+}
+
+// Byte accounting is de-duplicated by tile identity, so a state shared by two
+// consecutive entries is not counted twice.
+#[test]
+fn history_bytes_counts_shared_tiles_once() {
+    let mut e = DocumentCore::new();
+    let a = sn(1);
+    let b = sn(2);
+    let c = sn(3);
+    e.apply_pixel_patch("L", Arc::clone(&a), Arc::clone(&b));
+    e.apply_pixel_patch("L", Arc::clone(&b), Arc::clone(&c));
+    // Three distinct 1x1 tiles of 4 bytes: a, b, c. Summing each entry's
+    // before+after would count b twice and report 16.
+    assert_eq!(e.history_bytes(), 12);
+}
+
+#[test]
+fn trim_to_byte_budget_evicts_the_oldest_entries() {
+    let mut e = DocumentCore::new();
+    let (a, b, c, d) = (sn(1), sn(2), sn(3), sn(4));
+    e.apply_pixel_patch("L", Arc::clone(&a), Arc::clone(&b));
+    e.apply_pixel_patch("L", Arc::clone(&b), Arc::clone(&c));
+    e.apply_pixel_patch("L", Arc::clone(&c), Arc::clone(&d));
+    assert_eq!(e.history_bytes(), 16);
+    e.trim_to_byte_budget(8);
+    assert_eq!(e.history_bytes(), 8);
+    assert_eq!(
+        e.entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+        vec![3]
+    );
+    assert_eq!(e.cursor(), 1);
+    e.trim_to_byte_budget(0);
+    assert!(e.entries.is_empty());
+    assert_eq!(e.cursor(), 0);
+}
+
+// A byte trim must never remove an applied entry while an unapplied redo
+// entry can go instead: the redo's `before` is not the state at the cursor.
+#[test]
+fn trim_to_byte_budget_drops_redo_before_the_applied_prefix() {
+    let mut e = DocumentCore::new();
+    let (a, b, c) = (sn(1), sn(2), sn(3));
+    e.apply_pixel_patch("L", Arc::clone(&a), Arc::clone(&b));
+    e.apply_pixel_patch("L", Arc::clone(&b), Arc::clone(&c));
+    assert!(e.undo_pixel().unwrap().2.is_some());
+    assert_eq!(e.cursor(), 1);
+    e.trim_to_byte_budget(e.history_bytes() - 4);
+    assert_eq!(e.entries.len(), 1, "the applied entry survives");
+    assert_eq!(e.cursor(), 1);
+    assert!(
+        e.redo_pixel().unwrap().2.is_none(),
+        "the redo tail was dropped, so no superseded state can be restored"
+    );
+}
+
+// The depth trim follows the same rule and never leaves the cursor past the
+// retained stream.
+#[test]
+fn a_depth_trim_drops_redo_before_the_applied_prefix() {
+    let mut e = DocumentCore::new();
+    let (a, b, c) = (sn(1), sn(2), sn(3));
+    e.apply_pixel_patch("L", Arc::clone(&a), Arc::clone(&b));
+    e.apply_pixel_patch("L", Arc::clone(&b), Arc::clone(&c));
+    assert!(e.undo_pixel().unwrap().2.is_some());
+    assert_eq!(e.cursor(), 1);
+    e.set_max_depth(1);
+    assert_eq!(e.cursor(), e.entries.len());
+    assert!(
+        e.redo_pixel().unwrap().2.is_none(),
+        "the redo tail was dropped first"
+    );
+}
+
+#[test]
+fn dropping_from_the_front_moves_the_history_floor() {
+    let mut e = DocumentCore::new();
+    let (a, b) = (sn(1), sn(2));
+    e.apply_pixel_patch("L", a, b);
+    assert_eq!(e.history_query().floor_seq, None);
+    e.trim_to_byte_budget(0);
+    assert_eq!(e.history_query().cursor, 0);
+    assert_eq!(
+        e.history_query().floor_seq,
+        Some(1),
+        "cursor 0 now sits on the after-state of entry 1"
+    );
+}
+
 // A layer invalidate that removes a pixel entry BELOW the cursor
 // (with a surviving non-pixel entry above) must DECREMENT the cursor, not
 // just clamp it. Before the fix the cursor stayed at the pre-removal value,

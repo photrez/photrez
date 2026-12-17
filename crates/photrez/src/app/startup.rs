@@ -81,6 +81,31 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Self {
         let state = AppState::empty();
+        let gpu_mode = photrez_gpu::ViewportMode::resolve(
+            std::env::var(photrez_gpu::VIEWPORT_FLAG).ok().as_deref(),
+            settings
+                .as_ref()
+                .and_then(|store| store.read(photrez_gpu::SETTINGS_KEY))
+                .as_deref(),
+            cfg!(windows),
+        );
+        let memory_limit_mb = settings
+            .as_ref()
+            .and_then(|store| store.read(services::memory::LIMIT_KEY))
+            .and_then(|value| services::memory::parse_mib(&value))
+            .and_then(|mib| u32::try_from(mib).ok());
+        let memory_limit_bytes = services::memory::limit_bytes(
+            settings
+                .as_ref()
+                .and_then(|store| store.read(services::memory::LIMIT_KEY))
+                .as_deref(),
+        );
+        let history_states = services::memory::history_states(
+            settings
+                .as_ref()
+                .and_then(|store| store.read(services::memory::HISTORY_KEY))
+                .as_deref(),
+        );
 
         cx.bind_keys([
             KeyBinding::new("ctrl-n", NewDocumentAction, None),
@@ -348,7 +373,7 @@ impl App {
             pending_new_document_focus: false,
             picker_focus: cx.focus_handle(),
             active_document: None,
-            gpu_viewport: crate::display::gpu_viewport::GpuViewport::new(),
+            gpu_viewport: crate::display::gpu_viewport::GpuViewport::new(gpu_mode),
             document_tabs: Vec::new(),
             tab_cameras: HashMap::new(),
             layer_thumbs: Vec::new(),
@@ -392,6 +417,10 @@ impl App {
             saved: None,
             saved_at: None,
             settings,
+            gpu_mode,
+            memory_limit_bytes,
+            memory_limit_mb,
+            history_states,
             sessions: SessionRegistry::default(),
             #[cfg(feature = "agent-bridge")]
             a11y_snapshot: None,

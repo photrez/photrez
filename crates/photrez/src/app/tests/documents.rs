@@ -889,3 +889,259 @@ fn document_tab_drag_ghost_renders_during_active_drag(cx: &mut gpui_kit::TestApp
     })
     .expect("test window remains open");
 }
+
+/// Fill a session's history with full-layer pixel writes.
+pub(super) fn fill_history(app: &mut App, doc_id: &str, rounds: usize) {
+    let session = app.sessions.get_mut(doc_id).expect("session is open");
+    let loaded = session.loaded_document_mut();
+    let layer_id = loaded.content_snapshot().layers[0].id.clone();
+    let (width, height) = {
+        let layer = loaded.document.get_layer(&layer_id).expect("layer");
+        (layer.width, layer.height)
+    };
+    for _ in 0..rounds {
+        loaded
+            .document
+            .write_region(
+                &layer_id,
+                0,
+                0,
+                width as usize,
+                height as usize,
+                vec![7; width as usize * height as usize * 4],
+            )
+            .expect("pixel write opens one history entry");
+    }
+}
+
+/// One cap spans every tab: the inactive tab's history is trimmed before the
+/// active tab's, and the cap holds after the pass.
+#[gpui_kit::test]
+fn the_memory_cap_evicts_inactive_history_before_the_active_tab(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            open_second_document(app, cx, &directory);
+            let ids = app.open_tab_ids_for_test();
+            let (first, second) = (ids[0].clone(), ids[1].clone());
+            fill_history(app, &first, 60);
+            fill_history(app, &second, 60);
+            assert!(
+                app.sessions
+                    .get(&first)
+                    .unwrap()
+                    .loaded_document()
+                    .document
+                    .history_bytes()
+                    > 0
+            );
+            assert!(
+                app.sessions
+                    .get(&second)
+                    .unwrap()
+                    .loaded_document()
+                    .document
+                    .history_bytes()
+                    > 0
+            );
+
+            // Isolate the history policy from derived caches: drop them, then
+            // set a cap below the inactive tab's history.
+            app.projection_cache = None;
+            app.projection_key = None;
+            app.viewport_cache.set_max_bytes(0);
+            app.gpu_viewport.set_cache_budget(0);
+            let inactive_bytes = app
+                .sessions
+                .get(&first)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            app.memory_limit_bytes = inactive_bytes / 2;
+            app.enforce_memory_policy();
+
+            let first_bytes = app
+                .sessions
+                .get(&first)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            let second_bytes = app
+                .sessions
+                .get(&second)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            assert_eq!(first_bytes, 0, "the inactive tab loses its history first");
+            assert!(second_bytes > 0, "the active tab keeps what fits");
+            assert!(second_bytes <= crate::services::memory::MIB);
+            assert!(app.memory_used_bytes() <= app.memory_limit_bytes);
+        });
+    })
+    .expect("test window remains open");
+}
+
+/// The cap is spent on history first: when history alone fits but caches plus
+/// history do not, the derived caches are evicted before any history entry.
+#[gpui_kit::test]
+fn the_cap_evicts_derived_caches_before_history(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, _cx| {
+            let doc_id = app.active_tab_id_for_test().expect("active tab");
+            fill_history(app, &doc_id, 60);
+            let history = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            assert!(history > 0);
+
+            // Derived caches with real bytes: one viewport buffer per layer
+            // and the full-resolution projection of the active document.
+            for index in 0..8 {
+                let layer_id = format!("cache-layer-{index}");
+                app.viewport_cache
+                    .layer(&doc_id, &layer_id, 1, 64, 64, || Some(vec![1; 64 * 64 * 4]));
+            }
+            let version = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_version();
+            assert!(
+                app.projection_cache_for(&doc_id, version).is_some(),
+                "the projection cache is seeded"
+            );
+            let derived = app.viewport_cache.bytes()
+                + app.gpu_viewport.cache_bytes()
+                + app.projection_cache.as_ref().unwrap().bytes();
+            assert!(derived > 0);
+
+            app.memory_limit_bytes = history + derived / 2;
+            app.enforce_memory_policy();
+
+            let history_after = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            assert_eq!(history_after, history, "history alone fits, so it stays");
+            assert!(
+                app.projection_cache.is_none(),
+                "the projection cache is evicted before history"
+            );
+            assert!(
+                app.viewport_cache.bytes() <= app.memory_limit_bytes - history,
+                "the viewport cache shrinks to what history leaves"
+            );
+            assert!(app.memory_used_bytes() <= app.memory_limit_bytes);
+        });
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+}
+
+/// A transient cap squeeze must not leave the viewport cache stuck at zero:
+/// raising the limit again lets it retain new buffers.
+#[gpui_kit::test]
+fn a_raised_cap_restores_the_viewport_cache_budget(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            let doc_id = app.active_tab_id_for_test().expect("active tab");
+            fill_history(app, &doc_id, 60);
+            let history = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            assert!(history > 0);
+
+            // A cap below the history leaves no room for viewport buffers.
+            app.memory_limit_bytes = history / 2;
+            app.enforce_memory_policy();
+            assert_eq!(
+                app.viewport_cache.bytes(),
+                0,
+                "the tight cap evicts every viewport buffer"
+            );
+            app.viewport_cache
+                .layer(&doc_id, "squeezed", 1, 64, 64, || {
+                    Some(vec![1; 64 * 64 * 4])
+                });
+            assert_eq!(
+                app.viewport_cache.bytes(),
+                0,
+                "the squeezed cache keeps no buffer"
+            );
+
+            // Raising the limit gives the viewport cache room again.
+            app.set_memory_limit(Some(4096), cx);
+            app.viewport_cache
+                .layer(&doc_id, "restored", 1, 64, 64, || {
+                    Some(vec![1; 64 * 64 * 4])
+                });
+            assert!(
+                app.viewport_cache.bytes() > 0,
+                "a raised cap lets the viewport cache retain buffers again"
+            );
+        });
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+}
+
+/// A Settings trim refreshes the History panel rows in the same step.
+#[gpui_kit::test]
+fn trimming_history_from_settings_refreshes_the_history_panel(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let mut before = 0usize;
+    let mut after = 0usize;
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            let doc_id = app.active_tab_id_for_test().expect("active tab");
+            fill_history(app, &doc_id, 60);
+            app.project_history(cx);
+            before = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_query()
+                .entries
+                .len();
+            app.set_history_states(25, cx);
+            after = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_query()
+                .entries
+                .len();
+            assert!(after < before, "the depth change trimmed history");
+        });
+        window.render_frame(cx);
+        let rows = content.read(cx).state_for_test().read(cx).history.len();
+        assert_eq!(rows, after + 1, "the panel rows follow the trimmed stream");
+    })
+    .expect("test window remains open");
+}

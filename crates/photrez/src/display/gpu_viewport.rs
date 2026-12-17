@@ -1,9 +1,9 @@
-//! Opt-in GPU viewport seam.
+//! GPU viewport seam.
 //!
-//! When `PHOTREZ_GPU_VIEWPORT=1` and the window's Direct3D 11 device is
-//! available, the canvas composites on the GPU and paints one external
-//! texture. Any refusal or failure keeps the CPU canvas path, so the document
-//! is never produced only by the GPU.
+//! When the resolved renderer is Auto (the Windows default) and the window's
+//! Direct3D 11 device is available, the canvas composites on the GPU and
+//! paints one external texture. Any refusal or failure keeps the CPU canvas
+//! path, so the document is never produced only by the GPU.
 //!
 //! The frame given to the GPU owns `Arc` clones of the layers' immutable state
 //! nodes, so it reads canonical tiles without aliasing the mutable document.
@@ -20,6 +20,7 @@ use photrez_core::pixel::Document;
 use photrez_core::raster::state_node::{StateNode, TileGrid};
 use photrez_gpu::{
     BasicAdjustment, BlendMode, FrameSource, LayerDesc, LayerTransform, TileData, Viewport,
+    ViewportMode,
 };
 
 #[cfg(windows)]
@@ -78,13 +79,9 @@ pub(crate) struct GpuViewport {
 }
 
 impl GpuViewport {
-    pub(crate) fn new() -> Self {
-        let enabled = photrez_gpu::viewport_enabled();
-        if enabled {
-            photrez_gpu::prewarm_shader_cache();
-        }
-        Self {
-            enabled,
+    pub(crate) fn new(mode: ViewportMode) -> Self {
+        let mut viewport = Self {
+            enabled: false,
             #[cfg(windows)]
             backend: None,
             failed: false,
@@ -93,6 +90,28 @@ impl GpuViewport {
             #[cfg(windows)]
             generation: None,
             shape_text: ShapeTextCache::new(),
+        };
+        viewport.set_mode(mode);
+        viewport
+    }
+
+    /// Switch renderer live from Settings. Auto enables the path and warms the
+    /// shader cache; CPU drops the GPU health and backend so the next frame
+    /// paints the CPU canvas. Non-Windows stays CPU-only.
+    pub(crate) fn set_mode(&mut self, mode: ViewportMode) {
+        let enabled = mode.enabled() && cfg!(windows);
+        self.enabled = enabled;
+        // A live switch is an explicit retry: a previous refusal must not keep
+        // the freshly chosen path off.
+        self.failed = false;
+        self.last_frame_ok = false;
+        self.uploads_deferred = false;
+        #[cfg(windows)]
+        {
+            self.backend = None;
+        }
+        if enabled {
+            photrez_gpu::prewarm_shader_cache();
         }
     }
 
@@ -114,6 +133,21 @@ impl GpuViewport {
     /// Drop every bitmap cached for one document, as on close or replace.
     pub(crate) fn evict_document(&mut self, doc_id: &str) {
         self.shape_text.evict_document(doc_id);
+    }
+
+    /// Bytes held by the shape and text bitmap cache.
+    pub(crate) fn cache_bytes(&self) -> u64 {
+        self.shape_text.bytes()
+    }
+
+    /// Re-bound the shape and text bitmap cache, evicting the oldest first.
+    pub(crate) fn set_cache_budget(&mut self, max_bytes: u64) {
+        self.shape_text.set_max_bytes(max_bytes);
+    }
+
+    /// Drop cached bitmaps of every document except the active one.
+    pub(crate) fn evict_inactive_documents(&mut self, keep: &str) {
+        self.shape_text.evict_other_documents(keep);
     }
 
     /// Whether the GPU path is active and its last frame composed. The CPU
@@ -225,7 +259,7 @@ struct ShapeTextEntry {
 }
 
 impl ShapeTextCache {
-    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024;
     const MAX_ENTRIES: usize = 32;
 
     pub(crate) fn new() -> Self {
@@ -250,15 +284,47 @@ impl ShapeTextCache {
 
     /// Drop every bitmap cached for one document, as on close or replace.
     pub(crate) fn evict_document(&mut self, doc_id: &str) {
+        self.retain_documents(|other| other != doc_id);
+    }
+
+    /// Drop every bitmap cached for a document other than `keep`.
+    pub(crate) fn evict_other_documents(&mut self, keep: &str) {
+        self.retain_documents(|other| other == keep);
+    }
+
+    fn retain_documents(&mut self, keep: impl Fn(&str) -> bool) {
         let mut kept = Vec::with_capacity(self.entries.len());
         for entry in self.entries.drain(..) {
-            if entry.doc_id == doc_id {
-                self.bytes -= entry_bytes(&entry);
-            } else {
+            if keep(&entry.doc_id) {
                 kept.push(entry);
+            } else {
+                self.bytes -= entry_bytes(&entry);
             }
         }
         self.entries = kept;
+    }
+
+    /// Bytes held by the cached bitmaps.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Re-bound the cache and evict the oldest entries down to it.
+    pub(crate) fn set_max_bytes(&mut self, max_bytes: u64) {
+        self.max_bytes = max_bytes;
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        // Keep the newest entry: a deferred mip gather stores its progress in
+        // this block, and evicting it restarts the gather every frame. One
+        // bitmap is the bounded exception; the memory policy sees its bytes.
+        while self.entries.len() > 1
+            && (self.bytes > self.max_bytes || self.entries.len() > Self::MAX_ENTRIES)
+        {
+            let oldest = self.entries.remove(0);
+            self.bytes -= entry_bytes(&oldest);
+        }
     }
 
     /// The cached bitmap for this content, or a fresh rasterization of it.
@@ -291,12 +357,7 @@ impl ShapeTextCache {
             height,
             state: Arc::clone(&state),
         });
-        while self.entries.len() > 1
-            && (self.bytes > self.max_bytes || self.entries.len() > Self::MAX_ENTRIES)
-        {
-            let oldest = self.entries.remove(0);
-            self.bytes -= entry_bytes(&oldest);
-        }
+        self.trim();
         Some((width, height, state))
     }
 }
@@ -318,6 +379,35 @@ fn state_from_bitmap(width: u32, height: u32, pixels: &[u8]) -> Option<Arc<State
 struct GpuLayer {
     desc: LayerDesc,
     state: Arc<StateNode>,
+    /// Content-derived base for preview tile ids. A rebuilt preview keeps its
+    /// upload key, so a deferred mip upload resumes after a cache eviction.
+    preview_key: Option<u64>,
+}
+
+impl GpuLayer {
+    fn block_id(&self, tx: u32, ty: u32, allocated: u64) -> u64 {
+        match self.preview_key {
+            Some(key) => {
+                let mut id = key;
+                id ^= u64::from(tx).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                id ^= u64::from(ty).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+                // Above the allocator's range, so a preview never aliases a
+                // document tile.
+                id | (1 << 63)
+            }
+            None => allocated,
+        }
+    }
+}
+
+/// Identity of one preview's content, independent of the bitmap allocation.
+fn preview_key(doc_id: &str, layer_id: &str, content_hash: u64) -> u64 {
+    let mut bytes = Vec::with_capacity(doc_id.len() + layer_id.len() + 9);
+    bytes.extend_from_slice(doc_id.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(layer_id.as_bytes());
+    bytes.extend_from_slice(&content_hash.to_le_bytes());
+    fnv(&bytes)
 }
 
 /// A frame that owns everything it reads, so it outlives the document borrow.
@@ -340,29 +430,48 @@ impl GpuDocumentFrame {
             if !layer.visible {
                 continue;
             }
-            let (width, height, state) = match layer.layer_type {
+            let (width, height, state, preview_key) = match layer.layer_type {
                 LayerType::Raster => {
                     let canonical = document.get_layer(&layer.id)?;
-                    (canonical.width, canonical.height, canonical.current_state())
+                    (
+                        canonical.width,
+                        canonical.height,
+                        canonical.current_state(),
+                        None,
+                    )
                 }
                 LayerType::Shape => {
                     let params = layer.shape_params.as_ref()?;
                     let hash = fnv(&serde_json::to_vec(params).ok()?);
-                    cache.cached(content.id, &layer.id, hash, || {
-                        photrez_core::render::rasterize_shape_preview(params)
-                    })?
+                    let (width, height, state) =
+                        cache.cached(content.id, &layer.id, hash, || {
+                            photrez_core::render::rasterize_shape_preview(params)
+                        })?;
+                    (
+                        width,
+                        height,
+                        state,
+                        Some(preview_key(content.id, &layer.id, hash)),
+                    )
                 }
                 LayerType::Text => {
                     let data = layer.text_data.as_ref()?;
                     let hash = fnv(&serde_json::to_vec(data).ok()?);
-                    cache.cached(content.id, &layer.id, hash, || {
-                        // A fresh text session paints nothing until the first
-                        // glyph arrives; the compositor draws it as 1x1 clear.
-                        if data.content.is_empty() {
-                            return Some((1, 1, vec![0, 0, 0, 0]));
-                        }
-                        photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
-                    })?
+                    let (width, height, state) =
+                        cache.cached(content.id, &layer.id, hash, || {
+                            // A fresh text session paints nothing until the first
+                            // glyph arrives; the compositor draws it as 1x1 clear.
+                            if data.content.is_empty() {
+                                return Some((1, 1, vec![0, 0, 0, 0]));
+                            }
+                            photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
+                        })?;
+                    (
+                        width,
+                        height,
+                        state,
+                        Some(preview_key(content.id, &layer.id, hash)),
+                    )
                 }
                 _ => return None,
             };
@@ -377,6 +486,7 @@ impl GpuDocumentFrame {
                     transform: layer_transform(&layer.transform),
                 },
                 state,
+                preview_key,
             });
         }
         Some(Self { layers })
@@ -426,11 +536,11 @@ impl FrameSource for GpuDocumentFrame {
     }
 
     fn tile(&self, layer: usize, lod: u32, tx: u32, ty: u32) -> Option<TileData<'_>> {
-        let state = &self.layers[layer].state;
-        let block = state.grid.tile_block(tx, ty)?;
+        let entry = self.layers.get(layer)?;
+        let block = entry.state.grid.tile_block(tx, ty)?;
         let (width, height) = block.mip_dims(lod);
         Some(TileData {
-            block_id: block.id(),
+            block_id: entry.block_id(tx, ty, block.id()),
             width,
             height,
             pixels: block.mip(lod)?,
@@ -438,8 +548,8 @@ impl FrameSource for GpuDocumentFrame {
     }
 
     fn tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
-        let state = &self.layers.get(layer)?.state;
-        Some(state.grid.tile_block(tx, ty)?.id())
+        let entry = self.layers.get(layer)?;
+        Some(entry.block_id(tx, ty, entry.state.grid.tile_block(tx, ty)?.id()))
     }
 }
 
@@ -596,13 +706,29 @@ mod tests {
 
     #[test]
     fn a_refused_frame_withdraws_health_but_keeps_the_opt_in() {
-        let mut viewport = GpuViewport::new();
+        let mut viewport = GpuViewport::new(ViewportMode::Auto);
         viewport.enabled = true;
         viewport.failed = false;
         viewport.last_frame_ok = true;
         viewport.refuse();
         assert!(!viewport.healthy());
         assert!(viewport.enabled, "a refusal is not a permanent failure");
+    }
+
+    #[test]
+    fn switching_to_cpu_drops_gpu_health_and_switching_back_re_enables() {
+        let mut viewport = GpuViewport::new(ViewportMode::Auto);
+        viewport.enabled = true;
+        viewport.last_frame_ok = true;
+        viewport.set_mode(ViewportMode::Cpu);
+        assert!(!viewport.enabled());
+        assert!(!viewport.healthy());
+        viewport.set_mode(ViewportMode::Auto);
+        assert_eq!(
+            viewport.enabled(),
+            cfg!(windows),
+            "non-Windows stays CPU-only"
+        );
     }
 
     #[test]
@@ -875,15 +1001,50 @@ mod tests {
     fn the_cache_stays_bounded_and_evicts_the_least_recently_used() {
         let document = Document::new();
         let mut cache = ShapeTextCache::new();
-        cache.max_bytes = 1;
-        for width in 1..=3 {
-            let mut params = shape_params();
-            params.width = f64::from(width);
-            let layers = [Arc::new(shape_layer("shape", params))];
+        let layers = [Arc::new(text_layer("first", text_data("A")))];
+        GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+        // Every bitmap has the same size, so this budget fits exactly one.
+        cache.set_max_bytes(cache.bytes());
+        for id in ["second", "third"] {
+            let layers = [Arc::new(text_layer(id, text_data("A")))];
             GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+            assert_eq!(cache.len(), 1, "each insert evicts the previous bitmap");
         }
-        assert_eq!(cache.len(), 1);
         assert_eq!(cache.rasters(), 3);
+    }
+
+    #[test]
+    fn a_budget_below_one_bitmap_keeps_the_newest_entry() {
+        let document = Document::new();
+        let mut cache = ShapeTextCache::new();
+        let layers = [Arc::new(shape_layer("shape", shape_params()))];
+        GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+        assert_eq!(cache.len(), 1);
+        let bytes = cache.bytes();
+        cache.set_max_bytes(0);
+        assert_eq!(
+            cache.len(),
+            1,
+            "the newest bitmap holds deferred mip progress"
+        );
+        assert_eq!(cache.bytes(), bytes);
+    }
+
+    #[test]
+    fn a_rebuilt_preview_keeps_its_upload_key() {
+        let document = Document::new();
+        let mut cache = ShapeTextCache::new();
+        let layers = [Arc::new(shape_layer("shape", shape_params()))];
+        let first = GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache)
+            .expect("frame")
+            .tile_block_id(0, 0, 0);
+        cache.evict_document("doc");
+        assert_eq!(cache.len(), 0);
+        let second = GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache)
+            .expect("frame")
+            .tile_block_id(0, 0, 0);
+        assert_eq!(first, second, "a rebuilt preview keeps its upload key");
+        assert_eq!(cache.rasters(), 2);
     }
 
     /// Whether one pixel stays inside the 1/255 contract used by the GPU

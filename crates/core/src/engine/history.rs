@@ -7,6 +7,7 @@ use crate::raster::state_node::StateNode;
 use crate::raster::tile::TilePatch;
 #[cfg(test)]
 use crate::wire::ProtocolError;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 mod payload;
@@ -118,5 +119,80 @@ impl DocumentCore {
             return Ok((Some(layer_id), Some(tiles), Some(node)));
         }
         Ok((None, None, None))
+    }
+
+    /// The before/after state pairs one entry retains for its pixel half.
+    fn entry_pixel_pairs(entry: &HistoryEntry) -> Vec<(&Arc<StateNode>, &Arc<StateNode>)> {
+        match &entry.payload {
+            EntryPayload::Pixel { before, after, .. } => vec![(before, after)],
+            EntryPayload::Native { pixel_deltas, .. } => pixel_deltas
+                .iter()
+                .map(|delta| (&delta.before, &delta.after))
+                .collect(),
+        }
+    }
+
+    /// Unique tile bytes of every history suffix: `suffix[i]` is the
+    /// de-duplicated byte total of `entries[i..]`. One pass from the newest
+    /// entry backward, counting only the blocks that differ between an
+    /// entry's before and after at each tile position: an untouched tile is
+    /// still owned by the live layer and costs the history nothing.
+    fn suffix_pixel_bytes(&self) -> Vec<u64> {
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut suffix = vec![0u64; self.entries.len() + 1];
+        for index in (0..self.entries.len()).rev() {
+            let mut bytes = 0u64;
+            for (before, after) in Self::entry_pixel_pairs(&self.entries[index]) {
+                let tiles_w = before.grid.tiles_w().max(after.grid.tiles_w());
+                let tiles_h = before.grid.tiles_h().max(after.grid.tiles_h());
+                for ty in 0..tiles_h {
+                    for tx in 0..tiles_w {
+                        let old = before.grid.tile_block(tx, ty);
+                        let new = after.grid.tile_block(tx, ty);
+                        if old.map(|block| block.id()) == new.map(|block| block.id()) {
+                            continue;
+                        }
+                        for block in [old, new].into_iter().flatten() {
+                            if seen.insert(block.id()) {
+                                bytes += block.lod0().len() as u64;
+                            }
+                        }
+                    }
+                }
+            }
+            suffix[index] = suffix[index + 1] + bytes;
+        }
+        suffix
+    }
+
+    /// Retained pixel bytes of the history stream, de-duplicated by tile
+    /// identity across every retained entry.
+    pub fn history_bytes(&self) -> u64 {
+        self.suffix_pixel_bytes().first().copied().unwrap_or(0)
+    }
+
+    /// Cheap upper-bound estimate from the per-entry costs already computed on
+    /// commit; no tile walk. Used only to skip exact accounting under budget.
+    pub fn approximate_history_bytes(&self) -> u64 {
+        self.entries
+            .iter()
+            .map(|entry| entry.memory_cost_bytes)
+            .sum()
+    }
+
+    /// Evict history until the retained pixel bytes fit `budget`. The redo
+    /// tail is unapplied, so it goes before any entry below the cursor.
+    pub fn trim_to_byte_budget(&mut self, budget: u64) {
+        while self.history_bytes() > budget {
+            if self.entries.len() > self.cursor {
+                self.entries.pop();
+            } else if !self.entries.is_empty() {
+                let oldest = self.entries.remove(0);
+                self.history_floor = Some(oldest.seq);
+                self.cursor -= 1;
+            } else {
+                break;
+            }
+        }
     }
 }

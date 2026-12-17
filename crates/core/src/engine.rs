@@ -103,9 +103,64 @@ impl DocumentCore {
     /// cursor tracks the retained stream, so it moves down with each removal.
     pub(crate) fn trim_history(&mut self) {
         while self.entries.len() > self.max_entries {
-            self.entries.remove(0);
-            self.cursor = self.cursor.saturating_sub(1);
+            if self.entries.len() > self.cursor {
+                // Unapplied redo entries are the newest history: drop them
+                // before any entry below the cursor.
+                self.entries.pop();
+            } else {
+                let oldest = self.entries.remove(0);
+                self.history_floor = Some(oldest.seq);
+                self.cursor = self.cursor.saturating_sub(1);
+            }
         }
+    }
+
+    /// Whether an entry retains pixel data: a pixel step, or a metadata step
+    /// with baked pixel deltas.
+    fn entry_has_pixels(entry: &HistoryEntry) -> bool {
+        match &entry.payload {
+            EntryPayload::Pixel { .. } => true,
+            EntryPayload::Native { pixel_deltas, .. } => !pixel_deltas.is_empty(),
+        }
+    }
+
+    /// Causal FIFO: keep at most `max_depth` pixel-bearing entries by evicting
+    /// strictly from the oldest end, so metadata and pixel undo order never
+    /// drift apart.
+    fn trim_pixel_history(&mut self) {
+        let mut pixel_entries = self
+            .entries
+            .iter()
+            .filter(|entry| Self::entry_has_pixels(entry))
+            .count();
+        while pixel_entries > self.max_depth {
+            if self.entries.len() > self.cursor {
+                // The redo tail is unapplied: drop it before removing a step
+                // below the cursor, or redo could restore a superseded state.
+                if self
+                    .entries
+                    .pop()
+                    .is_some_and(|entry| Self::entry_has_pixels(&entry))
+                {
+                    pixel_entries -= 1;
+                }
+            } else if let Some(oldest) = self.entries.first() {
+                if Self::entry_has_pixels(oldest) {
+                    pixel_entries -= 1;
+                }
+                let oldest = self.entries.remove(0);
+                self.history_floor = Some(oldest.seq);
+                self.cursor = self.cursor.saturating_sub(1);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Set the pixel-history depth and evict down to it immediately.
+    pub fn set_max_depth(&mut self, depth: usize) {
+        self.max_depth = depth;
+        self.trim_pixel_history();
     }
 
     // ── Native pixel history (unified cursor) ──────────────────────
@@ -140,12 +195,7 @@ impl DocumentCore {
             },
         });
         self.cursor = self.entries.len();
-        // Eviction: bound the pixel-only stream to `max_depth` entries.
-        // FIFO remove of the oldest entry; at the tip, cursor tracks `entries.len()`.
-        if self.entries.len() > self.max_depth {
-            self.entries.remove(0);
-            self.cursor = self.entries.len();
-        }
+        self.trim_pixel_history();
         self.trim_history();
         self.version += 1;
         self.version
@@ -167,6 +217,7 @@ impl DocumentCore {
             .sum();
         *pixel_deltas = deltas;
         entry.memory_cost_bytes = entry.memory_cost_bytes.saturating_add(cost);
+        self.trim_pixel_history();
     }
 
     pub fn invalidate_layer(&mut self, layer_id: &str) {
@@ -187,6 +238,10 @@ impl DocumentCore {
                 EntryPayload::Pixel { layer_id: l, .. } if l == layer_id
             );
             if is_layer_pixel {
+                if idx == 0 {
+                    // The floor moves to the state after the removed entry.
+                    self.history_floor = Some(entry.seq);
+                }
                 if idx < old_cursor {
                     removed_below_cursor += 1;
                 }
@@ -239,6 +294,7 @@ impl DocumentCore {
             .collect();
         HistoryQuery {
             cursor: self.cursor as u64,
+            floor_seq: self.history_floor,
             entries,
         }
     }

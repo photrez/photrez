@@ -1091,3 +1091,92 @@ fn large_multilayer_brush_and_undo_patch_their_region(cx: &mut gpui_kit::TestApp
     })
     .expect("test window remains open");
 }
+
+/// A brush commit applies the memory cap before the turn ends, whichever
+/// display arm painted the result.
+#[gpui_kit::test]
+fn a_brush_commit_enforces_the_memory_cap(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Brush, 8.0);
+        window.render_frame(cx);
+        content.update(cx, |app, _cx| {
+            app.memory_limit_bytes = 1;
+            app.projection_cache = None;
+            app.projection_key = None;
+            app.viewport_cache.set_max_bytes(0);
+            app.gpu_viewport.set_cache_budget(0);
+        });
+        drag_doc(window, (400, 300), (200.0, 150.0), (240.0, 180.0), cx);
+        content.update(cx, |app, _cx| {
+            let doc_id = app.active_tab_id_for_test().expect("active tab");
+            let history = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            assert_eq!(history, 0, "the committed history is trimmed to the cap");
+            assert!(app.memory_used_bytes() <= app.memory_limit_bytes);
+        });
+    })
+    .expect("test window remains open");
+}
+
+/// A dirty core command applies the memory cap too, not only commands that
+/// happen to go through a canvas refresh.
+#[gpui_kit::test]
+fn a_core_command_enforces_the_memory_cap(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            let doc_id = app.active_tab_id_for_test().expect("active tab");
+            super::documents::fill_history(app, &doc_id, 60);
+            assert!(
+                app.sessions
+                    .get(&doc_id)
+                    .unwrap()
+                    .loaded_document()
+                    .document
+                    .history_bytes()
+                    > 0
+            );
+            app.memory_limit_bytes = 1;
+            app.projection_cache = None;
+            app.projection_key = None;
+            app.viewport_cache.set_max_bytes(0);
+            app.gpu_viewport.set_cache_budget(0);
+            let layer_id = app
+                .active_core_layer_ids_for_test()
+                .first()
+                .cloned()
+                .expect("fixture has a layer");
+            app.apply_core_command(
+                &doc_id,
+                photrez_core::protocol::Command::Rename {
+                    id: layer_id,
+                    name: "renamed".to_owned(),
+                },
+                true,
+                cx,
+            )
+            .expect("the command applies");
+            let history = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            assert_eq!(history, 0, "the command path applies the cap");
+            assert!(app.memory_used_bytes() <= app.memory_limit_bytes);
+        });
+    })
+    .expect("test window remains open");
+}
