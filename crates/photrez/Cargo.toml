@@ -82,6 +82,9 @@ required-features = ["agent-bridge"]
 [dev-dependencies]
 # The live bridge tests drive the headless adapter through its own crate.
 photrez-agent = { path = "../agent" }
+# Enables the test-only Direct3D device and readback for the mixed-frame parity
+# test; no production build turns this feature on.
+photrez-gpu = { path = "../gpu", features = ["test-support"] }
 # Session tests inject save-path failures through the storage hooks.
 photrez-storage = { path = "../storage", features = ["test-hooks"] }
 # Parses the embedded face for the glyph-coverage gate (`i18n::tests::

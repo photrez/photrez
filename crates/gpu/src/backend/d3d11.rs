@@ -1313,5 +1313,106 @@ fn subresource_index(mip: u32, array_slice: u32, mip_levels: u32) -> u32 {
     mip + array_slice * mip_levels
 }
 
+/// Test-only: a real device from the hardware driver, or WARP.
+#[cfg(feature = "test-support")]
+pub fn create_test_device() -> Option<ID3D11Device> {
+    use windows::Win32::Graphics::Direct3D::{
+        D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    };
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+    };
+
+    let levels = [
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+    ];
+    for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+        let mut device = None;
+        let mut level = D3D_FEATURE_LEVEL(0);
+        let created = unsafe {
+            D3D11CreateDevice(
+                None,
+                driver,
+                windows::Win32::Foundation::HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                Some(&mut level),
+                None,
+            )
+        };
+        if created.is_ok() {
+            return device;
+        }
+    }
+    None
+}
+
+/// Read a texture back as row-major RGBA8.
+#[cfg(any(test, feature = "test-support"))]
+fn read_texture(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    texture: &ID3D11Texture2D,
+    width: u32,
+    height: u32,
+) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
+    };
+
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut staging = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging)) }.ok()?;
+    let staging: ID3D11Texture2D = staging?;
+    unsafe { context.CopyResource(&staging, texture) };
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.ok()?;
+    let mut out = vec![0u8; (width * height * 4) as usize];
+    for row in 0..height as usize {
+        let source = unsafe {
+            std::slice::from_raw_parts(
+                (mapped.pData as *const u8).add(row * mapped.RowPitch as usize),
+                (width * 4) as usize,
+            )
+        };
+        out[row * width as usize * 4..(row + 1) * width as usize * 4].copy_from_slice(source);
+    }
+    unsafe { context.Unmap(&staging, 0) };
+    Some(out)
+}
+
+#[cfg(feature = "test-support")]
+impl GpuBackend {
+    /// Test-only: the presented texture as row-major RGBA8.
+    pub fn read_presented_rgba(&self, presented: &PresentedTexture) -> Option<Vec<u8>> {
+        read_texture(
+            &self.device,
+            &self.context,
+            &presented.texture,
+            presented.width,
+            presented.height,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests;

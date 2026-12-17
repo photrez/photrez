@@ -885,4 +885,102 @@ mod tests {
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.rasters(), 3);
     }
+
+    /// Whether one pixel stays inside the 1/255 contract used by the GPU
+    /// differential tests: an alpha step of at most one, and an
+    /// alpha-weighted colour step within one plus that alpha fraction.
+    fn pixel_within_parity(gpu: [u8; 4], cpu: [u8; 4]) -> bool {
+        let da = gpu[3].abs_diff(cpu[3]);
+        if da > 1 {
+            return false;
+        }
+        (0..3).all(|channel| {
+            let g = f64::from(gpu[channel]) * f64::from(gpu[3]) / 255.0;
+            let c = f64::from(cpu[channel]) * f64::from(cpu[3]) / 255.0;
+            let tolerance = 1.0 + f64::from(da) * f64::from(gpu[channel].max(cpu[channel])) / 255.0;
+            (g - c).abs() <= tolerance
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_mixed_frame_composites_on_direct3d_within_parity_of_the_cpu_compositor() {
+        let Some(device) = photrez_gpu::create_test_device() else {
+            panic!("no Direct3D device from hardware or WARP");
+        };
+        let mut backend = photrez_gpu::GpuBackend::new(&device, 1).expect("gpu backend");
+        backend.set_upload_budget(std::time::Duration::MAX);
+
+        let shape = shape_params();
+        let text = text_data("Hi");
+        let mut raster = raster_layer("raster");
+        raster.width = 64.0;
+        raster.height = 64.0;
+        let mut text_layer = text_layer("text", text);
+        text_layer.transform.x = 8.0;
+        text_layer.transform.y = 8.0;
+        let layers = [
+            Arc::new(text_layer),
+            Arc::new(shape_layer("shape", shape)),
+            Arc::new(raster),
+        ];
+        let view = DocumentView {
+            id: "doc",
+            name: "Doc",
+            width: 64.0,
+            height: 64.0,
+            layers: &layers,
+            selection: None,
+        };
+        let mut document = Document::new();
+        let mut pattern = vec![0u8; 64 * 64 * 4];
+        for (index, pixel) in pattern.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = index as u32 % 64;
+            let y = index as u32 / 64;
+            *pixel = [
+                (x * 4) as u8,
+                (y * 4) as u8,
+                128,
+                if (x + y).is_multiple_of(7) { 160 } else { 255 },
+            ];
+        }
+        document
+            .resize_layer("raster", 64, 64, pattern)
+            .expect("layer");
+
+        let mut cache = ShapeTextCache::new();
+        let frame = GpuDocumentFrame::new(&view, &document, &mut cache).expect("mixed frame");
+        let viewport = Viewport {
+            texture_width: 64,
+            texture_height: 64,
+            document_width: 64,
+            document_height: 64,
+            page_x: 0.0,
+            page_y: 0.0,
+            page_width: 64.0,
+            page_height: 64.0,
+        };
+        let presented = backend.compose(&frame, viewport, None).expect("compose");
+        let gpu = backend.read_presented_rgba(&presented).expect("readback");
+        let cpu = photrez_core::render::compositor::composite_view_with_font_data(
+            view,
+            &document,
+            Some(crate::INTER),
+        )
+        .expect("cpu composite");
+        assert_eq!((cpu.width, cpu.height), (64, 64));
+        assert_eq!(gpu.len(), cpu.pixels.len());
+        for (index, (g, c)) in gpu
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(cpu.pixels.as_chunks::<4>().0)
+            .enumerate()
+        {
+            assert!(
+                pixel_within_parity(*g, *c),
+                "pixel {index}: gpu {g:?} vs cpu {c:?}"
+            );
+        }
+    }
 }
