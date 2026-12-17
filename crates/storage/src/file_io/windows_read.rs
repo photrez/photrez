@@ -13,6 +13,7 @@ use std::ptr;
 type Handle = *mut c_void;
 const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
 const OBJ_DONT_REPARSE: u32 = 0x0000_1000;
+const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
 const FILE_OPEN: u32 = 0x0000_0001;
 const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
@@ -104,18 +105,18 @@ unsafe extern "system" {
 #[derive(Debug)]
 pub(super) struct DirectoryHandle(OwnedHandle);
 
-// The drive/UNC root is opened once with OBJ_DONT_REPARSE; descendants are
-// always opened relative to that handle. DOS-device and UNC-provider root
-// resolution itself is performed by the Windows I/O manager.
+// The drive/UNC root is opened once; descendants are always opened relative
+// to that handle. DOS-device and UNC-provider root resolution itself is
+// performed by the Windows I/O manager.
 pub(super) fn directory_identity(_handle: &DirectoryHandle) -> Option<(u64, u64)> {
-    // The component-wise OBJ_DONT_REPARSE traversal from the canonical root
+    // The component-wise OBJ_DONT_REPARSE traversal below the canonical root
     // is the binding on Windows; no stable handle identity is exposed here.
     None
 }
 
 pub(super) fn open_directory_path(path: &Path) -> Result<DirectoryHandle, ServiceError> {
     let (root_path, names) = root_and_components(path)?;
-    let mut current = open_nt(None, &root_path, true)?;
+    let mut current = open_directory_nt(None, &root_path)?;
     for name in names {
         current = open_directory_at(&current, &name)?;
     }
@@ -158,7 +159,12 @@ pub(super) fn open_file_at(parent: &DirectoryHandle, name: &OsStr) -> Result<Fil
 
 fn open_file_under(parent: &OwnedHandle, name: &OsStr) -> Result<File, ServiceError> {
     validate_leaf(name)?;
-    let handle = open_nt(Some(parent.as_raw_handle()), name, false)?;
+    let parent = parent.as_raw_handle();
+    // Open the reparse point itself first, so a name-surrogate leaf is seen
+    // and rejected instead of followed.
+    let handle = open_nt(Some(parent), name, false, FILE_OPEN_REPARSE_POINT)?;
+    let handle = follow_content_reparse_point(parent, name, handle)?;
+    verify_handle(&handle, false)?;
     Ok(File::from(handle))
 }
 
@@ -174,13 +180,44 @@ pub(super) fn open_read_file(path: &Path) -> Result<File, ServiceError> {
 
 fn open_directory_at(parent: &OwnedHandle, name: &OsStr) -> Result<OwnedHandle, ServiceError> {
     validate_leaf(name)?;
-    open_nt(Some(parent.as_raw_handle()), name, true)
+    open_directory_nt(Some(parent.as_raw_handle()), name)
+}
+
+fn open_directory_nt(root: Option<Handle>, name: &OsStr) -> Result<OwnedHandle, ServiceError> {
+    let handle = open_nt(root, name, true, FILE_OPEN_REPARSE_POINT)?;
+    verify_handle(&handle, true)?;
+    Ok(handle)
+}
+
+fn open_attributes(root: Option<Handle>) -> u32 {
+    // `\??\X:` is an object-manager symlink to the volume device, and Windows
+    // 10 19045 rejects OBJ_DONT_REPARSE on that root open. Relative opens below
+    // a verified directory handle keep it: a single component there must never
+    // be traversed as a reparse point.
+    if root.is_some() {
+        OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE
+    } else {
+        OBJ_CASE_INSENSITIVE
+    }
+}
+
+fn is_name_surrogate_reparse_tag(tag: u32) -> bool {
+    tag & REPARSE_TAG_NAME_SURROGATE != 0
+}
+
+fn is_reparse_point(attributes: &FileAttributeTagInfo) -> bool {
+    attributes.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+fn reparse_point_error() -> ServiceError {
+    ServiceError::Validation("Read path contains a reparse point".to_owned())
 }
 
 fn open_nt(
     root: Option<Handle>,
     name: &OsStr,
     directory: bool,
+    reparse_option: u32,
 ) -> Result<OwnedHandle, ServiceError> {
     let mut wide: Vec<u16> = name.encode_wide().collect();
     let byte_length = wide
@@ -204,13 +241,13 @@ fn open_nt(
         length: size_of::<ObjectAttributes>() as u32,
         root_directory: root.unwrap_or(ptr::null_mut()),
         object_name: &mut unicode_name,
-        attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        attributes: open_attributes(root),
         security_descriptor: ptr::null_mut(),
         security_quality_of_service: ptr::null_mut(),
     };
     let mut output = ptr::null_mut();
     let mut status_block = MaybeUninit::<IoStatusBlock>::zeroed();
-    let create_options = FILE_OPEN_REPARSE_POINT
+    let create_options = reparse_option
         | FILE_SYNCHRONOUS_IO_NONALERT
         | if directory {
             FILE_DIRECTORY_FILE
@@ -259,17 +296,38 @@ fn open_nt(
     }
     // SAFETY: NtCreateFile succeeded and returned a unique live kernel handle; OwnedHandle closes it.
     let handle = unsafe { OwnedHandle::from_raw_handle(output) };
-    verify_handle(&handle, directory)?;
     Ok(handle)
 }
 
-fn verify_handle(handle: &OwnedHandle, directory: bool) -> Result<(), ServiceError> {
-    let raw = handle.as_raw_handle();
+/// A non-name-surrogate reparse point (CompactOS/WOF, cloud placeholder) is
+/// content metadata on the file itself, not a path redirection. Opening with
+/// FILE_OPEN_REPARSE_POINT only exposes the reparse data, so reopen the same
+/// validated leaf through it and let the filter driver serve the real bytes.
+/// A leaf swapped to a name surrogate in between is rejected, not followed.
+fn follow_content_reparse_point(
+    parent: Handle,
+    name: &OsStr,
+    handle: OwnedHandle,
+) -> Result<OwnedHandle, ServiceError> {
+    let attributes = attribute_tag(&handle)?;
+    if !is_reparse_point(&attributes) || is_name_surrogate_reparse_tag(attributes.reparse_tag) {
+        return Ok(handle);
+    }
+    drop(handle);
+    let reopened = open_nt(Some(parent), name, false, 0)?;
+    let attributes = attribute_tag(&reopened)?;
+    if is_reparse_point(&attributes) && is_name_surrogate_reparse_tag(attributes.reparse_tag) {
+        return Err(reparse_point_error());
+    }
+    Ok(reopened)
+}
+
+fn attribute_tag(handle: &OwnedHandle) -> Result<FileAttributeTagInfo, ServiceError> {
     let mut attributes = FileAttributeTagInfo::default();
-    // SAFETY: raw is a live owned handle and attributes points to a writable, correctly sized struct.
+    // SAFETY: handle is live and owned, and attributes is a writable, correctly sized struct.
     let ok = unsafe {
         GetFileInformationByHandleEx(
-            raw,
+            handle.as_raw_handle(),
             FILE_ATTRIBUTE_TAG_INFO_CLASS,
             &mut attributes as *mut _ as *mut c_void,
             size_of::<FileAttributeTagInfo>() as u32,
@@ -278,10 +336,14 @@ fn verify_handle(handle: &OwnedHandle, directory: bool) -> Result<(), ServiceErr
     if ok == 0 {
         return Err(ServiceError::Io(io::Error::last_os_error()));
     }
-    if attributes.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(ServiceError::Validation(
-            "Read path contains a reparse point".to_owned(),
-        ));
+    Ok(attributes)
+}
+
+fn verify_handle(handle: &OwnedHandle, directory: bool) -> Result<(), ServiceError> {
+    let raw = handle.as_raw_handle();
+    let attributes = attribute_tag(handle)?;
+    if is_reparse_point(&attributes) && is_name_surrogate_reparse_tag(attributes.reparse_tag) {
+        return Err(reparse_point_error());
     }
 
     let mut standard = FileStandardInfo::default();
@@ -309,7 +371,7 @@ fn verify_handle(handle: &OwnedHandle, directory: bool) -> Result<(), ServiceErr
 
 fn nt_status_error(status: i32) -> ServiceError {
     if status == STATUS_REPARSE_POINT_ENCOUNTERED || status == STATUS_STOPPED_ON_SYMLINK {
-        return ServiceError::Validation("Read path contains a reparse point".to_owned());
+        return reparse_point_error();
     }
     if status == STATUS_FILE_IS_A_DIRECTORY {
         return ServiceError::Validation("Read path must be a regular file".to_owned());
@@ -390,5 +452,51 @@ fn validate_leaf(name: &OsStr) -> Result<(), ServiceError> {
         Err(ServiceError::Validation(
             "Read path has an invalid file component".to_owned(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, is_name_surrogate_reparse_tag, open_attributes,
+    };
+    use std::ffi::c_void;
+    use std::ptr;
+
+    // IO_REPARSE_TAG_SYMLINK and IO_REPARSE_TAG_MOUNT_POINT are name
+    // surrogates: the I/O manager substitutes their target for the path.
+    const SYMLINK: u32 = 0xA000_000C;
+    const MOUNT_POINT: u32 = 0xA000_0003;
+    // IO_REPARSE_TAG_WOF (CompactOS) and IO_REPARSE_TAG_CLOUD (OneDrive) are
+    // content metadata on the file itself, not path redirections.
+    const WOF: u32 = 0x8000_0017;
+    const CLOUD: u32 = 0x9000_001A;
+
+    #[test]
+    fn root_open_attributes_omit_dont_reparse() {
+        let attributes = open_attributes(None);
+        assert_eq!(attributes & OBJ_DONT_REPARSE, 0);
+        assert_ne!(attributes & OBJ_CASE_INSENSITIVE, 0);
+    }
+
+    #[test]
+    fn child_open_attributes_require_dont_reparse() {
+        let attributes = open_attributes(Some(ptr::dangling_mut::<c_void>()));
+        assert_ne!(attributes & OBJ_DONT_REPARSE, 0);
+        assert_ne!(attributes & OBJ_CASE_INSENSITIVE, 0);
+    }
+
+    #[test]
+    fn name_surrogate_reparse_tags_are_recognized() {
+        for tag in [SYMLINK, MOUNT_POINT] {
+            assert!(is_name_surrogate_reparse_tag(tag), "{tag:#010X}");
+        }
+    }
+
+    #[test]
+    fn non_surrogate_reparse_tags_are_allowed() {
+        for tag in [WOF, CLOUD] {
+            assert!(!is_name_surrogate_reparse_tag(tag), "{tag:#010X}");
+        }
     }
 }
