@@ -316,9 +316,10 @@ impl ShapeTextCache {
     }
 
     fn trim(&mut self) {
-        // A caller-owned Arc keeps the current frame drawable, so the cache
-        // may empty fully under a budget smaller than one bitmap.
-        while !self.entries.is_empty()
+        // Keep the newest entry: a deferred mip gather stores its progress in
+        // this block, and evicting it restarts the gather every frame. One
+        // bitmap is the bounded exception; the memory policy sees its bytes.
+        while self.entries.len() > 1
             && (self.bytes > self.max_bytes || self.entries.len() > Self::MAX_ENTRIES)
         {
             let oldest = self.entries.remove(0);
@@ -1013,21 +1014,20 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_below_one_bitmap_empties_the_cache() {
+    fn a_budget_below_one_bitmap_keeps_the_newest_entry() {
         let document = Document::new();
         let mut cache = ShapeTextCache::new();
         let layers = [Arc::new(shape_layer("shape", shape_params()))];
         GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
         assert_eq!(cache.len(), 1);
+        let bytes = cache.bytes();
         cache.set_max_bytes(0);
         assert_eq!(
             cache.len(),
-            0,
-            "the last bitmap is evictable under pressure"
+            1,
+            "the newest bitmap holds deferred mip progress"
         );
-        assert_eq!(cache.bytes(), 0);
-        GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
-        assert_eq!(cache.rasters(), 2, "an evicted bitmap is rebuilt on demand");
+        assert_eq!(cache.bytes(), bytes);
     }
 
     #[test]
@@ -1038,7 +1038,7 @@ mod tests {
         let first = GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache)
             .expect("frame")
             .tile_block_id(0, 0, 0);
-        cache.set_max_bytes(0);
+        cache.evict_document("doc");
         assert_eq!(cache.len(), 0);
         let second = GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache)
             .expect("frame")
