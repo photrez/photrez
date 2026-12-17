@@ -902,6 +902,13 @@ mod tests {
         })
     }
 
+    #[test]
+    fn the_parity_contract_allows_one_step_and_rejects_two() {
+        assert!(pixel_within_parity([0, 0, 0, 255], [1, 0, 0, 255]));
+        assert!(!pixel_within_parity([0, 0, 0, 255], [2, 0, 0, 255]));
+        assert!(!pixel_within_parity([0, 0, 0, 100], [0, 0, 0, 102]));
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_mixed_frame_composites_on_direct3d_within_parity_of_the_cpu_compositor() {
