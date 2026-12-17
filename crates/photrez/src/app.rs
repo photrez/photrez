@@ -613,6 +613,7 @@ impl App {
         if let Some(drag) = self.group_transform_drag.clone() {
             let _ = self.preview_transform_group(&drag.members, &drag.previews, cx);
         }
+        self.restore_cpu_slider_preview(cx);
         if self
             .active_document
             .as_ref()

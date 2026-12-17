@@ -499,6 +499,24 @@ impl App {
         active_doc_id.as_deref() == Some(preview.doc_id.as_str())
     }
 
+    /// Reinstall the active preview on the CPU after the GPU viewport refuses
+    /// mid-drag: the canvas no longer shows the constant-buffer value.
+    pub(crate) fn restore_cpu_slider_preview(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.gpu_slider_preview) {
+            return;
+        }
+        let Some(update) = self
+            .last_slider_preview_update
+            .or(self.pending_slider_update)
+        else {
+            return;
+        };
+        if !self.schedule_slider_preview(update, cx) {
+            // Keep the value pending so the release still commits it.
+            self.pending_slider_update = Some(update);
+        }
+    }
+
     fn schedule_slider_preview(
         &mut self,
         update: PendingSliderUpdate,
