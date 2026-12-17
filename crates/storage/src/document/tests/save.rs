@@ -3,8 +3,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::document::DocumentSaveSnapshot;
 use crate::file_io::{FileIo, LocalFileIo};
-use crate::save_stream::SaveStream;
+use crate::save_stream::{PublishMode, SaveStream};
 use photrez_core::pixel::export::encode_image;
 use photrez_core::ptz::file::PtzDocument;
 
@@ -459,6 +460,142 @@ fn a_non_finite_layer_placement_is_detected_before_publication() {
     assert!(
         !super::super::layer_placement_is_finite(&layer),
         "a non-finite coordinate must be refused"
+    );
+}
+
+/// The snapshot crosses to the background thread.
+#[test]
+fn a_save_snapshot_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<DocumentSaveSnapshot>();
+}
+
+/// The streaming snapshot writes the same archive as the synchronous save.
+#[test]
+fn save_snapshot_writes_the_same_archive_as_save_to() {
+    let top = png_rgba(1, 1, &[0, 0, 255, 255]);
+    let bottom = png_rgba(2, 1, &[255, 0, 0, 255, 255, 0, 0, 255]);
+    let metadata = document_json(
+        vec![
+            raster_layer("layer-top", 1, 1),
+            raster_layer("layer-bottom", 2, 1),
+        ],
+        2,
+        1,
+    );
+    let loaded = load(archive(&[
+        ("document.json", &metadata),
+        ("layers/layer-top.png", &top),
+        ("layers/layer-bottom.png", &bottom),
+    ]))
+    .expect("two raster layers load");
+
+    let directory = TestDir::new();
+    let files = file_io(directory.path());
+    let sync_path = directory.path().join("sync.ptz");
+    loaded
+        .save_to(&files, &sync_path, &SaveStream)
+        .expect("synchronous save");
+
+    let snapshot = loaded.save_snapshot().expect("snapshot captures");
+    assert_eq!(snapshot.document_id(), loaded.document_id());
+    let snapshot_path = directory.path().join("snapshot.ptz");
+    snapshot
+        .write_to(&files, &snapshot_path, &SaveStream, PublishMode::Replace)
+        .expect("snapshot save");
+
+    for name in [
+        "document.json",
+        "layers/layer-top.png",
+        "layers/layer-bottom.png",
+    ] {
+        assert_eq!(
+            read_entry(&sync_path, name),
+            read_entry(&snapshot_path, name),
+            "{name} must match the synchronous save"
+        );
+    }
+}
+
+/// A later canonical replacement cannot change captured pixels.
+#[test]
+fn a_save_snapshot_keeps_the_pixels_it_captured() {
+    let mut loaded = load(single_raster_archive("layer-1", 1, 1, &PNG_1X1)).expect("fixture loads");
+    let original = loaded
+        .document
+        .get_layer("layer-1")
+        .expect("canonical pixels")
+        .snapshot_region(0, 0, 1, 1);
+    let snapshot = loaded.save_snapshot().expect("snapshot captures");
+    loaded
+        .document
+        .add_layer("layer-1", 1, 1, vec![255, 0, 0, 255])
+        .expect("canonical buffer is replaced");
+
+    let directory = TestDir::new();
+    let path = save_path(directory.path());
+    let files = file_io(directory.path());
+    snapshot
+        .write_to(&files, &path, &SaveStream, PublishMode::Replace)
+        .expect("snapshot saves");
+
+    let png = read_entry(&path, "layers/layer-1.png");
+    let mut decoded = [0u8; 4];
+    photrez_core::pixel::export::decode_png_into(&png, &mut decoded)
+        .expect("the saved PNG decodes");
+    assert_eq!(decoded, original.as_slice());
+}
+
+/// MEASURED 4K/4-layer stall; ignored because it encodes four 4K PNGs.
+#[test]
+#[ignore = "allocates 4K x 4 layers and encodes four PNGs; run on demand"]
+fn measure_4k_four_layer_save_stall() {
+    let (w, h) = (4096u32, 4096u32);
+    let pixels: Vec<u8> = (0..(w as usize * h as usize * 4))
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let layer_ids = ["layer-0", "layer-1", "layer-2", "layer-3"];
+    let png = png_rgba(w, h, &pixels);
+    let metadata = document_json(
+        layer_ids.iter().map(|id| raster_layer(id, w, h)).collect(),
+        w,
+        h,
+    );
+    let mut entries: Vec<(&str, &[u8])> = vec![("document.json", &metadata)];
+    for id in layer_ids {
+        entries.push((Box::leak(format!("layers/{id}.png").into_boxed_str()), &png));
+    }
+    let loaded = load(archive(&entries)).expect("4K four-layer document loads");
+
+    let directory = TestDir::new();
+    let files = file_io(directory.path());
+    let path = save_path(directory.path());
+
+    let start = std::time::Instant::now();
+    let snapshot = loaded.save_snapshot().expect("4K snapshot captures");
+    let snapshot_ms = start.elapsed();
+
+    let start = std::time::Instant::now();
+    loaded
+        .save_to(&files, &path, &SaveStream)
+        .expect("4K document saves");
+    let save_ms = start.elapsed();
+
+    let start = std::time::Instant::now();
+    snapshot
+        .write_to(&files, &path, &SaveStream, PublishMode::Replace)
+        .expect("4K snapshot writes");
+    let write_ms = start.elapsed();
+
+    eprintln!(
+        "MEASURED 4K/4L UI-thread stall: save_snapshot {:.1} ms; sync save_to {:.1} ms; snapshot write {:.1} ms",
+        snapshot_ms.as_secs_f64() * 1000.0,
+        save_ms.as_secs_f64() * 1000.0,
+        write_ms.as_secs_f64() * 1000.0,
+    );
+    assert!(
+        snapshot_ms * 10 < save_ms,
+        "capturing must be far cheaper than encoding and writing"
     );
 }
 

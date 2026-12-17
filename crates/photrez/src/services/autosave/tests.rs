@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::services::autosave::{AutosaveManifest, AutosaveStore};
+use crate::services::autosave::{AutosaveManifest, AutosaveStore, autosave_interval_secs};
 use crate::services::document::load_document_candidate;
 use crate::services::file_io::{FileIo, LocalFileIo};
 use crate::services::save_stream::SaveStream;
@@ -37,6 +38,60 @@ fn dirty_fixture(directory: &TestDirectory) -> (LocalFileIo, SessionRegistry, Pa
         .mark_dirty("bounded-raster-doc")
         .expect("session is dirty");
     (files, sessions, source_path)
+}
+
+#[test]
+fn the_interval_accepts_only_offered_choices() {
+    assert_eq!(autosave_interval_secs(None), 60);
+    assert_eq!(autosave_interval_secs(Some("0")), 0);
+    assert_eq!(autosave_interval_secs(Some("180")), 180);
+    assert_eq!(autosave_interval_secs(Some("300")), 300);
+    assert_eq!(autosave_interval_secs(Some("61")), 60);
+    assert_eq!(autosave_interval_secs(Some("junk")), 60);
+}
+
+#[test]
+fn clearing_unused_cache_protects_dirty_recovery_and_removes_orphans() {
+    let directory = TestDirectory::new();
+    let store = AutosaveStore::new(directory.path());
+    fs::create_dir_all(store.autosave_dir()).expect("autosave directory is created");
+    for (id, name) in [("keep", "Keep"), ("stale", "Stale")] {
+        store
+            .record_manifest_entry(id, name, 1)
+            .expect("entry is recorded");
+        fs::write(store.archive_path(id).unwrap(), id).expect("archive is written");
+    }
+    fs::write(store.autosave_dir().join("orphan.ptz"), b"orphan").expect("orphan archive");
+    fs::write(store.autosave_dir().join("unlisted-keep.ptz"), b"keep").expect("unlisted archive");
+    fs::write(store.autosave_dir().join("manifest.json.tmp-1-1"), b"temp").expect("orphan temp");
+
+    let protected: HashSet<String> = ["keep".to_owned(), "unlisted-keep".to_owned()].into();
+    assert_eq!(store.clear_unused_cache(&protected).unwrap(), 3);
+
+    assert!(store.archive_path("keep").unwrap().exists());
+    assert!(store.autosave_dir().join("unlisted-keep.ptz").exists());
+    assert!(!store.archive_path("stale").unwrap().exists());
+    assert!(!store.autosave_dir().join("orphan.ptz").exists());
+    assert!(!store.autosave_dir().join("manifest.json.tmp-1-1").exists());
+    assert_eq!(read_ids(&store), ["keep"]);
+}
+
+#[test]
+fn removing_an_orphan_archive_also_drops_its_manifest_entry() {
+    let directory = TestDirectory::new();
+    let store = AutosaveStore::new(directory.path());
+    fs::create_dir_all(store.autosave_dir()).expect("autosave directory is created");
+    store
+        .record_manifest_entry("doc", "Doc", 1)
+        .expect("entry is recorded");
+    fs::write(store.archive_path("doc").unwrap(), b"archive").expect("archive is written");
+
+    store
+        .remove_orphan_archive("doc")
+        .expect("the orphan is removed");
+
+    assert!(!store.archive_path("doc").unwrap().exists());
+    assert!(read_ids(&store).is_empty());
 }
 
 #[test]

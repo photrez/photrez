@@ -533,6 +533,8 @@ pub struct PerformanceSnapshot {
     /// `None` is `Auto`.
     pub memory_limit_mb: Option<u32>,
     pub history_states: usize,
+    /// Seconds between autosaves; `0` is Off.
+    pub autosave_interval_secs: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]

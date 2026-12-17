@@ -9,11 +9,13 @@
 //! access. Project bytes enter only through the approved `FileIo` boundary.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use photrez_core::document::content::{DocumentView, LayerType, PtzLayer};
 use photrez_core::pixel::export::encode_image;
 use photrez_core::ptz::file::PtzDocument;
 use photrez_core::raster::PixelLayer;
+use photrez_core::raster::state_node::StateNode;
 
 use crate::error::ServiceError;
 use crate::file_io::FileIo;
@@ -176,6 +178,12 @@ impl LoadedDocument {
         save_stream: &SaveStream,
         mode: PublishMode,
     ) -> Result<PathBuf, ServiceError> {
+        self.save_snapshot()?
+            .write_to(files, path, save_stream, mode)
+    }
+
+    /// Captures metadata and shared layer states, without copying pixels.
+    pub fn save_snapshot(&self) -> Result<DocumentSaveSnapshot, ServiceError> {
         let content = self.document.view();
         // A gradient fill without its definition would serialize as solid
         // and silently change kind on reload. The no-replace path refuses
@@ -195,37 +203,49 @@ impl LoadedDocument {
         let document = self.live_document(content)?;
         let document_json = document
             .to_json()
-            .map_err(|error| validation(format!("cannot serialize document.json: {error}")))?;
-        let layers = self.raster_pngs(content)?;
-
-        let target = files.authorize_save_target(path)?;
-        // The caller's relative path can be Unicode while the authorized
-        // absolute path is not, for example when the working directory has a
-        // non-Unicode name. The agent reply must name the file it wrote, so
-        // refuse before publishing.
-        if matches!(mode, PublishMode::NoReplace) && target.as_path().to_str().is_none() {
-            return Err(ServiceError::Validation(
-                "output path must be valid Unicode so the reply can name the saved file".into(),
-            ));
-        }
-        // The authorizer normalizes `..` segments; the caller must receive the
-        // path its file actually landed at, not the raw spelling.
-        let authorized_path = target.as_path().to_path_buf();
-        let handle = match mode {
-            PublishMode::Replace => save_stream.begin(target, document_json.as_bytes())?,
-            PublishMode::NoReplace => {
-                save_stream.begin_no_replace(target, document_json.as_bytes())?
+            .map_err(|error| validation(format!("cannot serialize document.json: {error}")))?
+            .into_bytes();
+        let mut rasters = Vec::new();
+        for layer in content.layers {
+            if !matches!(layer.layer_type, LayerType::Raster) {
+                continue;
             }
-        };
-        for (layer_id, png) in &layers {
-            if let Err(error) = save_stream.write_layer(handle, layer_id, png) {
-                return Err(cleanup_failed_save(save_stream, handle, error));
+            ptz_limits::validate_layer_id(&layer.id)?;
+            let width = integer_dimension(layer.width, MAX_LAYER_DIMENSION, "raster width")?;
+            let height = integer_dimension(layer.height, MAX_LAYER_DIMENSION, "raster height")?;
+            if (width == 0) != (height == 0) {
+                return Err(validation("raster dimensions must both be zero or nonzero"));
             }
+            let canonical = self
+                .document
+                .get_layer(&layer.id)
+                .ok_or_else(|| validation("canonical raster pixels are missing"))?;
+            if (canonical.width, canonical.height) != (width, height) {
+                return Err(validation(
+                    "canonical pixel dimensions do not match raster metadata",
+                ));
+            }
+            // A validated 0x0 raster carries no pixels and no archive entry.
+            if width == 0 {
+                if canonical.grid().tile_count() > 0 {
+                    return Err(validation("an empty raster must not carry pixel bytes"));
+                }
+                continue;
+            }
+            // Refuse an over-limit raster before the background write starts.
+            ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))?;
+            rasters.push(SnapshotRaster {
+                layer_id: layer.id.clone(),
+                width,
+                height,
+                state: canonical.current_state(),
+            });
         }
-        if let Err(error) = save_stream.end(handle) {
-            return Err(cleanup_failed_save(save_stream, handle, error));
-        }
-        Ok(authorized_path)
+        Ok(DocumentSaveSnapshot {
+            document_id: content.id.to_owned(),
+            document_json,
+            rasters,
+        })
     }
 
     /// The file envelope for the live canonical content.
@@ -291,59 +311,88 @@ impl LoadedDocument {
             dirty: false,
         })
     }
+}
 
-    /// Encode every raster layer, in content order. Shape and text layers are
-    /// carried by `document.json`; adjustment and group layers never reach a
-    /// loaded document because the loader refuses them.
-    fn raster_pngs(
+/// One raster layer: identity, dimensions, and the state captured for the save.
+struct SnapshotRaster {
+    layer_id: String,
+    width: u32,
+    height: u32,
+    state: Arc<StateNode>,
+}
+
+/// An O(1) save capture: metadata bytes plus shared layer states, no pixel copies.
+pub struct DocumentSaveSnapshot {
+    document_id: String,
+    document_json: Vec<u8>,
+    rasters: Vec<SnapshotRaster>,
+}
+
+impl DocumentSaveSnapshot {
+    pub fn document_id(&self) -> &str {
+        &self.document_id
+    }
+
+    /// Writes the capture, streaming one raster at a time to bound peak RAM.
+    pub fn write_to(
         &self,
-        content: DocumentView<'_>,
-    ) -> Result<Vec<(String, Vec<u8>)>, ServiceError> {
-        let mut layers = Vec::new();
-        for layer in content.layers {
-            if !matches!(layer.layer_type, LayerType::Raster) {
-                continue;
-            }
-            ptz_limits::validate_layer_id(&layer.id)?;
-            let width = integer_dimension(layer.width, MAX_LAYER_DIMENSION, "raster width")?;
-            let height = integer_dimension(layer.height, MAX_LAYER_DIMENSION, "raster height")?;
-            if (width == 0) != (height == 0) {
-                return Err(validation("raster dimensions must both be zero or nonzero"));
-            }
-            let canonical = self
-                .document
-                .get_layer(&layer.id)
-                .ok_or_else(|| validation("canonical raster pixels are missing"))?;
-            if (canonical.width, canonical.height) != (width, height) {
-                return Err(validation(
-                    "canonical pixel dimensions do not match raster metadata",
-                ));
-            }
-            // A validated 0x0 raster carries no pixels and no archive entry.
-            // Check it before the decoder limit, which rejects zero dimensions.
-            if width == 0 {
-                if canonical.grid().tile_count() > 0 {
-                    return Err(validation("an empty raster must not carry pixel bytes"));
-                }
-                continue;
-            }
+        files: &dyn FileIo,
+        path: &Path,
+        save_stream: &SaveStream,
+        mode: PublishMode,
+    ) -> Result<PathBuf, ServiceError> {
+        let target = files.authorize_save_target(path)?;
+        // The caller's relative path can be Unicode while the authorized
+        // absolute path is not, for example when the working directory has a
+        // non-Unicode name. The agent reply must name the file it wrote, so
+        // refuse before publishing.
+        if matches!(mode, PublishMode::NoReplace) && target.as_path().to_str().is_none() {
+            return Err(ServiceError::Validation(
+                "output path must be valid Unicode so the reply can name the saved file".into(),
+            ));
+        }
+        // The authorizer normalizes `..` segments; the caller must receive the
+        // path its file actually landed at, not the raw spelling.
+        let authorized_path = target.as_path().to_path_buf();
+        let handle = match mode {
+            PublishMode::Replace => save_stream.begin(target, &self.document_json)?,
+            PublishMode::NoReplace => save_stream.begin_no_replace(target, &self.document_json)?,
+        };
+        for raster in &self.rasters {
             let expected_size =
-                ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))?;
+                ptz_limits::decoded_rgba_bytes(u64::from(raster.width), u64::from(raster.height))?;
             let expected_size = usize::try_from(expected_size)
                 .map_err(|_| resource_limit("canonical raster size does not fit in memory"))?;
-            // The save boundary is a cold I/O path: materialize the sparse grid
-            // once for the encoder.
-            let row_major = canonical.to_row_major();
+            // Cold I/O path: materialize this grid once for the encoder.
+            let row_major = raster.state.to_row_major();
             if row_major.len() != expected_size {
-                return Err(validation(
-                    "canonical raster byte count does not match its dimensions",
+                return Err(cleanup_failed_save(
+                    save_stream,
+                    handle,
+                    validation("canonical raster byte count does not match its dimensions"),
                 ));
             }
-            let png = encode_image(width, height, &row_major, "png", 100)
-                .map_err(|error| validation(format!("cannot encode raster PNG: {error}")))?;
-            layers.push((layer.id.clone(), png));
+            let png = match encode_image(raster.width, raster.height, &row_major, "png", 100) {
+                Ok(png) => png,
+                Err(error) => {
+                    return Err(cleanup_failed_save(
+                        save_stream,
+                        handle,
+                        validation(format!("cannot encode raster PNG: {error}")),
+                    ));
+                }
+            };
+            let write = save_stream.write_layer(handle, &raster.layer_id, &png);
+            drop(png);
+            drop(row_major);
+            if let Err(error) = write {
+                return Err(cleanup_failed_save(save_stream, handle, error));
+            }
         }
-        Ok(layers)
+        if let Err(error) = save_stream.end(handle) {
+            return Err(cleanup_failed_save(save_stream, handle, error));
+        }
+        Ok(authorized_path)
     }
 }
 

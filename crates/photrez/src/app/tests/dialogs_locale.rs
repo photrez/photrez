@@ -539,6 +539,27 @@ fn performance_settings_persist_and_apply(cx: &mut gpui_kit::TestAppContext) {
         );
         assert_eq!(content.read(cx).history_states, 100);
         assert_eq!(content.read(cx).memory_limit_mb, Some(2048));
+
+        window.click("settings-autosave", cx);
+        window.render_frame(cx);
+        window.click("settings-autosave-option-2", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            settings
+                .read(crate::services::autosave::INTERVAL_KEY)
+                .as_deref(),
+            Some("180"),
+            "3 minutes is stored as seconds"
+        );
+        assert_eq!(content.read(cx).autosave_interval_secs, 180);
+
+        window.click("settings-clear-cache", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).viewport_cache.bytes(),
+            0,
+            "the button reaches the cache sweep"
+        );
     })
     .expect("test window remains open");
 }

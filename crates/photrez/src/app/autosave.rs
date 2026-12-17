@@ -1,24 +1,47 @@
-//! The auto-save timer: every 60 s every dirty session is written to the
-//! app-cache autosave store. The status is surfaced in
-//! the footer; failure never closes or mutates a document.
+//! The auto-save timer: on every interval each dirty session is captured on
+//! the UI thread and written to the app-cache autosave store in the
+//! background. The status is surfaced in the footer; failure never closes or
+//! mutates a document.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use gpui_kit::Context;
+use gpui_kit::{AppContext as _, Context};
 
-use crate::services::autosave::AutosaveStore;
+use crate::services::autosave::{AutosaveArchive, AutosaveStore};
+use crate::services::document::DocumentSaveSnapshot;
 use crate::services::error::ServiceError;
 use crate::services::file_io::FileIo;
 use crate::services::save_stream::SaveStream;
+use crate::services::settings::SettingsStore;
 use crate::state::{AutosaveStatus, RecoveryEntry};
 
 use super::App;
 
-const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(60);
+/// One document captured for an off-thread autosave write.
+struct AutosaveJob {
+    doc_id: String,
+    display_name: String,
+    revision: u64,
+    snapshot: DocumentSaveSnapshot,
+}
+
+/// The write outcome returned to the UI thread for one captured document.
+struct AutosaveResult {
+    job: AutosaveJob,
+    outcome: Result<AutosaveArchive, ServiceError>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 impl App {
     /// Write every dirty session now and project the outcome into the footer.
+    #[cfg(test)]
     pub(crate) fn autosave_now(&mut self, cache_root: &Path, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             state.autosave_status = AutosaveStatus::Saving;
@@ -83,7 +106,7 @@ impl App {
         }
     }
 
-    /// Start the 60 s autosave loop when an app-cache directory exists.
+    /// Start the autosave loop when an app-cache directory exists.
     pub(crate) fn start_autosave_timer(&mut self, cx: &mut Context<Self>) {
         // Tests mount the app without a cache root; they must not write the
         // real user cache or inherit a recovery prompt from another run.
@@ -91,17 +114,34 @@ impl App {
             return;
         };
         // Opportunistic 7-day cleanup for stale autosaves (best effort).
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_millis() as u64)
-            .unwrap_or(0);
-        let _ = AutosaveStore::new(&cache_root).cleanup_stale(now_ms);
+        let _ = AutosaveStore::new(&cache_root).cleanup_stale(now_ms());
+        self.restart_autosave_timer(cx);
+    }
+
+    /// Drop the running loop and start one for the current interval.
+    fn restart_autosave_timer(&mut self, cx: &mut Context<Self>) {
+        self.autosave_task = None;
+        if self.autosave_interval_secs == 0 {
+            return;
+        }
+        let Some(cache_root) = self.autosave_cache_root.clone() else {
+            return;
+        };
         let task = cx.spawn(async move |weak, cx| {
             loop {
-                cx.background_executor().timer(AUTOSAVE_INTERVAL).await;
-                let root: PathBuf = cache_root.clone();
+                let secs = match weak.update(cx, |app, _| app.autosave_interval_secs) {
+                    Ok(secs) => secs,
+                    Err(_) => break,
+                };
+                if secs == 0 {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_secs(secs))
+                    .await;
+                let root = cache_root.clone();
                 if weak
-                    .update(cx, |app, cx| app.autosave_now(&root, cx))
+                    .update(cx, |app, cx| app.autosave_async(&root, cx))
                     .is_err()
                 {
                     break;
@@ -109,6 +149,157 @@ impl App {
             }
         });
         self.autosave_task = Some(task);
+    }
+
+    /// Apply an autosave interval and persist it. `0` is Off.
+    pub(crate) fn set_autosave_interval(&mut self, secs: u64, cx: &mut Context<Self>) {
+        let secs = if crate::services::autosave::INTERVAL_CHOICES.contains(&secs) {
+            secs
+        } else {
+            crate::services::autosave::DEFAULT_INTERVAL_SECS
+        };
+        self.autosave_interval_secs = secs;
+        if let Some(settings) = &self.settings {
+            settings.write(crate::services::autosave::INTERVAL_KEY, &secs.to_string());
+        }
+        self.restart_autosave_timer(cx);
+        self.refresh_performance_snapshot(cx);
+        cx.notify();
+    }
+
+    /// Captures dirty sessions in O(1) and writes them off the UI thread.
+    pub(crate) fn autosave_async(&mut self, cache_root: &Path, cx: &mut Context<Self>) {
+        if self.autosave_in_flight {
+            return;
+        }
+        let file_io = match self.ensure_file_io() {
+            Ok(file_io) => file_io,
+            Err(error) => {
+                self.report_autosave_error(ServiceError::Internal(error), cx);
+                return;
+            }
+        };
+        let mut jobs = Vec::new();
+        let mut capture_error = None;
+        for session in self.sessions.dirty_sessions() {
+            match session.loaded_document().save_snapshot() {
+                Ok(snapshot) => jobs.push(AutosaveJob {
+                    doc_id: session.doc_id().to_owned(),
+                    display_name: session.display_name().to_owned(),
+                    revision: session.revision(),
+                    snapshot,
+                }),
+                Err(error) => {
+                    if capture_error.is_none() {
+                        capture_error = Some(error);
+                    }
+                }
+            }
+        }
+        if jobs.is_empty() {
+            if let Some(error) = capture_error {
+                self.report_autosave_error(error, cx);
+            }
+            return;
+        }
+        let cache_root = cache_root.to_path_buf();
+        let store = AutosaveStore::new(&cache_root);
+        self.autosave_in_flight = true;
+        self.state.update(cx, |state, _| {
+            state.autosave_status = AutosaveStatus::Saving;
+            state.autosave_error = None;
+        });
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let results = cx
+                .background_spawn(async move {
+                    jobs.into_iter()
+                        .map(|job| {
+                            let outcome = store.write_archive_snapshot(
+                                &job.doc_id,
+                                &job.snapshot,
+                                file_io.as_ref(),
+                                &SaveStream,
+                            );
+                            AutosaveResult { job, outcome }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = weak.update(cx, |app, cx| {
+                app.finish_autosave(&cache_root, results, capture_error, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Records wanted archives; drops ones a save or close superseded mid-write.
+    fn finish_autosave(
+        &mut self,
+        cache_root: &Path,
+        results: Vec<AutosaveResult>,
+        capture_error: Option<ServiceError>,
+        cx: &mut Context<Self>,
+    ) {
+        let store = AutosaveStore::new(cache_root);
+        let saved_at = now_ms();
+        let mut first_error = capture_error;
+        for AutosaveResult { job, outcome } in results {
+            match outcome {
+                Ok(AutosaveArchive { warning }) => {
+                    // A save or close after the capture makes this archive stale.
+                    let keep = self.sessions.get(&job.doc_id).is_some_and(|session| {
+                        !session.is_closed()
+                            && session.is_dirty()
+                            && session.saved_revision() <= job.revision
+                    });
+                    if !keep {
+                        if let Err(error) = store.remove_orphan_archive(&job.doc_id)
+                            && first_error.is_none()
+                        {
+                            first_error = Some(error);
+                        }
+                        continue;
+                    }
+                    if let Err(error) =
+                        store.record_manifest_entry(&job.doc_id, &job.display_name, saved_at)
+                        && first_error.is_none()
+                    {
+                        first_error = Some(error);
+                    }
+                    if let Some(warning) = warning
+                        && first_error.is_none()
+                    {
+                        first_error = Some(ServiceError::Published(warning));
+                    }
+                }
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        self.autosave_in_flight = false;
+        self.state.update(cx, |state, _| match first_error {
+            Some(error) => {
+                state.autosave_status = AutosaveStatus::Error;
+                state.autosave_error = Some(error.to_string());
+            }
+            None => {
+                state.autosave_status = AutosaveStatus::Saved;
+                state.autosave_error = None;
+            }
+        });
+        cx.notify();
+    }
+
+    fn report_autosave_error(&mut self, error: ServiceError, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, _| {
+            state.autosave_status = AutosaveStatus::Error;
+            state.autosave_error = Some(error.to_string());
+        });
+        cx.notify();
     }
 
     /// Offer recoverable autosaves at startup. A malformed/empty manifest
@@ -321,7 +512,7 @@ impl App {
     /// Point the store at a directory the test owns, so a mounted prompt
     /// exercises the real buttons without touching the user cache.
     #[cfg(test)]
-    pub(crate) fn use_autosave_cache_root_for_test(&mut self, root: PathBuf) {
+    pub(crate) fn use_autosave_cache_root_for_test(&mut self, root: std::path::PathBuf) {
         self.autosave_cache_root = Some(root);
     }
 }

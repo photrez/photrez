@@ -68,12 +68,10 @@ impl DocumentSession {
         self.source_path.as_deref()
     }
 
-    #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
 
-    #[cfg(test)]
     pub(crate) fn saved_revision(&self) -> u64 {
         self.saved_revision
     }

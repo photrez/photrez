@@ -2,8 +2,12 @@
 //! and the prompt at the next start can restore, keep or delete the archives.
 
 use super::*;
+use crate::app::SaveDocument;
+use crate::services::autosave::{AutosaveStore, INTERVAL_KEY, autosave_interval_secs};
 use crate::services::error::ServiceError;
 use crate::services::file_io::SaveTarget;
+use crate::services::settings::FileSettings;
+use crate::state::AutosaveStatus;
 use gpui_kit::test::TestWindowExt as _;
 mod offer;
 
@@ -116,12 +120,7 @@ fn startup_recovery_restores_autosaves_as_unsaved_tabs(cx: &mut gpui_kit::TestAp
     );
 }
 
-/// RED proof: before the deferral, the startup bridge replaced Recovery with
-/// AgentConsent, so the recovery prompt never appeared on an opted-in launch.
-/// The first dialog assertion fails on that old behavior; the last one fails
-/// without the release from the dialog-close path. Green: the test now runs
-/// the same orchestration as production, so a startup that loses the ordering
-/// fails here instead of passing on a hand-deferred consent.
+/// Recovery stays in front of consent, and closing it releases the consent.
 #[cfg(feature = "agent-bridge")]
 #[gpui_kit::test]
 fn agent_consent_waits_until_the_recovery_prompt_closes(cx: &mut gpui_kit::TestAppContext) {
@@ -609,6 +608,239 @@ fn explicit_open_and_startup_recovery_coexist_at_startup(cx: &mut gpui_kit::Test
         );
     })
     .expect("test window remains open");
+}
+
+/// The sweep records the archive only after the background write returns.
+#[gpui_kit::test]
+fn async_autosave_writes_the_archive_and_records_it(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let cache = directory.path().join("async-cache");
+    std::fs::create_dir(&cache).expect("cache directory");
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.mark_active_document_dirty_for_test()
+                .expect("the session is dirty");
+            app.autosave_async(&cache, cx);
+            assert!(app.autosave_in_flight, "the sweep owns the store");
+        });
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            assert!(!app.autosave_in_flight, "the sweep reports back");
+            assert_eq!(
+                app.state_for_test().read(cx).autosave_status,
+                AutosaveStatus::Saved
+            );
+        });
+    })
+    .expect("test window remains open");
+
+    let entries = AutosaveStore::new(&cache).list().expect("manifest reads");
+    assert_eq!(entries.len(), 1, "the archive is recorded");
+    assert!(
+        cache
+            .join("autosave")
+            .join(format!("{}.ptz", entries[0].doc_id()))
+            .is_file()
+    );
+}
+
+/// A second call while one sweep runs is skipped.
+#[gpui_kit::test]
+fn autosave_async_skips_while_a_sweep_is_in_flight(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let cache = directory.path().join("busy-cache");
+    std::fs::create_dir(&cache).expect("cache directory");
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.mark_active_document_dirty_for_test()
+                .expect("the session is dirty");
+            app.autosave_in_flight = true;
+            app.autosave_async(&cache, cx);
+            assert!(app.autosave_in_flight);
+        });
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    assert!(
+        !cache.join("autosave").exists(),
+        "the skipped sweep writes nothing"
+    );
+}
+
+/// Ctrl+S mid-flight must not leave a recovery entry.
+#[gpui_kit::test]
+fn a_save_while_autosave_is_in_flight_drops_the_archive(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let cache = directory.path().join("save-race-cache");
+    std::fs::create_dir(&cache).expect("cache directory");
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.mark_active_document_dirty_for_test()
+                .expect("the session is dirty");
+            app.autosave_async(&cache, cx);
+            app.save_document_action(&SaveDocument, cx);
+        });
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+
+    let store = AutosaveStore::new(&cache);
+    assert!(
+        store.list().expect("manifest reads").is_empty(),
+        "the saved state has no recovery entry"
+    );
+    assert!(
+        !cache
+            .join("autosave")
+            .join("bounded-raster-doc.ptz")
+            .exists(),
+        "the stale archive is removed"
+    );
+}
+
+/// A saved revision newer than the capture invalidates the archive.
+#[gpui_kit::test]
+fn an_edit_and_save_past_the_captured_revision_drops_the_archive(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let cache = directory.path().join("revision-race-cache");
+    std::fs::create_dir(&cache).expect("cache directory");
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.mark_active_document_dirty_for_test()
+                .expect("the session is dirty");
+            app.autosave_async(&cache, cx);
+            app.mark_active_document_dirty_for_test()
+                .expect("an edit while the archive writes");
+            app.save_document_action(&SaveDocument, cx);
+            app.mark_active_document_dirty_for_test()
+                .expect("another edit keeps the session dirty");
+        });
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+
+    let store = AutosaveStore::new(&cache);
+    assert!(
+        store.list().expect("manifest reads").is_empty(),
+        "a newer saved revision invalidates the archive"
+    );
+}
+
+/// A closed session leaves no recovery entry.
+#[gpui_kit::test]
+fn a_close_while_autosave_is_in_flight_drops_the_archive(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let cache = directory.path().join("close-race-cache");
+    std::fs::create_dir(&cache).expect("cache directory");
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.mark_active_document_dirty_for_test()
+                .expect("the session is dirty");
+            app.autosave_async(&cache, cx);
+            let doc_id = app
+                .active_document_id_for_test()
+                .expect("a document is open");
+            app.sessions.discard(&doc_id).expect("the session closes");
+        });
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+
+    assert!(
+        AutosaveStore::new(&cache)
+            .list()
+            .expect("manifest reads")
+            .is_empty(),
+        "a closed session is not offered for recovery"
+    );
+}
+
+/// The interval persists and reaches the settings snapshot.
+#[gpui_kit::test]
+fn the_autosave_interval_round_trips_through_settings(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let settings_path = directory.path().join("settings.json");
+    let settings = FileSettings::at(settings_path.clone());
+    let (window, content) = mount_settings_app(cx, settings, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.set_autosave_interval(180, cx);
+            assert_eq!(app.autosave_interval_secs, 180);
+            assert_eq!(app.performance_snapshot().autosave_interval_secs, 180);
+            app.set_autosave_interval(0, cx);
+            assert_eq!(app.autosave_interval_secs, 0);
+        });
+    })
+    .expect("test window remains open");
+
+    let reloaded = FileSettings::at(settings_path);
+    assert_eq!(reloaded.read(INTERVAL_KEY).as_deref(), Some("0"));
+    assert_eq!(autosave_interval_secs(Some("180")), 180);
+    assert_eq!(autosave_interval_secs(Some("junk")), 60);
+}
+
+/// Unused archives go; open dirty recovery and cache budgets stay.
+#[gpui_kit::test]
+fn clear_cache_keeps_open_dirty_recovery_and_drops_unused_archives(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let cache = directory.path().join("clear-cache");
+    let autosave_dir = cache.join("autosave");
+    std::fs::create_dir_all(&autosave_dir).expect("autosave directory");
+    let store = AutosaveStore::new(&cache);
+    store
+        .record_manifest_entry("stale-doc", "Stale", 1)
+        .expect("stale entry is recorded");
+    std::fs::write(autosave_dir.join("stale-doc.ptz"), b"stale").expect("stale archive");
+    std::fs::write(autosave_dir.join("orphan.ptz"), b"orphan").expect("orphan archive");
+    std::fs::write(autosave_dir.join("manifest.json.tmp-1-1"), b"temp").expect("orphan temp");
+
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.use_autosave_cache_root_for_test(cache.clone());
+            app.mark_active_document_dirty_for_test()
+                .expect("the session is dirty");
+            app.autosave_dirty_sessions(&cache)
+                .expect("the dirty recovery is written");
+            let _ = app
+                .viewport_cache
+                .layer("doc", "layer", 0, 1, 1, || Some(vec![7; 4]));
+            assert!(app.viewport_cache.bytes() > 0);
+            app.clear_caches(cx);
+            assert_eq!(app.viewport_cache.bytes(), 0, "buffers are dropped");
+            assert!(app.projection_cache.is_none());
+            assert_eq!(app.gpu_viewport.cache_bytes(), 0);
+        });
+    })
+    .expect("test window remains open");
+
+    assert!(
+        autosave_dir.join("bounded-raster-doc.ptz").is_file(),
+        "open dirty recovery is protected"
+    );
+    assert!(!autosave_dir.join("stale-doc.ptz").exists());
+    assert!(!autosave_dir.join("orphan.ptz").exists());
+    assert!(!autosave_dir.join("manifest.json.tmp-1-1").exists());
+    let remaining = store.list().expect("manifest reads");
+    assert_eq!(
+        remaining
+            .iter()
+            .map(|entry| entry.doc_id())
+            .collect::<Vec<_>>(),
+        vec!["bounded-raster-doc"]
+    );
 }
 
 #[gpui_kit::test]

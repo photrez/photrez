@@ -21,7 +21,33 @@ impl App {
             gpu_auto: self.gpu_viewport.enabled(),
             memory_limit_mb: self.memory_limit_mb,
             history_states: self.history_states,
+            autosave_interval_secs: self.autosave_interval_secs,
         }
+    }
+
+    /// Clears derived caches and unused autosave archives; open dirty recovery stays.
+    pub(crate) fn clear_caches(&mut self, cx: &mut Context<Self>) {
+        self.viewport_cache.clear();
+        self.projection_cache = None;
+        self.projection_key = None;
+        self.gpu_viewport.clear_shape_text_cache();
+        if !self.autosave_in_flight
+            && let Some(root) = self.autosave_cache_root.clone()
+        {
+            let protected = self
+                .sessions
+                .dirty_sessions()
+                .iter()
+                .map(|session| session.doc_id().to_owned())
+                .collect();
+            if let Err(error) =
+                crate::services::autosave::AutosaveStore::new(&root).clear_unused_cache(&protected)
+            {
+                self.set_status_error(Some(format!("Clear Cache: {error}")), cx);
+            }
+        }
+        self.refresh_performance_snapshot(cx);
+        cx.notify();
     }
 
     pub(crate) fn refresh_performance_snapshot(&mut self, cx: &mut Context<Self>) {
