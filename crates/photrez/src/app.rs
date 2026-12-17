@@ -244,8 +244,9 @@ pub struct App {
     /// Focus target for the colour picker's hex field and keys.
     pub(crate) picker_focus: gpui_kit::FocusHandle,
     pub(crate) active_document: Option<ActiveDocument>,
-    /// Opt-in GPU viewport state: the backend, its device generation and the
-    /// last frame's health. Default OFF unless `PHOTREZ_GPU_VIEWPORT=1`.
+    /// GPU viewport state: the backend, its device generation and the last
+    /// frame's health. The renderer resolves from `PHOTREZ_GPU_VIEWPORT`, the
+    /// stored preference, then the platform default (Auto on Windows).
     pub(crate) gpu_viewport: GpuViewport,
     /// Open-document tab order and per-document camera (the viewport is
     /// session state, restored when the tab becomes active again).

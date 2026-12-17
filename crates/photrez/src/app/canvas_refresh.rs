@@ -865,6 +865,8 @@ impl App {
                 }
                 EditRefresh::Full => self.refresh_after_edit(cx)?,
             }
+            // The command added history; the cap applies after every arm.
+            self.enforce_memory_policy();
         }
         Ok(())
     }
@@ -1173,7 +1175,11 @@ impl App {
     /// Build or reuse the full-resolution source cache for a projection; buffers are
     /// keyed by layer epoch, so an edit that leaves a layer's pixels untouched reuses
     /// the shared buffer instead of copying it.
-    fn projection_cache_for(&mut self, doc_id: &str, version: u64) -> Option<Arc<ProjectionCache>> {
+    pub(super) fn projection_cache_for(
+        &mut self,
+        doc_id: &str,
+        version: u64,
+    ) -> Option<Arc<ProjectionCache>> {
         if let Some(cache) = &self.projection_cache
             && cache.doc_id == doc_id
             && cache.version == version

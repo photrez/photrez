@@ -1,9 +1,9 @@
-//! Opt-in GPU viewport seam.
+//! GPU viewport seam.
 //!
-//! When `PHOTREZ_GPU_VIEWPORT=1` and the window's Direct3D 11 device is
-//! available, the canvas composites on the GPU and paints one external
-//! texture. Any refusal or failure keeps the CPU canvas path, so the document
-//! is never produced only by the GPU.
+//! When the resolved renderer is Auto (the Windows default) and the window's
+//! Direct3D 11 device is available, the canvas composites on the GPU and
+//! paints one external texture. Any refusal or failure keeps the CPU canvas
+//! path, so the document is never produced only by the GPU.
 //!
 //! The frame given to the GPU owns `Arc` clones of the layers' immutable state
 //! nodes, so it reads canonical tiles without aliasing the mutable document.
@@ -259,7 +259,7 @@ struct ShapeTextEntry {
 }
 
 impl ShapeTextCache {
-    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024;
     const MAX_ENTRIES: usize = 32;
 
     pub(crate) fn new() -> Self {

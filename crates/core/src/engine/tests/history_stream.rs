@@ -229,6 +229,43 @@ fn pixel_history_eviction_bounds_at_50() {
     assert!(e.entries.len() <= 50, "still bounded");
 }
 
+// History bytes count only the tile blocks a step actually changed. A
+// untouched live tile is shared by before/after and costs nothing, so one
+// small edit on a large layer cannot evict the whole history.
+#[test]
+fn history_bytes_ignores_untouched_tiles_of_a_multi_tile_layer() {
+    use crate::pixel::Document;
+
+    let (width, height) = (512u32, 256u32);
+    let mut pattern = vec![0u8; (width * height * 4) as usize];
+    for (index, pixel) in pattern.chunks_mut(4).enumerate() {
+        pixel[0] = (index % 251) as u8;
+        pixel[3] = 255;
+    }
+    let mut document = Document::new();
+    document
+        .resize_layer("L", width, height, pattern)
+        .expect("layer");
+    document
+        .write_region("L", 0, 0, 256, 256, vec![9; 256 * 256 * 4])
+        .expect("one tile edited");
+
+    // Only the edited tile's before and after blocks are retained. The other
+    // tile is untouched and still owned by the live layer.
+    let tile_bytes = 256u64 * 256 * 4;
+    assert_eq!(document.history_bytes(), 2 * tile_bytes);
+    assert!(
+        document.approximate_history_bytes() >= document.history_bytes(),
+        "the per-entry estimate is an upper bound of the de-duplicated total"
+    );
+
+    // A budget above the changed tiles keeps the entry: the untouched tile
+    // never made history look bigger than it is.
+    document.trim_to_byte_budget(2 * tile_bytes);
+    assert_eq!(document.history_bytes(), 2 * tile_bytes);
+    assert_eq!(document.history_cursor(), 1);
+}
+
 // Causal FIFO: pixel-bearing entries are counted against `max_depth`, and
 // eviction always takes the oldest entry, even when it is metadata. A
 // metadata step is never skipped over to keep a newer pixel entry.

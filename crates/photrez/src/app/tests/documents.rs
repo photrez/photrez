@@ -891,7 +891,7 @@ fn document_tab_drag_ghost_renders_during_active_drag(cx: &mut gpui_kit::TestApp
 }
 
 /// Fill a session's history with full-layer pixel writes.
-fn fill_history(app: &mut App, doc_id: &str, rounds: usize) {
+pub(super) fn fill_history(app: &mut App, doc_id: &str, rounds: usize) {
     let session = app.sessions.get_mut(doc_id).expect("session is open");
     let loaded = session.loaded_document_mut();
     let layer_id = loaded.content_snapshot().layers[0].id.clone();
@@ -981,6 +981,74 @@ fn the_memory_cap_evicts_inactive_history_before_the_active_tab(cx: &mut gpui_ki
             assert!(second_bytes <= crate::services::memory::MIB);
             assert!(app.memory_used_bytes() <= app.memory_limit_bytes);
         });
+    })
+    .expect("test window remains open");
+}
+
+/// The cap is spent on history first: when history alone fits but caches plus
+/// history do not, the derived caches are evicted before any history entry.
+#[gpui_kit::test]
+fn the_cap_evicts_derived_caches_before_history(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, _cx| {
+            let doc_id = app.active_tab_id_for_test().expect("active tab");
+            fill_history(app, &doc_id, 60);
+            let history = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            assert!(history > 0);
+
+            // Derived caches with real bytes: one viewport buffer per layer
+            // and the full-resolution projection of the active document.
+            for index in 0..8 {
+                let layer_id = format!("cache-layer-{index}");
+                app.viewport_cache
+                    .layer(&doc_id, &layer_id, 1, 64, 64, || Some(vec![1; 64 * 64 * 4]));
+            }
+            let version = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_version();
+            assert!(
+                app.projection_cache_for(&doc_id, version).is_some(),
+                "the projection cache is seeded"
+            );
+            let derived = app.viewport_cache.bytes()
+                + app.gpu_viewport.cache_bytes()
+                + app.projection_cache.as_ref().unwrap().bytes();
+            assert!(derived > 0);
+
+            app.memory_limit_bytes = history + derived / 2;
+            app.enforce_memory_policy();
+
+            let history_after = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            assert_eq!(history_after, history, "history alone fits, so it stays");
+            assert!(
+                app.projection_cache.is_none(),
+                "the projection cache is evicted before history"
+            );
+            assert!(
+                app.viewport_cache.bytes() <= app.memory_limit_bytes - history,
+                "the viewport cache shrinks to what history leaves"
+            );
+            assert!(app.memory_used_bytes() <= app.memory_limit_bytes);
+        });
+        window.render_frame(cx);
     })
     .expect("test window remains open");
 }

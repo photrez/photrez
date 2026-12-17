@@ -62,11 +62,19 @@ impl App {
 
     /// Apply a memory cap (MiB, `None` for Auto) and evict down to it.
     pub(crate) fn set_memory_limit(&mut self, limit_mb: Option<u32>, cx: &mut Context<Self>) {
+        let previous = self.memory_limit_bytes;
         self.memory_limit_mb = limit_mb;
         self.memory_limit_bytes = match limit_mb {
             Some(mib) => u64::from(mib) * memory::MIB,
             None => memory::auto_limit_bytes(memory::physical_ram_bytes()),
         };
+        if self.memory_limit_bytes > previous {
+            // A raised cap restores the shape/text headroom it can afford.
+            self.gpu_viewport.set_cache_budget(
+                crate::display::gpu_viewport::ShapeTextCache::MAX_BYTES
+                    .min(self.memory_limit_bytes / 2),
+            );
+        }
         if let Some(settings) = &self.settings {
             settings.write(
                 memory::LIMIT_KEY,
@@ -99,21 +107,14 @@ impl App {
     /// Keep one byte cap across every tab: derived caches first, then the
     /// oldest history on inactive tabs, and the active tab last.
     pub(crate) fn enforce_memory_policy(&mut self) {
+        use crate::display::gpu_viewport::ShapeTextCache;
+
         let cap = self.memory_limit_bytes;
         let active = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
 
-        // Derived caches are rebuildable, so they shrink before history.
+        // Shape and text bitmaps of inactive tabs are the cheapest to lose.
         if let Some(active) = &active {
             self.gpu_viewport.evict_inactive_documents(active);
-        }
-        if self.gpu_viewport.cache_bytes() > cap {
-            self.gpu_viewport.set_cache_budget(cap / 2);
-        }
-        let viewport_cap = cap.saturating_sub(self.gpu_viewport.cache_bytes());
-        self.viewport_cache.set_max_bytes(viewport_cap);
-        if self.viewport_cache.bytes() + self.gpu_viewport.cache_bytes() > cap {
-            self.projection_cache = None;
-            self.projection_key = None;
         }
 
         // The per-entry costs are already on each history entry, so the common
@@ -129,11 +130,42 @@ impl App {
                     .approximate_history_bytes()
             })
             .sum();
-        let derived = self.viewport_cache.bytes() + self.gpu_viewport.cache_bytes();
+        let derived = self.viewport_cache.bytes()
+            + self.gpu_viewport.cache_bytes()
+            + self
+                .projection_cache
+                .as_ref()
+                .map_or(0, |cache| cache.bytes());
         if derived + approximate <= cap {
+            self.gpu_viewport
+                .set_cache_budget(ShapeTextCache::MAX_BYTES.min(cap / 2));
             return;
         }
 
+        let history: u64 = self
+            .document_tabs
+            .iter()
+            .filter_map(|id| self.sessions.get(id))
+            .map(|session| session.loaded_document().document.history_bytes())
+            .sum();
+        if derived + history > cap {
+            // 1. The projection cache holds full-resolution layer states.
+            self.projection_cache = None;
+            self.projection_key = None;
+            // 2. Viewport buffers shrink to what history leaves.
+            self.viewport_cache
+                .set_max_bytes(cap.saturating_sub(history));
+            // 3. Shape/text bitmaps: inactive are gone; bound the rest.
+            let shape_target = ShapeTextCache::MAX_BYTES
+                .min(cap / 2)
+                .min(cap.saturating_sub(history + self.viewport_cache.bytes()));
+            self.gpu_viewport.set_cache_budget(shape_target);
+            if self.viewport_cache.bytes() + self.gpu_viewport.cache_bytes() + history > cap {
+                self.viewport_cache.set_max_bytes(0);
+            }
+        }
+
+        // Only now trim history if anything is still over.
         let cache_bytes = self.viewport_cache.bytes()
             + self.gpu_viewport.cache_bytes()
             + self
@@ -141,16 +173,10 @@ impl App {
                 .as_ref()
                 .map_or(0, |cache| cache.bytes());
         let budget = cap.saturating_sub(cache_bytes);
-        let total: u64 = self
-            .document_tabs
-            .iter()
-            .filter_map(|id| self.sessions.get(id))
-            .map(|session| session.loaded_document().document.history_bytes())
-            .sum();
-        if total <= budget {
+        if history <= budget {
             return;
         }
-        let mut excess = total - budget;
+        let mut excess = history - budget;
         let active_id = active.as_deref();
         for id in self.document_tabs.clone() {
             if excess == 0 {

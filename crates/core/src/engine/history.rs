@@ -121,33 +121,41 @@ impl DocumentCore {
         Ok((None, None, None))
     }
 
-    /// The states one entry retains for its pixel half.
-    fn entry_pixel_states(entry: &HistoryEntry) -> Vec<&Arc<StateNode>> {
+    /// The before/after state pairs one entry retains for its pixel half.
+    fn entry_pixel_pairs(entry: &HistoryEntry) -> Vec<(&Arc<StateNode>, &Arc<StateNode>)> {
         match &entry.payload {
-            EntryPayload::Pixel { before, after, .. } => vec![before, after],
+            EntryPayload::Pixel { before, after, .. } => vec![(before, after)],
             EntryPayload::Native { pixel_deltas, .. } => pixel_deltas
                 .iter()
-                .flat_map(|delta| [&delta.before, &delta.after])
+                .map(|delta| (&delta.before, &delta.after))
                 .collect(),
         }
     }
 
     /// Unique tile bytes of every history suffix: `suffix[i]` is the
     /// de-duplicated byte total of `entries[i..]`. One pass from the newest
-    /// entry backward, so a `TileBlock` shared by several entries counts once.
+    /// entry backward, counting only the blocks that differ between an
+    /// entry's before and after at each tile position: an untouched tile is
+    /// still owned by the live layer and costs the history nothing.
     fn suffix_pixel_bytes(&self) -> Vec<u64> {
         let mut seen: HashSet<u64> = HashSet::new();
         let mut suffix = vec![0u64; self.entries.len() + 1];
         for index in (0..self.entries.len()).rev() {
             let mut bytes = 0u64;
-            for node in Self::entry_pixel_states(&self.entries[index]) {
-                for ty in 0..node.grid.tiles_h() {
-                    for tx in 0..node.grid.tiles_w() {
-                        let Some(block) = node.grid.tile_block(tx, ty) else {
+            for (before, after) in Self::entry_pixel_pairs(&self.entries[index]) {
+                let tiles_w = before.grid.tiles_w().max(after.grid.tiles_w());
+                let tiles_h = before.grid.tiles_h().max(after.grid.tiles_h());
+                for ty in 0..tiles_h {
+                    for tx in 0..tiles_w {
+                        let old = before.grid.tile_block(tx, ty);
+                        let new = after.grid.tile_block(tx, ty);
+                        if old.map(|block| block.id()) == new.map(|block| block.id()) {
                             continue;
-                        };
-                        if seen.insert(block.id()) {
-                            bytes += block.lod0().len() as u64;
+                        }
+                        for block in [old, new].into_iter().flatten() {
+                            if seen.insert(block.id()) {
+                                bytes += block.lod0().len() as u64;
+                            }
                         }
                     }
                 }
