@@ -512,7 +512,20 @@ impl App {
                 return None;
             }
         };
-        let (doc_w, doc_h) = self.active_document.as_ref()?.canvas.dimensions();
+        let doc_id = self.active_document.as_ref()?.doc_id.clone();
+        // The canonical document is the size authority: the canvas can lag a
+        // resize until its rebuild lands.
+        let (doc_w, doc_h) = {
+            let content = self
+                .sessions
+                .get(&doc_id)?
+                .loaded_document()
+                .content_snapshot();
+            (
+                content.width.max(1.0) as u32,
+                content.height.max(1.0) as u32,
+            )
+        };
         let camera = self.effective_camera();
         let (page_x, page_y, page_w, page_h) = crate::display::canvas_bridge::camera_placement(
             bounds.size.width.into(),
@@ -521,20 +534,23 @@ impl App {
             doc_h as f32,
             camera,
         )?;
-        let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let selected = self
             .state
             .read(cx)
             .paint_target_core_id
             .clone()
             .or_else(|| self.selected_layer(cx).ok().map(|(_, layer)| layer.id));
-        let (mut frame, active_layer) = {
+        let frame = {
             let loaded = self.sessions.get(&doc_id)?.loaded_document();
             let content = loaded.content_snapshot();
-            let frame = GpuDocumentFrame::new(&content, &loaded.document)?;
-            let active_layer = frame.index_of(selected.as_deref());
-            (frame, active_layer)
+            GpuDocumentFrame::new(&content, &loaded.document)
         };
+        let Some(mut frame) = frame else {
+            self.gpu_viewport.refuse();
+            self.recover_cpu_after_gpu_refusal(window, cx);
+            return None;
+        };
+        let active_layer = frame.index_of(selected.as_deref());
         // A slider drag previews its value here; core stays untouched until
         // the pointer is released.
         if let Some(index) = active_layer
@@ -575,18 +591,30 @@ impl App {
         if self.gpu_viewport.uploads_deferred() {
             window.request_animation_frame();
         }
-        // A refusal leaves the CPU path in charge; a stale canvas needs a
-        // frame to rebuild before it can paint.
-        if presented.is_none()
-            && self.gpu_viewport.enabled()
-            && self
-                .active_document
-                .as_ref()
-                .is_some_and(|active| active.canvas_stale)
-        {
-            window.request_animation_frame();
+        if presented.is_none() && self.gpu_viewport.enabled() {
+            self.recover_cpu_after_gpu_refusal(window, cx);
         }
         presented
+    }
+
+    /// After a GPU refusal, hand the canvas back to the CPU path: reinstall a
+    /// transform preview the GPU can no longer show, schedule a stale canvas'
+    /// viewport projection, and ask for the frame that paints it.
+    fn recover_cpu_after_gpu_refusal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.transform_drag.clone() {
+            let _ = self.preview_transform_single(&drag.layer_id, &drag.start, &drag.preview, cx);
+        }
+        if let Some(drag) = self.group_transform_drag.clone() {
+            let _ = self.preview_transform_group(&drag.members, &drag.previews, cx);
+        }
+        if self
+            .active_document
+            .as_ref()
+            .is_some_and(|active| active.canvas_stale)
+        {
+            self.maybe_schedule_viewport_projection(cx);
+            window.request_animation_frame();
+        }
     }
 
     /// Drain finished draws and fold them into the dev frame readout.

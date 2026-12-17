@@ -152,8 +152,8 @@ float4 adjust_pixel(float4 color)
     float lum = dot(v, float3(0.2126, 0.7152, 0.0722));
     v = lum + (v - lum) * (1.0 + s / 100.0);
     // The CPU kernel writes each adjusted texel back as a clamped 8-bit
-    // value; keep the same range so the weighted average cannot go negative.
-    return float4(clamp(v, 0.0, 1.0), color.a);
+    // value; quantize the same way so filtering averages the same numbers.
+    return float4(round(clamp(v, 0.0, 1.0) * 255.0) / 255.0, color.a);
 }
 
 float2 document_to_layer(float2 document)

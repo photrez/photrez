@@ -1081,8 +1081,18 @@ impl App {
     pub(crate) fn refresh_after_edit(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         // A healthy GPU viewport consumes the document directly: keep the CPU
         // canvas marked stale (rebuilt only on fallback) and skip the CPU
-        // projection composite entirely.
-        if self.gpu_viewport.healthy() {
+        // projection composite entirely. A resize still rebuilds, because the
+        // canvas geometry is what the GPU viewport places.
+        let dims_match = self.active_document.as_ref().is_none_or(|document| {
+            self.sessions
+                .get(&document.doc_id)
+                .map(|session| {
+                    let content = session.loaded_document().content_snapshot();
+                    document.canvas.dimensions() == (content.width as u32, content.height as u32)
+                })
+                .unwrap_or(true)
+        });
+        if self.gpu_viewport.healthy() && dims_match {
             if let Some(active) = self.active_document.as_mut() {
                 active.canvas_stale = true;
                 if let Some(retired) = active.canvas.clear_projection() {

@@ -163,6 +163,11 @@ impl App {
             &mut self.slider_preview_job_generation,
         );
         if std::mem::take(&mut self.gpu_slider_preview) {
+            // A CPU preview installed after a mid-drag GPU failure must be
+            // retired here: this branch never reaches the cleanup below.
+            if self.slider_preview.take().is_some() {
+                self.discard_slider_preview_patches(cx);
+            }
             // The GPU preview never touched core; commit the final value once.
             if let Some(final_update) = pending.or(last) {
                 self.apply_core_slider_update_async(final_update, cx);

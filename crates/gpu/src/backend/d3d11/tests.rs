@@ -17,12 +17,16 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice,
 };
 
-fn test_device() -> Option<(ID3D11Device, ID3D11DeviceContext)> {
+/// A real device, or a loud failure: tests that silently return would let
+/// Windows CI pass without rendering one pixel. WARP is part of the D3D11
+/// runtime, so a host with neither driver is broken, not merely headless.
+fn test_device() -> (ID3D11Device, ID3D11DeviceContext) {
     let levels = [
         D3D_FEATURE_LEVEL_11_1,
         D3D_FEATURE_LEVEL_11_0,
         D3D_FEATURE_LEVEL_10_1,
     ];
+    let mut last_error = None;
     for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
         let mut device = None;
         let mut context = None;
@@ -40,11 +44,12 @@ fn test_device() -> Option<(ID3D11Device, ID3D11DeviceContext)> {
                 Some(&mut context),
             )
         };
-        if result.is_ok() {
-            return Some((device?, context?));
+        match result {
+            Ok(()) => return (device.expect("device"), context.expect("context")),
+            Err(error) => last_error = Some(error),
         }
     }
-    None
+    panic!("no D3D11 device from hardware or WARP: {last_error:?}");
 }
 
 fn scratch_cache(name: &str) -> ShaderCache {
@@ -57,7 +62,7 @@ fn scratch_cache(name: &str) -> ShaderCache {
 }
 
 fn backend(name: &str) -> Option<(ID3D11Device, GpuBackend)> {
-    let (device, _context) = test_device()?;
+    let (device, _context) = test_device();
     let mut backend = GpuBackend::with_cache(&device, 1, scratch_cache(name)).expect("gpu backend");
     backend.set_upload_budget(Duration::MAX);
     Some((device, backend))
@@ -109,27 +114,54 @@ fn parity(gpu: &[u8], cpu: &[u8]) -> (f64, u8) {
     (max_weighted, max_alpha)
 }
 
-/// Whether a parity result stays inside the 1/255 contract: one alpha step is
-/// allowed, and it can shift the alpha-weighted colour by its own step.
-fn within_parity(weighted: f64, alpha: u8) -> bool {
-    alpha <= 1 && weighted <= 1.0 + f64::from(alpha)
+/// Whether one pixel stays inside the 1/255 contract. An alpha step of at
+/// most one is allowed, and it can shift the alpha-weighted colour by its own
+/// fraction of the largest channel; with no alpha step the bound stays 1.0.
+fn pixel_within_parity(gpu: [u8; 4], cpu: [u8; 4]) -> bool {
+    let da = gpu[3].abs_diff(cpu[3]);
+    if da > 1 {
+        return false;
+    }
+    (0..3).all(|channel| {
+        let g = f64::from(gpu[channel]) * f64::from(gpu[3]) / 255.0;
+        let c = f64::from(cpu[channel]) * f64::from(cpu[3]) / 255.0;
+        let tolerance = 1.0 + f64::from(da) * f64::from(gpu[channel].max(cpu[channel])) / 255.0;
+        (g - c).abs() <= tolerance
+    })
+}
+
+fn pixels_within_parity(gpu: &[u8], cpu: &[u8]) -> bool {
+    gpu.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(cpu.as_chunks::<4>().0)
+        .all(|(g, c)| pixel_within_parity(*g, *c))
 }
 
 #[test]
 fn one_step_rounding_survives_a_one_step_alpha_delta() {
-    assert!(
-        within_parity(1.125_490_196_078_431, 1),
-        "a one-step channel delta under a one-step alpha delta"
-    );
-    assert!(within_parity(1.0, 0));
-    assert!(!within_parity(1.2, 0), "a channel step alone still fails");
-    assert!(!within_parity(2.1, 1), "two channel steps still fail");
-    assert!(!within_parity(0.5, 2), "an alpha step alone still fails");
+    // WARP's transform pixel: weighted 287/255 with a one-step alpha delta.
+    assert!(pixels_within_parity(
+        &[44, 92, 134, 152],
+        &[43, 92, 135, 153]
+    ));
+    assert!(pixels_within_parity(&[0, 0, 0, 255], &[1, 0, 0, 255]));
+    assert!(!pixels_within_parity(&[0, 0, 0, 255], &[2, 0, 0, 255]));
+    assert!(!pixels_within_parity(&[0, 0, 0, 100], &[0, 0, 0, 102]));
+}
+
+#[test]
+fn a_two_step_error_on_an_opaque_pixel_fails_beside_an_alpha_step() {
+    // One pixel moves alpha by one; another, opaque, is off by two. The
+    // alpha-step pixel must not loosen the opaque pixel's bound.
+    let gpu = [0, 0, 0, 255, 10, 10, 10, 100];
+    let cpu = [2, 0, 0, 255, 10, 10, 10, 101];
+    assert!(!pixels_within_parity(&gpu, &cpu));
 }
 
 fn assert_parity(name: &str, gpu: &[u8], cpu: &[u8]) {
     let (weighted, alpha) = parity(gpu, cpu);
-    if !within_parity(weighted, alpha) {
+    if !pixels_within_parity(gpu, cpu) {
         let first = gpu
             .as_chunks::<4>()
             .0
@@ -365,6 +397,7 @@ fn a_layer_past_the_document_edge_does_not_bleed_into_the_pasteboard() {
         flip_v: false,
     };
     let (gpu, _) = compose_and_read(&mut backend, &frame, None);
+    let cpu = reference::render(&frame, frame.viewport);
     for y in 0..200u32 {
         for x in 0..200u32 {
             if (50..150).contains(&x) && (50..150).contains(&y) {
@@ -376,12 +409,65 @@ fn a_layer_past_the_document_edge_does_not_bleed_into_the_pasteboard() {
                 &[0, 0, 0, 0],
                 "pasteboard pixel ({x}, {y}) stays clear"
             );
+            assert_eq!(
+                &cpu[at..at + 4],
+                &[0, 0, 0, 0],
+                "the reference clips pasteboard pixel ({x}, {y})"
+            );
         }
     }
     let inside = ((100 * 200 + 100) * 4) as usize;
     assert!(
         gpu[inside..inside + 4].iter().any(|byte| *byte != 0),
         "the shifted layer still paints inside the document"
+    );
+}
+
+#[test]
+fn an_offscreen_layer_does_not_replace_the_composite() {
+    let Some((_device, mut backend)) = backend("offscreen") else {
+        return;
+    };
+    let mut frame = TestFrame::new(viewport());
+    frame.push(layer(300, 260, BlendMode::Normal, 255), 2, 2);
+    frame.push(layer(64, 64, BlendMode::Normal, 255), 1, 1);
+    // Fully outside the visible document: the pass draws nothing.
+    frame.layers[1].desc.transform.x = -1000.0;
+    frame.layers[1].desc.transform.y = -1000.0;
+    let (gpu, _) = compose_and_read(&mut backend, &frame, None);
+    let cpu = reference::render(&frame, frame.viewport);
+    assert_parity("offscreen", &gpu, &cpu);
+}
+
+#[test]
+fn a_layer_larger_than_the_pool_is_refused_instead_of_aliased() {
+    let Some((_device, mut backend)) = backend("pool-alias") else {
+        return;
+    };
+    backend.pool = TilePool::new(1);
+    let mut frame = TestFrame::new(viewport());
+    frame.push(layer(512, 256, BlendMode::Normal, 255), 2, 1);
+    assert!(matches!(
+        backend.compose(&frame, frame.viewport, None),
+        Err(GpuError::NoTextureBudget)
+    ));
+}
+
+#[test]
+fn a_blank_tile_is_not_deferred_work() {
+    let Some((_device, mut backend)) = backend("blank-defer") else {
+        return;
+    };
+    let mut frame = TestFrame::new(viewport());
+    frame.push(layer(300, 260, BlendMode::Normal, 255), 2, 2);
+    frame.layers[0].tiles.fill(None);
+    backend.set_upload_budget(Duration::ZERO);
+    let _ = backend
+        .compose(&frame, frame.viewport, None)
+        .expect("compose");
+    assert!(
+        !backend.stats().uploads_deferred,
+        "a blank tile needs no upload"
     );
 }
 
@@ -444,6 +530,84 @@ fn a_deferred_frame_does_not_store_the_below_cache() {
     assert!(second.tile_uploads > 0, "layer 0 uploads its tiles");
     let cpu = reference::render(&frame, frame.viewport);
     assert_parity("below deferral", &gpu, &cpu);
+}
+
+#[test]
+fn a_driver_rejected_cache_blob_is_recompiled() {
+    let (device, _context) = test_device();
+    let cache = scratch_cache("rejected-blob");
+    for kernel in Kernel::ALL {
+        for target in [VERTEX_TARGET, "ps_4_1", "ps_5_0"] {
+            cache
+                .store(&kernel.hlsl(), target, b"DXBCnot-a-real-blob")
+                .expect("poison");
+        }
+    }
+    if let Err(error) = GpuBackend::with_cache(&device, 1, cache.clone()) {
+        panic!("a driver-rejected blob must be a cache miss: {error}");
+    }
+    let blob = cache
+        .load(&Kernel::Vertex.hlsl(), VERTEX_TARGET)
+        .expect("rewritten entry");
+    assert_ne!(
+        blob,
+        b"DXBCnot-a-real-blob".to_vec(),
+        "the rejected entry was replaced"
+    );
+}
+
+/// Records the mip levels the backend reads, delegating the pixels.
+struct LodRecordingSource {
+    frame: TestFrame,
+    lods: std::cell::RefCell<Vec<u32>>,
+}
+
+impl crate::frame::FrameSource for LodRecordingSource {
+    fn layer_count(&self) -> usize {
+        self.frame.layer_count()
+    }
+
+    fn layer(&self, index: usize) -> LayerDesc {
+        self.frame.layer(index)
+    }
+
+    fn tile(&self, layer: usize, lod: u32, tx: u32, ty: u32) -> Option<crate::frame::TileData<'_>> {
+        self.lods.borrow_mut().push(lod);
+        self.frame.tile(layer, lod, tx, ty)
+    }
+
+    fn tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
+        self.frame.tile_block_id(layer, tx, ty)
+    }
+}
+
+#[test]
+fn an_adjusted_layer_samples_lod_zero() {
+    let Some((_device, mut backend)) = backend("adjusted-lod") else {
+        return;
+    };
+    let mut viewport = viewport();
+    viewport.page_width = 150.0;
+    viewport.page_height = 130.0;
+    assert_eq!(crate::lod::select_lod(viewport.scale()), 1);
+    let mut frame = TestFrame::new(viewport);
+    frame.push(layer(300, 260, BlendMode::Normal, 255), 2, 2);
+    frame.layers[0].desc.adjustment = BasicAdjustment {
+        brightness: 25.0,
+        contrast: 30.0,
+        saturation: -10.0,
+    };
+    let source = LodRecordingSource {
+        frame,
+        lods: std::cell::RefCell::new(Vec::new()),
+    };
+    let _ = backend.compose(&source, viewport, None).expect("compose");
+    let lods = source.lods.into_inner();
+    assert!(!lods.is_empty(), "the layer was read");
+    assert!(
+        lods.iter().all(|lod| *lod == 0),
+        "an adjusted layer stays at LOD 0: {lods:?}"
+    );
 }
 
 /// A gradient input texture for the colour pass.
@@ -690,12 +854,18 @@ fn bench_gpu_submit_eight_k() {
         for fit in [true, false] {
             let source = BenchSource::new(layers);
             let viewport = bench_viewport(fit);
-            // Warm the pool so the measurement is steady state.
-            let _ = backend.compose(&source, viewport, None).expect("warm-up");
+            // Warm the pool so the measurement is steady state. The bottom
+            // layer is active so every layer pass is submitted instead of the
+            // cached full stack being presented.
+            let _ = backend
+                .compose(&source, viewport, Some(0))
+                .expect("warm-up");
             let mut samples = Vec::with_capacity(30);
             for _ in 0..30 {
                 let start = Instant::now();
-                let _ = backend.compose(&source, viewport, None).expect("compose");
+                let _ = backend
+                    .compose(&source, viewport, Some(0))
+                    .expect("compose");
                 samples.push(start.elapsed());
             }
             let median = percentile(&mut samples.clone(), 50);

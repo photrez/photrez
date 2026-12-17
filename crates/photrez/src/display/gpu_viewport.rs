@@ -41,12 +41,24 @@ impl GpuPresent {
     /// cleanly when the device generation moved since it was composed.
     pub(crate) fn paint(&self, window: &mut Window, bounds: Bounds<Pixels>) {
         #[cfg(windows)]
-        window.paint_external_texture(
-            bounds,
-            self.size,
-            GpuHandle::new(self.view.clone()),
-            self.generation,
-        );
+        {
+            // A resize between compose and paint leaves the texture sized for
+            // the old bounds; ask for the frame that recomposes it.
+            let scale = window.scale_factor();
+            let current = size(
+                DevicePixels((f32::from(bounds.size.width) * scale).round().max(1.0) as i32),
+                DevicePixels((f32::from(bounds.size.height) * scale).round().max(1.0) as i32),
+            );
+            if current != self.size {
+                window.request_animation_frame();
+            }
+            window.paint_external_texture(
+                bounds,
+                self.size,
+                GpuHandle::new(self.view.clone()),
+                self.generation,
+            );
+        }
         #[cfg(not(windows))]
         let _ = (window, bounds);
     }
@@ -96,6 +108,12 @@ impl GpuViewport {
     /// Whether the last frame skipped an upload for its time budget.
     pub(crate) fn uploads_deferred(&self) -> bool {
         self.uploads_deferred
+    }
+
+    /// Withdraw the last frame's success without disabling the path: the CPU
+    /// takes over until a later frame composes.
+    pub(crate) fn refuse(&mut self) {
+        self.last_frame_ok = false;
     }
 
     /// Compose the frame, or refuse it and leave the CPU path in charge.
@@ -257,7 +275,7 @@ impl FrameSource for GpuDocumentFrame {
         let block = state.grid.tile_block(tx, ty)?;
         let (width, height) = block.mip_dims(lod);
         Some(TileData {
-            block_id: Arc::as_ptr(block) as usize as u64,
+            block_id: block.id(),
             width,
             height,
             pixels: block.mip(lod)?,
@@ -266,8 +284,7 @@ impl FrameSource for GpuDocumentFrame {
 
     fn tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
         let state = &self.layers.get(layer)?.state;
-        let block = state.grid.tile_block(tx, ty)?;
-        Some(Arc::as_ptr(block) as usize as u64)
+        Some(state.grid.tile_block(tx, ty)?.id())
     }
 }
 
@@ -410,6 +427,45 @@ mod tests {
             order,
             [layer_uid("bottom"), layer_uid("middle"), layer_uid("top")]
         );
+    }
+
+    #[test]
+    fn a_refused_frame_withdraws_health_but_keeps_the_opt_in() {
+        let mut viewport = GpuViewport::new();
+        viewport.enabled = true;
+        viewport.failed = false;
+        viewport.last_frame_ok = true;
+        viewport.refuse();
+        assert!(!viewport.healthy());
+        assert!(viewport.enabled(), "a refusal is not a permanent failure");
+    }
+
+    #[test]
+    fn a_replaced_block_gets_a_fresh_identity() {
+        let layers = [Arc::new(raster_layer("only"))];
+        let view = DocumentView {
+            id: "doc",
+            name: "Doc",
+            width: 4.0,
+            height: 4.0,
+            layers: &layers,
+            selection: None,
+        };
+        let mut document = Document::new();
+        document
+            .resize_layer("only", 4, 4, vec![3; 4 * 4 * 4])
+            .expect("layer");
+        let first = GpuDocumentFrame::new(&view, &document)
+            .expect("frame")
+            .tile_block_id(0, 0, 0);
+        document
+            .resize_layer("only", 4, 4, vec![7; 4 * 4 * 4])
+            .expect("layer");
+        let second = GpuDocumentFrame::new(&view, &document)
+            .expect("frame")
+            .tile_block_id(0, 0, 0);
+        assert!(first.is_some());
+        assert_ne!(first, second, "a replaced block is not the same tile");
     }
 
     #[test]

@@ -78,6 +78,26 @@ pub fn coarse_hash(
     hash
 }
 
+/// Whether any source tile under one coarse tile owns a block, without
+/// assembling mip pixels.
+pub fn coarse_has_blocks(
+    source: &dyn FrameSource,
+    layer_index: usize,
+    layer: &LayerDesc,
+    lod: u32,
+    cx: u32,
+    cy: u32,
+) -> bool {
+    let layout = CoarseLayout::new(lod);
+    let tiles_x = layer.width.div_ceil(256);
+    let tiles_y = layer.height.div_ceil(256);
+    let mut found = false;
+    for_each_sub_tile(layout, cx, cy, tiles_x, tiles_y, |_, _, tx, ty| {
+        found |= source.tile_block_id(layer_index, tx, ty).is_some();
+    });
+    found
+}
+
 /// One assembled coarse tile.
 pub struct CoarseTile {
     pub width: u32,
@@ -253,6 +273,15 @@ mod tests {
         frame.layers[0].tiles[0].as_mut().expect("tile").block_id += 1;
         let after = coarse_hash(&frame, 0, &frame.layer(0), 0, 0, 0);
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn coarse_block_lookup_reports_content_without_pixels() {
+        let source = frame(300, 260);
+        assert!(coarse_has_blocks(&source, 0, &source.layer(0), 0, 0, 0));
+        let mut blank = frame(300, 260);
+        blank.layers[0].tiles.fill(None);
+        assert!(!coarse_has_blocks(&blank, 0, &blank.layer(0), 0, 0, 0));
     }
 
     #[test]

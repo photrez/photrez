@@ -17,20 +17,46 @@ pub fn render(source: &dyn FrameSource, viewport: Viewport) -> Vec<u8> {
     let height = viewport.texture_height as usize;
     let mut out = vec![0u8; width * height * 4];
     let lod = select_lod(viewport.scale());
-    for y in 0..height {
-        for x in 0..width {
-            let mut dst = [0u8; 4];
-            for index in 0..source.layer_count() {
-                let layer = source.layer(index);
-                let pixel =
-                    composite_layer(source, index, &layer, viewport, lod, x as u32, y as u32);
-                source_over(&mut dst, pixel, u32::from(layer.opacity), layer.blend);
+    // Layer-outer keeps one layer's assembled tiles alive at a time, and the
+    // source-over order stays bottom-up, so the result is unchanged.
+    for index in 0..source.layer_count() {
+        let desc = source.layer(index);
+        let kernel = if desc.adjustment.is_zero() {
+            None
+        } else {
+            Some(BasicAdjustmentKernel::new(
+                f64::from(desc.adjustment.brightness),
+                f64::from(desc.adjustment.contrast),
+                f64::from(desc.adjustment.saturation),
+            ))
+        };
+        let (coarse_x, coarse) = coarse_tiles(source, index, &desc, lod);
+        let prepared = PreparedLayer {
+            desc,
+            kernel,
+            coarse_x,
+            coarse: &coarse,
+        };
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = composite_layer(&prepared, viewport, lod, x as u32, y as u32);
+                let at = (y * width + x) * 4;
+                let mut dst: [u8; 4] = out[at..at + 4].try_into().unwrap_or([0; 4]);
+                source_over(&mut dst, pixel, u32::from(desc.opacity), desc.blend);
+                out[at..at + 4].copy_from_slice(&dst);
             }
-            let at = (y * width + x) * 4;
-            out[at..at + 4].copy_from_slice(&dst);
         }
     }
     out
+}
+
+/// One layer's metadata plus the coarse tiles and adjustment kernel shared by
+/// every pixel it covers.
+struct PreparedLayer<'a> {
+    desc: LayerDesc,
+    kernel: Option<BasicAdjustmentKernel>,
+    coarse_x: u32,
+    coarse: &'a [Option<CoarseTile>],
 }
 
 /// Every coarse tile of one layer at `lod`, indexed `cy * coarse_x + cx`.
@@ -52,14 +78,13 @@ fn coarse_tiles(
 }
 
 fn composite_layer(
-    source: &dyn FrameSource,
-    index: usize,
-    layer: &LayerDesc,
+    prepared: &PreparedLayer<'_>,
     viewport: Viewport,
     lod: u32,
     x: u32,
     y: u32,
 ) -> [u8; 4] {
+    let layer = &prepared.desc;
     let scale = 1u32 << lod;
     let width = layer.width as f64;
     let height = layer.height as f64;
@@ -90,6 +115,14 @@ fn composite_layer(
     };
 
     let (doc_x, doc_y) = to_document(x as f64 + 0.5, y as f64 + 0.5);
+    // The pasteboard outside the document is never painted, like the shader.
+    if doc_x < 0.0
+        || doc_y < 0.0
+        || doc_x >= f64::from(viewport.document_width)
+        || doc_y >= f64::from(viewport.document_height)
+    {
+        return [0; 4];
+    }
     let (u, v) = to_layer(doc_x, doc_y);
 
     let mut minimum = (f64::INFINITY, f64::INFINITY);
@@ -116,21 +149,11 @@ fn composite_layer(
         return [0; 4];
     }
 
-    let kernel = if layer.adjustment.is_zero() {
-        None
-    } else {
-        Some(BasicAdjustmentKernel::new(
-            f64::from(layer.adjustment.brightness),
-            f64::from(layer.adjustment.contrast),
-            f64::from(layer.adjustment.saturation),
-        ))
-    };
-    let (coarse_x, coarse) = coarse_tiles(source, index, layer, lod);
     let texel = |mx: i64, my: i64| -> [u8; 4] {
         let mx = mx.clamp(0, mip_dims.0 as i64 - 1) as u32;
         let my = my.clamp(0, mip_dims.1 as i64 - 1) as u32;
         let (cx, cy) = (mx / 256, my / 256);
-        let Some(Some(tile)) = coarse.get((cy * coarse_x + cx) as usize) else {
+        let Some(Some(tile)) = prepared.coarse.get((cy * prepared.coarse_x + cx) as usize) else {
             return [0; 4];
         };
         let (local_x, local_y) = (mx % 256, my % 256);
@@ -142,7 +165,7 @@ fn composite_layer(
             return [0; 4];
         };
         let pixel: [u8; 4] = bytes.try_into().unwrap_or([0; 4]);
-        match &kernel {
+        match &prepared.kernel {
             Some(kernel) => kernel.apply_pixel(pixel),
             None => pixel,
         }

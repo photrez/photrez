@@ -244,13 +244,17 @@ impl GpuBackend {
             ShaderProfile::Ps50
         };
 
-        let vertex_bytecode = compile_shader(Kernel::Vertex, VERTEX_TARGET, &cache)?;
-        let composite_bytecode = compile_shader(Kernel::CompositeTile, profile.target(), &cache)?;
-        let color_bytecode = compile_shader(Kernel::ColorAdjust, profile.target(), &cache)?;
-
-        let vertex_shader = create_vertex_shader(device, &vertex_bytecode)?;
-        let composite_shader = create_pixel_shader(device, &composite_bytecode)?;
-        let color_shader = create_pixel_shader(device, &color_bytecode)?;
+        let vertex_shader = compile_and_create(&cache, Kernel::Vertex, VERTEX_TARGET, |bytes| {
+            create_vertex_shader(device, bytes)
+        })?;
+        let composite_shader =
+            compile_and_create(&cache, Kernel::CompositeTile, profile.target(), |bytes| {
+                create_pixel_shader(device, bytes)
+            })?;
+        let color_shader =
+            compile_and_create(&cache, Kernel::ColorAdjust, profile.target(), |bytes| {
+                create_pixel_shader(device, bytes)
+            })?;
         let rasterizer = create_rasterizer(device)?;
         let blend_state = create_blend_state(device)?;
         let composite_buffer = create_constant_buffer(device, 112)?;
@@ -381,11 +385,21 @@ impl GpuBackend {
         if start_layer == 0 {
             self.clear_target(read);
         }
+        let mut draw_error = None;
         for index in start_layer..layers {
             let layer = source.layer(index);
-            self.draw_layer(source, index, &layer, viewport, lod, read, write, start)?;
-            read = write;
-            write = 1 - write;
+            match self.draw_layer(source, index, &layer, viewport, lod, read, write, start) {
+                // Only a pass that wrote its target becomes the new composite.
+                Ok(true) => {
+                    read = write;
+                    write = 1 - write;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    draw_error = Some(error);
+                    break;
+                }
+            }
             self.stats.layers += 1;
             // A deferred frame has not finished the layers below: caching it
             // would replay a partial composite on the next frame.
@@ -397,11 +411,15 @@ impl GpuBackend {
         self.stats.tile_evictions = self.pool.evictions();
 
         // Leave no view or target bound: the host renderer reuses this
-        // immediate context for its own passes.
+        // immediate context for its own passes. This runs on the error path
+        // too, so a failed pass cannot leak state into the host renderer.
         unsafe {
             let none: [Option<ID3D11ShaderResourceView>; 3] = [None, None, None];
             self.context.PSSetShaderResources(0, Some(&none));
             self.context.OMSetRenderTargets(None, None);
+        }
+        if let Some(error) = draw_error {
+            return Err(error);
         }
 
         let targets = self.targets.as_ref().ok_or(GpuError::DeviceUnavailable)?;
@@ -512,6 +530,10 @@ impl GpuBackend {
         }
         for index in 0..source.layer_count() {
             let layer = source.layer(index);
+            // An adjusted layer draws at LOD 0, so a coarse preload is never sampled.
+            if !layer.adjustment.is_zero() {
+                continue;
+            }
             let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, &layer, PRELOAD_LOD) else {
                 continue;
             };
@@ -550,6 +572,10 @@ impl GpuBackend {
         };
         if let Some(slice) = self.pool.get(&key) {
             return Some(slice);
+        }
+        // A blank coarse tile needs no upload, so it is not deferred work.
+        if !crate::mips::coarse_has_blocks(source, index, layer, lod, tx, ty) {
+            return None;
         }
         if start.elapsed() >= self.upload_budget {
             self.stats.uploads_deferred = true;
@@ -594,6 +620,7 @@ impl GpuBackend {
         Some(slice)
     }
 
+    /// Draw one layer, returning whether the pass wrote its target.
     #[allow(clippy::too_many_arguments)] // pass geometry plus both ping-pong targets
     fn draw_layer(
         &mut self,
@@ -605,7 +632,10 @@ impl GpuBackend {
         read: usize,
         write: usize,
         start: Instant,
-    ) -> Result<(), GpuError> {
+    ) -> Result<bool, GpuError> {
+        // The CPU projection keeps an adjusted layer at LOD 0: the adjustment
+        // runs after the sample, so a mip average would change its result.
+        let lod = if layer.adjustment.is_zero() { lod } else { 0 };
         let coarse_x = mip_dim(layer.width, lod).div_ceil(256);
         let coarse_y = mip_dim(layer.height, lod).div_ceil(256);
         let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, layer, lod) else {
@@ -615,8 +645,14 @@ impl GpuBackend {
                 coarse_x,
                 coarse_y,
             )?;
-            return Ok(());
+            return Ok(false);
         };
+        // Every visible tile needs its own slice until the draw reads them; a
+        // pool smaller than that would evict a slice this pass still maps.
+        let needed = u64::from(tx1 - tx0) * u64::from(ty1 - ty0);
+        if needed > u64::from(self.pool.capacity()) {
+            return Err(GpuError::NoTextureBudget);
+        }
         let mut resident: HashMap<(u32, u32), u32> = HashMap::new();
         for ty in ty0..ty1 {
             for tx in tx0..tx1 {
@@ -696,7 +732,7 @@ impl GpuBackend {
             self.context.Draw(3, 0);
         }
         self.stats.passes += 1;
-        Ok(())
+        Ok(true)
     }
 
     fn upload_indirection(
@@ -751,6 +787,8 @@ impl GpuBackend {
         let mut bytes = Vec::with_capacity(64 + active * 32);
         bytes.extend_from_slice(&viewport.texture_width.to_le_bytes());
         bytes.extend_from_slice(&viewport.texture_height.to_le_bytes());
+        bytes.extend_from_slice(&viewport.document_width.to_le_bytes());
+        bytes.extend_from_slice(&viewport.document_height.to_le_bytes());
         bytes.extend_from_slice(&viewport.page_x.to_bits().to_le_bytes());
         bytes.extend_from_slice(&viewport.page_y.to_bits().to_le_bytes());
         bytes.extend_from_slice(&viewport.page_width.to_bits().to_le_bytes());
@@ -979,12 +1017,15 @@ fn visible_tiles(viewport: &Viewport, layer: &LayerDesc, lod: u32) -> Option<(u3
     let tiles_x = mip_dim(layer.width, lod).div_ceil(256);
     let tiles_y = mip_dim(layer.height, lod).div_ceil(256);
     // Coarse tiles are indexed in mip space: one slice covers 256 mip pixels,
-    // which is `256 * 2^lod` LOD 0 layer pixels.
-    let span = 256.0 * f64::from(1u32 << lod.min(3));
-    let tx0 = ((min_u - 2.0).max(0.0) / span).floor() as u32;
-    let ty0 = ((min_v - 2.0).max(0.0) / span).floor() as u32;
-    let tx1 = (((max_u + 2.0).max(0.0) / span).ceil() as u32).min(tiles_x);
-    let ty1 = (((max_v + 2.0).max(0.0) / span).ceil() as u32).min(tiles_y);
+    // which is `256 * 2^lod` LOD 0 layer pixels. The bilinear footprint is two
+    // mip texels, so the margin grows with the LOD instead of shrinking.
+    let mip_scale = f64::from(1u32 << lod.min(3));
+    let span = 256.0 * mip_scale;
+    let margin = 2.0 * mip_scale;
+    let tx0 = ((min_u - margin).max(0.0) / span).floor() as u32;
+    let ty0 = ((min_v - margin).max(0.0) / span).floor() as u32;
+    let tx1 = (((max_u + margin).max(0.0) / span).ceil() as u32).min(tiles_x);
+    let ty1 = (((max_v + margin).max(0.0) / span).ceil() as u32).min(tiles_y);
     if tx1 <= tx0 || ty1 <= ty0 {
         return None;
     }
@@ -1017,6 +1058,35 @@ pub fn prewarm_shaders() {
                 let _ = compile_shader(Kernel::ColorAdjust, profile.target(), &cache);
             }
         });
+}
+
+/// Compile one kernel and create its shader object. A cached blob the driver
+/// rejects is disposable: drop it, recompile once from source, and keep the
+/// fresh entry only if creation succeeds.
+fn compile_and_create<T>(
+    cache: &ShaderCache,
+    kernel: Kernel,
+    target: &str,
+    create: impl Fn(&[u8]) -> Result<T, GpuError>,
+) -> Result<T, GpuError> {
+    let from_cache = cache.load(&kernel.hlsl(), target).is_some();
+    let bytecode = compile_shader(kernel, target, cache)?;
+    match create(&bytecode) {
+        Ok(shader) => Ok(shader),
+        Err(_) if from_cache => {
+            let path = cache.path(&kernel.hlsl(), target);
+            let _ = std::fs::remove_file(&path);
+            let fresh = compile_shader(kernel, target, cache)?;
+            match create(&fresh) {
+                Ok(shader) => Ok(shader),
+                Err(fresh_error) => {
+                    let _ = std::fs::remove_file(&path);
+                    Err(fresh_error)
+                }
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn compile_shader(kernel: Kernel, target: &str, cache: &ShaderCache) -> Result<Vec<u8>, GpuError> {
