@@ -10,10 +10,12 @@
 //! paints as an external texture inside the existing single swapchain. Any
 //! failure returns [`GpuError`] and the caller keeps the CPU path.
 //!
-//! The viewport renderer is resolved by [`ViewportMode::resolve`]:
+//! The viewport renderer is resolved at startup by [`ViewportMode::resolve`]:
 //! `PHOTREZ_GPU_VIEWPORT` (`0` CPU, `1` Auto) overrides the stored
 //! `photrez.gpu_viewport` setting (`auto` or `cpu`), which overrides the
-//! platform default (Auto on Windows, CPU elsewhere).
+//! platform default (Auto on Windows, CPU elsewhere). A renderer change made
+//! in Settings applies live and replaces the startup resolution for the
+//! session.
 
 pub mod adjustment;
 pub mod blend;
