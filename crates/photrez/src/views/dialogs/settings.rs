@@ -184,10 +184,13 @@ fn memory_options() -> Vec<String> {
 }
 
 fn memory_value(performance: PerformanceSnapshot) -> String {
-    memory_options()
-        .get(memory_index(performance.memory_limit_mb))
-        .cloned()
-        .unwrap_or_else(|| t("settings.memoryAuto"))
+    match performance.memory_limit_mb {
+        None => t("settings.memoryAuto"),
+        Some(mib) => match memory_index(Some(mib)) {
+            0 => memory::format_bytes(u64::from(mib) * memory::MIB),
+            index => memory_options()[index].clone(),
+        },
+    }
 }
 
 fn memory_index(limit_mb: Option<u32>) -> usize {
@@ -212,4 +215,21 @@ fn history_index(states: usize) -> usize {
         .into_iter()
         .position(|candidate| candidate == states)
         .unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manual_memory_limit_is_labelled_with_its_size_not_auto() {
+        let performance = PerformanceSnapshot {
+            memory_used_bytes: 0,
+            memory_limit_bytes: 3 * memory::GIB,
+            gpu_auto: true,
+            memory_limit_mb: Some(3072),
+            history_states: 50,
+        };
+        assert_eq!(memory_value(performance), "3.0 GiB");
+    }
 }
