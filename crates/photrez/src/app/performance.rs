@@ -74,6 +74,10 @@ impl App {
                 crate::display::gpu_viewport::ShapeTextCache::MAX_BYTES
                     .min(self.memory_limit_bytes / 2),
             );
+            self.viewport_cache.set_max_bytes(
+                self.memory_limit_bytes
+                    .saturating_sub(self.gpu_viewport.cache_bytes()),
+            );
         }
         if let Some(settings) = &self.settings {
             settings.write(
@@ -139,6 +143,9 @@ impl App {
         if derived + approximate <= cap {
             self.gpu_viewport
                 .set_cache_budget(ShapeTextCache::MAX_BYTES.min(cap / 2));
+            // A previous squeeze may have pinned the viewport cache to zero.
+            self.viewport_cache
+                .set_max_bytes(cap.saturating_sub(self.gpu_viewport.cache_bytes()));
             return;
         }
 

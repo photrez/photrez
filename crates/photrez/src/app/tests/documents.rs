@@ -1052,3 +1052,56 @@ fn the_cap_evicts_derived_caches_before_history(cx: &mut gpui_kit::TestAppContex
     })
     .expect("test window remains open");
 }
+
+/// A transient cap squeeze must not leave the viewport cache stuck at zero:
+/// raising the limit again lets it retain new buffers.
+#[gpui_kit::test]
+fn a_raised_cap_restores_the_viewport_cache_budget(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            let doc_id = app.active_tab_id_for_test().expect("active tab");
+            fill_history(app, &doc_id, 60);
+            let history = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            assert!(history > 0);
+
+            // A cap below the history leaves no room for viewport buffers.
+            app.memory_limit_bytes = history / 2;
+            app.enforce_memory_policy();
+            assert_eq!(
+                app.viewport_cache.bytes(),
+                0,
+                "the tight cap evicts every viewport buffer"
+            );
+            app.viewport_cache
+                .layer(&doc_id, "squeezed", 1, 64, 64, || {
+                    Some(vec![1; 64 * 64 * 4])
+                });
+            assert_eq!(
+                app.viewport_cache.bytes(),
+                0,
+                "the squeezed cache keeps no buffer"
+            );
+
+            // Raising the limit gives the viewport cache room again.
+            app.set_memory_limit(Some(4096), cx);
+            app.viewport_cache
+                .layer(&doc_id, "restored", 1, 64, 64, || {
+                    Some(vec![1; 64 * 64 * 4])
+                });
+            assert!(
+                app.viewport_cache.bytes() > 0,
+                "a raised cap lets the viewport cache retain buffers again"
+            );
+        });
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+}
