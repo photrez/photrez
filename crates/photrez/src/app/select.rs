@@ -167,7 +167,8 @@ impl App {
                         crate::state::SelectionShape::Rect
                     };
                 }
-                "layer-blend" | "tab-export" | "settings-language" | "export-format" => {
+                "layer-blend" | "tab-export" | "settings-language" | "settings-gpu"
+                | "settings-memory" | "settings-history" | "export-format" => {
                     // Applied after the panel closes; see the arms below.
                 }
                 "opt-shape-kind" => {
@@ -287,6 +288,24 @@ impl App {
             && let Some(locale) = crate::i18n::locales().get(index)
         {
             self.choose_settings_language(*locale, cx);
+        }
+        if id == "settings-gpu" {
+            let mode = if index == 1 {
+                photrez_gpu::ViewportMode::Cpu
+            } else {
+                photrez_gpu::ViewportMode::Auto
+            };
+            self.set_gpu_viewport_mode(mode, cx);
+        }
+        if id == "settings-memory" {
+            const MIB: [Option<u32>; 5] = [None, Some(1024), Some(2048), Some(4096), Some(8192)];
+            self.set_memory_limit(MIB.get(index).copied().flatten(), cx);
+        }
+        if id == "settings-history" {
+            const STATES: [usize; 4] = [25, 50, 100, 200];
+            if let Some(states) = STATES.get(index) {
+                self.set_history_states(*states, cx);
+            }
         }
         if id == "export-format" {
             let format = [

@@ -229,6 +229,79 @@ fn pixel_history_eviction_bounds_at_50() {
     assert!(e.entries.len() <= 50, "still bounded");
 }
 
+// Causal FIFO: pixel-bearing entries are counted against `max_depth`, and
+// eviction always takes the oldest entry, even when it is metadata. A
+// metadata step is never skipped over to keep a newer pixel entry.
+#[test]
+fn pixel_depth_counts_only_pixel_bearing_entries_and_evicts_from_zero() {
+    let mut e = DocumentCore::new();
+    e.set_max_depth(2);
+    e.apply_pixel_patch("L", sn(0), sn(1)); // pixel
+    e.apply(env(Command::AddLayer {
+        id: "meta-id".to_string(),
+        name: "meta".into(),
+        width: 4.0,
+        height: 4.0,
+        index: 0,
+        x: None,
+        y: None,
+        layer_type: None,
+        shape_params: None,
+        text_data: None,
+    }))
+    .unwrap(); // metadata
+    e.apply_pixel_patch("L", sn(1), sn(2)); // pixel
+    assert_eq!(e.entries.len(), 3, "two pixel entries fit the depth");
+    e.apply_pixel_patch("L", sn(2), sn(3)); // third pixel evicts the oldest
+    assert_eq!(e.entries[0].label, "Add Layer", "the oldest entry survived");
+    assert_eq!(
+        e.entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+        vec![2, 3, 4]
+    );
+    e.apply_pixel_patch("L", sn(3), sn(4)); // fourth pixel
+    assert_eq!(
+        e.entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+        vec![4, 5],
+        "strict FIFO drops the metadata entry before the newer pixels"
+    );
+    assert_eq!(e.cursor(), 2);
+}
+
+// Byte accounting is de-duplicated by tile identity, so a state shared by two
+// consecutive entries is not counted twice.
+#[test]
+fn history_bytes_counts_shared_tiles_once() {
+    let mut e = DocumentCore::new();
+    let a = sn(1);
+    let b = sn(2);
+    let c = sn(3);
+    e.apply_pixel_patch("L", Arc::clone(&a), Arc::clone(&b));
+    e.apply_pixel_patch("L", Arc::clone(&b), Arc::clone(&c));
+    // Three distinct 1x1 tiles of 4 bytes: a, b, c. Summing each entry's
+    // before+after would count b twice and report 16.
+    assert_eq!(e.history_bytes(), 12);
+}
+
+#[test]
+fn trim_to_byte_budget_evicts_the_oldest_entries() {
+    let mut e = DocumentCore::new();
+    let (a, b, c, d) = (sn(1), sn(2), sn(3), sn(4));
+    e.apply_pixel_patch("L", Arc::clone(&a), Arc::clone(&b));
+    e.apply_pixel_patch("L", Arc::clone(&b), Arc::clone(&c));
+    e.apply_pixel_patch("L", Arc::clone(&c), Arc::clone(&d));
+    assert_eq!(e.history_bytes(), 16);
+    e.trim_to_byte_budget(8);
+    assert_eq!(e.history_bytes(), 8);
+    assert_eq!(
+        e.entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+        vec![3]
+    );
+    assert_eq!(e.cursor(), 1);
+    e.trim_to_byte_budget(0);
+    assert!(e.entries.is_empty());
+    assert_eq!(e.cursor(), 0);
+}
+
 // A layer invalidate that removes a pixel entry BELOW the cursor
 // (with a surviving non-pixel entry above) must DECREMENT the cursor, not
 // just clamp it. Before the fix the cursor stayed at the pre-removal value,

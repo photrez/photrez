@@ -24,4 +24,26 @@ impl Document {
     pub fn set_history_label(&mut self, label: &str) -> bool {
         self.history.set_history_label(label)
     }
+
+    /// Set the pixel-history depth and evict down to it immediately.
+    pub fn set_max_depth(&mut self, depth: usize) {
+        self.history.set_max_depth(depth);
+    }
+
+    /// Retained pixel bytes of the history stream, de-duplicated by tile
+    /// identity across every retained entry.
+    pub fn history_bytes(&self) -> u64 {
+        self.history.history_bytes()
+    }
+
+    /// Cheap upper-bound estimate of the retained history bytes.
+    pub fn approximate_history_bytes(&self) -> u64 {
+        self.history.approximate_history_bytes()
+    }
+
+    /// Evict the oldest history entries until the retained pixel bytes fit
+    /// `budget`.
+    pub fn trim_to_byte_budget(&mut self, budget: u64) {
+        self.history.trim_to_byte_budget(budget);
+    }
 }

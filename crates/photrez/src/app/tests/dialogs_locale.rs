@@ -489,3 +489,56 @@ fn dialog_drag_uses_the_window_width_for_horizontal_room(cx: &mut gpui_kit::Test
     })
     .expect("test window remains open");
 }
+
+/// The Performance controls persist each choice and apply it live: the
+/// renderer switch, the memory cap, and the history depth.
+#[gpui_kit::test]
+fn performance_settings_persist_and_apply(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let settings =
+        crate::services::settings::FileSettings::at(directory.path().join("settings.json"));
+    let (window, content) = mount_settings_app(cx, settings.clone(), &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.active_dialog = Some(crate::state::DialogId::Settings);
+            });
+        });
+        window.render_frame(cx);
+
+        window.click("settings-gpu", cx);
+        window.render_frame(cx);
+        window.click("settings-gpu-option-1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            settings.read(photrez_gpu::SETTINGS_KEY).as_deref(),
+            Some("cpu"),
+            "CPU Only is stored"
+        );
+
+        window.click("settings-memory", cx);
+        window.render_frame(cx);
+        window.click("settings-memory-option-2", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            settings.read(crate::services::memory::LIMIT_KEY).as_deref(),
+            Some("2048"),
+            "2 GiB is stored as MiB"
+        );
+
+        window.click("settings-history", cx);
+        window.render_frame(cx);
+        window.click("settings-history-option-2", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            settings
+                .read(crate::services::memory::HISTORY_KEY)
+                .as_deref(),
+            Some("100"),
+            "100 history states is stored"
+        );
+        assert_eq!(content.read(cx).history_states, 100);
+        assert_eq!(content.read(cx).memory_limit_mb, Some(2048));
+    })
+    .expect("test window remains open");
+}

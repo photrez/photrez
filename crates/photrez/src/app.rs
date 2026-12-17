@@ -68,6 +68,7 @@ mod new_document;
 pub(crate) mod num_field;
 mod open;
 mod overlay;
+mod performance;
 mod recents;
 mod rename;
 mod resize;
@@ -333,6 +334,14 @@ pub struct App {
     /// Where the record goes. `None` (no config directory) disables persistence
     /// without disabling the window.
     settings: Option<FileSettings>,
+    /// The renderer choice as resolved at startup or from Settings.
+    gpu_mode: photrez_gpu::ViewportMode,
+    /// One byte cap shared by every tab's history and derived caches.
+    memory_limit_bytes: u64,
+    /// The stored manual cap in MiB; `None` is `Auto`.
+    memory_limit_mb: Option<u32>,
+    /// Pixel-history depth applied to every open document.
+    history_states: usize,
     /// The open document lives here, not in the view state: the session owns
     /// the loaded core document and its save/dirty lifecycle.
     pub(crate) sessions: SessionRegistry,
@@ -554,8 +563,8 @@ impl App {
         };
         let Some(mut frame) = frame else {
             self.gpu_viewport.refuse();
-            if was_healthy {
-                self.recover_cpu_after_gpu_refusal(window, cx);
+            if was_healthy && self.recover_cpu_after_gpu_refusal(cx) {
+                window.request_animation_frame();
             }
             return None;
         };
@@ -600,8 +609,8 @@ impl App {
         if self.gpu_viewport.uploads_deferred() {
             window.request_animation_frame();
         }
-        if presented.is_none() && was_healthy {
-            self.recover_cpu_after_gpu_refusal(window, cx);
+        if presented.is_none() && was_healthy && self.recover_cpu_after_gpu_refusal(cx) {
+            window.request_animation_frame();
         }
         presented
     }
@@ -609,7 +618,7 @@ impl App {
     /// After a GPU refusal, hand the canvas back to the CPU path: reinstall a
     /// transform preview the GPU can no longer show, schedule a stale canvas'
     /// viewport projection, and ask for the frame that paints it.
-    fn recover_cpu_after_gpu_refusal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn recover_cpu_after_gpu_refusal(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(drag) = self.transform_drag.clone() {
             let _ = self.preview_transform_single(&drag.layer_id, &drag.start, &drag.preview, cx);
         }
@@ -623,8 +632,9 @@ impl App {
             .is_some_and(|active| active.canvas_stale)
         {
             self.maybe_schedule_viewport_projection(cx);
-            window.request_animation_frame();
+            return true;
         }
+        false
     }
 
     /// Drain finished draws and fold them into the dev frame readout.
@@ -702,11 +712,12 @@ impl App {
     /// released by the next frame.
     fn install_document(
         &mut self,
-        loaded: LoadedDocument,
+        mut loaded: LoadedDocument,
         canvas: CanvasImage,
         source_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        loaded.document.set_max_depth(self.history_states);
         self.cancel_canvas_gesture(cx);
         if self.state.read(cx).text_edit.is_some() {
             let _ = self.commit_text_edit(cx);
@@ -790,6 +801,7 @@ impl App {
         self.project_layers(cx);
         self.project_history(cx);
         self.project_tabs(cx);
+        self.enforce_memory_policy();
         cx.notify();
         Ok(())
     }
@@ -969,6 +981,9 @@ impl Render for App {
         // this frame still shows the previous dialog.
         let dialog_changed = dialog_id != self.dialog_was;
         self.dialog_was = dialog_id;
+        if dialog_changed && dialog_id == Some(DialogId::Settings) {
+            self.refresh_performance_snapshot(cx);
+        }
         // The tree captured at the top of this frame still shows the dialog
         // that is closing, or predates one that is opening. Request one more
         // frame so the cache reflects what this frame paints.

@@ -20,6 +20,7 @@ use photrez_core::pixel::Document;
 use photrez_core::raster::state_node::{StateNode, TileGrid};
 use photrez_gpu::{
     BasicAdjustment, BlendMode, FrameSource, LayerDesc, LayerTransform, TileData, Viewport,
+    ViewportMode,
 };
 
 #[cfg(windows)]
@@ -78,13 +79,9 @@ pub(crate) struct GpuViewport {
 }
 
 impl GpuViewport {
-    pub(crate) fn new() -> Self {
-        let enabled = photrez_gpu::viewport_enabled();
-        if enabled {
-            photrez_gpu::prewarm_shader_cache();
-        }
-        Self {
-            enabled,
+    pub(crate) fn new(mode: ViewportMode) -> Self {
+        let mut viewport = Self {
+            enabled: false,
             #[cfg(windows)]
             backend: None,
             failed: false,
@@ -93,6 +90,28 @@ impl GpuViewport {
             #[cfg(windows)]
             generation: None,
             shape_text: ShapeTextCache::new(),
+        };
+        viewport.set_mode(mode);
+        viewport
+    }
+
+    /// Switch renderer live from Settings. Auto enables the path and warms the
+    /// shader cache; CPU drops the GPU health and backend so the next frame
+    /// paints the CPU canvas. Non-Windows stays CPU-only.
+    pub(crate) fn set_mode(&mut self, mode: ViewportMode) {
+        let enabled = mode.enabled() && cfg!(windows);
+        self.enabled = enabled;
+        // A live switch is an explicit retry: a previous refusal must not keep
+        // the freshly chosen path off.
+        self.failed = false;
+        self.last_frame_ok = false;
+        self.uploads_deferred = false;
+        #[cfg(windows)]
+        {
+            self.backend = None;
+        }
+        if enabled {
+            photrez_gpu::prewarm_shader_cache();
         }
     }
 
@@ -114,6 +133,21 @@ impl GpuViewport {
     /// Drop every bitmap cached for one document, as on close or replace.
     pub(crate) fn evict_document(&mut self, doc_id: &str) {
         self.shape_text.evict_document(doc_id);
+    }
+
+    /// Bytes held by the shape and text bitmap cache.
+    pub(crate) fn cache_bytes(&self) -> u64 {
+        self.shape_text.bytes()
+    }
+
+    /// Re-bound the shape and text bitmap cache, evicting the oldest first.
+    pub(crate) fn set_cache_budget(&mut self, max_bytes: u64) {
+        self.shape_text.set_max_bytes(max_bytes);
+    }
+
+    /// Drop cached bitmaps of every document except the active one.
+    pub(crate) fn evict_inactive_documents(&mut self, keep: &str) {
+        self.shape_text.evict_other_documents(keep);
     }
 
     /// Whether the GPU path is active and its last frame composed. The CPU
@@ -250,15 +284,44 @@ impl ShapeTextCache {
 
     /// Drop every bitmap cached for one document, as on close or replace.
     pub(crate) fn evict_document(&mut self, doc_id: &str) {
+        self.retain_documents(|other| other != doc_id);
+    }
+
+    /// Drop every bitmap cached for a document other than `keep`.
+    pub(crate) fn evict_other_documents(&mut self, keep: &str) {
+        self.retain_documents(|other| other == keep);
+    }
+
+    fn retain_documents(&mut self, keep: impl Fn(&str) -> bool) {
         let mut kept = Vec::with_capacity(self.entries.len());
         for entry in self.entries.drain(..) {
-            if entry.doc_id == doc_id {
-                self.bytes -= entry_bytes(&entry);
-            } else {
+            if keep(&entry.doc_id) {
                 kept.push(entry);
+            } else {
+                self.bytes -= entry_bytes(&entry);
             }
         }
         self.entries = kept;
+    }
+
+    /// Bytes held by the cached bitmaps.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Re-bound the cache and evict the oldest entries down to it.
+    pub(crate) fn set_max_bytes(&mut self, max_bytes: u64) {
+        self.max_bytes = max_bytes;
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        while self.entries.len() > 1
+            && (self.bytes > self.max_bytes || self.entries.len() > Self::MAX_ENTRIES)
+        {
+            let oldest = self.entries.remove(0);
+            self.bytes -= entry_bytes(&oldest);
+        }
     }
 
     /// The cached bitmap for this content, or a fresh rasterization of it.
@@ -291,12 +354,7 @@ impl ShapeTextCache {
             height,
             state: Arc::clone(&state),
         });
-        while self.entries.len() > 1
-            && (self.bytes > self.max_bytes || self.entries.len() > Self::MAX_ENTRIES)
-        {
-            let oldest = self.entries.remove(0);
-            self.bytes -= entry_bytes(&oldest);
-        }
+        self.trim();
         Some((width, height, state))
     }
 }
@@ -596,13 +654,29 @@ mod tests {
 
     #[test]
     fn a_refused_frame_withdraws_health_but_keeps_the_opt_in() {
-        let mut viewport = GpuViewport::new();
+        let mut viewport = GpuViewport::new(ViewportMode::Auto);
         viewport.enabled = true;
         viewport.failed = false;
         viewport.last_frame_ok = true;
         viewport.refuse();
         assert!(!viewport.healthy());
         assert!(viewport.enabled, "a refusal is not a permanent failure");
+    }
+
+    #[test]
+    fn switching_to_cpu_drops_gpu_health_and_switching_back_re_enables() {
+        let mut viewport = GpuViewport::new(ViewportMode::Auto);
+        viewport.enabled = true;
+        viewport.last_frame_ok = true;
+        viewport.set_mode(ViewportMode::Cpu);
+        assert!(!viewport.enabled());
+        assert!(!viewport.healthy());
+        viewport.set_mode(ViewportMode::Auto);
+        assert_eq!(
+            viewport.enabled(),
+            cfg!(windows),
+            "non-Windows stays CPU-only"
+        );
     }
 
     #[test]

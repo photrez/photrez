@@ -10,8 +10,10 @@
 //! paints as an external texture inside the existing single swapchain. Any
 //! failure returns [`GpuError`] and the caller keeps the CPU path.
 //!
-//! The viewport is opt-in: [`viewport_enabled`] reads `PHOTREZ_GPU_VIEWPORT`
-//! and returns false unless it is exactly `1`.
+//! The viewport renderer is resolved by [`ViewportMode::resolve`]:
+//! `PHOTREZ_GPU_VIEWPORT` (`0` CPU, `1` Auto) overrides the stored
+//! `photrez.gpu_viewport` setting (`auto` or `cpu`), which overrides the
+//! platform default (Auto on Windows, CPU elsewhere).
 
 pub mod adjustment;
 pub mod blend;
@@ -34,10 +36,57 @@ pub use backend::{FrameStats, GpuBackend, GpuError, PresentedTexture};
 pub use blend::BlendMode;
 pub use frame::{FrameSource, LayerDesc, LayerTransform, TileData, Viewport};
 
-/// Environment variable that opts the viewport into the GPU path.
+/// Environment variable that overrides the viewport renderer.
 pub const VIEWPORT_FLAG: &str = "PHOTREZ_GPU_VIEWPORT";
 /// Environment variable that injects a failure after N composed frames.
 pub const FAIL_AFTER_VAR: &str = "PHOTREZ_GPU_FAIL_AFTER";
+/// Settings key that stores the viewport renderer choice.
+pub const SETTINGS_KEY: &str = "photrez.gpu_viewport";
+
+/// Which renderer the viewport should use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewportMode {
+    /// Use the GPU when the platform has a working backend, else the CPU.
+    Auto,
+    /// Always render on the CPU.
+    Cpu,
+}
+
+impl ViewportMode {
+    /// The stored form of the mode: `auto` or `cpu`.
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cpu => "cpu",
+        }
+    }
+
+    /// Parse a stored setting. Unknown values are no preference.
+    pub fn from_setting(value: Option<&str>) -> Option<Self> {
+        match value?.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "cpu" => Some(Self::Cpu),
+            _ => None,
+        }
+    }
+
+    /// Whether the mode wants the GPU path.
+    pub fn enabled(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    /// Resolve the mode: environment override (`0` CPU, `1` Auto), then the
+    /// stored setting, then the platform default (Auto on Windows, CPU
+    /// elsewhere).
+    pub fn resolve(env: Option<&str>, stored: Option<&str>, windows: bool) -> Self {
+        match env {
+            Some("0") => return Self::Cpu,
+            Some("1") => return Self::Auto,
+            _ => {}
+        }
+        Self::from_setting(stored).unwrap_or(if windows { Self::Auto } else { Self::Cpu })
+    }
+}
 
 /// Compile the shader kernels into the disk cache off the UI thread. A no-op
 /// on platforms without a GPU backend.
@@ -45,18 +94,20 @@ pub fn prewarm_shader_cache() {
     backend::prewarm_shaders();
 }
 
-/// Whether the GPU viewport is opted in. The default is the CPU path.
+/// Whether the GPU viewport is enabled from the environment and platform
+/// default alone (no stored setting).
 pub fn viewport_enabled() -> bool {
-    parse_enabled(std::env::var(VIEWPORT_FLAG).ok().as_deref())
+    ViewportMode::resolve(
+        std::env::var(VIEWPORT_FLAG).ok().as_deref(),
+        None,
+        cfg!(windows),
+    )
+    .enabled()
 }
 
 /// The injected failure frame, when the variable holds a number.
 pub fn fail_after_from_env() -> Option<u64> {
     std::env::var(FAIL_AFTER_VAR).ok()?.trim().parse().ok()
-}
-
-fn parse_enabled(value: Option<&str>) -> bool {
-    matches!(value, Some("1"))
 }
 
 /// Native platform types the application needs to name at the seam.
@@ -72,18 +123,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_exact_flag_opts_in() {
-        assert!(parse_enabled(Some("1")));
-        assert!(!parse_enabled(None));
-        assert!(!parse_enabled(Some("0")));
-        assert!(!parse_enabled(Some("true")));
-        assert!(!parse_enabled(Some("yes")));
-        assert!(!parse_enabled(Some(" 1")));
+    fn the_environment_flag_accepts_only_zero_and_one() {
+        assert_eq!(
+            ViewportMode::resolve(Some("1"), None, false),
+            ViewportMode::Auto
+        );
+        assert_eq!(
+            ViewportMode::resolve(Some("0"), None, true),
+            ViewportMode::Cpu
+        );
+        assert_eq!(
+            ViewportMode::resolve(Some("true"), None, true),
+            ViewportMode::Auto,
+            "an unknown value is ignored and the platform default applies"
+        );
+        assert_eq!(
+            ViewportMode::resolve(Some(" 1"), None, false),
+            ViewportMode::Cpu,
+            "the flag stays exact: a padded value is not an override"
+        );
+        assert_eq!(
+            ViewportMode::resolve(Some("yes"), None, false),
+            ViewportMode::Cpu
+        );
+    }
+
+    #[test]
+    fn the_environment_overrides_the_stored_setting() {
+        assert_eq!(
+            ViewportMode::resolve(Some("0"), Some("auto"), true),
+            ViewportMode::Cpu
+        );
+        assert_eq!(
+            ViewportMode::resolve(Some("1"), Some("cpu"), false),
+            ViewportMode::Auto
+        );
+        assert_eq!(
+            ViewportMode::resolve(None, Some("cpu"), true),
+            ViewportMode::Cpu
+        );
+        assert_eq!(
+            ViewportMode::resolve(None, Some("auto"), false),
+            ViewportMode::Auto
+        );
+    }
+
+    #[test]
+    fn the_platform_default_is_auto_on_windows_and_cpu_elsewhere() {
+        assert_eq!(ViewportMode::resolve(None, None, true), ViewportMode::Auto);
+        assert_eq!(ViewportMode::resolve(None, None, false), ViewportMode::Cpu);
+        assert_eq!(
+            ViewportMode::resolve(None, Some("junk"), true),
+            ViewportMode::Auto
+        );
+    }
+
+    #[test]
+    fn the_stored_form_round_trips() {
+        for mode in [ViewportMode::Auto, ViewportMode::Cpu] {
+            assert_eq!(
+                ViewportMode::from_setting(Some(mode.as_setting())),
+                Some(mode)
+            );
+        }
+        assert_eq!(
+            ViewportMode::from_setting(Some(" AUTO ")),
+            Some(ViewportMode::Auto)
+        );
+        assert_eq!(ViewportMode::from_setting(None), None);
     }
 
     #[test]
     fn the_public_names_are_the_contract() {
         assert_eq!(VIEWPORT_FLAG, "PHOTREZ_GPU_VIEWPORT");
         assert_eq!(FAIL_AFTER_VAR, "PHOTREZ_GPU_FAIL_AFTER");
+        assert_eq!(SETTINGS_KEY, "photrez.gpu_viewport");
     }
 }

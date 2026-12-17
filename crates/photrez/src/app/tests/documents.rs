@@ -889,3 +889,98 @@ fn document_tab_drag_ghost_renders_during_active_drag(cx: &mut gpui_kit::TestApp
     })
     .expect("test window remains open");
 }
+
+/// Fill a session's history with full-layer pixel writes.
+fn fill_history(app: &mut App, doc_id: &str, rounds: usize) {
+    let session = app.sessions.get_mut(doc_id).expect("session is open");
+    let loaded = session.loaded_document_mut();
+    let layer_id = loaded.content_snapshot().layers[0].id.clone();
+    let (width, height) = {
+        let layer = loaded.document.get_layer(&layer_id).expect("layer");
+        (layer.width, layer.height)
+    };
+    for _ in 0..rounds {
+        loaded
+            .document
+            .write_region(
+                &layer_id,
+                0,
+                0,
+                width as usize,
+                height as usize,
+                vec![7; width as usize * height as usize * 4],
+            )
+            .expect("pixel write opens one history entry");
+    }
+}
+
+/// One cap spans every tab: the inactive tab's history is trimmed before the
+/// active tab's, and the cap holds after the pass.
+#[gpui_kit::test]
+fn the_memory_cap_evicts_inactive_history_before_the_active_tab(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            open_second_document(app, cx, &directory);
+            let ids = app.open_tab_ids_for_test();
+            let (first, second) = (ids[0].clone(), ids[1].clone());
+            fill_history(app, &first, 60);
+            fill_history(app, &second, 60);
+            assert!(
+                app.sessions
+                    .get(&first)
+                    .unwrap()
+                    .loaded_document()
+                    .document
+                    .history_bytes()
+                    > 0
+            );
+            assert!(
+                app.sessions
+                    .get(&second)
+                    .unwrap()
+                    .loaded_document()
+                    .document
+                    .history_bytes()
+                    > 0
+            );
+
+            // Isolate the history policy from derived caches: drop them, then
+            // set a cap below the inactive tab's history.
+            app.projection_cache = None;
+            app.projection_key = None;
+            app.viewport_cache.set_max_bytes(0);
+            app.gpu_viewport.set_cache_budget(0);
+            let inactive_bytes = app
+                .sessions
+                .get(&first)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            app.memory_limit_bytes = inactive_bytes / 2;
+            app.enforce_memory_policy();
+
+            let first_bytes = app
+                .sessions
+                .get(&first)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            let second_bytes = app
+                .sessions
+                .get(&second)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_bytes();
+            assert_eq!(first_bytes, 0, "the inactive tab loses its history first");
+            assert!(second_bytes > 0, "the active tab keeps what fits");
+            assert!(second_bytes <= crate::services::memory::MIB);
+            assert!(app.memory_used_bytes() <= app.memory_limit_bytes);
+        });
+    })
+    .expect("test window remains open");
+}

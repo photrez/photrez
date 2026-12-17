@@ -153,6 +153,7 @@ impl Default for AppState {
             tooltip_since: None,
             hovered_tool: None,
             resize_canvas: None,
+            performance: crate::state::PerformanceSnapshot::default(),
         }
     }
 }

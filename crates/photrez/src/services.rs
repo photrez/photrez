@@ -14,6 +14,7 @@ pub use photrez_storage::{document, error, file_io, image_files, ptz_limits, sav
 
 pub(crate) mod autosave;
 pub mod clipboard;
+pub(crate) mod memory;
 pub(crate) mod print;
 pub(crate) mod session;
 pub mod settings;

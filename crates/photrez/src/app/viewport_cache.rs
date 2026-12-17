@@ -19,26 +19,82 @@ struct ViewportKey {
     scaled_h: u32,
 }
 
-#[derive(Default)]
+struct CachedBuffer {
+    bytes: Arc<Vec<u8>>,
+    size: u64,
+    last_used: u64,
+}
+
 pub(crate) struct ViewportCache {
-    entries: HashMap<ViewportKey, Arc<Vec<u8>>>,
+    entries: HashMap<ViewportKey, CachedBuffer>,
+    bytes: u64,
+    max_bytes: u64,
+    clock: u64,
+}
+
+impl Default for ViewportCache {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+            max_bytes: u64::MAX,
+            clock: 0,
+        }
+    }
 }
 
 impl ViewportCache {
-    /// The downsampled buffer for one layer at one display scale. `build` runs
-    /// only on a miss; a hit costs one Arc clone.
+    /// Bytes held by the cached buffers.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Re-bound the cache and evict the least recently used buffers down to
+    /// it.
+    pub(crate) fn set_max_bytes(&mut self, max_bytes: u64) {
+        self.max_bytes = max_bytes;
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        while self.bytes > self.max_bytes {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some(entry) = self.entries.remove(&oldest) {
+                self.bytes -= entry.size;
+            }
+        }
+    }
+
     /// Drop every buffer for a document that closed, was replaced, or stepped
     /// its history: its layer epochs can repeat and its pixels are gone.
     pub(crate) fn evict_document(&mut self, doc_id: &str) {
-        self.entries.retain(|key, _| key.doc_id != doc_id);
+        self.retain(|key| key.doc_id != doc_id);
     }
 
     /// Drop one layer's buffers after the layer was deleted.
     pub(crate) fn evict_layer(&mut self, doc_id: &str, layer_id: &str) {
-        self.entries
-            .retain(|key, _| !(key.doc_id == doc_id && key.layer_id == layer_id));
+        self.retain(|key| !(key.doc_id == doc_id && key.layer_id == layer_id));
     }
 
+    fn retain(&mut self, keep: impl Fn(&ViewportKey) -> bool) {
+        self.entries.retain(|key, entry| {
+            let keep = keep(key);
+            if !keep {
+                self.bytes -= entry.size;
+            }
+            keep
+        });
+    }
+
+    /// The downsampled buffer for one layer at one display scale. `build` runs
+    /// only on a miss; a hit costs one Arc clone and refreshes its LRU place.
     pub(crate) fn layer(
         &mut self,
         doc_id: &str,
@@ -55,15 +111,26 @@ impl ViewportCache {
             scaled_w,
             scaled_h,
         };
-        if let Some(bytes) = self.entries.get(&key) {
-            return Some(Arc::clone(bytes));
+        self.clock += 1;
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last_used = self.clock;
+            return Some(Arc::clone(&entry.bytes));
         }
         let bytes = Arc::new(build()?);
         // One live scale per layer: an epoch or scale change retires the old
         // buffer instead of growing the cache for the whole session.
-        self.entries
-            .retain(|other, _| !(other.doc_id == doc_id && other.layer_id == layer_id));
-        self.entries.insert(key, Arc::clone(&bytes));
+        self.retain(|other| !(other.doc_id == doc_id && other.layer_id == layer_id));
+        let size = bytes.len() as u64;
+        self.bytes += size;
+        self.entries.insert(
+            key,
+            CachedBuffer {
+                bytes: Arc::clone(&bytes),
+                size,
+                last_used: self.clock,
+            },
+        );
+        self.trim();
         Some(bytes)
     }
 }
@@ -179,6 +246,21 @@ mod tests {
             old_scale.is_none(),
             "the old scale of the same layer is gone"
         );
+    }
+
+    #[test]
+    fn the_byte_lru_evicts_the_least_recently_used_buffer() {
+        let mut cache = ViewportCache::default();
+        cache.set_max_bytes(128);
+        cache.layer("doc", "a", 1, 4, 4, || Some(vec![1; 4 * 4 * 4]));
+        cache.layer("doc", "b", 1, 4, 4, || Some(vec![2; 4 * 4 * 4]));
+        // Touch `a` so `b` is the least recently used.
+        assert!(cache.layer("doc", "a", 1, 4, 4, || None).is_some());
+        cache.layer("doc", "c", 1, 4, 4, || Some(vec![3; 4 * 4 * 4]));
+        assert_eq!(cache.bytes(), 128);
+        assert!(cache.layer("doc", "b", 1, 4, 4, || None).is_none());
+        assert!(cache.layer("doc", "a", 1, 4, 4, || None).is_some());
+        assert!(cache.layer("doc", "c", 1, 4, 4, || None).is_some());
     }
 
     #[test]

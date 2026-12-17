@@ -523,6 +523,18 @@ impl Default for MeasuredBounds {
 
 // ── AppState ──────────────────────────────────────────────────────────────────
 
+/// Snapshot the Performance settings section reads: current usage against the
+/// active cap, and the current renderer and history choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PerformanceSnapshot {
+    pub memory_used_bytes: u64,
+    pub memory_limit_bytes: u64,
+    pub gpu_auto: bool,
+    /// `None` is `Auto`.
+    pub memory_limit_mb: Option<u32>,
+    pub history_states: usize,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppState {
     pub active_tool: ToolId,
@@ -733,6 +745,9 @@ pub struct AppState {
     pub hovered_tool: Option<ToolId>,
     /// The open Resize Canvas dialog, if any.
     pub resize_canvas: Option<ResizeSession>,
+    /// Performance settings readout, refreshed when the dialog opens or a
+    /// choice changes.
+    pub performance: PerformanceSnapshot,
 }
 
 impl AppState {

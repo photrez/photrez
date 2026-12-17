@@ -57,82 +57,6 @@ const FOOTER_FILL: Hsla = Hsla {
     a: 0.65,
 };
 
-fn settings_body_live(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app::App>) -> Div {
-    use crate::i18n;
-    let current = i18n::locale();
-    let open = state.read(cx).open_select == Some("settings-language");
-    let locales = i18n::locales();
-    let current_index = locales
-        .iter()
-        .position(|candidate| *candidate == current)
-        .unwrap_or_default();
-    let current_label = current.name();
-    let trigger = h_flex()
-        .id("settings-language")
-        .test_support()
-        .h(px(28.0))
-        .w(px(220.0))
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .px(px(8.0))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(color::FIELD_BORDER)
-        .bg(color::FIELD)
-        .text_size(px(11.5))
-        .text_color(color::TEXT)
-        .on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                cx.stop_propagation();
-                app.toggle_select_stay("settings-language", current_index, locales.len(), cx);
-            }),
-        )
-        .child(
-            h_flex()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_color(color::TEXT_DIM)
-                        .child(format!("{}:", t("settings.language"))),
-                )
-                .child(div().font_weight(FontWeight(600.)).child(current_label)),
-        )
-        .child(
-            Icon::default()
-                .data(icons::CHEVRON_DOWN)
-                .size(px(10.0))
-                .text_color(color::TEXT_DIM),
-        );
-    let mut wrapper = div().relative().child(trigger);
-    if open {
-        // Deferred so the panel paints above the dialog chrome and takes its own clicks.
-        let options: Vec<String> = locales.iter().map(|locale| locale.name()).collect();
-        wrapper = wrapper.child(gpui_kit::deferred(
-            crate::views::option_bar::controls::floating_options_panel(
-                "settings-language",
-                &options,
-                current_index,
-                28.0 + 4.0,
-                0.0,
-                220.0,
-                cx,
-            ),
-        ));
-    }
-    v_flex()
-        .gap(px(8.0))
-        .w_full()
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight(700.))
-                .text_color(color::TEXT_DIM)
-                .child(t("settings.interface").to_uppercase()),
-        )
-        .child(h_flex().pl(px(8.0)).child(wrapper))
-}
-
 /// Agent-consent overlay: a modal prompt before access, a non-modal Revoke control after.
 #[cfg(feature = "agent-bridge")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -683,6 +607,7 @@ mod print;
 mod recovery;
 mod rename;
 mod resize;
+mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -701,3 +626,4 @@ use rename::rename_body;
 use resize::resize_canvas_body;
 #[cfg(test)]
 use resize::resize_pill_colours;
+use settings::settings_body_live;
