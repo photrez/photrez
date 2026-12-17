@@ -28,7 +28,7 @@ serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # GDI capture and own-window lookup for the measure-frames paint-prove.
-windows-sys = { version = "0.52", features = [
+windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",

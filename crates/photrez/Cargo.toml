@@ -65,7 +65,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSCu
 # GDI capture for the Windows print adapter.
 # windows-sys 0.52 is already in this crate's lock via the gpui-kit dependency
 # tree; the direct edge fetches no new package. Both modules are cfg(windows).
-windows-sys = { version = "0.52", features = [
+windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
