@@ -378,6 +378,35 @@ fn state_from_bitmap(width: u32, height: u32, pixels: &[u8]) -> Option<Arc<State
 struct GpuLayer {
     desc: LayerDesc,
     state: Arc<StateNode>,
+    /// Content-derived base for preview tile ids. A rebuilt preview keeps its
+    /// upload key, so a deferred mip upload resumes after a cache eviction.
+    preview_key: Option<u64>,
+}
+
+impl GpuLayer {
+    fn block_id(&self, tx: u32, ty: u32, allocated: u64) -> u64 {
+        match self.preview_key {
+            Some(key) => {
+                let mut id = key;
+                id ^= u64::from(tx).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                id ^= u64::from(ty).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+                // Above the allocator's range, so a preview never aliases a
+                // document tile.
+                id | (1 << 63)
+            }
+            None => allocated,
+        }
+    }
+}
+
+/// Identity of one preview's content, independent of the bitmap allocation.
+fn preview_key(doc_id: &str, layer_id: &str, content_hash: u64) -> u64 {
+    let mut bytes = Vec::with_capacity(doc_id.len() + layer_id.len() + 9);
+    bytes.extend_from_slice(doc_id.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(layer_id.as_bytes());
+    bytes.extend_from_slice(&content_hash.to_le_bytes());
+    fnv(&bytes)
 }
 
 /// A frame that owns everything it reads, so it outlives the document borrow.
@@ -400,29 +429,48 @@ impl GpuDocumentFrame {
             if !layer.visible {
                 continue;
             }
-            let (width, height, state) = match layer.layer_type {
+            let (width, height, state, preview_key) = match layer.layer_type {
                 LayerType::Raster => {
                     let canonical = document.get_layer(&layer.id)?;
-                    (canonical.width, canonical.height, canonical.current_state())
+                    (
+                        canonical.width,
+                        canonical.height,
+                        canonical.current_state(),
+                        None,
+                    )
                 }
                 LayerType::Shape => {
                     let params = layer.shape_params.as_ref()?;
                     let hash = fnv(&serde_json::to_vec(params).ok()?);
-                    cache.cached(content.id, &layer.id, hash, || {
-                        photrez_core::render::rasterize_shape_preview(params)
-                    })?
+                    let (width, height, state) =
+                        cache.cached(content.id, &layer.id, hash, || {
+                            photrez_core::render::rasterize_shape_preview(params)
+                        })?;
+                    (
+                        width,
+                        height,
+                        state,
+                        Some(preview_key(content.id, &layer.id, hash)),
+                    )
                 }
                 LayerType::Text => {
                     let data = layer.text_data.as_ref()?;
                     let hash = fnv(&serde_json::to_vec(data).ok()?);
-                    cache.cached(content.id, &layer.id, hash, || {
-                        // A fresh text session paints nothing until the first
-                        // glyph arrives; the compositor draws it as 1x1 clear.
-                        if data.content.is_empty() {
-                            return Some((1, 1, vec![0, 0, 0, 0]));
-                        }
-                        photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
-                    })?
+                    let (width, height, state) =
+                        cache.cached(content.id, &layer.id, hash, || {
+                            // A fresh text session paints nothing until the first
+                            // glyph arrives; the compositor draws it as 1x1 clear.
+                            if data.content.is_empty() {
+                                return Some((1, 1, vec![0, 0, 0, 0]));
+                            }
+                            photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
+                        })?;
+                    (
+                        width,
+                        height,
+                        state,
+                        Some(preview_key(content.id, &layer.id, hash)),
+                    )
                 }
                 _ => return None,
             };
@@ -437,6 +485,7 @@ impl GpuDocumentFrame {
                     transform: layer_transform(&layer.transform),
                 },
                 state,
+                preview_key,
             });
         }
         Some(Self { layers })
@@ -486,11 +535,11 @@ impl FrameSource for GpuDocumentFrame {
     }
 
     fn tile(&self, layer: usize, lod: u32, tx: u32, ty: u32) -> Option<TileData<'_>> {
-        let state = &self.layers[layer].state;
-        let block = state.grid.tile_block(tx, ty)?;
+        let entry = self.layers.get(layer)?;
+        let block = entry.state.grid.tile_block(tx, ty)?;
         let (width, height) = block.mip_dims(lod);
         Some(TileData {
-            block_id: block.id(),
+            block_id: entry.block_id(tx, ty, block.id()),
             width,
             height,
             pixels: block.mip(lod)?,
@@ -498,8 +547,8 @@ impl FrameSource for GpuDocumentFrame {
     }
 
     fn tile_block_id(&self, layer: usize, tx: u32, ty: u32) -> Option<u64> {
-        let state = &self.layers.get(layer)?.state;
-        Some(state.grid.tile_block(tx, ty)?.id())
+        let entry = self.layers.get(layer)?;
+        Some(entry.block_id(tx, ty, entry.state.grid.tile_block(tx, ty)?.id()))
     }
 }
 
@@ -979,6 +1028,23 @@ mod tests {
         assert_eq!(cache.bytes(), 0);
         GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
         assert_eq!(cache.rasters(), 2, "an evicted bitmap is rebuilt on demand");
+    }
+
+    #[test]
+    fn a_rebuilt_preview_keeps_its_upload_key() {
+        let document = Document::new();
+        let mut cache = ShapeTextCache::new();
+        let layers = [Arc::new(shape_layer("shape", shape_params()))];
+        let first = GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache)
+            .expect("frame")
+            .tile_block_id(0, 0, 0);
+        cache.set_max_bytes(0);
+        assert_eq!(cache.len(), 0);
+        let second = GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache)
+            .expect("frame")
+            .tile_block_id(0, 0, 0);
+        assert_eq!(first, second, "a rebuilt preview keeps its upload key");
+        assert_eq!(cache.rasters(), 2);
     }
 
     /// Whether one pixel stays inside the 1/255 contract used by the GPU
