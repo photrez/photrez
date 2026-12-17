@@ -1105,3 +1105,43 @@ fn a_raised_cap_restores_the_viewport_cache_budget(cx: &mut gpui_kit::TestAppCon
     })
     .expect("test window remains open");
 }
+
+/// A Settings trim refreshes the History panel rows in the same step.
+#[gpui_kit::test]
+fn trimming_history_from_settings_refreshes_the_history_panel(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let mut before = 0usize;
+    let mut after = 0usize;
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            let doc_id = app.active_tab_id_for_test().expect("active tab");
+            fill_history(app, &doc_id, 60);
+            app.project_history(cx);
+            before = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_query()
+                .entries
+                .len();
+            app.set_history_states(25, cx);
+            after = app
+                .sessions
+                .get(&doc_id)
+                .unwrap()
+                .loaded_document()
+                .document
+                .history_query()
+                .entries
+                .len();
+            assert!(after < before, "the depth change trimmed history");
+        });
+        window.render_frame(cx);
+        let rows = content.read(cx).state_for_test().read(cx).history.len();
+        assert_eq!(rows, after + 1, "the panel rows follow the trimmed stream");
+    })
+    .expect("test window remains open");
+}

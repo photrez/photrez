@@ -103,8 +103,15 @@ impl DocumentCore {
     /// cursor tracks the retained stream, so it moves down with each removal.
     pub(crate) fn trim_history(&mut self) {
         while self.entries.len() > self.max_entries {
-            self.entries.remove(0);
-            self.cursor = self.cursor.saturating_sub(1);
+            if self.entries.len() > self.cursor {
+                // Unapplied redo entries are the newest history: drop them
+                // before any entry below the cursor.
+                self.entries.pop();
+            } else {
+                let oldest = self.entries.remove(0);
+                self.history_floor = Some(oldest.seq);
+                self.cursor = self.cursor.saturating_sub(1);
+            }
         }
     }
 
@@ -127,14 +134,26 @@ impl DocumentCore {
             .filter(|entry| Self::entry_has_pixels(entry))
             .count();
         while pixel_entries > self.max_depth {
-            let Some(oldest) = self.entries.first() else {
+            if self.entries.len() > self.cursor {
+                // The redo tail is unapplied: drop it before removing a step
+                // below the cursor, or redo could restore a superseded state.
+                if self
+                    .entries
+                    .pop()
+                    .is_some_and(|entry| Self::entry_has_pixels(&entry))
+                {
+                    pixel_entries -= 1;
+                }
+            } else if let Some(oldest) = self.entries.first() {
+                if Self::entry_has_pixels(oldest) {
+                    pixel_entries -= 1;
+                }
+                let oldest = self.entries.remove(0);
+                self.history_floor = Some(oldest.seq);
+                self.cursor = self.cursor.saturating_sub(1);
+            } else {
                 break;
-            };
-            if Self::entry_has_pixels(oldest) {
-                pixel_entries -= 1;
             }
-            self.entries.remove(0);
-            self.cursor = self.cursor.saturating_sub(1);
         }
     }
 
@@ -219,6 +238,10 @@ impl DocumentCore {
                 EntryPayload::Pixel { layer_id: l, .. } if l == layer_id
             );
             if is_layer_pixel {
+                if idx == 0 {
+                    // The floor moves to the state after the removed entry.
+                    self.history_floor = Some(entry.seq);
+                }
                 if idx < old_cursor {
                     removed_below_cursor += 1;
                 }
@@ -271,6 +294,7 @@ impl DocumentCore {
             .collect();
         HistoryQuery {
             cursor: self.cursor as u64,
+            floor_seq: self.history_floor,
             entries,
         }
     }

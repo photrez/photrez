@@ -180,18 +180,19 @@ impl DocumentCore {
             .sum()
     }
 
-    /// Evict oldest entries until the retained pixel history fits `budget`.
-    /// Entries stay a causal prefix: a metadata step is never skipped over.
+    /// Evict history until the retained pixel bytes fit `budget`. The redo
+    /// tail is unapplied, so it goes before any entry below the cursor.
     pub fn trim_to_byte_budget(&mut self, budget: u64) {
-        let suffix = self.suffix_pixel_bytes();
-        let drop = suffix
-            .iter()
-            .position(|bytes| *bytes <= budget)
-            .unwrap_or(self.entries.len());
-        if drop == 0 {
-            return;
+        while self.history_bytes() > budget {
+            if self.entries.len() > self.cursor {
+                self.entries.pop();
+            } else if !self.entries.is_empty() {
+                let oldest = self.entries.remove(0);
+                self.history_floor = Some(oldest.seq);
+                self.cursor -= 1;
+            } else {
+                break;
+            }
         }
-        self.entries.drain(0..drop);
-        self.cursor = self.cursor.saturating_sub(drop);
     }
 }

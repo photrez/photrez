@@ -26,6 +26,9 @@ pub struct DocumentCore {
     // from `version` (see C1).
     pub(crate) entries: Vec<HistoryEntry>,
     pub(crate) cursor: usize,
+    /// Seq of the entry whose after-state is the floor at cursor 0. `None`
+    /// means the original document base is still the floor.
+    pub(crate) history_floor: Option<u64>,
     pub(crate) next_seq: u64,
     pub(crate) max_depth: usize, // Bound the pixel-only history stream (FIFO eviction of the oldest entry).
     pub(crate) max_entries: usize, // Bound metadata entries so renames cannot grow the stream forever.
@@ -57,6 +60,7 @@ impl Default for DocumentCore {
             doc_meta: DocumentMeta::default(),
             entries: Vec::new(),
             cursor: 0,
+            history_floor: None,
             next_seq: 1,
             max_depth: 50,
             max_entries: MAX_HISTORY_ENTRIES,

@@ -339,6 +339,58 @@ fn trim_to_byte_budget_evicts_the_oldest_entries() {
     assert_eq!(e.cursor(), 0);
 }
 
+// A byte trim must never remove an applied entry while an unapplied redo
+// entry can go instead: the redo's `before` is not the state at the cursor.
+#[test]
+fn trim_to_byte_budget_drops_redo_before_the_applied_prefix() {
+    let mut e = DocumentCore::new();
+    let (a, b, c) = (sn(1), sn(2), sn(3));
+    e.apply_pixel_patch("L", Arc::clone(&a), Arc::clone(&b));
+    e.apply_pixel_patch("L", Arc::clone(&b), Arc::clone(&c));
+    assert!(e.undo_pixel().unwrap().2.is_some());
+    assert_eq!(e.cursor(), 1);
+    e.trim_to_byte_budget(e.history_bytes() - 4);
+    assert_eq!(e.entries.len(), 1, "the applied entry survives");
+    assert_eq!(e.cursor(), 1);
+    assert!(
+        e.redo_pixel().unwrap().2.is_none(),
+        "the redo tail was dropped, so no superseded state can be restored"
+    );
+}
+
+// The depth trim follows the same rule and never leaves the cursor past the
+// retained stream.
+#[test]
+fn a_depth_trim_drops_redo_before_the_applied_prefix() {
+    let mut e = DocumentCore::new();
+    let (a, b, c) = (sn(1), sn(2), sn(3));
+    e.apply_pixel_patch("L", Arc::clone(&a), Arc::clone(&b));
+    e.apply_pixel_patch("L", Arc::clone(&b), Arc::clone(&c));
+    assert!(e.undo_pixel().unwrap().2.is_some());
+    assert_eq!(e.cursor(), 1);
+    e.set_max_depth(1);
+    assert_eq!(e.cursor(), e.entries.len());
+    assert!(
+        e.redo_pixel().unwrap().2.is_none(),
+        "the redo tail was dropped first"
+    );
+}
+
+#[test]
+fn dropping_from_the_front_moves_the_history_floor() {
+    let mut e = DocumentCore::new();
+    let (a, b) = (sn(1), sn(2));
+    e.apply_pixel_patch("L", a, b);
+    assert_eq!(e.history_query().floor_seq, None);
+    e.trim_to_byte_budget(0);
+    assert_eq!(e.history_query().cursor, 0);
+    assert_eq!(
+        e.history_query().floor_seq,
+        Some(1),
+        "cursor 0 now sits on the after-state of entry 1"
+    );
+}
+
 // A layer invalidate that removes a pixel entry BELOW the cursor
 // (with a surviving non-pixel entry above) must DECREMENT the cursor, not
 // just clamp it. Before the fix the cursor stayed at the pre-removal value,

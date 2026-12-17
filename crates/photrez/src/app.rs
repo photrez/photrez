@@ -800,9 +800,9 @@ impl App {
             self.record_recent_file(path, cx);
         }
         self.project_layers(cx);
+        self.enforce_memory_policy();
         self.project_history(cx);
         self.project_tabs(cx);
-        self.enforce_memory_policy();
         cx.notify();
         Ok(())
     }

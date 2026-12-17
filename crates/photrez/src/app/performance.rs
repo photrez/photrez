@@ -88,6 +88,7 @@ impl App {
             );
         }
         self.enforce_memory_policy();
+        self.project_history(cx);
         self.refresh_performance_snapshot(cx);
         cx.notify();
     }
@@ -104,6 +105,7 @@ impl App {
             }
         }
         self.enforce_memory_policy();
+        self.project_history(cx);
         self.refresh_performance_snapshot(cx);
         cx.notify();
     }

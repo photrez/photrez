@@ -28,5 +28,8 @@ pub struct HistoryEntryView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryQuery {
     pub cursor: u64,
+    /// Seq of the entry whose after-state is the floor at cursor 0. `None`
+    /// means the original document base is still the floor.
+    pub floor_seq: Option<u64>,
     pub entries: Vec<HistoryEntryView>,
 }
