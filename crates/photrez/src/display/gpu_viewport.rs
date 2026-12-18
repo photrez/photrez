@@ -523,9 +523,8 @@ impl GpuDocumentFrame {
                     let hash = fnv(&serde_json::to_vec(data).ok()?);
                     let (width, height, state) =
                         cache.cached(content.id, &layer.id, hash, || {
-                            // A fresh text session paints nothing until the first
-                            // glyph arrives; the compositor draws it as 1x1 clear.
-                            if data.content.is_empty() {
+                            // Blank text paints nothing; the compositor draws it as 1x1 clear.
+                            if data.content.trim().is_empty() {
                                 return Some((1, 1, vec![0, 0, 0, 0]));
                             }
                             photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
@@ -975,6 +974,19 @@ mod tests {
             None,
             "clear text owns no tile"
         );
+    }
+
+    #[test]
+    fn whitespace_text_is_a_one_pixel_clear_layer() {
+        let layers = [Arc::new(text_layer("text", text_data(" ")))];
+        let frame = GpuDocumentFrame::new(
+            &view_of(&layers),
+            &Document::new(),
+            &mut ShapeTextCache::new(),
+        )
+        .expect("a blank draft keeps the frame alive");
+        let desc = frame.layer(0);
+        assert_eq!((desc.width, desc.height), (1, 1));
     }
 
     #[test]

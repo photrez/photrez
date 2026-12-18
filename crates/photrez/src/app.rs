@@ -666,6 +666,13 @@ impl App {
             let _ = self.preview_transform_group(&drag.members, &drag.previews, cx);
         }
         self.restore_cpu_slider_preview(cx);
+        if self.state.read(cx).text_edit.is_some() && !self.gpu_viewport.healthy() {
+            // The draft lives only in UI state; reinstall its CPU patch after fallback.
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |app, cx| app.refresh_text_preview(cx));
+            })
+            .detach();
+        }
         if self
             .active_document
             .as_ref()

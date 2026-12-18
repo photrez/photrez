@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{Context, KeyDownEvent, Window};
-use photrez_core::document::content::{DocumentView, LayerType, PtzLayer};
+use photrez_core::document::content::{DocumentView, LayerType, PtzLayer, Transform2D};
 use photrez_core::document::layer_params::TextData;
 use photrez_core::protocol::Command;
 
@@ -340,13 +340,7 @@ impl App {
             // The GPU frame substitutes this draft, so a CPU patch would only shadow it.
             self.discard_text_preview();
         } else {
-            self.refresh_text_preview_cpu(
-                &session.layer_id,
-                (session.doc_x, session.doc_y),
-                &session.data,
-                &data,
-                cx,
-            );
+            self.refresh_text_preview_cpu(&session.layer_id, &session.data, &data, cx);
         }
         self.state.update(cx, |state, _| {
             if let Some(session) = state.text_edit.as_mut() {
@@ -360,7 +354,6 @@ impl App {
     fn refresh_text_preview_cpu(
         &mut self,
         layer_id: &str,
-        origin: (f64, f64),
         committed: &TextData,
         draft: &TextData,
         cx: &mut Context<Self>,
@@ -385,8 +378,22 @@ impl App {
             .as_ref()
             .map(|active| (active.canvas.dimensions(), active.canvas.tile_size()))
             .unwrap_or_default();
-        let composite =
-            text_preview_region(origin, committed, draft, canvas, tile_size).and_then(|region| {
+        let Some(transform) = self
+            .sessions
+            .get(&doc_id)
+            .map(|session| session.loaded_document().content_snapshot())
+            .and_then(|snapshot| {
+                snapshot
+                    .layers
+                    .iter()
+                    .find(|layer| layer.id == layer_id)
+                    .map(|layer| layer.transform.clone())
+            })
+        else {
+            return;
+        };
+        let composite = text_preview_region(&transform, committed, draft, canvas, tile_size)
+            .and_then(|region| {
                 let loaded = self.sessions.get(&doc_id)?.loaded_document();
                 let snapshot = loaded.content_snapshot();
                 let mut layers: Vec<Arc<PtzLayer>> = snapshot.layers.to_vec();
@@ -438,15 +445,14 @@ impl App {
     }
 }
 
-/// The draft's text box unioned with the committed one, clipped to the canvas and tile grid.
+/// The draft's text box unioned with the committed one, transformed, clipped and tile-aligned.
 fn text_preview_region(
-    origin: (f64, f64),
+    transform: &Transform2D,
     committed: &TextData,
     draft: &TextData,
     canvas: (u32, u32),
     tile_size: u32,
 ) -> Option<photrez_core::render::compositor::CompositeRegion> {
-    let (origin_x, origin_y) = (origin.0.round(), origin.1.round());
     let mut rect: Option<(f64, f64, f64, f64)> = None;
     for data in [committed, draft] {
         let Some((width, height, _)) =
@@ -454,13 +460,18 @@ fn text_preview_region(
         else {
             continue;
         };
-        let next = (origin_x, origin_y, f64::from(width), f64::from(height));
+        // The composite applies the layer transform, so the region must too.
+        let next = crate::app::transform_geometry::layer_aabb(
+            transform,
+            f64::from(width),
+            f64::from(height),
+        );
         rect = Some(match rect {
             Some(rect) => (
                 rect.0.min(next.0),
                 rect.1.min(next.1),
-                rect.2.max(next.2),
-                rect.3.max(next.3),
+                (rect.0 + rect.2).max(next.0 + next.2) - rect.0.min(next.0),
+                (rect.1 + rect.3).max(next.1 + next.3) - rect.1.min(next.1),
             ),
             None => next,
         });
@@ -500,12 +511,25 @@ mod tests {
         }
     }
 
+    fn transform(x: f64, y: f64) -> Transform2D {
+        Transform2D {
+            x,
+            y,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        }
+    }
+
     #[test]
     fn the_preview_region_clips_and_aligns_to_the_tile_grid() {
         let committed = text("text");
         let draft = text("text");
-        let region = text_preview_region((-10.0, -4.0), &committed, &draft, (100, 80), 32)
-            .expect("a partly visible draft has a region");
+        let region =
+            text_preview_region(&transform(-10.0, -4.0), &committed, &draft, (100, 80), 32)
+                .expect("a partly visible draft has a region");
         assert_eq!((region.x, region.y), (0, 0));
         assert!(region.x.is_multiple_of(32) && region.y.is_multiple_of(32));
         assert!(region.width <= 100 && region.height <= 80);
@@ -514,13 +538,27 @@ mod tests {
             "the region ends on a tile edge or the canvas edge"
         );
 
-        let edge = text_preview_region((95.0, 75.0), &committed, &draft, (100, 80), 32)
+        let edge = text_preview_region(&transform(95.0, 75.0), &committed, &draft, (100, 80), 32)
             .expect("an overflowing draft keeps its visible part");
         assert!(edge.x.is_multiple_of(32) && edge.y.is_multiple_of(32));
         assert!(edge.x + edge.width <= 100 && edge.y + edge.height <= 80);
 
+        let long = text("WWWWWWWWWWWW");
+        let mut scaled = transform(0.0, 0.0);
+        scaled.scale_x = 2.0;
+        scaled.rotation = 90.0;
+        let rotated = text_preview_region(&scaled, &long, &long, (1024, 1024), 32)
+            .expect("a rotated draft has a region");
+        let plain = text_preview_region(&transform(0.0, 0.0), &long, &long, (1024, 1024), 32)
+            .expect("an untransformed draft has a region");
         assert!(
-            text_preview_region((500.0, 500.0), &committed, &draft, (100, 80), 32).is_none(),
+            rotated.height > plain.height,
+            "the region follows the transformed bounds: {rotated:?} vs {plain:?}"
+        );
+
+        assert!(
+            text_preview_region(&transform(500.0, 500.0), &committed, &draft, (100, 80), 32)
+                .is_none(),
             "a fully outside draft patches nothing"
         );
     }

@@ -110,6 +110,13 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The text draft is UI state, so the dirty check cannot see it: commit first.
+        if self.state.read(cx).text_edit.is_some()
+            && let Err(error) = self.commit_text_edit(cx)
+        {
+            self.set_status_error(Some(format!("Text: {error}")), cx);
+            return;
+        }
         if self.should_close_window(cx) {
             window.remove_window();
         }

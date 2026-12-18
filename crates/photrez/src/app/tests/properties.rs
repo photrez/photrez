@@ -573,3 +573,49 @@ fn cancelling_a_slider_gesture_drops_its_preview_state(cx: &mut gpui_kit::TestAp
     })
     .expect("test window remains open");
 }
+
+#[cfg(feature = "agent-bridge")]
+#[gpui_kit::test]
+fn a_live_write_to_a_drag_target_cancels_the_opacity_drag(cx: &mut gpui_kit::TestAppContext) {
+    use crate::app::slider::PendingSliderUpdate;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 150, cx).expect("blank document");
+            app.add_empty_layer(cx);
+            app.add_empty_layer(cx);
+        });
+        window.render_frame(cx);
+        let (primary, secondary, secondary_core) = {
+            let state = content.read(cx).state_for_test();
+            let state = state.read(cx);
+            let rows: Vec<(u64, String)> = state
+                .layers
+                .iter()
+                .filter_map(|row| row.core_id.clone().map(|core_id| (row.id, core_id)))
+                .take(2)
+                .collect();
+            (rows[0].0, rows[1].0, rows[1].1.clone())
+        };
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = primary;
+                state.selected_layers = vec![primary, secondary];
+            });
+            app.slider_dragging = true;
+            app.slider_drag_opacity = true;
+            app.last_slider_preview_update = Some(PendingSliderUpdate::Opacity { value: 0.5 });
+        });
+        content.update(cx, |app, cx| {
+            app.cancel_opacity_drag_for(&secondary_core, cx)
+        });
+        assert!(
+            content.read(cx).last_slider_preview_update.is_none(),
+            "a write to any drag target cancels the drag"
+        );
+        assert!(!content.read(cx).slider_dragging);
+    })
+    .expect("test window remains open");
+}

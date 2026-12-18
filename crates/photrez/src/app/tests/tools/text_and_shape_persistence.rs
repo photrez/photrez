@@ -1048,3 +1048,67 @@ fn the_text_preview_replaces_the_stale_base_tile(cx: &mut gpui_kit::TestAppConte
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn a_gpu_refusal_reinstalls_the_text_preview(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_existing_text_session(window, &content, cx);
+        content.update(cx, |app, _| app.discard_text_preview());
+        assert!(
+            content.read(cx).preview_patch_rects_for_test().is_empty(),
+            "the preview is gone before recovery"
+        );
+        content.update(cx, |app, cx| {
+            app.recover_cpu_after_gpu_refusal(cx);
+        });
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !content.read(cx).preview_patch_rects_for_test().is_empty(),
+            "the draft is reinstalled on the CPU after a GPU refusal"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn closing_the_window_commits_an_open_text_session(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let layer_id = open_existing_text_session(window, &content, cx);
+        window.press("b", cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_content_for_test(&layer_id)
+                .as_deref(),
+            Some("a"),
+            "the draft is not committed yet"
+        );
+        content.update(cx, |app, cx| app.close_window_from_title_bar(window, cx));
+        assert!(
+            content.read(cx).text_edit_content_for_test(cx).is_none(),
+            "the close resolves the text session"
+        );
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_content_for_test(&layer_id)
+                .as_deref(),
+            Some("ab"),
+            "the typed text reaches the layer before the dirty check"
+        );
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::DirtyClose),
+            "the newly dirty document is prompted for, not closed silently"
+        );
+    })
+    .expect("test window remains open");
+}

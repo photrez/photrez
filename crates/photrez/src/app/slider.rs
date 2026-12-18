@@ -238,12 +238,17 @@ impl App {
     /// releasing the slider cannot restore the value it held before the write.
     #[cfg(feature = "agent-bridge")]
     pub(crate) fn cancel_opacity_drag_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
-        // The drag commits to the primary selected layer, so a write to any other
-        // layer, or a brightness drag on the same layer, must leave it alone.
-        let same_layer = self
-            .selected_layer(cx)
-            .is_ok_and(|(_, layer)| layer.id == layer_id);
-        if !opacity_drag_covers(self.slider_drag_opacity, same_layer) {
+        // The drag commits to every unlocked selected layer, so a write to any of them supersedes it.
+        let covered = self.active_doc_id().is_ok_and(|doc_id| {
+            let primary = self
+                .selected_layer(cx)
+                .map(|(_, layer)| layer.id)
+                .unwrap_or_default();
+            self.unlocked_selected_core_ids(cx, &doc_id, &primary)
+                .iter()
+                .any(|id| id == layer_id)
+        });
+        if !opacity_drag_covers(self.slider_drag_opacity, covered) {
             return;
         }
         self.discard_slider_drag(cx);
@@ -472,16 +477,15 @@ impl App {
                 layer.basic_adjustment = Some(adjustment);
             }
             PendingSliderUpdate::Opacity { value } => {
-                // The same target set the keyboard track and the commit use.
-                let ids = self.selected_core_ids(cx);
-                let ids = if ids.is_empty() {
-                    vec![target_id.clone()]
-                } else {
-                    ids
-                };
+                // The live lock state, not the snapshot's: a mid-drag lock must stop the fade.
+                let primary = self
+                    .selected_layer(cx)
+                    .map(|(_, layer)| layer.id)
+                    .unwrap_or(target_id.clone());
+                let ids = self.unlocked_selected_core_ids(cx, &preview.doc_id, &primary);
                 let opacity = value.clamp(0.0, 1.0);
                 for layer in content.layers.iter_mut() {
-                    if ids.contains(&layer.id) && !layer.locked {
+                    if ids.contains(&layer.id) {
                         layer.opacity = opacity;
                     }
                 }
@@ -978,11 +982,10 @@ impl App {
     }
 }
 
-/// A live write supersedes the drag only when the property and the primary layer
-/// both match; a brightness drag on the same layer keeps its value.
+/// A live write supersedes the drag only when the property and a covered layer match.
 #[cfg(any(feature = "agent-bridge", test))]
-fn opacity_drag_covers(drag_opacity: bool, same_layer: bool) -> bool {
-    drag_opacity && same_layer
+fn opacity_drag_covers(drag_opacity: bool, covered_layer: bool) -> bool {
+    drag_opacity && covered_layer
 }
 
 /// Drop the preview job: the generation bump makes any in-flight completion stale,
