@@ -1128,6 +1128,206 @@ fn a_brush_commit_enforces_the_memory_cap(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+/// A GPU-healthy metadata edit composites no CPU region and keeps the base stale.
+#[gpui_kit::test]
+fn gpu_healthy_metadata_edit_skips_the_cpu_region_seam(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+        let (doc_id, layer_id) = {
+            let app = content.read(cx);
+            (
+                app.active_tab_id_for_test().expect("active tab"),
+                app.active_core_layer_ids_for_test()
+                    .first()
+                    .cloned()
+                    .expect("fixture has a layer"),
+            )
+        };
+        let full_before = content.read(cx).full_composites_for_test();
+        let region_before = content.read(cx).region_refreshes_for_test();
+        content.update(cx, |app, cx| {
+            app.apply_core_command(
+                &doc_id,
+                photrez_core::protocol::Command::SetOpacity {
+                    id: layer_id,
+                    opacity: 0.5,
+                },
+                true,
+                cx,
+            )
+            .expect("opacity applies");
+        });
+        assert_eq!(
+            content.read(cx).region_refreshes_for_test(),
+            region_before,
+            "a healthy GPU viewport must not composite a CPU region"
+        );
+        assert_eq!(
+            content.read(cx).full_composites_for_test(),
+            full_before,
+            "the GPU path rebuilds no full CPU composite"
+        );
+        assert_eq!(
+            content.read(cx).canvas_stale_for_test(),
+            Some(true),
+            "the CPU base is marked stale instead of partially patched"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A GPU-healthy undo/redo must not patch the stale CPU base.
+#[gpui_kit::test]
+fn gpu_healthy_history_handoff_keeps_the_stale_canvas_unpatched(cx: &mut gpui_kit::TestAppContext) {
+    use crate::app::history::{RedoDocument, UndoDocument};
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+        });
+        window.render_frame(cx);
+        content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+        set_tool(&content, cx, ToolId::Brush, 8.0);
+        drag_doc(window, (400, 300), (100.0, 100.0), (200.0, 160.0), cx);
+        assert_eq!(
+            content.read(cx).canvas_stale_for_test(),
+            Some(true),
+            "the GPU-healthy commit leaves the CPU base stale"
+        );
+
+        content.update(cx, |app, cx| app.undo_document_action(&UndoDocument, cx));
+        window.render_frame(cx);
+        let before_redo = canvas_pixels(&content, cx);
+        let regions = content.read(cx).region_refreshes_for_test();
+        let full = content.read(cx).full_composites_for_test();
+        content.update(cx, |app, cx| app.redo_document_action(&RedoDocument, cx));
+        window.render_frame(cx);
+        assert!(
+            canvas_pixels(&content, cx) == before_redo,
+            "a GPU-healthy redo must not patch the stale CPU base"
+        );
+        assert_eq!(
+            content.read(cx).region_refreshes_for_test(),
+            regions,
+            "the handoff bypasses the CPU region seam"
+        );
+        assert_eq!(
+            content.read(cx).full_composites_for_test(),
+            full,
+            "the handoff rebuilds no full CPU composite"
+        );
+    })
+    .expect("test window remains open");
+}
+
+fn canvas_pixels(content: &Entity<App>, cx: &gpui_kit::App) -> Vec<u8> {
+    let app = content.read(cx);
+    let active = app.active_document.as_ref().expect("active document");
+    let (width, height) = active.canvas.dimensions();
+    active
+        .canvas
+        .read_region_rgba(0, 0, width, height)
+        .expect("the base canvas reads")
+}
+
+/// A GPU-healthy edit updates the Navigator preview with no full CPU composite.
+#[gpui_kit::test]
+fn gpu_healthy_edits_update_the_navigator_preview(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let (doc_id, version_before, full_before) = cx
+        .update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+            let (doc_id, layer_id, version_before) = {
+                let app = content.read(cx);
+                (
+                    app.active_tab_id_for_test().expect("active tab"),
+                    app.active_core_layer_ids_for_test()
+                        .first()
+                        .cloned()
+                        .expect("fixture has a layer"),
+                    app.active_core_history_version_for_test()
+                        .expect("fixture has a history version"),
+                )
+            };
+            let full_before = content.read(cx).full_composites_for_test();
+            content.update(cx, |app, cx| {
+                app.apply_core_command(
+                    &doc_id,
+                    photrez_core::protocol::Command::SetOpacity {
+                        id: layer_id,
+                        opacity: 0.5,
+                    },
+                    true,
+                    cx,
+                )
+                .expect("opacity applies");
+            });
+            (doc_id, version_before, full_before)
+        })
+        .expect("test window remains open");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        // Painting the stale canvas must take the preview path, not the tiles.
+        window.render_frame(cx);
+        let app = content.read(cx);
+        let ((preview_doc, preview_version), preview_bytes) = app
+            .navigator_preview_for_test()
+            .expect("a preview is built");
+        assert_eq!(preview_doc, doc_id);
+        assert!(
+            preview_version > version_before,
+            "the preview follows the edit's history version"
+        );
+        assert!(preview_bytes > 0, "the preview carries real pixels");
+        assert_eq!(
+            app.full_composites_for_test(),
+            full_before,
+            "the preview must not rebuild the full-resolution CPU canvas"
+        );
+        assert_eq!(
+            app.canvas_stale_for_test(),
+            Some(true),
+            "the full-resolution base stays stale behind the GPU path"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A raster pixel edit rebuilds its layer row's 34x34 thumbnail immediately.
+#[gpui_kit::test]
+fn a_brush_commit_refreshes_the_layer_thumbnail(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(64, 64, cx).expect("blank document");
+        });
+        window.render_frame(cx);
+        let before = content
+            .read(cx)
+            .layer_thumb_bytes_for_test(0)
+            .expect("the raster row has a thumbnail");
+        set_tool(&content, cx, ToolId::Brush, 8.0);
+        drag_doc(window, (64, 64), (16.0, 16.0), (48.0, 48.0), cx);
+        let after = content
+            .read(cx)
+            .layer_thumb_bytes_for_test(0)
+            .expect("the raster row keeps a thumbnail");
+        assert_ne!(
+            before, after,
+            "the committed stroke must repaint the layer thumbnail"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// A dirty core command applies the memory cap too, not only commands that
 /// happen to go through a canvas refresh.
 #[gpui_kit::test]

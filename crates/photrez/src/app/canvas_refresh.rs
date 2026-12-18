@@ -5,7 +5,7 @@ use photrez_core::document::content::{LayerType, PtzDocumentContent, Transform2D
 use photrez_core::protocol::Command;
 
 use super::App;
-use crate::display::canvas_bridge::{Camera, CanvasImage, image_from_rgba};
+use crate::display::canvas_bridge::{Camera, CanvasImage, NavigatorPreview, image_from_rgba};
 
 pub(super) struct ProjectionCache {
     doc_id: String,
@@ -643,7 +643,89 @@ fn projection_work(
     ))
 }
 
+/// The Navigator's preview box at 2x; it bounds every off-thread composite.
+const NAVIGATOR_PREVIEW_W: u32 = 416;
+const NAVIGATOR_PREVIEW_H: u32 = 176;
+
+/// Composite the document into the bounded box; the projection samples mips.
+fn navigator_preview_work(
+    content: PtzDocumentContent,
+    input: Arc<ProjectionInput>,
+) -> Option<Arc<gpui_kit::RenderImage>> {
+    let doc_w = content.width;
+    let doc_h = content.height;
+    if !doc_w.is_finite() || !doc_h.is_finite() || doc_w <= 0.0 || doc_h <= 0.0 {
+        return None;
+    }
+    let viewport = (NAVIGATOR_PREVIEW_W as f32, NAVIGATOR_PREVIEW_H as f32);
+    let zoom = (viewport.0 / doc_w as f32).min(viewport.1 / doc_h as f32);
+    let camera = Camera::centred_at(viewport.0, viewport.1, doc_w as f32, doc_h as f32, zoom)?;
+    projection_work(content, input, viewport, camera).map(|(_, _, _, _, image)| image)
+}
+
 impl App {
+    /// Queue a bounded preview for the active document, keyed by history version.
+    pub(crate) fn maybe_schedule_navigator_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.active_document.as_ref() else {
+            return;
+        };
+        // A current CPU base paints directly; the preview stands in for a stale one.
+        if !active.canvas_stale {
+            return;
+        }
+        let doc_id = active.doc_id.clone();
+        let Some(session) = self.sessions.get(&doc_id) else {
+            return;
+        };
+        let loaded = session.loaded_document();
+        let version = loaded.document.history_version();
+        let key = (doc_id, version);
+        if self.navigator_preview_key.as_ref() == Some(&key) {
+            return;
+        }
+        let content = loaded.content_snapshot().to_ptz_content();
+        let mut layers = Vec::with_capacity(content.layers.len());
+        for layer in content
+            .layers
+            .iter()
+            .filter(|layer| layer.layer_type == LayerType::Raster)
+        {
+            let Some(canonical) = loaded.document.get_layer(&layer.id) else {
+                continue;
+            };
+            layers.push(ProjectionLayer {
+                id: layer.id.clone(),
+                width: canonical.width,
+                height: canonical.height,
+                epoch: canonical.epoch(),
+                state: canonical.current_state(),
+            });
+        }
+        let input = Arc::new(ProjectionInput { layers });
+        self.navigator_preview_key = Some(key.clone());
+        self.navigator_preview_generation = self.navigator_preview_generation.wrapping_add(1);
+        let generation = self.navigator_preview_generation;
+        cx.spawn(async move |this, cx| {
+            let image = cx
+                .background_spawn(async move { navigator_preview_work(content, input) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if generation != app.navigator_preview_generation {
+                    return;
+                }
+                let Some(image) = image else {
+                    return;
+                };
+                app.navigator_preview = Some(NavigatorPreview {
+                    doc_id: key.0,
+                    image,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn crop_preview_key(&self, cx: &Context<Self>) -> Option<CropPreviewKey> {
         let state = self.state.read(cx);
         if state.active_tool != crate::state::ToolId::Crop
@@ -984,6 +1066,10 @@ impl App {
         region: photrez_core::render::compositor::CompositeRegion,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A healthy GPU reads canonical tiles; the caller falls back to that seam.
+        if self.gpu_viewport.healthy() {
+            return false;
+        }
         if self
             .active_document
             .as_ref()

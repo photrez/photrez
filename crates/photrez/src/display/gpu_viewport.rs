@@ -72,6 +72,8 @@ pub(crate) struct GpuViewport {
     backend: Option<GpuBackend>,
     failed: bool,
     last_frame_ok: bool,
+    #[cfg(test)]
+    forced_healthy: bool,
     uploads_deferred: bool,
     #[cfg(windows)]
     generation: Option<u64>,
@@ -86,6 +88,8 @@ impl GpuViewport {
             backend: None,
             failed: false,
             last_frame_ok: false,
+            #[cfg(test)]
+            forced_healthy: false,
             uploads_deferred: false,
             #[cfg(windows)]
             generation: None,
@@ -158,6 +162,10 @@ impl GpuViewport {
     /// Whether the GPU path is active and its last frame composed. The CPU
     /// canvas may stay stale only while this is true.
     pub(crate) fn healthy(&self) -> bool {
+        #[cfg(test)]
+        if self.forced_healthy {
+            return true;
+        }
         self.enabled && !self.failed && self.last_frame_ok
     }
 
@@ -170,6 +178,12 @@ impl GpuViewport {
     /// takes over until a later frame composes.
     pub(crate) fn refuse(&mut self) {
         self.last_frame_ok = false;
+    }
+
+    /// Stand in for a composed GPU frame in mounted tests that have no device.
+    #[cfg(test)]
+    pub(crate) fn force_healthy_for_test(&mut self) {
+        self.forced_healthy = true;
     }
 
     /// Compose the frame, or refuse it and leave the CPU path in charge.

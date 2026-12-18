@@ -25,6 +25,24 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn navigator_preview_for_test(&self) -> Option<((String, u64), usize)> {
+        let key = self.navigator_preview_key.clone()?;
+        let preview = self.navigator_preview.as_ref()?;
+        debug_assert_eq!(preview.doc_id, key.0);
+        let bytes = preview.image.as_bytes(0).map(<[u8]>::len)?;
+        Some((key, bytes))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layer_thumb_bytes_for_test(&self, index: usize) -> Option<Vec<u8>> {
+        self.layer_thumbs
+            .get(index)?
+            .as_ref()?
+            .as_bytes(0)
+            .map(<[u8]>::to_vec)
+    }
+
+    #[cfg(test)]
     pub(crate) fn active_document_pixel_lengths_for_test(&self) -> Option<(usize, usize)> {
         let doc_id = self.active_document.as_ref()?.doc_id.as_str();
         let session = self.sessions.get(doc_id)?;

@@ -237,9 +237,8 @@ impl App {
         let Some(layout) = crate::display::canvas_bridge::navigator_layout(doc_w, doc_h) else {
             return false;
         };
-        let local_x = f32::from(position.x)
-            - f32::from(nav.origin.x)
-            - crate::display::canvas_bridge::NAV_PAD;
+        let local_x =
+            f32::from(position.x) - crate::display::canvas_bridge::navigator_origin_x(nav);
         let local_y = f32::from(position.y)
             - f32::from(nav.origin.y)
             - crate::display::canvas_bridge::NAV_PAD;

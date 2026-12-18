@@ -642,9 +642,7 @@ impl GpuBackend {
         write: usize,
         start: Instant,
     ) -> Result<bool, GpuError> {
-        // The CPU projection keeps an adjusted layer at LOD 0: the adjustment
-        // runs after the sample, so a mip average would change its result.
-        let lod = if layer.adjustment.is_zero() { lod } else { 0 };
+        let lod = effective_layer_lod(layer, lod);
         let coarse_x = mip_dim(layer.width, lod).div_ceil(256);
         let coarse_y = mip_dim(layer.height, lod).div_ceil(256);
         let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, layer, lod) else {
@@ -802,9 +800,10 @@ impl GpuBackend {
         bytes.extend_from_slice(&viewport.page_y.to_bits().to_le_bytes());
         bytes.extend_from_slice(&viewport.page_width.to_bits().to_le_bytes());
         bytes.extend_from_slice(&viewport.page_height.to_bits().to_le_bytes());
-        bytes.extend_from_slice(&lod.to_le_bytes());
         for index in 0..active {
             let layer = source.layer(index);
+            let layer_lod = effective_layer_lod(&layer, lod);
+            bytes.extend_from_slice(&layer_lod.to_le_bytes());
             bytes.extend_from_slice(&layer.uid.to_le_bytes());
             bytes.extend_from_slice(&layer.width.to_le_bytes());
             bytes.extend_from_slice(&layer.height.to_le_bytes());
@@ -820,11 +819,11 @@ impl GpuBackend {
             bytes.extend_from_slice(&layer.transform.rotation_degrees.to_bits().to_le_bytes());
             bytes.push(u8::from(layer.transform.flip_h));
             bytes.push(u8::from(layer.transform.flip_v));
-            if let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, &layer, lod) {
+            if let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, &layer, layer_lod) {
                 for ty in ty0..ty1 {
                     for tx in tx0..tx1 {
                         bytes.extend_from_slice(
-                            &crate::mips::coarse_hash(source, index, &layer, lod, tx, ty)
+                            &crate::mips::coarse_hash(source, index, &layer, layer_lod, tx, ty)
                                 .to_le_bytes(),
                         );
                     }
@@ -978,6 +977,15 @@ impl GpuBackend {
             self.context.Unmap(buffer, 0);
         }
         Ok(())
+    }
+}
+
+/// The display LOD one layer samples: an adjusted layer always draws at LOD 0.
+fn effective_layer_lod(layer: &LayerDesc, viewport_lod: u32) -> u32 {
+    if layer.adjustment.is_zero() {
+        viewport_lod
+    } else {
+        0
     }
 }
 

@@ -135,6 +135,8 @@ impl App {
             })
             .unwrap_or_default();
         self.state.update(cx, |state, _| state.history = rows);
+        // Every display path reprojects history, so the preview hook lives here.
+        self.maybe_schedule_navigator_preview(cx);
     }
 
     /// Apply or revert history until the requested cursor is current.
@@ -242,6 +244,10 @@ impl App {
         handoff: &PixelPatchHandoff,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        // The GPU reads canonical tiles; never patch the stale CPU base under it.
+        if self.gpu_viewport.healthy() {
+            return self.refresh_after_edit(cx);
+        }
         if !self.can_patch_single_layer(doc_id) {
             return self.display_after_tile_edit(doc_id, &handoff.layer_id, &handoff.tiles, cx);
         }

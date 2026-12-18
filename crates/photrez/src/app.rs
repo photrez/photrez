@@ -254,6 +254,11 @@ pub struct App {
     tab_cameras: HashMap<String, Option<Camera>>,
     /// Layer thumbnails aligned with the projected layer rows.
     layer_thumbs: Vec<Option<Arc<RenderImage>>>,
+    /// Bounded low-resolution Navigator preview, rebuilt off the window thread.
+    navigator_preview: Option<crate::display::canvas_bridge::NavigatorPreview>,
+    /// The `(doc_id, history_version)` the preview is built for or shows.
+    navigator_preview_key: Option<(String, u64)>,
+    navigator_preview_generation: u64,
     /// Recently opened project paths, newest first.
     recent_files: Vec<PathBuf>,
     /// Paths from the current OS file drag, between Entered and Submit.
@@ -760,6 +765,10 @@ impl App {
         // A loaded document can reuse serialized ids and epochs.
         self.viewport_cache.evict_document(&doc_id);
         self.gpu_viewport.evict_document(&doc_id);
+        // A replacement can keep the id but change the pixels: drop the preview.
+        self.navigator_preview = None;
+        self.navigator_preview_key = None;
+        self.navigator_preview_generation = self.navigator_preview_generation.wrapping_add(1);
 
         let camera = if active_id.as_deref() == Some(doc_id.as_str()) {
             self.active_document
@@ -1082,10 +1091,20 @@ impl Render for App {
             .active_document
             .as_ref()
             .map(|document| &document.canvas);
+        let navigator_preview = self.active_document.as_ref().and_then(|active| {
+            // A current CPU base is fresher; the preview stands in only while stale.
+            if !active.canvas_stale {
+                return None;
+            }
+            self.navigator_preview
+                .as_ref()
+                .filter(|preview| preview.doc_id == active.doc_id)
+        });
         workspace::render(
             &self.state,
             window,
             canvas,
+            navigator_preview,
             gpu_present,
             camera,
             overlay,
