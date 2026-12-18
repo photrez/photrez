@@ -664,6 +664,15 @@ fn navigator_preview_work(
 }
 
 impl App {
+    /// Retire the Navigator preview and forget the version it showed.
+    pub(crate) fn clear_navigator_preview(&mut self) {
+        if let Some(preview) = self.navigator_preview.take() {
+            self.retired_textures.push(preview.image);
+        }
+        self.navigator_preview_key = None;
+        self.navigator_preview_generation = self.navigator_preview_generation.wrapping_add(1);
+    }
+
     /// Queue a bounded preview for the active document, keyed by history version.
     pub(crate) fn maybe_schedule_navigator_preview(&mut self, cx: &mut Context<Self>) {
         let Some(active) = self.active_document.as_ref() else {
@@ -716,10 +725,13 @@ impl App {
                 let Some(image) = image else {
                     return;
                 };
-                app.navigator_preview = Some(NavigatorPreview {
+                let replaced = app.navigator_preview.replace(NavigatorPreview {
                     doc_id: key.0,
                     image,
                 });
+                if let Some(replaced) = replaced {
+                    app.retired_textures.push(replaced.image);
+                }
                 cx.notify();
             });
         })
@@ -1188,6 +1200,9 @@ impl App {
     /// paint a viewport-resolution projection instead, and the exact base is rebuilt
     /// only when a reader asks for it.
     pub(crate) fn refresh_after_edit(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        #[cfg(test)]
+        self.refresh_after_edits
+            .set(self.refresh_after_edits.get() + 1);
         // A healthy GPU viewport consumes the document directly: keep the CPU
         // canvas marked stale (rebuilt only on fallback) and skip the CPU
         // projection composite entirely. A resize still rebuilds, because the
@@ -1466,6 +1481,7 @@ impl App {
             self.retired_textures.extend(retired.into_textures());
             active.canvas_stale = false;
         }
+        self.clear_navigator_preview();
         self.project_history(cx);
         self.project_tabs(cx);
         cx.notify();
@@ -1575,6 +1591,7 @@ impl App {
         let retired = std::mem::replace(&mut active.canvas, canvas);
         self.retired_textures.extend(retired.into_textures());
         active.canvas_stale = false;
+        self.clear_navigator_preview();
         self.project_history(cx);
         self.project_tabs(cx);
         cx.notify();

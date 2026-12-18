@@ -25,6 +25,16 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn retired_texture_count_for_test(&self) -> usize {
+        self.retired_textures.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refresh_after_edits_for_test(&self) -> usize {
+        self.refresh_after_edits.get()
+    }
+
+    #[cfg(test)]
     pub(crate) fn navigator_preview_for_test(&self) -> Option<((String, u64), usize)> {
         let key = self.navigator_preview_key.clone()?;
         let preview = self.navigator_preview.as_ref()?;

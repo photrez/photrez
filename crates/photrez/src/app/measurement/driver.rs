@@ -512,7 +512,6 @@ impl Runner {
             .update(cx, |app, _| app.input_measurement_bounds().get())
             .map_err(|error| format!("App closed while reading canvas bounds: {error:?}"))?
             .ok_or_else(|| "production canvas bounds are missing".to_owned())?;
-        let renderer = self.renderer(cx)?;
         let state = self.canonical(cx)?;
         // Two page points that land on different layers of the canonical
         // fixture, so each click changes the selection and forces a repaint.
@@ -558,6 +557,7 @@ impl Runner {
         loop {
             self.collect_frames(&mut collector, &mut frames);
             if let Some(outcome) = first_frame_after(&frames, window_id, start) {
+                let renderer = self.renderer(cx)?;
                 return Ok(json!({
                     "sample": index,
                     "case": self.config.case.label(),
@@ -571,6 +571,7 @@ impl Runner {
                 }));
             }
             if Instant::now() >= deadline {
+                let renderer = self.renderer(cx)?;
                 return Ok(json!({
                     "sample": index,
                     "case": self.config.case.label(),
@@ -788,7 +789,6 @@ impl Runner {
         let Some(end_point) = points.get(1).copied() else {
             return Err("drag has no end point".to_owned());
         };
-        let renderer = self.renderer(cx)?;
         let moves = self.config.moves.max(1);
         let mut collector = FrameTimingCollector::new();
         let mut journal_collector = self.journal_collector(cx)?;
@@ -840,6 +840,7 @@ impl Runner {
                 )
                 .await
             else {
+                let renderer = self.renderer(cx)?;
                 return Ok(json!({
                     "sample": index,
                     "case": self.config.case.label(),
@@ -878,9 +879,11 @@ impl Runner {
             )
             .await;
         let Some((draw_offset, present_offset, final_draws)) = final_outcome else {
+            let renderer = self.renderer(cx)?;
             return Ok(json!({
                 "sample": index,
                 "case": self.config.case.label(),
+                "renderer": renderer,
                 "status": "no_frame",
                 "handler_ms": round4(millis(total_start.elapsed())),
                 "present": Value::Null,
@@ -908,6 +911,7 @@ impl Runner {
                 })
             })
             .collect();
+        let renderer = self.renderer(cx)?;
         Ok(json!({
             "sample": index,
             "case": self.config.case.label(),

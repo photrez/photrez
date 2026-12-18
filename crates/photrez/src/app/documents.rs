@@ -73,6 +73,7 @@ impl App {
             return Err("that document is not open".to_string());
         }
         let canvas = self.composite_for(doc_id)?;
+        self.clear_navigator_preview();
         self.cancel_canvas_gesture(cx);
         if self.state.read(cx).text_edit.is_some() {
             let _ = self.commit_text_edit(cx);
@@ -190,6 +191,7 @@ impl App {
         }
         self.viewport_cache.evict_document(doc_id);
         self.gpu_viewport.evict_document(doc_id);
+        self.clear_navigator_preview();
         self.document_tabs.remove(index);
         self.tab_cameras.remove(doc_id);
         if self

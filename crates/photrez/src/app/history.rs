@@ -225,7 +225,8 @@ impl App {
         // the projection must always follow the cursor.
         self.project_layers(cx);
         let handoffs = result.pixel_patches.unwrap_or_default();
-        if handoffs.is_empty() {
+        // A healthy GPU reads canonical tiles: every handoff collapses into one refresh.
+        if handoffs.is_empty() || self.gpu_viewport.healthy() {
             self.refresh_after_edit(cx)?;
         } else {
             // One handoff per restored layer: a destructive crop restores the

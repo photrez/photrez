@@ -212,6 +212,7 @@ impl App {
         }
         self.viewport_cache.evict_document(doc_id);
         self.gpu_viewport.evict_document(doc_id);
+        self.clear_navigator_preview();
         if let Some(retired) = self.active_document.take() {
             self.retired_textures.extend(retired.canvas.into_textures());
         }
@@ -280,13 +281,15 @@ impl App {
                 self.close_document_tab_unchecked(&doc_id, cx);
             }
             super::CloseIntent::Window { doc_id } => {
-                #[cfg(feature = "agent-bridge")]
-                {
-                    self.pending_bridge_consent = false;
-                }
                 self.close_document_by_id(&doc_id, cx);
                 // Prompt the next dirty tab; only a resolved window is armed.
                 if self.should_close_window(cx) {
+                    #[cfg(feature = "agent-bridge")]
+                    {
+                        self.pending_bridge_consent = false;
+                        // A confirmed quit retires the prompt the close re-showed.
+                        self.state.update(cx, |state, _| state.active_dialog = None);
+                    }
                     self.pending_window_close = true;
                 }
             }
@@ -1326,6 +1329,56 @@ mod tests {
                 assert!(
                     app.pending_window_close,
                     "the window close is armed after the last dirty tab"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// A chained window close keeps the displaced consent prompt until the
+    /// whole window is resolved; Cancel on a later tab restores it.
+    #[cfg(feature = "agent-bridge")]
+    #[gpui_kit::test]
+    fn a_chained_window_close_keeps_the_displaced_consent_prompt(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.install_test_document(cx);
+                let first = app
+                    .active_document
+                    .as_ref()
+                    .expect("the test document is installed")
+                    .doc_id
+                    .clone();
+                app.create_document(8, 8, cx).expect("second tab");
+                app.sessions
+                    .mark_dirty(&first)
+                    .expect("the first tab is dirty");
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+
+                assert!(!app.should_close_window(cx));
+                assert!(
+                    app.pending_bridge_consent,
+                    "the first close records the displaced consent prompt"
+                );
+
+                app.dirty_close_discard(cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::DirtyClose),
+                    "the remaining dirty tab is prompted"
+                );
+
+                app.dirty_close_cancel(cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "Cancel restores the displaced consent prompt"
                 );
             });
         })

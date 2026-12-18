@@ -493,6 +493,8 @@ impl App {
             #[cfg(test)]
             region_refreshes: Cell::new(0),
             #[cfg(test)]
+            refresh_after_edits: Cell::new(0),
+            #[cfg(test)]
             projection_source_rebuilds: Cell::new(0),
             #[cfg(test)]
             preview_pushes: Cell::new(0),

@@ -470,6 +470,9 @@ pub struct App {
     /// Display updates that recomposited only a dirty region.
     #[cfg(test)]
     region_refreshes: Cell<usize>,
+    /// Calls into the post-edit refresh seam.
+    #[cfg(test)]
+    refresh_after_edits: Cell<usize>,
     /// Raster layer buffers copied into the projection source cache.
     #[cfg(test)]
     projection_source_rebuilds: Cell<usize>,
@@ -766,9 +769,7 @@ impl App {
         self.viewport_cache.evict_document(&doc_id);
         self.gpu_viewport.evict_document(&doc_id);
         // A replacement can keep the id but change the pixels: drop the preview.
-        self.navigator_preview = None;
-        self.navigator_preview_key = None;
-        self.navigator_preview_generation = self.navigator_preview_generation.wrapping_add(1);
+        self.clear_navigator_preview();
 
         let camera = if active_id.as_deref() == Some(doc_id.as_str()) {
             self.active_document

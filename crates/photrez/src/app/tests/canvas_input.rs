@@ -1380,3 +1380,104 @@ fn a_core_command_enforces_the_memory_cap(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// Switching documents retires the Navigator preview's texture and clears the
+/// keyed state, so a stale image never paints another document.
+#[gpui_kit::test]
+fn switching_documents_retires_the_navigator_preview(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let first = cx
+        .update_window(window.into(), |_, window, cx| {
+            let first = content
+                .read(cx)
+                .open_tab_ids_for_test()
+                .first()
+                .cloned()
+                .expect("fixture tab");
+            content.update(cx, |app, cx| {
+                app.create_document(8, 8, cx).expect("second tab");
+            });
+            window.render_frame(cx);
+            content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+            let (doc_id, layer_id) = {
+                let app = content.read(cx);
+                (
+                    app.active_tab_id_for_test().expect("active tab"),
+                    app.active_core_layer_ids_for_test()
+                        .first()
+                        .cloned()
+                        .expect("fixture has a layer"),
+                )
+            };
+            content.update(cx, |app, cx| {
+                app.apply_core_command(
+                    &doc_id,
+                    photrez_core::protocol::Command::SetOpacity {
+                        id: layer_id,
+                        opacity: 0.5,
+                    },
+                    true,
+                    cx,
+                )
+                .expect("opacity applies");
+            });
+            first
+        })
+        .expect("test window remains open");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _window, cx| {
+        assert!(
+            content.read(cx).navigator_preview_for_test().is_some(),
+            "the stale canvas has a bounded preview"
+        );
+        let retired = content.read(cx).retired_texture_count_for_test();
+        content.update(cx, |app, cx| {
+            app.activate_document(&first, cx)
+                .expect("the first tab activates")
+        });
+        assert!(
+            content.read(cx).navigator_preview_for_test().is_none(),
+            "activation clears the preview state"
+        );
+        assert!(
+            content.read(cx).retired_texture_count_for_test() > retired,
+            "the cleared image is retired for texture release"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A GPU-healthy undo with several layer handoffs (a crop restores the whole
+/// stack) takes exactly one post-edit refresh, not one per handoff.
+#[gpui_kit::test]
+fn gpu_healthy_multi_layer_undo_refreshes_once(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx)
+                .expect("crop fixture document");
+            app.duplicate_selected_layer_id(cx)
+                .expect("a second pixel layer is duplicated");
+        });
+        set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        drag_doc(window, (400, 300), (40.0, 30.0), (360.0, 270.0), cx);
+        tab_to_canvas(window, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+        let before = content.read(cx).refresh_after_edits_for_test();
+        content.update(cx, |app, cx| {
+            app.step_history(true, cx).expect("undo succeeds");
+        });
+        let after = content.read(cx).refresh_after_edits_for_test();
+        assert_eq!(
+            after - before,
+            1,
+            "every restored layer shares one GPU refresh"
+        );
+    })
+    .expect("test window remains open");
+}
