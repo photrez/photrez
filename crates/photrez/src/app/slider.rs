@@ -238,12 +238,17 @@ impl App {
     /// releasing the slider cannot restore the value it held before the write.
     #[cfg(feature = "agent-bridge")]
     pub(crate) fn cancel_opacity_drag_for(&mut self, layer_id: &str, cx: &mut Context<Self>) {
-        // The drag commits to the primary selected layer, so a write to any other
-        // layer, or a brightness drag on the same layer, must leave it alone.
-        let same_layer = self
-            .selected_layer(cx)
-            .is_ok_and(|(_, layer)| layer.id == layer_id);
-        if !opacity_drag_covers(self.slider_drag_opacity, same_layer) {
+        // The drag commits to every unlocked selected layer, so a write to any of them supersedes it.
+        let covered = self.active_doc_id().is_ok_and(|doc_id| {
+            let primary = self
+                .selected_layer(cx)
+                .map(|(_, layer)| layer.id)
+                .unwrap_or_default();
+            self.unlocked_selected_core_ids(cx, &doc_id, &primary)
+                .iter()
+                .any(|id| id == layer_id)
+        });
+        if !opacity_drag_covers(self.slider_drag_opacity, covered) {
             return;
         }
         self.discard_slider_drag(cx);
@@ -290,24 +295,43 @@ impl App {
         );
     }
 
-    #[cfg(feature = "agent-bridge")]
-    fn discard_slider_drag(&mut self, cx: &mut Context<Self>) {
+    /// Drop an in-flight slider preview and its queued commit, restoring core readouts.
+    pub(crate) fn cancel_slider_preview(&mut self, cx: &mut Context<Self>) {
+        let had_preview = self.slider_preview.is_some()
+            || self.gpu_slider_preview
+            || self.last_slider_preview_update.is_some();
         self.last_slider_preview_update = None;
         self.slider_preview_next = None;
+        self.pending_slider_update = None;
         self.gpu_slider_preview = false;
+        self.slider_dragging = false;
+        self.slider_drag_opacity = false;
+        self.crop_straighten_document_id = None;
         if self.slider_preview.take().is_some() {
             self.discard_slider_preview_patches(cx);
         }
         self.clear_queued_slider_update();
-        // The running job still holds the pre-write value; invalidate it so a failed
-        // composite cannot apply that value to core.
         invalidate_slider_preview_job(
             &mut self.slider_preview_job_active,
             &mut self.slider_preview_job_generation,
         );
+        if had_preview {
+            self.project_layers(cx);
+        }
+    }
+
+    #[cfg(feature = "agent-bridge")]
+    fn discard_slider_drag(&mut self, cx: &mut Context<Self>) {
+        self.cancel_slider_preview(cx);
     }
 
     fn apply_slider_update(&mut self, update: PendingSliderUpdate, cx: &mut Context<Self>) {
+        // A locked primary layer refuses the whole drag: no preview, no commit.
+        if matches!(update, PendingSliderUpdate::Opacity { .. })
+            && self.selected_layer(cx).is_ok_and(|(_, layer)| layer.locked)
+        {
+            return;
+        }
         // The GPU viewport previews the value from the constant buffer and
         // commits to core once on release, so no CPU composite runs per move.
         if self.gpu_viewport.healthy() {
@@ -399,22 +423,8 @@ impl App {
     }
 
     fn apply_opacity_async(&mut self, opacity: f64, cx: &mut Context<Self>) -> Result<(), String> {
-        let (doc_id, layer) = self.selected_layer(cx)?;
-        if layer.locked {
-            return Ok(());
-        }
-        let opacity = opacity.clamp(0.0, 1.0);
-        if (layer.opacity - opacity).abs() < 1e-9 {
-            return Ok(());
-        }
-        self.apply_slider_core_command(
-            &doc_id,
-            photrez_core::protocol::Command::SetOpacity {
-                id: layer.id.clone(),
-                opacity,
-            },
-            cx,
-        )
+        // The drag commits like the keyboard track: every unlocked selected layer.
+        self.set_selected_layer_opacity(opacity, cx)
     }
 
     fn apply_slider_core_command(
@@ -451,12 +461,12 @@ impl App {
         }
         let mut content = preview.content.clone();
         let target_id = preview.layer_id.clone();
-        let layer = content
-            .layers
-            .iter_mut()
-            .find(|layer| layer.id == target_id)?;
         match update {
             PendingSliderUpdate::Adjustment { channel, value } => {
+                let layer = content
+                    .layers
+                    .iter_mut()
+                    .find(|layer| layer.id == target_id)?;
                 let mut adjustment = layer.basic_adjustment.clone().unwrap_or_default();
                 *adjustment_channel_mut(&mut adjustment, channel) = value.clamp(-100.0, 100.0);
                 layer.has_adjustments = Some(
@@ -467,7 +477,18 @@ impl App {
                 layer.basic_adjustment = Some(adjustment);
             }
             PendingSliderUpdate::Opacity { value } => {
-                layer.opacity = value.clamp(0.0, 1.0);
+                // The live lock state, not the snapshot's: a mid-drag lock must stop the fade.
+                let primary = self
+                    .selected_layer(cx)
+                    .map(|(_, layer)| layer.id)
+                    .unwrap_or(target_id.clone());
+                let ids = self.unlocked_selected_core_ids(cx, &preview.doc_id, &primary);
+                let opacity = value.clamp(0.0, 1.0);
+                for layer in content.layers.iter_mut() {
+                    if ids.contains(&layer.id) {
+                        layer.opacity = opacity;
+                    }
+                }
             }
         }
         Some((
@@ -961,11 +982,10 @@ impl App {
     }
 }
 
-/// A live write supersedes the drag only when the property and the primary layer
-/// both match; a brightness drag on the same layer keeps its value.
+/// A live write supersedes the drag only when the property and a covered layer match.
 #[cfg(any(feature = "agent-bridge", test))]
-fn opacity_drag_covers(drag_opacity: bool, same_layer: bool) -> bool {
-    drag_opacity && same_layer
+fn opacity_drag_covers(drag_opacity: bool, covered_layer: bool) -> bool {
+    drag_opacity && covered_layer
 }
 
 /// Drop the preview job: the generation bump makes any in-flight completion stale,

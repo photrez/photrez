@@ -6,8 +6,10 @@
 //! becomes `TextEdit` while the editor is open so tool letter shortcuts do not
 //! fire.
 
+use std::sync::Arc;
+
 use gpui_kit::{Context, KeyDownEvent, Window};
-use photrez_core::document::content::LayerType;
+use photrez_core::document::content::{DocumentView, LayerType, PtzLayer, Transform2D};
 use photrez_core::document::layer_params::TextData;
 use photrez_core::protocol::Command;
 
@@ -326,17 +328,6 @@ impl App {
         let Some(session) = self.state.read(cx).text_edit.clone() else {
             return;
         };
-        // The preview blends into the canvas tiles it reads. A healthy GPU
-        // viewport leaves those tiles stale after an edit, and the opaque
-        // preview would then hide the edit under its rectangle.
-        let stale = self
-            .active_document
-            .as_ref()
-            .is_some_and(|active| active.canvas_stale);
-        if stale && let Err(error) = self.refresh_active_canvas(cx) {
-            self.set_status_error(Some(format!("Text preview: {error}")), cx);
-            return;
-        }
         let mut data = session.data.clone();
         data.content = session.content.clone();
         let shot = if data.content.is_empty() {
@@ -345,31 +336,11 @@ impl App {
             photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER))
         };
         let size = shot.as_ref().map(|(w, h, _)| (*w, *h)).unwrap_or((0, 0));
-        let ox = session.doc_x.round();
-        let oy = session.doc_y.round();
-        if let Some(active) = self.active_document.as_mut() {
-            let retired = active.canvas.discard_preview_patches();
-            self.retired_textures.extend(retired);
-            if let Some((w, h, rgba)) = shot
-                && ox >= 0.0
-                && oy >= 0.0
-                && let Ok(base) = active.canvas.read_region_rgba(ox as u32, oy as u32, w, h)
-            {
-                let mut blended = base.clone();
-                for (index, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
-                    let alpha = pixel[3] as u32;
-                    let offset = index * 4;
-                    for channel in 0..3 {
-                        blended[offset + channel] = ((pixel[channel] as u32 * alpha
-                            + blended[offset + channel] as u32 * (255 - alpha))
-                            / 255) as u8;
-                    }
-                    blended[offset + 3] = 255;
-                }
-                let _ = active
-                    .canvas
-                    .push_scaled_patch(ox as u32, oy as u32, w, h, w, h, &blended);
-            }
+        if self.gpu_viewport.healthy() {
+            // The GPU frame substitutes this draft, so a CPU patch would only shadow it.
+            self.discard_text_preview();
+        } else {
+            self.refresh_text_preview_cpu(&session.layer_id, &session.data, &data, cx);
         }
         self.state.update(cx, |state, _| {
             if let Some(session) = state.text_edit.as_mut() {
@@ -379,11 +350,236 @@ impl App {
         cx.notify();
     }
 
+    /// Composite the draft in one tile-aligned region and push it as a preview patch.
+    fn refresh_text_preview_cpu(
+        &mut self,
+        layer_id: &str,
+        committed: &TextData,
+        draft: &TextData,
+        cx: &mut Context<Self>,
+    ) {
+        let stale = self
+            .active_document
+            .as_ref()
+            .is_some_and(|active| active.canvas_stale);
+        if stale && let Err(error) = self.refresh_active_canvas(cx) {
+            self.set_status_error(Some(format!("Text preview: {error}")), cx);
+            return;
+        }
+        let Some(doc_id) = self
+            .active_document
+            .as_ref()
+            .map(|active| active.doc_id.clone())
+        else {
+            return;
+        };
+        let (canvas, tile_size) = self
+            .active_document
+            .as_ref()
+            .map(|active| (active.canvas.dimensions(), active.canvas.tile_size()))
+            .unwrap_or_default();
+        let Some(transform) = self
+            .sessions
+            .get(&doc_id)
+            .map(|session| session.loaded_document().content_snapshot())
+            .and_then(|snapshot| {
+                snapshot
+                    .layers
+                    .iter()
+                    .find(|layer| layer.id == layer_id)
+                    .map(|layer| layer.transform.clone())
+            })
+        else {
+            return;
+        };
+        let composite = text_preview_region(&transform, committed, draft, canvas, tile_size)
+            .and_then(|region| {
+                let loaded = self.sessions.get(&doc_id)?.loaded_document();
+                let snapshot = loaded.content_snapshot();
+                let mut layers: Vec<Arc<PtzLayer>> = snapshot.layers.to_vec();
+                let index = layers.iter().position(|layer| layer.id == layer_id)?;
+                let mut edited = layers[index].as_ref().clone();
+                // The compositor rejects whitespace ink; empty content takes its clear path.
+                let mut preview_text = draft.clone();
+                if preview_text.content.trim().is_empty() {
+                    preview_text.content.clear();
+                }
+                edited.text_data = Some(preview_text);
+                layers[index] = Arc::new(edited);
+                let view = DocumentView {
+                    id: snapshot.id,
+                    name: snapshot.name,
+                    width: snapshot.width,
+                    height: snapshot.height,
+                    layers: &layers,
+                    selection: snapshot.selection,
+                };
+                photrez_core::render::compositor::composite_view_in_region_with_font_data(
+                    view,
+                    &loaded.document,
+                    Some(crate::INTER),
+                    region,
+                )
+                .ok()
+            });
+        let Some(active) = self.active_document.as_mut() else {
+            return;
+        };
+        let retired = active.canvas.discard_preview_patches();
+        self.retired_textures.extend(retired);
+        let Some(composite) = composite else {
+            return;
+        };
+        if let Ok(retired) = active.canvas.upsert_preview_patch(
+            composite.region.x,
+            composite.region.y,
+            composite.region.width,
+            composite.region.height,
+            &composite.pixels,
+        ) {
+            self.retired_textures.extend(retired);
+        }
+    }
+
     /// Drop any pending typing preview patches before a commit or cancel.
     pub(crate) fn discard_text_preview(&mut self) {
         if let Some(active) = self.active_document.as_mut() {
             let retired = active.canvas.discard_preview_patches();
             self.retired_textures.extend(retired);
         }
+    }
+}
+
+/// The draft's text box unioned with the committed one, transformed, clipped and tile-aligned.
+fn text_preview_region(
+    transform: &Transform2D,
+    committed: &TextData,
+    draft: &TextData,
+    canvas: (u32, u32),
+    tile_size: u32,
+) -> Option<photrez_core::render::compositor::CompositeRegion> {
+    let mut rect: Option<(f64, f64, f64, f64)> = None;
+    for data in [committed, draft] {
+        let Some((width, height, _)) =
+            photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
+        else {
+            continue;
+        };
+        // The composite applies the layer transform, so the region must too.
+        let next = crate::app::transform_geometry::layer_aabb(
+            transform,
+            f64::from(width),
+            f64::from(height),
+        );
+        rect = Some(match rect {
+            Some(rect) => (
+                rect.0.min(next.0),
+                rect.1.min(next.1),
+                (rect.0 + rect.2).max(next.0 + next.2) - rect.0.min(next.0),
+                (rect.1 + rect.3).max(next.1 + next.3) - rect.1.min(next.1),
+            ),
+            None => next,
+        });
+    }
+    let (x, y, width, height) = rect?;
+    let left = x.max(0.0).min(f64::from(canvas.0)) as u32;
+    let top = y.max(0.0).min(f64::from(canvas.1)) as u32;
+    let right = (x + width).max(0.0).min(f64::from(canvas.0)).ceil() as u32;
+    let bottom = (y + height).max(0.0).min(f64::from(canvas.1)).ceil() as u32;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    // The preview patch replaces whole base tiles, so its region must too.
+    let tile = tile_size.max(1);
+    let left = left / tile * tile;
+    let top = top / tile * tile;
+    let right = right.div_ceil(tile) * tile;
+    let bottom = bottom.div_ceil(tile) * tile;
+    Some(photrez_core::render::compositor::CompositeRegion {
+        x: left.min(canvas.0),
+        y: top.min(canvas.1),
+        width: right.min(canvas.0) - left.min(canvas.0),
+        height: bottom.min(canvas.1) - top.min(canvas.1),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(content: &str) -> TextData {
+        TextData {
+            content: content.to_string(),
+            font_family: "Arial".to_string(),
+            font_size: 24.0,
+            ..Default::default()
+        }
+    }
+
+    fn transform(x: f64, y: f64) -> Transform2D {
+        Transform2D {
+            x,
+            y,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        }
+    }
+
+    #[test]
+    fn the_preview_region_clips_and_aligns_to_the_tile_grid() {
+        let committed = text("text");
+        let draft = text("text");
+        let region =
+            text_preview_region(&transform(-10.0, -4.0), &committed, &draft, (100, 80), 32)
+                .expect("a partly visible draft has a region");
+        assert_eq!((region.x, region.y), (0, 0));
+        assert!(region.x.is_multiple_of(32) && region.y.is_multiple_of(32));
+        assert!(region.width <= 100 && region.height <= 80);
+        assert!(
+            region.x + region.width == 100 || (region.x + region.width).is_multiple_of(32),
+            "the region ends on a tile edge or the canvas edge"
+        );
+
+        let edge = text_preview_region(&transform(95.0, 75.0), &committed, &draft, (100, 80), 32)
+            .expect("an overflowing draft keeps its visible part");
+        assert!(edge.x.is_multiple_of(32) && edge.y.is_multiple_of(32));
+        assert!(edge.x + edge.width <= 100 && edge.y + edge.height <= 80);
+
+        let long = text("WWWWWWWWWWWW");
+        let mut scaled = transform(0.0, 0.0);
+        scaled.scale_x = 2.0;
+        scaled.rotation = 90.0;
+        let rotated = text_preview_region(&scaled, &long, &long, (1024, 1024), 32)
+            .expect("a rotated draft has a region");
+        let plain = text_preview_region(&transform(0.0, 0.0), &long, &long, (1024, 1024), 32)
+            .expect("an untransformed draft has a region");
+        assert!(
+            rotated.height > plain.height,
+            "the region follows the transformed bounds: {rotated:?} vs {plain:?}"
+        );
+
+        assert!(
+            text_preview_region(&transform(500.0, 500.0), &committed, &draft, (100, 80), 32)
+                .is_none(),
+            "a fully outside draft patches nothing"
+        );
+    }
+
+    #[test]
+    fn a_fractional_right_edge_rounds_outward() {
+        let long = text("WWWW");
+        let (width, _, _) = photrez_core::render::rasterize_text_preview(&long, Some(crate::INTER))
+            .expect("the draft rasterizes");
+        let mut fractional = transform(0.0, 0.0);
+        fractional.scale_x = 32.75 / f64::from(width);
+        let region = text_preview_region(&fractional, &long, &long, (100, 100), 32)
+            .expect("the draft has a region");
+        assert!(
+            region.x + region.width >= 33,
+            "a fractional right edge rounds outward: {region:?}"
+        );
     }
 }

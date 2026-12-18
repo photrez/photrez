@@ -770,3 +770,400 @@ fn mounted_shape_renders_into_the_exported_png(cx: &mut gpui_kit::TestAppContext
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn text_preview_keeps_the_transparent_background(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_new_named_document(
+                "Blank".to_string(),
+                160,
+                96,
+                crate::state::NewDocBackground::Transparent,
+                cx,
+            )
+            .expect("transparent document");
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Text;
+                state.fg_color = [0, 0, 0, 255];
+            });
+        });
+        window.render_frame(cx);
+        drag_doc(window, (160, 96), (24.0, 24.0), (24.0, 24.0), cx);
+        tab_to_canvas(window, cx);
+        window.press("h", cx);
+        window.press("i", cx);
+        window.render_frame(cx);
+
+        let rects = content.read(cx).preview_patch_rects_for_test();
+        let (x, y, width, height) = *rects.first().expect("typing installs a preview patch");
+        let mut clear = 0;
+        let mut ink = 0;
+        for pixel_y in y..y + height {
+            for pixel_x in x..x + width {
+                match content.read(cx).preview_pixel_for_test(pixel_x, pixel_y) {
+                    Some(pixel) if pixel[3] == 0 => clear += 1,
+                    Some(pixel) if pixel[3] == 255 => ink += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(ink > 0, "the typed glyphs paint");
+        assert!(
+            clear > 0,
+            "the transparent background stays transparent: {clear} clear of {}",
+            width * height
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn text_preview_clips_to_the_canvas_edge(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(100, 80, cx).expect("blank document");
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Text;
+                state.fg_color = [0, 0, 0, 255];
+            });
+        });
+        window.render_frame(cx);
+        drag_doc(window, (100, 80), (92.0, 40.0), (92.0, 40.0), cx);
+        tab_to_canvas(window, cx);
+        for _ in 0..4 {
+            window.press("h", cx);
+        }
+        window.render_frame(cx);
+
+        let rects = content.read(cx).preview_patch_rects_for_test();
+        assert!(
+            !rects.is_empty(),
+            "a preview that overflows the canvas still paints its visible part"
+        );
+        for (x, y, width, height) in rects {
+            assert!(
+                x + width <= 100 && y + height <= 80,
+                "clipped to the canvas"
+            );
+        }
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn clearing_existing_text_erases_the_preview_instead_of_ghosting(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(160, 96, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        drag_doc(window, (160, 96), (20.0, 20.0), (20.0, 20.0), cx);
+        tab_to_canvas(window, cx);
+        window.press("h", cx);
+        window.press("h", cx);
+        content.update(cx, |app, cx| {
+            let _ = app.commit_text_edit(cx);
+        });
+        window.render_frame(cx);
+
+        let ink_at = (0..96u32)
+            .flat_map(|y| (0..160u32).map(move |x| (x, y)))
+            .find(|(x, y)| {
+                content
+                    .read(cx)
+                    .active_composite_pixel_for_test(*x, *y)
+                    .is_some_and(|pixel| pixel[0] < 100 && pixel[1] < 100 && pixel[2] < 100)
+            })
+            .expect("the committed text has ink");
+        let layer_id = content
+            .read(cx)
+            .text_layer_id_for_test()
+            .expect("the text layer exists");
+        let data = content
+            .read(cx)
+            .text_layer_data_for_test()
+            .expect("the layer is text");
+        let origin = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("the text layer is selected")
+            .1
+            .transform;
+        content.update(cx, |app, cx| {
+            app.begin_text_edit_existing(layer_id, origin.x, origin.y, data, cx)
+        });
+        tab_to_canvas(window, cx);
+        window.press("backspace", cx);
+        window.press("backspace", cx);
+        window.render_frame(cx);
+
+        let pixel = content
+            .read(cx)
+            .preview_pixel_for_test(ink_at.0, ink_at.1)
+            .expect("the cleared draft still patches the committed text bounds");
+        assert!(
+            pixel[3] == 0 || (pixel[0] > 200 && pixel[1] > 200 && pixel[2] > 200),
+            "the old glyphs are erased, not ghosted: {pixel:?}"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn gpu_healthy_text_typing_skips_the_sync_cpu_composite(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        let (width, height, _) = pixels(&content, cx);
+        drag_doc(window, (width, height), (0.5, 0.5), (0.5, 0.5), cx);
+        assert_eq!(
+            content.read(cx).canvas_stale_for_test(),
+            Some(true),
+            "the GPU-healthy layer add leaves the CPU base stale"
+        );
+        tab_to_canvas(window, cx);
+        let before = content.read(cx).full_composites_for_test();
+        window.press("h", cx);
+        window.press("i", cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some("hi")
+        );
+        assert_eq!(
+            content.read(cx).full_composites_for_test(),
+            before,
+            "live text typing never rebuilds the CPU base under a healthy GPU"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn the_text_preview_replaces_the_stale_base_tile(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_new_named_document(
+                "Blank".to_string(),
+                160,
+                96,
+                crate::state::NewDocBackground::Transparent,
+                cx,
+            )
+            .expect("transparent document");
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Text;
+                state.fg_color = [0, 0, 0, 255];
+            });
+        });
+        window.render_frame(cx);
+        drag_doc(window, (160, 96), (20.0, 20.0), (20.0, 20.0), cx);
+        tab_to_canvas(window, cx);
+        window.press("h", cx);
+        window.press("h", cx);
+        content.update(cx, |app, cx| {
+            let _ = app.commit_text_edit(cx);
+        });
+        window.render_frame(cx);
+
+        let stale_base: Vec<_> = crate::display::canvas_bridge::display_images(
+            &content
+                .read(cx)
+                .active_document
+                .as_ref()
+                .expect("active document")
+                .canvas,
+        );
+        assert!(
+            !stale_base.is_empty(),
+            "the committed text paints a base tile"
+        );
+        let layer_id = content
+            .read(cx)
+            .text_layer_id_for_test()
+            .expect("the text layer exists");
+        let data = content
+            .read(cx)
+            .text_layer_data_for_test()
+            .expect("the layer is text");
+        let origin = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("the text layer is selected")
+            .1
+            .transform;
+        content.update(cx, |app, cx| {
+            app.begin_text_edit_existing(layer_id, origin.x, origin.y, data, cx)
+        });
+        tab_to_canvas(window, cx);
+        window.press("backspace", cx);
+        window.press("backspace", cx);
+        window.render_frame(cx);
+
+        let preview_rects = content.read(cx).preview_patch_rects_for_test();
+        assert!(
+            !preview_rects.is_empty(),
+            "the cleared draft still patches the committed bounds"
+        );
+        let painted = crate::display::canvas_bridge::display_images(
+            &content
+                .read(cx)
+                .active_document
+                .as_ref()
+                .expect("active document")
+                .canvas,
+        );
+        for (rect, image) in stale_base {
+            let covered = preview_rects.iter().any(|(x, y, width, height)| {
+                let (x, y, width, height) = (*x, *y, *width, *height);
+                rect.x < x + width
+                    && x < rect.x + rect.width
+                    && rect.y < y + height
+                    && y < rect.y + rect.height
+            });
+            if !covered {
+                continue;
+            }
+            assert!(
+                !painted.iter().any(|(painted_rect, painted_image)| {
+                    *painted_rect == rect && std::sync::Arc::ptr_eq(painted_image, &image)
+                }),
+                "the stale base tile under the preview is suppressed"
+            );
+        }
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_gpu_refusal_reinstalls_the_text_preview(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_existing_text_session(window, &content, cx);
+        content.update(cx, |app, _| app.discard_text_preview());
+        assert!(
+            content.read(cx).preview_patch_rects_for_test().is_empty(),
+            "the preview is gone before recovery"
+        );
+        content.update(cx, |app, cx| {
+            app.recover_cpu_after_gpu_refusal(cx);
+        });
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !content.read(cx).preview_patch_rects_for_test().is_empty(),
+            "the draft is reinstalled on the CPU after a GPU refusal"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn closing_the_window_commits_an_open_text_session(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let layer_id = open_existing_text_session(window, &content, cx);
+        window.press("b", cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_content_for_test(&layer_id)
+                .as_deref(),
+            Some("a"),
+            "the draft is not committed yet"
+        );
+        content.update(cx, |app, cx| app.close_window_from_title_bar(window, cx));
+        assert!(
+            content.read(cx).text_edit_content_for_test(cx).is_none(),
+            "the close resolves the text session"
+        );
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_content_for_test(&layer_id)
+                .as_deref(),
+            Some("ab"),
+            "the typed text reaches the layer before the dirty check"
+        );
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::DirtyClose),
+            "the newly dirty document is prompted for, not closed silently"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn the_shared_close_check_commits_an_open_text_session(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let layer_id = open_existing_text_session(window, &content, cx);
+        window.press("b", cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_content_for_test(&layer_id)
+                .as_deref(),
+            Some("a"),
+            "the draft is not committed yet"
+        );
+        let closed = content.update(cx, |app, cx| app.should_close_window(cx));
+        assert!(!closed, "the platform close request is refused");
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_content_for_test(&layer_id)
+                .as_deref(),
+            Some("ab"),
+            "the native close path commits the draft too"
+        );
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::DirtyClose),
+            "the newly dirty document is prompted for"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_whitespace_only_draft_still_patches_the_canvas(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_existing_text_session(window, &content, cx);
+        window.press("backspace", cx);
+        window.press("space", cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some(" "),
+            "the draft is a single space"
+        );
+        assert!(
+            !content.read(cx).preview_patch_rects_for_test().is_empty(),
+            "the blank draft still patches over the committed glyphs"
+        );
+    })
+    .expect("test window remains open");
+}

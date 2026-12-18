@@ -200,6 +200,53 @@ pub fn menu_row_action(
         .on_click(listener)
 }
 
+/// A clickable menu row with a leading check slot for toggle state.
+pub fn menu_row_checked(
+    label: &str,
+    shortcut: Option<&str>,
+    checked: bool,
+    id: impl Into<gpui_kit::ElementId>,
+    listener: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+) -> impl IntoElement {
+    let check = if checked {
+        gpui_kit::component::Icon::default()
+            .data(crate::icons::CHECK)
+            .size(px(ICON_SM))
+            .text_color(color::TEXT)
+            .into_any_element()
+    } else {
+        div().w(px(ICON_SM)).into_any_element()
+    };
+    h_flex()
+        .w_full()
+        .h(px(MENU_ROW_H))
+        .items_center()
+        .gap(px(SLOT_GAP))
+        .px(px(MENU_ROW_PX))
+        .hover(|style| style.bg(MENU_ROW_HOVER_FILL))
+        .id(id)
+        .test_support()
+        .active(|style| style.bg(MENU_ROW_HOVER_FILL))
+        .on_click(listener)
+        .child(check)
+        .child(
+            text_run(label, MENU_ROW_TEXT, 400., color::TEXT)
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden(),
+        )
+        .when_some(shortcut, |row, keys| {
+            row.child(
+                div()
+                    .flex_none()
+                    .text_size(px(MENU_SHORTCUT_TEXT))
+                    .font_family(FONT_UI)
+                    .text_color(color::TEXT_DIM)
+                    .child(keys.to_string()),
+            )
+        })
+}
+
 /// A full-bleed 1px separator with a 4px vertical margin.
 ///
 /// It paints `DIVIDER` (#2e2e2e), not `BORDER` (#333333); a scan for #333333

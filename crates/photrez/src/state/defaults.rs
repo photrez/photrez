@@ -127,6 +127,8 @@ impl Default for AppState {
             hud: None,
             gradient_badge: None,
             snap_enabled: true,
+            snap_to_layers: true,
+            snap_to_canvas: true,
             move_auto_select: true,
             show_transform_controls: true,
             constrain_ratio: true,

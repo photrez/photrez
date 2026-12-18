@@ -74,7 +74,7 @@ pub fn render_open(
         MenuId::Image => (X_IMAGE, "menu-image-popup", image_menu(state, cx)),
         MenuId::Layer => (X_LAYER, "menu-layer-popup", layer_menu(state, cx)),
         MenuId::View => (X_VIEW, "menu-view-popup", view_menu(state, cx)),
-        MenuId::Window => (X_WINDOW, "menu-window-popup", window_menu()),
+        MenuId::Window => (X_WINDOW, "menu-window-popup", window_menu(state, cx)),
         MenuId::Help => (X_HELP, "menu-help-popup", help_menu(state, cx)),
         MenuId::Settings => (X_SETTINGS, "menu-settings-popup", settings_menu(state, cx)),
     };
@@ -257,15 +257,42 @@ fn command_row_enabled(
     cx: &Context<crate::app::App>,
     run: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
 ) -> gpui_kit::AnyElement {
-    command_row_window(
-        state,
-        label,
-        shortcut,
-        id,
-        enabled,
-        cx,
-        move |app, _window, cx| run(app, cx),
-    )
+    if !enabled {
+        return disabled_command_row(label, shortcut, id, cx);
+    }
+    command_row_window(state, label, shortcut, id, cx, move |app, _window, cx| {
+        run(app, cx)
+    })
+}
+
+/// A dimmed row that swallows clicks so a disabled command keeps its popup open.
+fn disabled_command_row(
+    label: &str,
+    shortcut: Option<&str>,
+    id: &'static str,
+    cx: &Context<crate::app::App>,
+) -> gpui_kit::AnyElement {
+    ui::menu_row(label, shortcut, true, None)
+        .id(id)
+        .test_support()
+        .on_click(cx.listener(
+            |_, _: &gpui_kit::ClickEvent, _window, cx: &mut Context<crate::app::App>| {
+                cx.stop_propagation();
+            },
+        ))
+        .into_any_element()
+}
+
+fn command_row_checked(
+    state: &Entity<AppState>,
+    label: &str,
+    checked: bool,
+    id: &'static str,
+    cx: &Context<crate::app::App>,
+    run: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
+) -> gpui_kit::AnyElement {
+    let click = menu_row_click(state, move |app, _window, cx| run(app, cx), cx);
+    ui::menu_row_checked(label, None, checked, id, click).into_any_element()
 }
 
 fn command_row_window(
@@ -273,37 +300,36 @@ fn command_row_window(
     label: &str,
     shortcut: Option<&str>,
     id: &'static str,
-    enabled: bool,
     cx: &Context<crate::app::App>,
     run: impl Fn(&mut crate::app::App, &mut gpui_kit::Window, &mut Context<crate::app::App>) + 'static,
 ) -> gpui_kit::AnyElement {
-    let state = state.clone();
-    let row = ui::menu_row(label, shortcut, !enabled, None)
+    let click = menu_row_click(state, run, cx);
+    ui::menu_row(label, shortcut, false, None)
         .id(id)
-        .test_support();
-    if enabled {
-        row.active(|style| style.bg(ui::MENU_ROW_HOVER_FILL))
-            .on_click(cx.listener(
-                move |app, _: &gpui_kit::ClickEvent, window, cx: &mut Context<crate::app::App>| {
-                    cx.stop_propagation();
-                    state.update(cx, |state, _| {
-                        state.open_menu = None;
-                        state.context_menu = None;
-                        state.layer_context_menu = None;
-                    });
-                    run(app, window, cx);
-                },
-            ))
-            .into_any_element()
-    } else {
-        // Stop disabled-row clicks so they do not dismiss the popup.
-        row.on_click(cx.listener(
-            |_, _: &gpui_kit::ClickEvent, _window, cx: &mut Context<crate::app::App>| {
-                cx.stop_propagation();
-            },
-        ))
+        .test_support()
+        .active(|style| style.bg(ui::MENU_ROW_HOVER_FILL))
+        .on_click(click)
         .into_any_element()
-    }
+}
+
+/// The shared row click: close every popup, then run the row's command.
+fn menu_row_click(
+    state: &Entity<AppState>,
+    run: impl Fn(&mut crate::app::App, &mut gpui_kit::Window, &mut Context<crate::app::App>) + 'static,
+    cx: &Context<crate::app::App>,
+) -> impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
+    let state = state.clone();
+    cx.listener(
+        move |app, _: &gpui_kit::ClickEvent, window, cx: &mut Context<crate::app::App>| {
+            cx.stop_propagation();
+            state.update(cx, |state, _| {
+                state.open_menu = None;
+                state.context_menu = None;
+                state.layer_context_menu = None;
+            });
+            run(app, window, cx);
+        },
+    )
 }
 
 fn edit_menu(
@@ -481,6 +507,19 @@ fn view_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     use crate::app::{
         ActualSizeAction, FitToScreenAction, ZoomInAction, ZoomOutAction, ZoomToSelectionAction,
     };
+    let (snap_to_layers, snap_to_canvas, stacked) = {
+        let current = state.read(cx);
+        (
+            current.snap_to_layers,
+            current.snap_to_canvas,
+            current.right_dock_layout == crate::state::RightDockLayout::Stacked,
+        )
+    };
+    let dock_label = if stacked {
+        t("menus.items.useSideBySideSideDock")
+    } else {
+        t("menus.items.useStackedSideDock")
+    };
     menu_shell(menu_entries(vec![
         command_row(
             state,
@@ -531,8 +570,22 @@ fn view_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
             cx,
             |app, cx| app.toggle_snap(cx),
         ),
-        ui::menu_row(&t("menus.items.snapToLayers"), None, false, None).into_any_element(),
-        ui::menu_row(&t("menus.items.snapToCanvas"), None, false, None).into_any_element(),
+        command_row_checked(
+            state,
+            &t("menus.items.snapToLayers"),
+            snap_to_layers,
+            "menu-view-snap-layers",
+            cx,
+            |app, cx| app.toggle_snap_to_layers(cx),
+        ),
+        command_row_checked(
+            state,
+            &t("menus.items.snapToCanvas"),
+            snap_to_canvas,
+            "menu-view-snap-canvas",
+            cx,
+            |app, cx| app.toggle_snap_to_canvas(cx),
+        ),
         ui::menu_separator().into_any_element(),
         command_row(
             state,
@@ -544,16 +597,44 @@ fn view_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
                 app.toggle_side_panels_action(&crate::app::ToggleSidePanelsAction, cx);
             },
         ),
-        ui::menu_row(&t("menus.items.useStackedSideDock"), None, false, None).into_any_element(),
+        command_row(
+            state,
+            &dock_label,
+            None,
+            "menu-view-dock-layout",
+            cx,
+            |app, cx| app.toggle_dock_layout(cx),
+        ),
     ]))
 }
 
-fn window_menu() -> Div {
+fn window_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     menu_shell(menu_entries(vec![
-        ui::menu_row(&t("menus.items.minimize"), None, false, None),
-        ui::menu_row(&t("menus.items.maximize"), None, false, None),
-        ui::menu_separator(),
-        ui::menu_row(&t("menus.items.closeWindow"), Some("Alt+F4"), false, None),
+        command_row_window(
+            state,
+            &t("menus.items.minimize"),
+            None,
+            "menu-window-minimize",
+            cx,
+            |_app, window, _cx| window.minimize_window(),
+        ),
+        command_row_window(
+            state,
+            &t("menus.items.maximize"),
+            None,
+            "menu-window-maximize",
+            cx,
+            |_app, window, _cx| window.zoom_window(),
+        ),
+        ui::menu_separator().into_any_element(),
+        command_row_window(
+            state,
+            &t("menus.items.closeWindow"),
+            Some("Alt+F4"),
+            "menu-window-close",
+            cx,
+            |app, window, cx| app.close_window_from_title_bar(window, cx),
+        ),
     ]))
 }
 
@@ -811,15 +892,19 @@ pub fn render_layer_context(
         ));
         if !multi {
             let rename_id = core_id.clone();
-            rows.push(command_row_window(
-                state,
-                &t("layers.renameLayer"),
-                None,
-                "ctx-layer-rename",
-                !locked,
-                cx,
-                move |app, window, cx| app.begin_rename_layer(rename_id.clone(), window, cx),
-            ));
+            let rename_label = t("layers.renameLayer");
+            rows.push(if locked {
+                disabled_command_row(&rename_label, None, "ctx-layer-rename", cx)
+            } else {
+                command_row_window(
+                    state,
+                    &rename_label,
+                    None,
+                    "ctx-layer-rename",
+                    cx,
+                    move |app, window, cx| app.begin_rename_layer(rename_id.clone(), window, cx),
+                )
+            });
         }
         rows.push(ui::menu_separator().into_any_element());
         let visibility_label = if visible {

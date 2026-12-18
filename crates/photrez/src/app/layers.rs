@@ -955,24 +955,7 @@ impl App {
             return Ok(());
         }
         let opacity = opacity.clamp(0.0, 1.0);
-        let ids = self.selected_core_ids(cx);
-        let ids = if ids.is_empty() {
-            vec![layer.id.clone()]
-        } else {
-            // Locked members answer nothing; the primary was refused above.
-            self.sessions
-                .get(&doc_id)
-                .map(|session| session.loaded_document().content_snapshot())
-                .map(|content| {
-                    content
-                        .layers
-                        .iter()
-                        .filter(|layer| ids.contains(&layer.id) && !layer.locked)
-                        .map(|layer| layer.id.clone())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or(ids)
-        };
+        let ids = self.unlocked_selected_core_ids(cx, &doc_id, &layer.id);
         if ids.is_empty() {
             return Ok(());
         }
@@ -982,6 +965,33 @@ impl App {
             true,
             cx,
         )
+    }
+
+    /// Selected ids that accept an opacity write: unlocked members, primary as fallback.
+    pub(crate) fn unlocked_selected_core_ids(
+        &self,
+        cx: &Context<Self>,
+        doc_id: &str,
+        primary: &str,
+    ) -> Vec<String> {
+        let ids = self.selected_core_ids(cx);
+        let ids = if ids.is_empty() {
+            vec![primary.to_string()]
+        } else {
+            ids
+        };
+        self.sessions
+            .get(doc_id)
+            .map(|session| session.loaded_document().content_snapshot())
+            .map(|content| {
+                content
+                    .layers
+                    .iter()
+                    .filter(|layer| ids.contains(&layer.id) && !layer.locked)
+                    .map(|layer| layer.id.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or(ids)
     }
 
     /// Set blend mode on all selected layers; unlike opacity, blend is not

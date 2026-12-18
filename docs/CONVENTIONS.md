@@ -14,10 +14,23 @@ Rendered images and GPU buffers are disposable display resources, not document s
 
 For a behavior change, add a focused regression check that fails against the previous behavior and passes with the change. Prefer the smallest runnable check that exercises the affected contract.
 
+## Code readability
+
+- Name by domain intent: `left`/`right`, `tile_x`, `source_alpha` over `x0`,
+  `tx`, `sa`. Avoid generic `tmp`, `val`, `res`, `data`.
+- Keep short math shorthands (`x`, `dx`, `r`/`g`/`b`/`a`) inside one tiny loop
+  or formula, never across a multi-step function.
+- No mystery booleans or opaque tuples in new code: use a two-variant enum, a
+  named struct, or separate methods. Do not silence
+  `clippy::too_many_arguments`; group the arguments into a named struct.
+- Keep control flow flat: early returns over deep nesting, named predicates
+  over inline boolean puzzles, named constants over magic numbers.
+
 ## Code comment hygiene
 
 - Default to zero comments. Add one only for non-obvious why: invariants, constraints, contracts, security or TOCTOU boundaries, OS/FFI `SAFETY:` proofs, library quirks, performance facts, accessibility, edge cases, legal facts, or measured provenance.
-- Keep it to one short sentence. Multi-sentence comments are allowed only for `SAFETY:` proofs, security boundaries, or fatal OS or library quirks.
+- Hard cap: one physical line, a single `//` or `///` line after `rustfmt`. If it does not fit, improve the naming or delete it.
+- Multi-line comments are allowed only for `SAFETY:` proofs, security or TOCTOU contracts, fatal OS or driver quirks, and complex math or render invariants. Put longer rationale in the commit or pull request.
 - No `//!` headers on ordinary internal modules. Reserve them for crate roots, wire or file contracts, and security boundaries.
 - No changelog or test narration: no `RED`/`GREEN` chronology, bug history, or review stories in source or test comments.
 - Remove decorative separators, signature echoes, obvious restatements, workflow narration, empty labels, vague TODOs, and end markers.

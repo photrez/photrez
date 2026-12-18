@@ -83,6 +83,13 @@ impl App {
 
     /// Called by the platform close request. `false` keeps the window open.
     pub(crate) fn should_close_window(&mut self, cx: &mut Context<Self>) -> bool {
+        // The text draft is UI state, so the dirty check cannot see it: commit first.
+        if self.state.read(cx).text_edit.is_some()
+            && let Err(error) = self.commit_text_edit(cx)
+        {
+            self.set_status_error(Some(format!("Text: {error}")), cx);
+            return false;
+        }
         let Some(doc_id) = self.first_dirty_tab() else {
             return true;
         };

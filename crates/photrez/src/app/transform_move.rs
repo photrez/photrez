@@ -18,6 +18,13 @@ pub(super) type LayerBounds = (f64, f64, f64, f64);
 /// A snap guide proposed while dragging: (is-vertical, document position).
 type GuideLine = (bool, f64);
 
+/// Which target sets a Move/resize gesture may snap to.
+#[derive(Clone, Copy)]
+struct SnapTargets {
+    layers: bool,
+    canvas: bool,
+}
+
 fn patch_of(transform: &Transform2D) -> TransformPatch {
     TransformPatch {
         x: transform.x,
@@ -529,11 +536,20 @@ impl App {
             && !bypass_snap
             && self.state.read(cx).snap_enabled
         {
+            let snap_targets = {
+                let state = self.state.read(cx);
+                SnapTargets {
+                    layers: state.snap_to_layers,
+                    canvas: state.snap_to_canvas,
+                }
+            };
             let camera_zoom = self
                 .active_camera()
                 .map(|camera| camera.zoom as f64)
                 .unwrap_or(1.0);
-            if let Some((dx, dy, guides)) = self.snap_offsets(&drag.layer_id, &next, camera_zoom) {
+            if let Some((dx, dy, guides)) =
+                self.snap_offsets(&drag.layer_id, &next, camera_zoom, snap_targets)
+            {
                 next.x += dx;
                 next.y += dy;
                 self.snap_guides = guides;
@@ -739,12 +755,13 @@ impl App {
         true
     }
 
-    /// Snap offsets to the canvas and visible layers, within 6 screen pixels.
+    /// Snap offsets to the enabled target sets, within 6 screen pixels.
     fn snap_offsets(
         &self,
         layer_id: &str,
         next: &Transform2D,
         zoom: f64,
+        targets: SnapTargets,
     ) -> Option<(f64, f64, Vec<GuideLine>)> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let content = self
@@ -756,17 +773,23 @@ impl App {
         let (dragged_w, dragged_h) = crate::app::transform_geometry::layer_frame_size(dragged);
         let (left, top, width, height) =
             crate::app::transform_geometry::layer_aabb(next, dragged_w, dragged_h);
-        let mut vertical_targets = vec![0.0, content.width / 2.0, content.width];
-        let mut horizontal_targets = vec![0.0, content.height / 2.0, content.height];
-        for layer in content.layers {
-            if layer.id == layer_id || !layer.visible {
-                continue;
+        let mut vertical_targets = Vec::new();
+        let mut horizontal_targets = Vec::new();
+        if targets.canvas {
+            vertical_targets.extend([0.0, content.width / 2.0, content.width]);
+            horizontal_targets.extend([0.0, content.height / 2.0, content.height]);
+        }
+        if targets.layers {
+            for layer in content.layers {
+                if layer.id == layer_id || !layer.visible {
+                    continue;
+                }
+                let (other_w, other_h) = crate::app::transform_geometry::layer_frame_size(layer);
+                let (x, y, w, h) =
+                    crate::app::transform_geometry::layer_aabb(&layer.transform, other_w, other_h);
+                vertical_targets.extend([x, x + w / 2.0, x + w]);
+                horizontal_targets.extend([y, y + h / 2.0, y + h]);
             }
-            let (other_w, other_h) = crate::app::transform_geometry::layer_frame_size(layer);
-            let (x, y, w, h) =
-                crate::app::transform_geometry::layer_aabb(&layer.transform, other_w, other_h);
-            vertical_targets.extend([x, x + w / 2.0, x + w]);
-            horizontal_targets.extend([y, y + h / 2.0, y + h]);
         }
         let threshold = 6.0 / zoom.max(0.01);
         let mut best_x: Option<(f64, f64)> = None;

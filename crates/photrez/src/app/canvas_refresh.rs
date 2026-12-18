@@ -903,6 +903,13 @@ impl App {
         mark_dirty: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        // A lock change invalidates the slider preview's target set.
+        if matches!(
+            &command,
+            Command::SetLocked { .. } | Command::SetLayersLocked { .. }
+        ) {
+            self.cancel_slider_preview(cx);
+        }
         let added_layer = match &command {
             Command::AddLayer { id, .. } => Some(id.clone()),
             _ => None,

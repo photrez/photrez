@@ -25,6 +25,17 @@ reviews:
         UI and GPU state stay transient here. Point out a new document store,
         a history mirror or a GPU-only correctness path. When a default
         changes, ask whether the owner approved it.
+    - path: "crates/**/*.rs"
+      instructions: |
+        Name by domain intent, keep short math shorthands inside one tiny
+        scope, and prefer a named struct or a two-variant enum over mystery
+        booleans and positional tuples. Keep control flow flat with early
+        returns.
+        Comments default to none and explain only a non-obvious why. A
+        comment is at most one physical `//` or `///` line after rustfmt.
+        Multi-line comments are allowed only for `SAFETY:` proofs, security
+        or TOCTOU contracts, fatal OS or driver quirks, and complex math or
+        render invariants. No changelog, test or review narration.
     - path: "**/Cargo.toml"
       instructions: |
         Note a new dependency and ask what it replaces and whether the owner

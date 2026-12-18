@@ -686,6 +686,10 @@ pub struct AppState {
     pub gradient_badge: Option<GradientBadge>,
     /// Smart-guide snapping for Move/resize.
     pub snap_enabled: bool,
+    /// Let Move/resize snap to other layers' edges and centres.
+    pub snap_to_layers: bool,
+    /// Let Move/resize snap to the canvas edges and centre.
+    pub snap_to_canvas: bool,
     /// Move-tool click selects the layer under the pointer.
     pub move_auto_select: bool,
     /// Draw the interactive transform frame/handles.
