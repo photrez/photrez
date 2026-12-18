@@ -69,21 +69,31 @@ impl App {
             .map(|_| ())
     }
 
+    /// The first open tab with unsaved changes, in tab order.
+    fn first_dirty_tab(&self) -> Option<String> {
+        self.document_tabs
+            .iter()
+            .find(|doc_id| {
+                self.sessions
+                    .get(doc_id)
+                    .is_some_and(|session| session.is_dirty())
+            })
+            .cloned()
+    }
+
     /// Called by the platform close request. `false` keeps the window open.
     pub(crate) fn should_close_window(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(doc_id) = self
-            .active_document
-            .as_ref()
-            .map(|document| document.doc_id.clone())
-        else {
+        let Some(doc_id) = self.first_dirty_tab() else {
             return true;
         };
-        let dirty = self
-            .sessions
-            .get(&doc_id)
-            .is_some_and(|session| session.is_dirty());
-        if !dirty {
-            return true;
+        if self
+            .active_document
+            .as_ref()
+            .is_none_or(|document| document.doc_id != doc_id)
+            && let Err(error) = self.activate_document(&doc_id, cx)
+        {
+            self.set_status_error(Some(format!("Window: {error}")), cx);
+            return false;
         }
         self.pending_close = Some(super::CloseIntent::Window { doc_id });
         #[cfg(feature = "agent-bridge")]
@@ -202,6 +212,7 @@ impl App {
         }
         self.viewport_cache.evict_document(doc_id);
         self.gpu_viewport.evict_document(doc_id);
+        self.clear_navigator_preview();
         if let Some(retired) = self.active_document.take() {
             self.retired_textures.extend(retired.canvas.into_textures());
         }
@@ -270,12 +281,17 @@ impl App {
                 self.close_document_tab_unchecked(&doc_id, cx);
             }
             super::CloseIntent::Window { doc_id } => {
-                #[cfg(feature = "agent-bridge")]
-                {
-                    self.pending_bridge_consent = false;
-                }
                 self.close_document_by_id(&doc_id, cx);
-                self.pending_window_close = true;
+                // Prompt the next dirty tab; only a resolved window is armed.
+                if self.should_close_window(cx) {
+                    #[cfg(feature = "agent-bridge")]
+                    {
+                        self.pending_bridge_consent = false;
+                        // A confirmed quit retires the prompt the close re-showed.
+                        self.state.update(cx, |state, _| state.active_dialog = None);
+                    }
+                    self.pending_window_close = true;
+                }
             }
         }
     }
@@ -1242,6 +1258,128 @@ mod tests {
                 );
                 assert!(app.pending_window_close, "the window close is armed");
                 assert_eq!(app.state.read(cx).active_dialog, None);
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// A window close chains every dirty tab before it is armed.
+    #[gpui_kit::test]
+    fn window_close_chains_every_dirty_tab(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.install_test_document(cx);
+                let clean = app
+                    .active_document
+                    .as_ref()
+                    .expect("the test document is installed")
+                    .doc_id
+                    .clone();
+                app.create_document(8, 8, cx).expect("second tab");
+                let second = app
+                    .active_document
+                    .as_ref()
+                    .expect("second tab is active")
+                    .doc_id
+                    .clone();
+                app.create_document(8, 8, cx).expect("third tab");
+                let third = app
+                    .active_document
+                    .as_ref()
+                    .expect("third tab is active")
+                    .doc_id
+                    .clone();
+                app.activate_document(&clean, cx)
+                    .expect("the clean tab becomes active");
+
+                assert!(
+                    !app.should_close_window(cx),
+                    "a dirty inactive tab must still prompt"
+                );
+                assert_eq!(
+                    app.active_document
+                        .as_ref()
+                        .map(|document| document.doc_id.clone()),
+                    Some(second.clone()),
+                    "the first dirty tab is activated"
+                );
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::DirtyClose));
+                assert_eq!(
+                    app.pending_close,
+                    Some(super::super::CloseIntent::Window {
+                        doc_id: second.clone()
+                    })
+                );
+
+                app.dirty_close_discard(cx);
+                assert!(
+                    !app.pending_window_close,
+                    "a remaining dirty tab must prompt before the window closes"
+                );
+                assert_eq!(
+                    app.active_document
+                        .as_ref()
+                        .map(|document| document.doc_id.clone()),
+                    Some(third.clone())
+                );
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::DirtyClose));
+
+                app.dirty_close_discard(cx);
+                assert!(
+                    app.pending_window_close,
+                    "the window close is armed after the last dirty tab"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// A chained window close keeps the displaced consent prompt until the
+    /// whole window is resolved; Cancel on a later tab restores it.
+    #[cfg(feature = "agent-bridge")]
+    #[gpui_kit::test]
+    fn a_chained_window_close_keeps_the_displaced_consent_prompt(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                app.install_test_document(cx);
+                let first = app
+                    .active_document
+                    .as_ref()
+                    .expect("the test document is installed")
+                    .doc_id
+                    .clone();
+                app.create_document(8, 8, cx).expect("second tab");
+                app.sessions
+                    .mark_dirty(&first)
+                    .expect("the first tab is dirty");
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+
+                assert!(!app.should_close_window(cx));
+                assert!(
+                    app.pending_bridge_consent,
+                    "the first close records the displaced consent prompt"
+                );
+
+                app.dirty_close_discard(cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::DirtyClose),
+                    "the remaining dirty tab is prompted"
+                );
+
+                app.dirty_close_cancel(cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "Cancel restores the displaced consent prompt"
+                );
             });
         })
         .expect("test window remains open");

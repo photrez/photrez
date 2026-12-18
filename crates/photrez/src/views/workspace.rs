@@ -120,6 +120,7 @@ pub(crate) fn render(
     state: &Entity<AppState>,
     window: &mut Window,
     canvas: Option<&CanvasImage>,
+    navigator_preview: Option<&canvas_bridge::NavigatorPreview>,
     gpu_present: Option<crate::display::gpu_viewport::GpuPresent>,
     camera: Option<Camera>,
     overlay: canvas_bridge::CanvasOverlay,
@@ -408,6 +409,7 @@ pub(crate) fn render(
                                     .child(right_dock::render(
                                         state,
                                         canvas,
+                                        navigator_preview,
                                         camera,
                                         zoom_percent,
                                         wide_layout,

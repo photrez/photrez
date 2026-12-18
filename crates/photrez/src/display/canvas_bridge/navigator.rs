@@ -27,6 +27,17 @@ pub(crate) fn navigator_layout(doc_w: f32, doc_h: f32) -> Option<NavigatorLayout
     })
 }
 
+/// Horizontal origin of the centred thumbnail box, shared by paint and clicks.
+pub(crate) fn navigator_origin_x(bounds: Bounds<Pixels>) -> f32 {
+    f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - NAV_BOX_W) / 2.0
+}
+
+/// A bounded, mip-sampled Navigator thumbnail; display-only, not document truth.
+pub(crate) struct NavigatorPreview {
+    pub(crate) doc_id: String,
+    pub(crate) image: Arc<RenderImage>,
+}
+
 /// A rectangle in preview-box coordinates: `(x, y, width, height)`.
 type NavRect = (f32, f32, f32, f32);
 
@@ -100,6 +111,7 @@ pub(crate) fn navigator_indicator_paint(
 /// accent viewport frame. `None` for `canvas_image` draws just the panel.
 pub(crate) fn navigator_element(
     canvas_image: Option<&CanvasImage>,
+    preview: Option<&NavigatorPreview>,
     camera: Option<Camera>,
     main_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     navigator_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -107,6 +119,8 @@ pub(crate) fn navigator_element(
     let images: Vec<(TileRect, Arc<RenderImage>)> =
         canvas_image.map(super::base_images).unwrap_or_default();
     let doc_size = canvas_image.map(|canvas| (canvas.width as f32, canvas.height as f32));
+    // The paint closure must be 'static: keep only the preview's image handle.
+    let preview_image = preview.map(|preview| Arc::clone(&preview.image));
     canvas(
         move |bounds, _window, _cx| {
             navigator_bounds.set(Some(bounds));
@@ -119,40 +133,51 @@ pub(crate) fn navigator_element(
             let Some(layout) = navigator_layout(doc_w, doc_h) else {
                 return;
             };
-            // A 208px canvas centred in a box with 16px side padding puts its
-            // origin at 16 + (w - 32 - 208)/2, which is the same place as
-            // (w - 208)/2, so the box is centred horizontally. Vertically only
-            // the top pads, so the 16px stays there.
-            let origin_x =
-                f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - NAV_BOX_W) / 2.;
+            let origin_x = navigator_origin_x(bounds);
+            // Vertically only the top pads, so the 16px stays there.
             let origin_y = f32::from(bounds.origin.y) + NAV_PAD;
             let thumb_x = origin_x + layout.offset_x;
             let thumb_y = origin_y + layout.offset_y;
-            for (rect, image) in &images {
-                let Some((left, top, tile_w, tile_h)) = tile_destination(
-                    thumb_x,
-                    thumb_y,
-                    layout.width,
-                    layout.height,
-                    doc_w,
-                    doc_h,
-                    *rect,
-                    1.,
-                ) else {
-                    continue;
-                };
-                let tile_bounds = Bounds {
-                    origin: point(px(left), px(top)),
-                    size: size(px(tile_w), px(tile_h)),
+            if let Some(preview_image) = &preview_image {
+                let destination = Bounds {
+                    origin: point(px(thumb_x), px(thumb_y)),
+                    size: size(px(layout.width), px(layout.height)),
                 };
                 let _ = window.paint_image(
-                    bounds,
-                    tile_bounds,
+                    destination,
+                    destination,
                     Corners::default(),
-                    Arc::clone(image),
+                    Arc::clone(preview_image),
                     0,
                     false,
                 );
+            } else {
+                for (rect, image) in &images {
+                    let Some((left, top, tile_w, tile_h)) = tile_destination(
+                        thumb_x,
+                        thumb_y,
+                        layout.width,
+                        layout.height,
+                        doc_w,
+                        doc_h,
+                        *rect,
+                        1.,
+                    ) else {
+                        continue;
+                    };
+                    let tile_bounds = Bounds {
+                        origin: point(px(left), px(top)),
+                        size: size(px(tile_w), px(tile_h)),
+                    };
+                    let _ = window.paint_image(
+                        bounds,
+                        tile_bounds,
+                        Corners::default(),
+                        Arc::clone(image),
+                        0,
+                        false,
+                    );
+                }
             }
             let Some(main) = main_bounds.get() else {
                 return;

@@ -475,6 +475,10 @@ impl App {
             canvas_bounds: Rc::new(Cell::new(None)),
             checker_cache: Rc::new(RefCell::new(CheckerCache::default())),
             navigator_bounds: Rc::new(Cell::new(None)),
+            navigator_preview: None,
+            navigator_preview_key: None,
+            navigator_preview_generation: 0,
+            navigator_preview_suspended: false,
             space_pressed: false,
             pointer_alt: false,
             pan: None,
@@ -489,6 +493,8 @@ impl App {
             full_composites: Cell::new(0),
             #[cfg(test)]
             region_refreshes: Cell::new(0),
+            #[cfg(test)]
+            refresh_after_edits: Cell::new(0),
             #[cfg(test)]
             projection_source_rebuilds: Cell::new(0),
             #[cfg(test)]

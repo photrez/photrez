@@ -135,10 +135,14 @@ impl App {
             })
             .unwrap_or_default();
         self.state.update(cx, |state, _| state.history = rows);
+        // Every display path reprojects history, so the preview hook lives here.
+        self.maybe_schedule_navigator_preview(cx);
     }
 
     /// Apply or revert history until the requested cursor is current.
     pub(crate) fn jump_history(&mut self, target: u64, cx: &mut Context<Self>) {
+        // One bounded preview for the landing state, not one per step.
+        self.navigator_preview_suspended = true;
         let result = (|| -> Result<(), String> {
             let doc_id = self.active_doc_id()?;
             let cursor = |app: &Self| {
@@ -166,6 +170,7 @@ impl App {
             }
             Ok(())
         })();
+        self.navigator_preview_suspended = false;
         match result {
             Ok(()) => self.set_status_error(None, cx),
             Err(error) => self.set_status_error(Some(format!("History: {error}")), cx),
@@ -223,7 +228,8 @@ impl App {
         // the projection must always follow the cursor.
         self.project_layers(cx);
         let handoffs = result.pixel_patches.unwrap_or_default();
-        if handoffs.is_empty() {
+        // A healthy GPU reads canonical tiles: every handoff collapses into one refresh.
+        if handoffs.is_empty() || self.gpu_viewport.healthy() {
             self.refresh_after_edit(cx)?;
         } else {
             // One handoff per restored layer: a destructive crop restores the
@@ -242,6 +248,10 @@ impl App {
         handoff: &PixelPatchHandoff,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        // The GPU reads canonical tiles; never patch the stale CPU base under it.
+        if self.gpu_viewport.healthy() {
+            return self.refresh_after_edit(cx);
+        }
         if !self.can_patch_single_layer(doc_id) {
             return self.display_after_tile_edit(doc_id, &handoff.layer_id, &handoff.tiles, cx);
         }

@@ -270,10 +270,10 @@ fn navigator_click_centres_the_camera_on_the_clicked_document_point(
         let canvas = canvas_bounds(window, cx);
         let viewport_w: f32 = canvas.size.width.into();
         let viewport_h: f32 = canvas.size.height.into();
-        // 2x1 document: scale 88, thumb 176x88, offset (16,0), pad (16,16).
+        // 2x1: scale 88, thumb 176x88, offset (16,0), box centred at 26, top pad 16.
         window.click_at(
             "navigator-hitbox",
-            point(px(16. + 16. + 88.), px(16. + 44.)),
+            point(px(26. + 16. + 88.), px(16. + 44.)),
             cx,
         );
         window.render_frame(cx);
@@ -362,4 +362,69 @@ fn edge_proximity_pans_the_camera_during_a_paint_drag(cx: &mut gpui_kit::TestApp
         assert!(!content.read(cx).edge_scroll_active_for_test());
     })
     .expect("test window remains open");
+}
+
+/// Navigator clicks map to the document point under them at 260px and 298px.
+#[gpui_kit::test]
+fn navigator_click_centres_the_clicked_document_point(cx: &mut gpui_kit::TestAppContext) {
+    for width in [1366.0_f32, 1536.0] {
+        let directory = TestDirectory::new();
+        let (window, content, _source) = mount_fixture_app_sized(cx, &directory, width);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let (doc_w, doc_h) = {
+                let app = content.read(cx);
+                app.active_document
+                    .as_ref()
+                    .expect("fixture document")
+                    .canvas
+                    .dimensions()
+            };
+            let (doc_w, doc_h) = (doc_w as f32, doc_h as f32);
+            let layout = crate::display::canvas_bridge::navigator_layout(doc_w, doc_h)
+                .expect("the fixture has a navigator layout");
+            let nav = content
+                .read(cx)
+                .navigator_bounds
+                .get()
+                .expect("the navigator is laid out");
+            // The 208px box is centred horizontally; only the top pads vertically.
+            let origin_x = f32::from(nav.origin.x) + (f32::from(nav.size.width) - 208.0) / 2.0;
+            let origin_y = f32::from(nav.origin.y) + 16.0;
+            let viewport_w = content.read(cx).viewport_size().expect("canvas laid out").0;
+
+            let centre = point(
+                px(origin_x + layout.offset_x + layout.width / 2.0),
+                px(origin_y + layout.offset_y + layout.height / 2.0),
+            );
+            assert!(
+                content.update(cx, |app, cx| app.navigator_pan_to(centre, cx)),
+                "width {width}: the centre click is accepted"
+            );
+            let after_centre = camera(&content, cx);
+            let centre_doc_x = (viewport_w / 2.0 - after_centre.x) / after_centre.zoom;
+            assert!(
+                (centre_doc_x - doc_w / 2.0).abs() < 0.01,
+                "width {width}: the centre click maps to {centre_doc_x}, not the document centre {}",
+                doc_w / 2.0
+            );
+
+            let right_edge = point(
+                px(origin_x + layout.offset_x + layout.width - 1.0),
+                px(origin_y + layout.offset_y + layout.height / 2.0),
+            );
+            assert!(
+                content.update(cx, |app, cx| app.navigator_pan_to(right_edge, cx)),
+                "width {width}: a click on the right edge is accepted"
+            );
+            let after_edge = camera(&content, cx);
+            let edge_doc_x = (viewport_w / 2.0 - after_edge.x) / after_edge.zoom;
+            let expected = (layout.width - 1.0) / layout.scale;
+            assert!(
+                (edge_doc_x - expected).abs() < 0.01,
+                "width {width}: the right-edge click maps to {edge_doc_x}, expected {expected}"
+            );
+        })
+        .expect("test window remains open");
+    }
 }

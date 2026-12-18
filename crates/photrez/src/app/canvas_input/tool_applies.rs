@@ -500,7 +500,9 @@ impl App {
                 .document
                 .set_history_label(label);
         }
-        self.refresh_after_edit(cx)
+        let refreshed = self.refresh_after_edit(cx);
+        self.refresh_layer_thumbs(&doc_id);
+        refreshed
     }
 }
 

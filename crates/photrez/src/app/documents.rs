@@ -73,6 +73,7 @@ impl App {
             return Err("that document is not open".to_string());
         }
         let canvas = self.composite_for(doc_id)?;
+        self.clear_navigator_preview();
         self.cancel_canvas_gesture(cx);
         if self.state.read(cx).text_edit.is_some() {
             let _ = self.commit_text_edit(cx);
@@ -197,6 +198,8 @@ impl App {
             .as_ref()
             .is_some_and(|document| document.doc_id == doc_id)
         {
+            // Only the active document owns the Navigator preview.
+            self.clear_navigator_preview();
             if let Some(retired) = self.active_document.take() {
                 self.retired_textures.extend(retired.canvas.into_textures());
             }

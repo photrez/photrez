@@ -521,6 +521,29 @@ fn the_below_cache_key_tracks_flips() {
 }
 
 #[test]
+fn an_adjusted_below_layer_hashes_at_its_effective_lod() {
+    let Some((_device, backend)) = backend("below-adjusted-lod") else {
+        return;
+    };
+    let mut frame = two_layer_frame(BlendMode::Normal);
+    frame.layers[0].desc.adjustment = BasicAdjustment {
+        brightness: 10.0,
+        ..BasicAdjustment::NONE
+    };
+    assert_eq!(
+        backend.below_cache_key(&frame, frame.viewport, 1, 1),
+        backend.below_cache_key(&frame, frame.viewport, 0, 1),
+        "an adjusted layer draws at LOD 0, so the viewport LOD must not move its key"
+    );
+    frame.layers[0].desc.adjustment = BasicAdjustment::NONE;
+    assert_ne!(
+        backend.below_cache_key(&frame, frame.viewport, 1, 1),
+        backend.below_cache_key(&frame, frame.viewport, 0, 1),
+        "an unadjusted layer still follows the viewport LOD"
+    );
+}
+
+#[test]
 fn below_cache_reuses_unchanged_layers() {
     let Some((_device, mut backend)) = backend("below") else {
         return;

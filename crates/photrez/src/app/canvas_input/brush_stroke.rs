@@ -388,6 +388,7 @@ impl App {
         }
         if committed_ok {
             // The commit added history, whichever display arm ran above.
+            self.refresh_layer_thumbs(&doc_id);
             self.enforce_memory_policy();
         }
         self.project_history(cx);

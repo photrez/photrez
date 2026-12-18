@@ -1,5 +1,5 @@
 use crate::components::ui;
-use crate::display::canvas_bridge::{self, Camera, CanvasImage};
+use crate::display::canvas_bridge::{self, Camera, CanvasImage, NavigatorPreview};
 use crate::i18n::t;
 use crate::icons;
 use crate::state::{AppState, InspectorTab, LayerTab, RightDockLayout};
@@ -54,6 +54,7 @@ const TAB_TEXT: f32 = 11.5;
 pub fn render(
     state: &Entity<AppState>,
     canvas: Option<&CanvasImage>,
+    navigator_preview: Option<&NavigatorPreview>,
     camera: Option<Camera>,
     zoom_percent: Option<u32>,
     wide_layout: bool,
@@ -103,6 +104,7 @@ pub fn render(
         layer_tab,
         state,
         canvas,
+        navigator_preview,
         camera,
         zoom_percent,
         layer_w,
@@ -221,6 +223,7 @@ fn layer_dock(
     layer_tab: LayerTab,
     state: &Entity<AppState>,
     canvas: Option<&CanvasImage>,
+    navigator_preview: Option<&NavigatorPreview>,
     camera: Option<Camera>,
     zoom_percent: Option<u32>,
     width: f32,
@@ -263,6 +266,7 @@ fn layer_dock(
         navigator(
             state,
             canvas,
+            navigator_preview,
             camera,
             zoom_percent,
             canvas_bounds,
@@ -370,9 +374,11 @@ fn zoom_button(
 }
 
 /// The Navigator collapses to its 38px header; without a document, zoom controls are disabled and dimmed to 50%.
+#[allow(clippy::too_many_arguments)] // one section reading one state record plus its canvas inputs
 fn navigator(
     state: &Entity<AppState>,
     canvas: Option<&CanvasImage>,
+    navigator_preview: Option<&NavigatorPreview>,
     camera: Option<Camera>,
     zoom_percent: Option<u32>,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -468,6 +474,7 @@ fn navigator(
     let preview = if canvas.is_some() {
         let preview_element = canvas_bridge::navigator_element(
             canvas,
+            navigator_preview,
             camera,
             canvas_bounds,
             Rc::clone(&navigator_bounds),

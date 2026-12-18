@@ -506,6 +506,7 @@ impl App {
                 .set_history_label(if cut { "Cut" } else { "Delete Selection" });
         }
         self.refresh_after_edit(cx)?;
+        self.refresh_layer_thumbs(&doc_id);
         Ok(())
     }
 

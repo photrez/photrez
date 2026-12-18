@@ -249,8 +249,18 @@ impl Runner {
             let runs = self.run_event_case(cx).await;
             match runs {
                 Ok(runs) => {
-                    let summary =
-                        summary_json(&self.config, &self.fixture_label, runs, "ok", &baseline);
+                    let renderer = match self.renderer(cx) {
+                        Ok(renderer) => renderer,
+                        Err(error) => self.finish(failure_json(error), 1),
+                    };
+                    let summary = summary_json(
+                        &self.config,
+                        &self.fixture_label,
+                        runs,
+                        "ok",
+                        &baseline,
+                        renderer,
+                    );
                     self.finish(summary, 0);
                 }
                 Err(error) => self.finish(failure_json(error), 1),
@@ -311,8 +321,32 @@ impl Runner {
                 }));
             }
         }
-        let summary = summary_json(&self.config, &self.fixture_label, runs, "ok", &baseline);
+        let renderer = match self.renderer(cx) {
+            Ok(renderer) => renderer,
+            Err(error) => self.finish(failure_json(error), 1),
+        };
+        let summary = summary_json(
+            &self.config,
+            &self.fixture_label,
+            runs,
+            "ok",
+            &baseline,
+            renderer,
+        );
         self.finish(summary, 0);
+    }
+
+    /// The renderer that composed the frames: a fallback reads as CPU.
+    fn renderer(&self, cx: &mut gpui_kit::AsyncApp) -> Result<&'static str, String> {
+        self.app
+            .update(cx, |app, _| {
+                if app.gpu_viewport.healthy() {
+                    "gpu"
+                } else {
+                    "cpu"
+                }
+            })
+            .map_err(|error| format!("App closed while reading the renderer: {error:?}"))
     }
 
     fn canonical(&self, cx: &mut gpui_kit::AsyncApp) -> Result<CanonicalState, String> {
@@ -523,9 +557,11 @@ impl Runner {
         loop {
             self.collect_frames(&mut collector, &mut frames);
             if let Some(outcome) = first_frame_after(&frames, window_id, start) {
+                let renderer = self.renderer(cx)?;
                 return Ok(json!({
                     "sample": index,
                     "case": self.config.case.label(),
+                    "renderer": renderer,
                     "status": "present",
                     "handler_ms": round4(handler_ms),
                     "draw_start_offset_ms": round4(outcome.draw_start_offset_ms),
@@ -535,9 +571,11 @@ impl Runner {
                 }));
             }
             if Instant::now() >= deadline {
+                let renderer = self.renderer(cx)?;
                 return Ok(json!({
                     "sample": index,
                     "case": self.config.case.label(),
+                    "renderer": renderer,
                     "status": "no_frame",
                     "handler_ms": round4(handler_ms),
                     "present": Value::Null,
@@ -802,9 +840,11 @@ impl Runner {
                 )
                 .await
             else {
+                let renderer = self.renderer(cx)?;
                 return Ok(json!({
                     "sample": index,
                     "case": self.config.case.label(),
+                    "renderer": renderer,
                     "status": "no_frame",
                     "handler_ms": round4(millis(total_start.elapsed())),
                     "present": Value::Null,
@@ -839,9 +879,11 @@ impl Runner {
             )
             .await;
         let Some((draw_offset, present_offset, final_draws)) = final_outcome else {
+            let renderer = self.renderer(cx)?;
             return Ok(json!({
                 "sample": index,
                 "case": self.config.case.label(),
+                "renderer": renderer,
                 "status": "no_frame",
                 "handler_ms": round4(millis(total_start.elapsed())),
                 "present": Value::Null,
@@ -869,9 +911,11 @@ impl Runner {
                 })
             })
             .collect();
+        let renderer = self.renderer(cx)?;
         Ok(json!({
             "sample": index,
             "case": self.config.case.label(),
+            "renderer": renderer,
             "status": "present",
             "handler_ms": round4(handler_total_ms),
             "total_handler_ms": round4(millis(total_start.elapsed())),
@@ -1309,6 +1353,7 @@ impl Runner {
             "brush_size": brush_size,
             "moves": self.config.moves,
             "sample_id": receipt.sample_id,
+            "renderer": self.renderer(cx)?,
             "status": "ok",
             "doc_id": receipt.doc_id,
             "layer_id": receipt.layer_id,

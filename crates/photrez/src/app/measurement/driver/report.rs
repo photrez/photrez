@@ -128,10 +128,12 @@ pub(super) fn summary_json(
     runs: Vec<Value>,
     status: &str,
     baseline: &CanonicalState,
+    renderer: &str,
 ) -> Value {
     json!({
         "benchmark": "measure-input",
         "status": status,
+        "renderer": renderer,
         "claim": match config.case {
             Case::Stroke => "synthetic_input_to_commit_only",
             _ => "event_dispatch_to_first_frame_present",
@@ -197,4 +199,45 @@ pub(super) fn emit(value: Value, code: i32) -> ! {
         Err(error) => eprintln!("measure-input: cannot encode result: {error}"),
     }
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn baseline() -> CanonicalState {
+        CanonicalState {
+            doc_id: "doc".to_owned(),
+            layer_id: "layer".to_owned(),
+            width: 2,
+            height: 1,
+            epoch: 1,
+            version: 1,
+            pixels: vec![255; 8],
+            foreground: [0, 0, 0, 255],
+        }
+    }
+
+    /// The summary names the observed renderer so a fallback is visible.
+    #[test]
+    fn the_summary_reports_the_observed_renderer() {
+        let summary = summary_json(
+            &Config::default(),
+            "fixture",
+            Vec::new(),
+            "ok",
+            &baseline(),
+            "gpu",
+        );
+        assert_eq!(summary["renderer"], "gpu");
+        let summary = summary_json(
+            &Config::default(),
+            "fixture",
+            Vec::new(),
+            "ok",
+            &baseline(),
+            "cpu",
+        );
+        assert_eq!(summary["renderer"], "cpu");
+    }
 }
