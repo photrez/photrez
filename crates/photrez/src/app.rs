@@ -573,8 +573,7 @@ impl App {
             .paint_target_core_id
             .clone()
             .or_else(|| self.selected_layer(cx).ok().map(|(_, layer)| layer.id));
-        // The text editor's buffer is UI state: substitute it for the edited
-        // layer so the GPU paints the draft without a core command.
+        // The text buffer is UI state: the GPU paints it in place of the edited layer.
         let text_draft = self.state.read(cx).text_edit.as_ref().map(|session| {
             let mut data = session.data.clone();
             data.content = session.content.clone();

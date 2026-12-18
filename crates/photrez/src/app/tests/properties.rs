@@ -495,8 +495,7 @@ fn an_opacity_drag_commits_every_unlocked_selected_layer(cx: &mut gpui_kit::Test
             content.read(cx).slider_dragging,
             "the press must capture the opacity track"
         );
-        // A second layer joins the selection while the drag is live: the
-        // release commits the set, not just the layer the drag started on.
+        // A second layer joins mid-drag: the release commits the set, not the primary.
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
                 state.selected_layers.push(secondary.0);
@@ -524,13 +523,24 @@ fn cancelling_a_slider_gesture_drops_its_preview_state(cx: &mut gpui_kit::TestAp
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
+        let committed = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("fixture has a selected layer")
+            .1
+            .opacity;
         let arm = |content: &Entity<App>, cx: &mut gpui_kit::App| {
-            content.update(cx, |app, _| {
+            content.update(cx, |app, cx| {
                 app.gpu_slider_preview = true;
                 app.last_slider_preview_update = Some(PendingSliderUpdate::Opacity { value: 0.5 });
                 app.slider_preview_next = Some(PendingSliderUpdate::Opacity { value: 0.5 });
                 app.pending_slider_update = Some(PendingSliderUpdate::Opacity { value: 0.5 });
                 app.slider_preview_job_active = true;
+                app.slider_dragging = true;
+                app.slider_drag_opacity = true;
+                app.crop_straighten_document_id = Some("doc".to_string());
+                app.state_for_test()
+                    .update(cx, |state, _| state.layer_opacity = 0.25);
             });
         };
         let assert_dropped = |content: &Entity<App>, cx: &gpui_kit::App| {
@@ -539,9 +549,17 @@ fn cancelling_a_slider_gesture_drops_its_preview_state(cx: &mut gpui_kit::TestAp
             assert!(app.last_slider_preview_update.is_none());
             assert!(app.slider_preview_next.is_none());
             assert!(app.pending_slider_update.is_none());
+            assert!(!app.slider_dragging, "the abandoned drag is over");
+            assert!(!app.slider_drag_opacity);
+            assert!(app.crop_straighten_document_id.is_none());
             assert!(
                 !app.slider_preview_job_active,
                 "the in-flight job is invalidated"
+            );
+            assert_eq!(
+                app.state_for_test().read(cx).layer_opacity,
+                committed,
+                "the readout reverts to the committed layer value"
             );
         };
 

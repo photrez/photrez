@@ -290,13 +290,18 @@ impl App {
         );
     }
 
-    /// Drop an in-flight slider preview and its queued commit: the gesture is
-    /// abandoned, so no previewed value may reach core later.
+    /// Drop an in-flight slider preview and its queued commit, restoring core readouts.
     pub(crate) fn cancel_slider_preview(&mut self, cx: &mut Context<Self>) {
+        let had_preview = self.slider_preview.is_some()
+            || self.gpu_slider_preview
+            || self.last_slider_preview_update.is_some();
         self.last_slider_preview_update = None;
         self.slider_preview_next = None;
         self.pending_slider_update = None;
         self.gpu_slider_preview = false;
+        self.slider_dragging = false;
+        self.slider_drag_opacity = false;
+        self.crop_straighten_document_id = None;
         if self.slider_preview.take().is_some() {
             self.discard_slider_preview_patches(cx);
         }
@@ -305,28 +310,18 @@ impl App {
             &mut self.slider_preview_job_active,
             &mut self.slider_preview_job_generation,
         );
+        if had_preview {
+            self.project_layers(cx);
+        }
     }
 
     #[cfg(feature = "agent-bridge")]
     fn discard_slider_drag(&mut self, cx: &mut Context<Self>) {
-        self.last_slider_preview_update = None;
-        self.slider_preview_next = None;
-        self.gpu_slider_preview = false;
-        if self.slider_preview.take().is_some() {
-            self.discard_slider_preview_patches(cx);
-        }
-        self.clear_queued_slider_update();
-        // The running job still holds the pre-write value; invalidate it so a failed
-        // composite cannot apply that value to core.
-        invalidate_slider_preview_job(
-            &mut self.slider_preview_job_active,
-            &mut self.slider_preview_job_generation,
-        );
+        self.cancel_slider_preview(cx);
     }
 
     fn apply_slider_update(&mut self, update: PendingSliderUpdate, cx: &mut Context<Self>) {
-        // A locked primary layer refuses the whole drag: no preview to fade,
-        // no value to commit on release.
+        // A locked primary layer refuses the whole drag: no preview, no commit.
         if matches!(update, PendingSliderUpdate::Opacity { .. })
             && self.selected_layer(cx).is_ok_and(|(_, layer)| layer.locked)
         {

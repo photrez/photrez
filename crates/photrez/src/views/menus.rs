@@ -265,8 +265,7 @@ fn command_row_enabled(
     })
 }
 
-/// A dimmed row that swallows clicks, so a disabled command neither runs nor
-/// dismisses its popup.
+/// A dimmed row that swallows clicks so a disabled command keeps its popup open.
 fn disabled_command_row(
     label: &str,
     shortcut: Option<&str>,

@@ -337,8 +337,7 @@ impl App {
         };
         let size = shot.as_ref().map(|(w, h, _)| (*w, *h)).unwrap_or((0, 0));
         if self.gpu_viewport.healthy() {
-            // The GPU frame substitutes this draft for the edited layer, so a
-            // CPU patch would only shadow it and force a sync rebuild.
+            // The GPU frame substitutes this draft, so a CPU patch would only shadow it.
             self.discard_text_preview();
         } else {
             self.refresh_text_preview_cpu(
@@ -357,8 +356,7 @@ impl App {
         cx.notify();
     }
 
-    /// Composite the draft over the committed document in one clipped region
-    /// and push it as a discardable preview patch.
+    /// Composite the draft in one tile-aligned region and push it as a preview patch.
     fn refresh_text_preview_cpu(
         &mut self,
         layer_id: &str,
@@ -382,35 +380,36 @@ impl App {
         else {
             return;
         };
-        let canvas = self
+        let (canvas, tile_size) = self
             .active_document
             .as_ref()
-            .map(|active| active.canvas.dimensions())
+            .map(|active| (active.canvas.dimensions(), active.canvas.tile_size()))
             .unwrap_or_default();
-        let composite = text_preview_region(origin, committed, draft, canvas).and_then(|region| {
-            let loaded = self.sessions.get(&doc_id)?.loaded_document();
-            let snapshot = loaded.content_snapshot();
-            let mut layers: Vec<Arc<PtzLayer>> = snapshot.layers.to_vec();
-            let index = layers.iter().position(|layer| layer.id == layer_id)?;
-            let mut edited = layers[index].as_ref().clone();
-            edited.text_data = Some(draft.clone());
-            layers[index] = Arc::new(edited);
-            let view = DocumentView {
-                id: snapshot.id,
-                name: snapshot.name,
-                width: snapshot.width,
-                height: snapshot.height,
-                layers: &layers,
-                selection: snapshot.selection,
-            };
-            photrez_core::render::compositor::composite_view_in_region_with_font_data(
-                view,
-                &loaded.document,
-                Some(crate::INTER),
-                region,
-            )
-            .ok()
-        });
+        let composite =
+            text_preview_region(origin, committed, draft, canvas, tile_size).and_then(|region| {
+                let loaded = self.sessions.get(&doc_id)?.loaded_document();
+                let snapshot = loaded.content_snapshot();
+                let mut layers: Vec<Arc<PtzLayer>> = snapshot.layers.to_vec();
+                let index = layers.iter().position(|layer| layer.id == layer_id)?;
+                let mut edited = layers[index].as_ref().clone();
+                edited.text_data = Some(draft.clone());
+                layers[index] = Arc::new(edited);
+                let view = DocumentView {
+                    id: snapshot.id,
+                    name: snapshot.name,
+                    width: snapshot.width,
+                    height: snapshot.height,
+                    layers: &layers,
+                    selection: snapshot.selection,
+                };
+                photrez_core::render::compositor::composite_view_in_region_with_font_data(
+                    view,
+                    &loaded.document,
+                    Some(crate::INTER),
+                    region,
+                )
+                .ok()
+            });
         let Some(active) = self.active_document.as_mut() else {
             return;
         };
@@ -419,15 +418,15 @@ impl App {
         let Some(composite) = composite else {
             return;
         };
-        let _ = active.canvas.push_scaled_patch(
+        if let Ok(retired) = active.canvas.upsert_preview_patch(
             composite.region.x,
             composite.region.y,
             composite.region.width,
             composite.region.height,
-            composite.region.width,
-            composite.region.height,
             &composite.pixels,
-        );
+        ) {
+            self.retired_textures.extend(retired);
+        }
     }
 
     /// Drop any pending typing preview patches before a commit or cancel.
@@ -439,13 +438,13 @@ impl App {
     }
 }
 
-/// The on-canvas part of the draft's text box, unioned with the committed
-/// layer's box so a shrinking edit erases its old glyphs instead of ghosting.
+/// The draft's text box unioned with the committed one, clipped to the canvas and tile grid.
 fn text_preview_region(
     origin: (f64, f64),
     committed: &TextData,
     draft: &TextData,
     canvas: (u32, u32),
+    tile_size: u32,
 ) -> Option<photrez_core::render::compositor::CompositeRegion> {
     let (origin_x, origin_y) = (origin.0.round(), origin.1.round());
     let mut rect: Option<(f64, f64, f64, f64)> = None;
@@ -474,11 +473,17 @@ fn text_preview_region(
     if right <= left || bottom <= top {
         return None;
     }
+    // The preview patch replaces whole base tiles, so its region must too.
+    let tile = tile_size.max(1);
+    let left = left / tile * tile;
+    let top = top / tile * tile;
+    let right = right.div_ceil(tile) * tile;
+    let bottom = bottom.div_ceil(tile) * tile;
     Some(photrez_core::render::compositor::CompositeRegion {
-        x: left,
-        y: top,
-        width: right - left,
-        height: bottom - top,
+        x: left.min(canvas.0),
+        y: top.min(canvas.1),
+        width: right.min(canvas.0) - left.min(canvas.0),
+        height: bottom.min(canvas.1) - top.min(canvas.1),
     })
 }
 
@@ -496,20 +501,26 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_region_clips_every_edge() {
+    fn the_preview_region_clips_and_aligns_to_the_tile_grid() {
         let committed = text("text");
         let draft = text("text");
-        let region = text_preview_region((-10.0, -4.0), &committed, &draft, (100, 80))
+        let region = text_preview_region((-10.0, -4.0), &committed, &draft, (100, 80), 32)
             .expect("a partly visible draft has a region");
         assert_eq!((region.x, region.y), (0, 0));
+        assert!(region.x.is_multiple_of(32) && region.y.is_multiple_of(32));
         assert!(region.width <= 100 && region.height <= 80);
+        assert!(
+            region.x + region.width == 100 || (region.x + region.width).is_multiple_of(32),
+            "the region ends on a tile edge or the canvas edge"
+        );
 
-        let edge = text_preview_region((95.0, 75.0), &committed, &draft, (100, 80))
+        let edge = text_preview_region((95.0, 75.0), &committed, &draft, (100, 80), 32)
             .expect("an overflowing draft keeps its visible part");
+        assert!(edge.x.is_multiple_of(32) && edge.y.is_multiple_of(32));
         assert!(edge.x + edge.width <= 100 && edge.y + edge.height <= 80);
 
         assert!(
-            text_preview_region((500.0, 500.0), &committed, &draft, (100, 80)).is_none(),
+            text_preview_region((500.0, 500.0), &committed, &draft, (100, 80), 32).is_none(),
             "a fully outside draft patches nothing"
         );
     }

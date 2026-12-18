@@ -1123,8 +1123,7 @@ fn a_resize_drag_keeps_its_cursor_outside_the_canvas(cx: &mut gpui_kit::TestAppC
     .expect("test window remains open");
 }
 
-/// The View menu's Snap to Canvas row gates guide collection: with it off the
-/// same edge drag publishes no guide and does not snap.
+/// The View menu's Snap to Canvas row gates guide collection for the edge drag.
 #[gpui_kit::test]
 fn turning_off_snap_to_canvas_stops_the_edge_guide(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -1180,8 +1179,7 @@ fn turning_off_snap_to_canvas_stops_the_edge_guide(cx: &mut gpui_kit::TestAppCon
     .expect("test window remains open");
 }
 
-/// The View menu's Snap to Layers row gates guide collection: with it off the
-/// same near-edge drag publishes no guide and keeps its raw offset.
+/// The View menu's Snap to Layers row gates guide collection for the drag.
 #[gpui_kit::test]
 fn turning_off_snap_to_layers_stops_the_layer_guide(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -1277,8 +1275,7 @@ fn turning_off_snap_to_layers_stops_the_layer_guide(cx: &mut gpui_kit::TestAppCo
             );
         };
 
-        // First drag: the layer's left edge lands half a threshold past the
-        // shape's left edge and snaps back onto it.
+        // First drag: the layer's left edge lands half a threshold past the shape edge.
         drag(window, cx, 50.0 + step);
         assert_eq!(
             content

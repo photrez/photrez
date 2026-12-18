@@ -135,8 +135,7 @@ impl GpuViewport {
         GpuDocumentFrame::new(content, document, &mut self.shape_text)
     }
 
-    /// Build the frame with a live text draft substituted for one layer, so
-    /// typing previews on the GPU without touching core history.
+    /// Build the frame with a live text draft in place of one layer's committed text.
     pub(crate) fn frame_with_text_draft(
         &mut self,
         content: &DocumentView<'_>,
@@ -470,8 +469,7 @@ impl GpuDocumentFrame {
         Self::build(content, document, cache, None)
     }
 
-    /// The frame with one layer's text read from a live draft instead of the
-    /// committed content, so the in-place editor paints what is typed.
+    /// The frame with one layer's text read from a live draft, not the committed content.
     pub(crate) fn with_text_draft(
         content: &DocumentView<'_>,
         document: &Document,

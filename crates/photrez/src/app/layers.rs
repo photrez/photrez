@@ -967,8 +967,7 @@ impl App {
         )
     }
 
-    /// Selected layer ids that accept an opacity write: locked members answer
-    /// nothing, and the primary stands in when nothing is multi-selected.
+    /// Selected ids that accept an opacity write: unlocked members, primary as fallback.
     pub(crate) fn unlocked_selected_core_ids(
         &self,
         cx: &Context<Self>,

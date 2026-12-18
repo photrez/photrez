@@ -200,8 +200,7 @@ pub fn menu_row_action(
         .on_click(listener)
 }
 
-/// A clickable menu row with a leading check slot, for toggles that must show
-/// their state.
+/// A clickable menu row with a leading check slot for toggle state.
 pub fn menu_row_checked(
     label: &str,
     shortcut: Option<&str>,

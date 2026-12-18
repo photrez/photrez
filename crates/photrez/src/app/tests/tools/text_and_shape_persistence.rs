@@ -950,3 +950,101 @@ fn gpu_healthy_text_typing_skips_the_sync_cpu_composite(cx: &mut gpui_kit::TestA
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn the_text_preview_replaces_the_stale_base_tile(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_new_named_document(
+                "Blank".to_string(),
+                160,
+                96,
+                crate::state::NewDocBackground::Transparent,
+                cx,
+            )
+            .expect("transparent document");
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Text;
+                state.fg_color = [0, 0, 0, 255];
+            });
+        });
+        window.render_frame(cx);
+        drag_doc(window, (160, 96), (20.0, 20.0), (20.0, 20.0), cx);
+        tab_to_canvas(window, cx);
+        window.press("h", cx);
+        window.press("h", cx);
+        content.update(cx, |app, cx| {
+            let _ = app.commit_text_edit(cx);
+        });
+        window.render_frame(cx);
+
+        let stale_base: Vec<_> = crate::display::canvas_bridge::display_images(
+            &content
+                .read(cx)
+                .active_document
+                .as_ref()
+                .expect("active document")
+                .canvas,
+        );
+        assert!(
+            !stale_base.is_empty(),
+            "the committed text paints a base tile"
+        );
+        let layer_id = content
+            .read(cx)
+            .text_layer_id_for_test()
+            .expect("the text layer exists");
+        let data = content
+            .read(cx)
+            .text_layer_data_for_test()
+            .expect("the layer is text");
+        let origin = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("the text layer is selected")
+            .1
+            .transform;
+        content.update(cx, |app, cx| {
+            app.begin_text_edit_existing(layer_id, origin.x, origin.y, data, cx)
+        });
+        tab_to_canvas(window, cx);
+        window.press("backspace", cx);
+        window.press("backspace", cx);
+        window.render_frame(cx);
+
+        let preview_rects = content.read(cx).preview_patch_rects_for_test();
+        assert!(
+            !preview_rects.is_empty(),
+            "the cleared draft still patches the committed bounds"
+        );
+        let painted = crate::display::canvas_bridge::display_images(
+            &content
+                .read(cx)
+                .active_document
+                .as_ref()
+                .expect("active document")
+                .canvas,
+        );
+        for (rect, image) in stale_base {
+            let covered = preview_rects.iter().any(|(x, y, width, height)| {
+                let (x, y, width, height) = (*x, *y, *width, *height);
+                rect.x < x + width
+                    && x < rect.x + rect.width
+                    && rect.y < y + height
+                    && y < rect.y + rect.height
+            });
+            if !covered {
+                continue;
+            }
+            assert!(
+                !painted.iter().any(|(painted_rect, painted_image)| {
+                    *painted_rect == rect && std::sync::Arc::ptr_eq(painted_image, &image)
+                }),
+                "the stale base tile under the preview is suppressed"
+            );
+        }
+    })
+    .expect("test window remains open");
+}
