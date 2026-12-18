@@ -191,7 +191,6 @@ impl App {
         }
         self.viewport_cache.evict_document(doc_id);
         self.gpu_viewport.evict_document(doc_id);
-        self.clear_navigator_preview();
         self.document_tabs.remove(index);
         self.tab_cameras.remove(doc_id);
         if self
@@ -199,6 +198,8 @@ impl App {
             .as_ref()
             .is_some_and(|document| document.doc_id == doc_id)
         {
+            // Only the active document owns the Navigator preview.
+            self.clear_navigator_preview();
             if let Some(retired) = self.active_document.take() {
                 self.retired_textures.extend(retired.canvas.into_textures());
             }

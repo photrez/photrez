@@ -679,7 +679,7 @@ impl App {
             return;
         };
         // A current CPU base paints directly; the preview stands in for a stale one.
-        if !active.canvas_stale {
+        if !active.canvas_stale || self.navigator_preview_suspended {
             return;
         }
         let doc_id = active.doc_id.clone();

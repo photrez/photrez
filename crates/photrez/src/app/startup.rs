@@ -478,6 +478,7 @@ impl App {
             navigator_preview: None,
             navigator_preview_key: None,
             navigator_preview_generation: 0,
+            navigator_preview_suspended: false,
             space_pressed: false,
             pointer_alt: false,
             pan: None,

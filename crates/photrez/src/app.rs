@@ -259,6 +259,8 @@ pub struct App {
     /// The `(doc_id, history_version)` the preview is built for or shows.
     navigator_preview_key: Option<(String, u64)>,
     navigator_preview_generation: u64,
+    /// A multi-step history jump queues one preview for its final state only.
+    navigator_preview_suspended: bool,
     /// Recently opened project paths, newest first.
     recent_files: Vec<PathBuf>,
     /// Paths from the current OS file drag, between Entered and Submit.

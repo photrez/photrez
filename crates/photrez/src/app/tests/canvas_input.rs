@@ -1448,6 +1448,124 @@ fn switching_documents_retires_the_navigator_preview(cx: &mut gpui_kit::TestAppC
     .expect("test window remains open");
 }
 
+/// Closing a clean inactive tab keeps the active document's Navigator preview
+/// and retires nothing: the preview belongs to the document still on screen.
+#[gpui_kit::test]
+fn closing_an_inactive_tab_keeps_the_navigator_preview(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let first = cx
+        .update_window(window.into(), |_, window, cx| {
+            let first = content
+                .read(cx)
+                .open_tab_ids_for_test()
+                .first()
+                .cloned()
+                .expect("fixture tab");
+            content.update(cx, |app, cx| {
+                app.create_document(8, 8, cx).expect("second tab");
+            });
+            window.render_frame(cx);
+            content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+            let (doc_id, layer_id) = {
+                let app = content.read(cx);
+                (
+                    app.active_tab_id_for_test().expect("active tab"),
+                    app.active_core_layer_ids_for_test()
+                        .first()
+                        .cloned()
+                        .expect("fixture has a layer"),
+                )
+            };
+            content.update(cx, |app, cx| {
+                app.apply_core_command(
+                    &doc_id,
+                    photrez_core::protocol::Command::SetOpacity {
+                        id: layer_id,
+                        opacity: 0.5,
+                    },
+                    true,
+                    cx,
+                )
+                .expect("opacity applies");
+            });
+            first
+        })
+        .expect("test window remains open");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _window, cx| {
+        assert!(
+            content.read(cx).navigator_preview_for_test().is_some(),
+            "the active document has a preview"
+        );
+        let retired = content.read(cx).retired_texture_count_for_test();
+        content.update(cx, |app, cx| {
+            assert!(
+                app.close_document_tab_unchecked(&first, cx),
+                "the inactive tab closes"
+            );
+        });
+        assert!(
+            content.read(cx).navigator_preview_for_test().is_some(),
+            "closing another tab keeps the active preview"
+        );
+        assert_eq!(
+            content.read(cx).retired_texture_count_for_test(),
+            retired,
+            "nothing is retired for a document that owns no preview"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A multi-step history jump queues one Navigator preview for the landing
+/// state instead of one per intermediate step.
+#[gpui_kit::test]
+fn a_history_jump_queues_one_navigator_preview(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+        });
+        window.render_frame(cx);
+        content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+        let layer_id = content
+            .read(cx)
+            .active_core_layer_ids_for_test()
+            .first()
+            .cloned()
+            .expect("fixture has a layer");
+        let doc_id = content
+            .read(cx)
+            .active_tab_id_for_test()
+            .expect("active tab");
+        for opacity in [0.8, 0.6] {
+            content
+                .update(cx, |app, cx| {
+                    app.apply_core_command(
+                        &doc_id,
+                        photrez_core::protocol::Command::SetOpacity {
+                            id: layer_id.clone(),
+                            opacity,
+                        },
+                        true,
+                        cx,
+                    )
+                })
+                .expect("opacity applies");
+        }
+        let generation = content.read(cx).navigator_preview_generation_for_test();
+        content.update(cx, |app, cx| app.jump_history(0, cx));
+        assert_eq!(
+            content.read(cx).navigator_preview_generation_for_test() - generation,
+            1,
+            "the jump queues a single preview for its landing state"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// A GPU-healthy undo with several layer handoffs (a crop restores the whole
 /// stack) takes exactly one post-edit refresh, not one per handoff.
 #[gpui_kit::test]

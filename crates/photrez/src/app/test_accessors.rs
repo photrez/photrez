@@ -35,6 +35,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn navigator_preview_generation_for_test(&self) -> u64 {
+        self.navigator_preview_generation
+    }
+
+    #[cfg(test)]
     pub(crate) fn navigator_preview_for_test(&self) -> Option<((String, u64), usize)> {
         let key = self.navigator_preview_key.clone()?;
         let preview = self.navigator_preview.as_ref()?;

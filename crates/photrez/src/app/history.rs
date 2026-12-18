@@ -141,6 +141,8 @@ impl App {
 
     /// Apply or revert history until the requested cursor is current.
     pub(crate) fn jump_history(&mut self, target: u64, cx: &mut Context<Self>) {
+        // One bounded preview for the landing state, not one per step.
+        self.navigator_preview_suspended = true;
         let result = (|| -> Result<(), String> {
             let doc_id = self.active_doc_id()?;
             let cursor = |app: &Self| {
@@ -168,6 +170,7 @@ impl App {
             }
             Ok(())
         })();
+        self.navigator_preview_suspended = false;
         match result {
             Ok(()) => self.set_status_error(None, cx),
             Err(error) => self.set_status_error(Some(format!("History: {error}")), cx),
