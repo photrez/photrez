@@ -77,6 +77,19 @@ fn clearing_unused_cache_protects_dirty_recovery_and_removes_orphans() {
 }
 
 #[test]
+fn clearing_unused_cache_removes_crashed_save_temp_files() {
+    let directory = TestDirectory::new();
+    let store = AutosaveStore::new(directory.path());
+    fs::create_dir_all(store.autosave_dir()).expect("autosave directory is created");
+    let crashed = store.autosave_dir().join("doc.ptz.1234.1.tmp");
+    fs::write(&crashed, b"partial archive").expect("crashed save temp is written");
+
+    assert_eq!(store.clear_unused_cache(&HashSet::new()).unwrap(), 1);
+
+    assert!(!crashed.exists(), "a crashed save temp is removed");
+}
+
+#[test]
 fn removing_an_orphan_archive_also_drops_its_manifest_entry() {
     let directory = TestDirectory::new();
     let store = AutosaveStore::new(directory.path());

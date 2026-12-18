@@ -735,6 +735,85 @@ fn an_edit_and_save_past_the_captured_revision_drops_the_archive(
     );
 }
 
+/// Edit 1 is captured, then Ctrl+S at the same revision and Edit 2 land: the
+/// captured archive is stale and must not be recorded.
+#[gpui_kit::test]
+fn an_edit_save_edit_while_autosave_is_in_flight_drops_the_stale_archive(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let cache = directory.path().join("save-edit-race-cache");
+    std::fs::create_dir(&cache).expect("cache directory");
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.mark_active_document_dirty_for_test().expect("edit 1");
+            app.autosave_async(&cache, cx);
+            app.save_document_action(&SaveDocument, cx);
+            app.mark_active_document_dirty_for_test().expect("edit 2");
+        });
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+
+    assert!(
+        AutosaveStore::new(&cache)
+            .list()
+            .expect("manifest reads")
+            .is_empty(),
+        "the stale Edit 1 archive is not recorded"
+    );
+    assert!(
+        !cache
+            .join("autosave")
+            .join("bounded-raster-doc.ptz")
+            .exists(),
+        "the stale Edit 1 archive is removed"
+    );
+}
+
+/// A document reopened under the same ID is a new session: the archive of the
+/// old one must not be recorded against it.
+#[gpui_kit::test]
+fn a_reopened_session_is_not_the_captured_one(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, source) = mount_fixture_app(cx, &directory);
+    let cache = directory.path().join("reopen-cache");
+    std::fs::create_dir(&cache).expect("cache directory");
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.mark_active_document_dirty_for_test().expect("edit 1");
+            app.autosave_async(&cache, cx);
+            let doc_id = app
+                .active_document_id_for_test()
+                .expect("a document is open");
+            app.sessions
+                .discard(&doc_id)
+                .expect("the old session closes");
+            let file_io = app.ensure_file_io().expect("the file boundary is open");
+            let loaded =
+                crate::services::document::load_document_candidate(file_io.as_ref(), &source)
+                    .expect("the document reloads");
+            app.sessions
+                .open(loaded, "Fixture", Some(source.clone()))
+                .expect("the document reopens");
+            app.sessions
+                .mark_dirty(&doc_id)
+                .expect("the reopened session is dirty");
+        });
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+
+    assert!(
+        AutosaveStore::new(&cache)
+            .list()
+            .expect("manifest reads")
+            .is_empty(),
+        "the old session's archive is not recorded against the reopened one"
+    );
+}
+
 /// A closed session leaves no recovery entry.
 #[gpui_kit::test]
 fn a_close_while_autosave_is_in_flight_drops_the_archive(cx: &mut gpui_kit::TestAppContext) {

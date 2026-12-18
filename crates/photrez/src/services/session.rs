@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::services::document::LoadedDocument;
 use crate::services::error::ServiceError;
@@ -7,10 +8,16 @@ use crate::services::file_io::FileIo;
 use crate::services::ptz_limits;
 use crate::services::save_stream::SaveStream;
 
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 pub(crate) struct DocumentSession {
     doc_id: String,
     display_name: String,
     source_path: Option<PathBuf>,
+    /// Monotonic identity: a reopened document is a different session.
+    session_id: u64,
+    /// Confirmed saves so far; any save invalidates an older autosave capture.
+    save_count: u64,
     revision: u64,
     saved_revision: u64,
     saved_marker: Option<HistoryMarker>,
@@ -43,6 +50,8 @@ impl DocumentSession {
             doc_id: loaded.document_id().to_owned(),
             display_name,
             source_path,
+            session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            save_count: 0,
             revision: 0,
             saved_revision: 0,
             saved_marker: None,
@@ -66,6 +75,14 @@ impl DocumentSession {
 
     pub(crate) fn source_path(&self) -> Option<&Path> {
         self.source_path.as_deref()
+    }
+
+    pub(crate) fn session_id(&self) -> u64 {
+        self.session_id
+    }
+
+    pub(crate) fn save_count(&self) -> u64 {
+        self.save_count
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -201,6 +218,7 @@ impl DocumentSession {
         }
         self.source_path = Some(path.to_path_buf());
         self.saved_revision = revision;
+        self.save_count = self.save_count.saturating_add(1);
         let marker = self.current_marker();
         self.saved_marker = marker;
         self.dirty_override = false;

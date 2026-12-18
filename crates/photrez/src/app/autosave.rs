@@ -22,6 +22,8 @@ use super::App;
 struct AutosaveJob {
     doc_id: String,
     display_name: String,
+    session_id: u64,
+    save_count: u64,
     revision: u64,
     snapshot: DocumentSaveSnapshot,
 }
@@ -186,6 +188,8 @@ impl App {
                 Ok(snapshot) => jobs.push(AutosaveJob {
                     doc_id: session.doc_id().to_owned(),
                     display_name: session.display_name().to_owned(),
+                    session_id: session.session_id(),
+                    save_count: session.save_count(),
                     revision: session.revision(),
                     snapshot,
                 }),
@@ -247,11 +251,13 @@ impl App {
         for AutosaveResult { job, outcome } in results {
             match outcome {
                 Ok(AutosaveArchive { warning }) => {
-                    // A save or close after the capture makes this archive stale.
+                    // A save, reopen, or close after the capture makes this archive stale.
                     let keep = self.sessions.get(&job.doc_id).is_some_and(|session| {
                         !session.is_closed()
                             && session.is_dirty()
                             && session.saved_revision() <= job.revision
+                            && session.session_id() == job.session_id
+                            && session.save_count() == job.save_count
                     });
                     if !keep {
                         if let Err(error) = store.remove_orphan_archive(&job.doc_id)
