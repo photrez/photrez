@@ -304,3 +304,254 @@ fn the_properties_opacity_track_is_reachable_by_tab(cx: &mut gpui_kit::TestAppCo
     })
     .expect("test window remains open");
 }
+
+fn opacity_track(content: &Entity<App>, cx: &gpui_kit::App) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    content
+        .read(cx)
+        .state_for_test()
+        .read(cx)
+        .bounds
+        .opacity_slider
+        .get()
+        .expect("the opacity track is laid out")
+}
+
+fn core_layer_opacity(content: &Entity<App>, cx: &gpui_kit::App, layer_id: &str) -> Option<f64> {
+    let app = content.read(cx);
+    let doc_id = app.active_document.as_ref()?.doc_id.clone();
+    let snapshot = app
+        .sessions
+        .get(&doc_id)?
+        .loaded_document()
+        .content_snapshot();
+    snapshot
+        .layers
+        .iter()
+        .find(|layer| layer.id == layer_id)
+        .map(|layer| layer.opacity)
+}
+
+fn dispatch_opacity_pointer(
+    window: &mut gpui_kit::Window,
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    fraction: f32,
+    pressed: bool,
+    cx: &mut gpui_kit::App,
+) {
+    let position = gpui_kit::point(
+        bounds.origin.x + gpui_kit::px(f32::from(bounds.size.width) * fraction),
+        bounds.origin.y + bounds.size.height / 2.0,
+    );
+    let event = if pressed {
+        gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+            position,
+            pressed_button: Some(gpui_kit::MouseButton::Left),
+            modifiers: gpui_kit::Modifiers::default(),
+        })
+    } else {
+        gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+            button: gpui_kit::MouseButton::Left,
+            position,
+            ..Default::default()
+        })
+    };
+    let _ = window.dispatch_event(event, cx);
+}
+
+fn press_opacity(
+    window: &mut gpui_kit::Window,
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    fraction: f32,
+    cx: &mut gpui_kit::App,
+) {
+    dispatch_opacity_pointer(window, bounds, fraction, false, cx);
+}
+
+fn move_opacity(
+    window: &mut gpui_kit::Window,
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    fraction: f32,
+    cx: &mut gpui_kit::App,
+) {
+    dispatch_opacity_pointer(window, bounds, fraction, true, cx);
+}
+
+fn release_opacity(
+    window: &mut gpui_kit::Window,
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    fraction: f32,
+    cx: &mut gpui_kit::App,
+) {
+    let position = gpui_kit::point(
+        bounds.origin.x + gpui_kit::px(f32::from(bounds.size.width) * fraction),
+        bounds.origin.y + bounds.size.height / 2.0,
+    );
+    let _ = window.dispatch_event(
+        gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+            button: gpui_kit::MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn dragging_opacity_on_a_locked_layer_changes_nothing(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Properties;
+            });
+        });
+        window.render_frame(cx);
+        let layer_id = content
+            .read(cx)
+            .active_core_layer_ids_for_test()
+            .first()
+            .cloned()
+            .expect("fixture has a layer");
+        content.update(cx, |app, cx| app.toggle_layer_locked(layer_id.clone(), cx));
+        window.render_frame(cx);
+
+        let readout_before = content.read(cx).state_for_test().read(cx).layer_opacity;
+        let opacity_before = core_layer_opacity(&content, cx, &layer_id);
+        let bounds = opacity_track(&content, cx);
+        press_opacity(window, bounds, 0.95, cx);
+        assert!(
+            content.read(cx).slider_dragging,
+            "the press must capture the opacity track"
+        );
+        move_opacity(window, bounds, 0.40, cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).layer_opacity,
+            readout_before,
+            "a locked track does not fade during the drag"
+        );
+        release_opacity(window, bounds, 0.40, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            core_layer_opacity(&content, cx, &layer_id),
+            opacity_before,
+            "a locked layer never receives the dragged opacity"
+        );
+
+        // The same guard holds when the GPU preview is the active path.
+        content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+        press_opacity(window, bounds, 0.95, cx);
+        assert!(
+            content.read(cx).slider_dragging,
+            "the press must capture the opacity track on the GPU path"
+        );
+        move_opacity(window, bounds, 0.40, cx);
+        assert!(
+            !content.read(cx).gpu_slider_preview
+                && content.read(cx).last_slider_preview_update.is_none(),
+            "no GPU preview is armed for a locked layer"
+        );
+        release_opacity(window, bounds, 0.40, cx);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn an_opacity_drag_commits_every_unlocked_selected_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 150, cx).expect("blank document");
+            app.add_empty_layer(cx);
+            app.add_empty_layer(cx);
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Properties;
+            });
+        });
+        window.render_frame(cx);
+        let (primary, secondary) = {
+            let state = content.read(cx).state_for_test();
+            let state = state.read(cx);
+            let rows: Vec<(u64, String)> = state
+                .layers
+                .iter()
+                .filter_map(|row| row.core_id.clone().map(|core_id| (row.id, core_id)))
+                .take(2)
+                .collect();
+            (rows[0].clone(), rows[1].clone())
+        };
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = primary.0;
+                state.selected_layers = vec![primary.0];
+            });
+        });
+        window.render_frame(cx);
+        let bounds = opacity_track(&content, cx);
+        press_opacity(window, bounds, 0.95, cx);
+        assert!(
+            content.read(cx).slider_dragging,
+            "the press must capture the opacity track"
+        );
+        // A second layer joins the selection while the drag is live: the
+        // release commits the set, not just the layer the drag started on.
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers.push(secondary.0);
+            });
+        });
+        move_opacity(window, bounds, 0.50, cx);
+        release_opacity(window, bounds, 0.50, cx);
+        window.render_frame(cx);
+        for (_, core_id) in [&primary, &secondary] {
+            let opacity = core_layer_opacity(&content, cx, core_id).expect("layer exists");
+            assert!(
+                (opacity - 0.5).abs() < 0.05,
+                "every selected layer takes the drag value, {core_id} stayed at {opacity}"
+            );
+        }
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn cancelling_a_slider_gesture_drops_its_preview_state(cx: &mut gpui_kit::TestAppContext) {
+    use crate::app::slider::PendingSliderUpdate;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let arm = |content: &Entity<App>, cx: &mut gpui_kit::App| {
+            content.update(cx, |app, _| {
+                app.gpu_slider_preview = true;
+                app.last_slider_preview_update = Some(PendingSliderUpdate::Opacity { value: 0.5 });
+                app.slider_preview_next = Some(PendingSliderUpdate::Opacity { value: 0.5 });
+                app.pending_slider_update = Some(PendingSliderUpdate::Opacity { value: 0.5 });
+                app.slider_preview_job_active = true;
+            });
+        };
+        let assert_dropped = |content: &Entity<App>, cx: &gpui_kit::App| {
+            let app = content.read(cx);
+            assert!(!app.gpu_slider_preview);
+            assert!(app.last_slider_preview_update.is_none());
+            assert!(app.slider_preview_next.is_none());
+            assert!(app.pending_slider_update.is_none());
+            assert!(
+                !app.slider_preview_job_active,
+                "the in-flight job is invalidated"
+            );
+        };
+
+        arm(&content, cx);
+        content.update(cx, |app, cx| app.cancel_canvas_gesture(cx));
+        assert_dropped(&content, cx);
+
+        arm(&content, cx);
+        content.update(cx, |app, cx| app.reset_transient_for_active_document(cx));
+        assert_dropped(&content, cx);
+    })
+    .expect("test window remains open");
+}

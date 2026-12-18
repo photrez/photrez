@@ -16,6 +16,7 @@ use gpui_kit::{Bounds, DevicePixels, Pixels, Size, Window};
 use photrez_core::document::content::{
     BlendMode as CoreBlendMode, DocumentView, LayerType, Transform2D,
 };
+use photrez_core::document::layer_params::TextData;
 use photrez_core::pixel::Document;
 use photrez_core::raster::state_node::{StateNode, TileGrid};
 use photrez_gpu::{
@@ -132,6 +133,23 @@ impl GpuViewport {
         document: &Document,
     ) -> Option<GpuDocumentFrame> {
         GpuDocumentFrame::new(content, document, &mut self.shape_text)
+    }
+
+    /// Build the frame with a live text draft substituted for one layer, so
+    /// typing previews on the GPU without touching core history.
+    pub(crate) fn frame_with_text_draft(
+        &mut self,
+        content: &DocumentView<'_>,
+        document: &Document,
+        layer_id: &str,
+        draft: &TextData,
+    ) -> Option<GpuDocumentFrame> {
+        GpuDocumentFrame::with_text_draft(
+            content,
+            document,
+            &mut self.shape_text,
+            (layer_id, draft),
+        )
     }
 
     /// Drop every bitmap cached for one document, as on close or replace.
@@ -449,6 +467,26 @@ impl GpuDocumentFrame {
         document: &Document,
         cache: &mut ShapeTextCache,
     ) -> Option<Self> {
+        Self::build(content, document, cache, None)
+    }
+
+    /// The frame with one layer's text read from a live draft instead of the
+    /// committed content, so the in-place editor paints what is typed.
+    pub(crate) fn with_text_draft(
+        content: &DocumentView<'_>,
+        document: &Document,
+        cache: &mut ShapeTextCache,
+        text_draft: (&str, &TextData),
+    ) -> Option<Self> {
+        Self::build(content, document, cache, Some(text_draft))
+    }
+
+    fn build(
+        content: &DocumentView<'_>,
+        document: &Document,
+        cache: &mut ShapeTextCache,
+        text_draft: Option<(&str, &TextData)>,
+    ) -> Option<Self> {
         let mut layers = Vec::with_capacity(content.layers.len());
         // Content lists layers top first; the compositor paints bottom first.
         for layer in content.layers.iter().rev() {
@@ -480,7 +518,10 @@ impl GpuDocumentFrame {
                     )
                 }
                 LayerType::Text => {
-                    let data = layer.text_data.as_ref()?;
+                    let data = match text_draft {
+                        Some((id, draft)) if id == layer.id.as_str() => draft,
+                        _ => layer.text_data.as_ref()?,
+                    };
                     let hash = fnv(&serde_json::to_vec(data).ok()?);
                     let (width, height, state) =
                         cache.cached(content.id, &layer.id, hash, || {
@@ -1007,6 +1048,40 @@ mod tests {
             GpuDocumentFrame::new(&view_of(&edited_text), &document, &mut cache).expect("frame");
         assert_ne!(before, after.tile_block_id(0, 0, 0), "no stale glyph layer");
         assert_eq!(cache.rasters(), 4);
+    }
+
+    #[test]
+    fn a_text_draft_replaces_the_committed_bitmap_in_the_frame() {
+        let document = Document::new();
+        let mut cache = ShapeTextCache::new();
+        let layers = [Arc::new(text_layer("text", text_data("A")))];
+        let committed =
+            GpuDocumentFrame::new(&view_of(&layers), &document, &mut cache).expect("frame");
+        let draft = text_data("AB");
+        let with_draft = GpuDocumentFrame::with_text_draft(
+            &view_of(&layers),
+            &document,
+            &mut cache,
+            ("text", &draft),
+        )
+        .expect("draft frame");
+        assert_ne!(
+            committed.tile_block_id(0, 0, 0),
+            with_draft.tile_block_id(0, 0, 0),
+            "the frame paints the draft, not the committed glyphs"
+        );
+        let untouched = GpuDocumentFrame::with_text_draft(
+            &view_of(&layers),
+            &document,
+            &mut cache,
+            ("other", &draft),
+        )
+        .expect("frame");
+        assert_eq!(
+            untouched.tile_block_id(0, 0, 0),
+            committed.tile_block_id(0, 0, 0),
+            "a draft for another layer leaves this layer alone"
+        );
     }
 
     #[test]

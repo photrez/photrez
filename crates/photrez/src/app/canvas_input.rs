@@ -150,6 +150,7 @@ impl App {
         self.state.update(cx, |state, _| state.hud = None);
         self.cancel_transform_drag(cx);
         self.cancel_selection_rotation(cx);
+        self.cancel_slider_preview(cx);
         let had_crop_drag = self.crop_drag.take().is_some();
         let had_brush = self.input.has_active_brush();
         let had_preview = self.state.read(cx).selection_drag.is_some();

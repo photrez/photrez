@@ -1122,3 +1122,236 @@ fn a_resize_drag_keeps_its_cursor_outside_the_canvas(cx: &mut gpui_kit::TestAppC
     })
     .expect("test window remains open");
 }
+
+/// The View menu's Snap to Canvas row gates guide collection: with it off the
+/// same edge drag publishes no guide and does not snap.
+#[gpui_kit::test]
+fn turning_off_snap_to_canvas_stops_the_edge_guide(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        new_doc(&content, cx, 200, 150);
+        window.render_frame(cx);
+        window.click("menus.view", cx);
+        window.render_frame(cx);
+        window.click("menu-view-snap-canvas", cx);
+        window.render_frame(cx);
+        assert!(
+            !content.read(cx).state_for_test().read(cx).snap_to_canvas,
+            "the row turns canvas snapping off"
+        );
+        let (bounds, placement) = page(window, (200, 150));
+        let start = super::canvas_input::window_point(bounds, placement, (200, 150), 60.0, 60.0);
+        let moved = super::canvas_input::window_point(bounds, placement, (200, 150), 63.0, 60.0);
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: moved,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let drag = content.read(cx).transform_drag_for_test().expect("drag");
+        assert!(
+            drag.preview.x > 0.01,
+            "the move keeps its raw offset without a canvas snap: {}",
+            drag.preview.x
+        );
+        assert!(
+            content.read(cx).snap_guides_for_test().is_empty(),
+            "no guide is published when canvas snapping is off"
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: moved,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The View menu's Snap to Layers row gates guide collection: with it off the
+/// same near-edge drag publishes no guide and keeps its raw offset.
+#[gpui_kit::test]
+fn turning_off_snap_to_layers_stops_the_layer_guide(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+            app.state_for_test()
+                .update(cx, |state, _| state.move_auto_select = false);
+        });
+        super::canvas_input::set_tool(&content, cx, ToolId::Shape, 1.0);
+        window.render_frame(cx);
+        drag_doc(window, (400, 300), (50.0, 50.0), (100.0, 90.0), cx);
+        super::canvas_input::set_tool(&content, cx, ToolId::Move, 1.0);
+        content.update(cx, |app, cx| app.add_empty_layer(cx));
+        window.render_frame(cx);
+        let empty_id = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .first()
+            .and_then(|row| row.core_id.clone())
+            .expect("the new empty layer is on top");
+        let select_empty = |content: &Entity<App>, cx: &mut gpui_kit::App| {
+            let row = content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .layers
+                .iter()
+                .find(|row| row.core_id.as_deref() == Some(empty_id.as_str()))
+                .map(|row| row.id)
+                .expect("the empty layer row");
+            content.update(cx, |app, cx| {
+                app.state_for_test().update(cx, |state, _| {
+                    state.selected_layer = row;
+                    state.selected_layers = vec![row];
+                });
+            });
+        };
+        select_empty(&content, cx);
+        window.render_frame(cx);
+
+        let (_, placement) = page(window, (400, 300));
+        // Half the 6 screen-pixel snap threshold, in document units.
+        let step = 3.0 / (placement.2 / 400.0);
+        // Press and move, but keep the drag open: a release clears the guides.
+        let drag = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, delta: f32| {
+            let (bounds, placement) = page(window, (400, 300));
+            let start =
+                super::canvas_input::window_point(bounds, placement, (400, 300), 100.0, 200.0);
+            let end = super::canvas_input::window_point(
+                bounds,
+                placement,
+                (400, 300),
+                100.0 + delta,
+                200.0,
+            );
+            let _ = window.dispatch_event(
+                gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position: start,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            let _ = window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position: end,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        };
+        let release = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, delta: f32| {
+            let (bounds, placement) = page(window, (400, 300));
+            let position = super::canvas_input::window_point(
+                bounds,
+                placement,
+                (400, 300),
+                100.0 + delta,
+                200.0,
+            );
+            let _ = window.dispatch_event(
+                gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                    button: gpui_kit::MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        };
+
+        // First drag: the layer's left edge lands half a threshold past the
+        // shape's left edge and snaps back onto it.
+        drag(window, cx, 50.0 + step);
+        assert_eq!(
+            content
+                .read(cx)
+                .transform_drag_for_test()
+                .expect("drag")
+                .layer_id,
+            empty_id,
+            "the drag targets the new empty layer"
+        );
+        let guides = content.read(cx).snap_guides_for_test().to_vec();
+        assert!(
+            guides
+                .iter()
+                .any(|(vertical, position)| *vertical && (*position - 50.0).abs() < 1e-6),
+            "a vertical guide is published at the shape edge: {guides:?}"
+        );
+        release(window, cx, 50.0 + step);
+        assert_eq!(
+            content.read(cx).input_phase_for_test(),
+            crate::input_policy::GesturePhase::Idle,
+            "the release finishes the move gesture"
+        );
+        let snapped = content
+            .read(cx)
+            .selected_transform_for_test(cx)
+            .expect("selected layer")
+            .0;
+        assert!(
+            (snapped - 50.0).abs() < 0.5,
+            "the snapped move is committed: {snapped}"
+        );
+
+        window.click("menus.view", cx);
+        window.render_frame(cx);
+        window.click("menu-view-snap-layers", cx);
+        window.render_frame(cx);
+        assert!(
+            !content.read(cx).state_for_test().read(cx).snap_to_layers,
+            "the row turns layer snapping off"
+        );
+
+        select_empty(&content, cx);
+        window.render_frame(cx);
+        drag(window, cx, 20.0);
+        assert_eq!(
+            content
+                .read(cx)
+                .transform_drag_for_test()
+                .expect("drag")
+                .layer_id,
+            empty_id,
+            "the second drag targets the same layer"
+        );
+        let preview = content
+            .read(cx)
+            .transform_drag_for_test()
+            .expect("drag")
+            .preview
+            .x;
+        assert!(
+            (preview - 70.0).abs() < 0.5,
+            "the move keeps its raw offset without a layer snap: {preview}"
+        );
+        assert!(
+            content
+                .read(cx)
+                .snap_guides_for_test()
+                .iter()
+                .all(|(vertical, _)| !vertical),
+            "no vertical guide is published when layer snapping is off"
+        );
+        release(window, cx, 20.0);
+    })
+    .expect("test window remains open");
+}

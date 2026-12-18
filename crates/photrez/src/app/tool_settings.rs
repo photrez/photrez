@@ -606,6 +606,18 @@ impl App {
         cx.notify();
     }
 
+    pub(crate) fn toggle_snap_to_layers(&mut self, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, _| state.snap_to_layers = !state.snap_to_layers);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_snap_to_canvas(&mut self, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, _| state.snap_to_canvas = !state.snap_to_canvas);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_snap_action(&mut self, _: &ToggleSnapAction, cx: &mut Context<Self>) {
         self.toggle_snap(cx);
     }

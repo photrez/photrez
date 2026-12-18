@@ -836,3 +836,84 @@ fn clicking_the_menu_shell_does_not_close_or_pass_through(cx: &mut gpui_kit::Tes
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn view_menu_wires_snap_targets_and_dock_layout(cx: &mut gpui_kit::TestAppContext) {
+    use crate::state::RightDockLayout;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let read = |content: &Entity<App>, cx: &gpui_kit::App| {
+            let state = content.read(cx).state_for_test();
+            let state = state.read(cx);
+            (
+                state.snap_to_layers,
+                state.snap_to_canvas,
+                state.right_dock_layout,
+            )
+        };
+        assert_eq!(
+            read(&content, cx),
+            (true, true, RightDockLayout::SideBySide),
+            "both snap target sets start on"
+        );
+
+        window.click("menus.view", cx);
+        window.render_frame(cx);
+        window.click("menu-view-snap-layers", cx);
+        window.render_frame(cx);
+        assert!(!read(&content, cx).0, "Snap to Layers toggles off");
+
+        window.click("menus.view", cx);
+        window.render_frame(cx);
+        window.click("menu-view-snap-canvas", cx);
+        window.render_frame(cx);
+        assert!(!read(&content, cx).1, "Snap to Canvas toggles off");
+
+        window.click("menus.view", cx);
+        window.render_frame(cx);
+        window.click("menu-view-dock-layout", cx);
+        window.render_frame(cx);
+        assert_eq!(read(&content, cx).2, RightDockLayout::Stacked);
+
+        window.click("menus.view", cx);
+        window.render_frame(cx);
+        window.click("menu-view-dock-layout", cx);
+        window.render_frame(cx);
+        assert_eq!(read(&content, cx).2, RightDockLayout::SideBySide);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn window_menu_rows_reach_the_window(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, _| {
+            app.mark_active_document_dirty_for_test()
+                .expect("active session accepts an edit");
+        });
+        window.render_frame(cx);
+        window.click("menus.window", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("menu-window-minimize").is_some(),
+            "Minimize is a live row"
+        );
+        assert!(
+            window.try_find("menu-window-maximize").is_some(),
+            "Maximize / Restore is a live row"
+        );
+        window.click("menu-window-close", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::DirtyClose),
+            "Close Window runs the title-bar close guard"
+        );
+    })
+    .expect("test window remains open");
+}

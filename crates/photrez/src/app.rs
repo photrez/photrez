@@ -573,10 +573,25 @@ impl App {
             .paint_target_core_id
             .clone()
             .or_else(|| self.selected_layer(cx).ok().map(|(_, layer)| layer.id));
+        // The text editor's buffer is UI state: substitute it for the edited
+        // layer so the GPU paints the draft without a core command.
+        let text_draft = self.state.read(cx).text_edit.as_ref().map(|session| {
+            let mut data = session.data.clone();
+            data.content = session.content.clone();
+            (session.layer_id.clone(), data)
+        });
         let frame = {
             let loaded = self.sessions.get(&doc_id)?.loaded_document();
             let content = loaded.content_snapshot();
-            self.gpu_viewport.frame(&content, &loaded.document)
+            match text_draft.as_ref() {
+                Some((layer_id, draft)) => self.gpu_viewport.frame_with_text_draft(
+                    &content,
+                    &loaded.document,
+                    layer_id,
+                    draft,
+                ),
+                None => self.gpu_viewport.frame(&content, &loaded.document),
+            }
         };
         let Some(mut frame) = frame else {
             self.gpu_viewport.refuse();
@@ -588,15 +603,24 @@ impl App {
         let active_layer = frame.index_of(selected.as_deref());
         // A slider drag previews its value here; core stays untouched until
         // the pointer is released.
-        if let Some(index) = active_layer
-            && let Some(update) = self.last_slider_preview_update
-        {
+        if let Some(update) = self.last_slider_preview_update {
             match update {
                 slider::PendingSliderUpdate::Adjustment { channel, value } => {
-                    frame.override_adjustment(index, channel, value as f32);
+                    if let Some(index) = active_layer {
+                        frame.override_adjustment(index, channel, value as f32);
+                    }
                 }
                 slider::PendingSliderUpdate::Opacity { value } => {
-                    frame.override_opacity(index, value as f32);
+                    let ids = self.unlocked_selected_core_ids(
+                        cx,
+                        &doc_id,
+                        selected.as_deref().unwrap_or_default(),
+                    );
+                    for id in ids {
+                        if let Some(index) = frame.index_of(Some(&id)) {
+                            frame.override_opacity(index, value as f32);
+                        }
+                    }
                 }
             }
         }

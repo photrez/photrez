@@ -290,6 +290,23 @@ impl App {
         );
     }
 
+    /// Drop an in-flight slider preview and its queued commit: the gesture is
+    /// abandoned, so no previewed value may reach core later.
+    pub(crate) fn cancel_slider_preview(&mut self, cx: &mut Context<Self>) {
+        self.last_slider_preview_update = None;
+        self.slider_preview_next = None;
+        self.pending_slider_update = None;
+        self.gpu_slider_preview = false;
+        if self.slider_preview.take().is_some() {
+            self.discard_slider_preview_patches(cx);
+        }
+        self.clear_queued_slider_update();
+        invalidate_slider_preview_job(
+            &mut self.slider_preview_job_active,
+            &mut self.slider_preview_job_generation,
+        );
+    }
+
     #[cfg(feature = "agent-bridge")]
     fn discard_slider_drag(&mut self, cx: &mut Context<Self>) {
         self.last_slider_preview_update = None;
@@ -308,6 +325,13 @@ impl App {
     }
 
     fn apply_slider_update(&mut self, update: PendingSliderUpdate, cx: &mut Context<Self>) {
+        // A locked primary layer refuses the whole drag: no preview to fade,
+        // no value to commit on release.
+        if matches!(update, PendingSliderUpdate::Opacity { .. })
+            && self.selected_layer(cx).is_ok_and(|(_, layer)| layer.locked)
+        {
+            return;
+        }
         // The GPU viewport previews the value from the constant buffer and
         // commits to core once on release, so no CPU composite runs per move.
         if self.gpu_viewport.healthy() {
@@ -399,22 +423,8 @@ impl App {
     }
 
     fn apply_opacity_async(&mut self, opacity: f64, cx: &mut Context<Self>) -> Result<(), String> {
-        let (doc_id, layer) = self.selected_layer(cx)?;
-        if layer.locked {
-            return Ok(());
-        }
-        let opacity = opacity.clamp(0.0, 1.0);
-        if (layer.opacity - opacity).abs() < 1e-9 {
-            return Ok(());
-        }
-        self.apply_slider_core_command(
-            &doc_id,
-            photrez_core::protocol::Command::SetOpacity {
-                id: layer.id.clone(),
-                opacity,
-            },
-            cx,
-        )
+        // The drag commits like the keyboard track: every unlocked selected layer.
+        self.set_selected_layer_opacity(opacity, cx)
     }
 
     fn apply_slider_core_command(
@@ -451,12 +461,12 @@ impl App {
         }
         let mut content = preview.content.clone();
         let target_id = preview.layer_id.clone();
-        let layer = content
-            .layers
-            .iter_mut()
-            .find(|layer| layer.id == target_id)?;
         match update {
             PendingSliderUpdate::Adjustment { channel, value } => {
+                let layer = content
+                    .layers
+                    .iter_mut()
+                    .find(|layer| layer.id == target_id)?;
                 let mut adjustment = layer.basic_adjustment.clone().unwrap_or_default();
                 *adjustment_channel_mut(&mut adjustment, channel) = value.clamp(-100.0, 100.0);
                 layer.has_adjustments = Some(
@@ -467,7 +477,19 @@ impl App {
                 layer.basic_adjustment = Some(adjustment);
             }
             PendingSliderUpdate::Opacity { value } => {
-                layer.opacity = value.clamp(0.0, 1.0);
+                // The same target set the keyboard track and the commit use.
+                let ids = self.selected_core_ids(cx);
+                let ids = if ids.is_empty() {
+                    vec![target_id.clone()]
+                } else {
+                    ids
+                };
+                let opacity = value.clamp(0.0, 1.0);
+                for layer in content.layers.iter_mut() {
+                    if ids.contains(&layer.id) && !layer.locked {
+                        layer.opacity = opacity;
+                    }
+                }
             }
         }
         Some((

@@ -6,8 +6,10 @@
 //! becomes `TextEdit` while the editor is open so tool letter shortcuts do not
 //! fire.
 
+use std::sync::Arc;
+
 use gpui_kit::{Context, KeyDownEvent, Window};
-use photrez_core::document::content::LayerType;
+use photrez_core::document::content::{DocumentView, LayerType, PtzLayer};
 use photrez_core::document::layer_params::TextData;
 use photrez_core::protocol::Command;
 
@@ -326,17 +328,6 @@ impl App {
         let Some(session) = self.state.read(cx).text_edit.clone() else {
             return;
         };
-        // The preview blends into the canvas tiles it reads. A healthy GPU
-        // viewport leaves those tiles stale after an edit, and the opaque
-        // preview would then hide the edit under its rectangle.
-        let stale = self
-            .active_document
-            .as_ref()
-            .is_some_and(|active| active.canvas_stale);
-        if stale && let Err(error) = self.refresh_active_canvas(cx) {
-            self.set_status_error(Some(format!("Text preview: {error}")), cx);
-            return;
-        }
         let mut data = session.data.clone();
         data.content = session.content.clone();
         let shot = if data.content.is_empty() {
@@ -345,31 +336,18 @@ impl App {
             photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER))
         };
         let size = shot.as_ref().map(|(w, h, _)| (*w, *h)).unwrap_or((0, 0));
-        let ox = session.doc_x.round();
-        let oy = session.doc_y.round();
-        if let Some(active) = self.active_document.as_mut() {
-            let retired = active.canvas.discard_preview_patches();
-            self.retired_textures.extend(retired);
-            if let Some((w, h, rgba)) = shot
-                && ox >= 0.0
-                && oy >= 0.0
-                && let Ok(base) = active.canvas.read_region_rgba(ox as u32, oy as u32, w, h)
-            {
-                let mut blended = base.clone();
-                for (index, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
-                    let alpha = pixel[3] as u32;
-                    let offset = index * 4;
-                    for channel in 0..3 {
-                        blended[offset + channel] = ((pixel[channel] as u32 * alpha
-                            + blended[offset + channel] as u32 * (255 - alpha))
-                            / 255) as u8;
-                    }
-                    blended[offset + 3] = 255;
-                }
-                let _ = active
-                    .canvas
-                    .push_scaled_patch(ox as u32, oy as u32, w, h, w, h, &blended);
-            }
+        if self.gpu_viewport.healthy() {
+            // The GPU frame substitutes this draft for the edited layer, so a
+            // CPU patch would only shadow it and force a sync rebuild.
+            self.discard_text_preview();
+        } else {
+            self.refresh_text_preview_cpu(
+                &session.layer_id,
+                (session.doc_x, session.doc_y),
+                &session.data,
+                &data,
+                cx,
+            );
         }
         self.state.update(cx, |state, _| {
             if let Some(session) = state.text_edit.as_mut() {
@@ -379,11 +357,160 @@ impl App {
         cx.notify();
     }
 
+    /// Composite the draft over the committed document in one clipped region
+    /// and push it as a discardable preview patch.
+    fn refresh_text_preview_cpu(
+        &mut self,
+        layer_id: &str,
+        origin: (f64, f64),
+        committed: &TextData,
+        draft: &TextData,
+        cx: &mut Context<Self>,
+    ) {
+        let stale = self
+            .active_document
+            .as_ref()
+            .is_some_and(|active| active.canvas_stale);
+        if stale && let Err(error) = self.refresh_active_canvas(cx) {
+            self.set_status_error(Some(format!("Text preview: {error}")), cx);
+            return;
+        }
+        let Some(doc_id) = self
+            .active_document
+            .as_ref()
+            .map(|active| active.doc_id.clone())
+        else {
+            return;
+        };
+        let canvas = self
+            .active_document
+            .as_ref()
+            .map(|active| active.canvas.dimensions())
+            .unwrap_or_default();
+        let composite = text_preview_region(origin, committed, draft, canvas).and_then(|region| {
+            let loaded = self.sessions.get(&doc_id)?.loaded_document();
+            let snapshot = loaded.content_snapshot();
+            let mut layers: Vec<Arc<PtzLayer>> = snapshot.layers.to_vec();
+            let index = layers.iter().position(|layer| layer.id == layer_id)?;
+            let mut edited = layers[index].as_ref().clone();
+            edited.text_data = Some(draft.clone());
+            layers[index] = Arc::new(edited);
+            let view = DocumentView {
+                id: snapshot.id,
+                name: snapshot.name,
+                width: snapshot.width,
+                height: snapshot.height,
+                layers: &layers,
+                selection: snapshot.selection,
+            };
+            photrez_core::render::compositor::composite_view_in_region_with_font_data(
+                view,
+                &loaded.document,
+                Some(crate::INTER),
+                region,
+            )
+            .ok()
+        });
+        let Some(active) = self.active_document.as_mut() else {
+            return;
+        };
+        let retired = active.canvas.discard_preview_patches();
+        self.retired_textures.extend(retired);
+        let Some(composite) = composite else {
+            return;
+        };
+        let _ = active.canvas.push_scaled_patch(
+            composite.region.x,
+            composite.region.y,
+            composite.region.width,
+            composite.region.height,
+            composite.region.width,
+            composite.region.height,
+            &composite.pixels,
+        );
+    }
+
     /// Drop any pending typing preview patches before a commit or cancel.
     pub(crate) fn discard_text_preview(&mut self) {
         if let Some(active) = self.active_document.as_mut() {
             let retired = active.canvas.discard_preview_patches();
             self.retired_textures.extend(retired);
         }
+    }
+}
+
+/// The on-canvas part of the draft's text box, unioned with the committed
+/// layer's box so a shrinking edit erases its old glyphs instead of ghosting.
+fn text_preview_region(
+    origin: (f64, f64),
+    committed: &TextData,
+    draft: &TextData,
+    canvas: (u32, u32),
+) -> Option<photrez_core::render::compositor::CompositeRegion> {
+    let (origin_x, origin_y) = (origin.0.round(), origin.1.round());
+    let mut rect: Option<(f64, f64, f64, f64)> = None;
+    for data in [committed, draft] {
+        let Some((width, height, _)) =
+            photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
+        else {
+            continue;
+        };
+        let next = (origin_x, origin_y, f64::from(width), f64::from(height));
+        rect = Some(match rect {
+            Some(rect) => (
+                rect.0.min(next.0),
+                rect.1.min(next.1),
+                rect.2.max(next.2),
+                rect.3.max(next.3),
+            ),
+            None => next,
+        });
+    }
+    let (x, y, width, height) = rect?;
+    let left = x.max(0.0).min(f64::from(canvas.0)) as u32;
+    let top = y.max(0.0).min(f64::from(canvas.1)) as u32;
+    let right = (x + width).max(0.0).min(f64::from(canvas.0)) as u32;
+    let bottom = (y + height).max(0.0).min(f64::from(canvas.1)) as u32;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(photrez_core::render::compositor::CompositeRegion {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(content: &str) -> TextData {
+        TextData {
+            content: content.to_string(),
+            font_family: "Arial".to_string(),
+            font_size: 24.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_preview_region_clips_every_edge() {
+        let committed = text("text");
+        let draft = text("text");
+        let region = text_preview_region((-10.0, -4.0), &committed, &draft, (100, 80))
+            .expect("a partly visible draft has a region");
+        assert_eq!((region.x, region.y), (0, 0));
+        assert!(region.width <= 100 && region.height <= 80);
+
+        let edge = text_preview_region((95.0, 75.0), &committed, &draft, (100, 80))
+            .expect("an overflowing draft keeps its visible part");
+        assert!(edge.x + edge.width <= 100 && edge.y + edge.height <= 80);
+
+        assert!(
+            text_preview_region((500.0, 500.0), &committed, &draft, (100, 80)).is_none(),
+            "a fully outside draft patches nothing"
+        );
     }
 }
