@@ -399,7 +399,12 @@ impl App {
                 let mut layers: Vec<Arc<PtzLayer>> = snapshot.layers.to_vec();
                 let index = layers.iter().position(|layer| layer.id == layer_id)?;
                 let mut edited = layers[index].as_ref().clone();
-                edited.text_data = Some(draft.clone());
+                // The compositor rejects whitespace ink; empty content takes its clear path.
+                let mut preview_text = draft.clone();
+                if preview_text.content.trim().is_empty() {
+                    preview_text.content.clear();
+                }
+                edited.text_data = Some(preview_text);
                 layers[index] = Arc::new(edited);
                 let view = DocumentView {
                     id: snapshot.id,
@@ -479,8 +484,8 @@ fn text_preview_region(
     let (x, y, width, height) = rect?;
     let left = x.max(0.0).min(f64::from(canvas.0)) as u32;
     let top = y.max(0.0).min(f64::from(canvas.1)) as u32;
-    let right = (x + width).max(0.0).min(f64::from(canvas.0)) as u32;
-    let bottom = (y + height).max(0.0).min(f64::from(canvas.1)) as u32;
+    let right = (x + width).max(0.0).min(f64::from(canvas.0)).ceil() as u32;
+    let bottom = (y + height).max(0.0).min(f64::from(canvas.1)).ceil() as u32;
     if right <= left || bottom <= top {
         return None;
     }
@@ -560,6 +565,21 @@ mod tests {
             text_preview_region(&transform(500.0, 500.0), &committed, &draft, (100, 80), 32)
                 .is_none(),
             "a fully outside draft patches nothing"
+        );
+    }
+
+    #[test]
+    fn a_fractional_right_edge_rounds_outward() {
+        let long = text("WWWW");
+        let (width, _, _) = photrez_core::render::rasterize_text_preview(&long, Some(crate::INTER))
+            .expect("the draft rasterizes");
+        let mut fractional = transform(0.0, 0.0);
+        fractional.scale_x = 32.75 / f64::from(width);
+        let region = text_preview_region(&fractional, &long, &long, (100, 100), 32)
+            .expect("the draft has a region");
+        assert!(
+            region.x + region.width >= 33,
+            "a fractional right edge rounds outward: {region:?}"
         );
     }
 }

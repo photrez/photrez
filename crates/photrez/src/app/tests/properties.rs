@@ -619,3 +619,48 @@ fn a_live_write_to_a_drag_target_cancels_the_opacity_drag(cx: &mut gpui_kit::Tes
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn locking_the_primary_layer_cancels_the_opacity_drag(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 150, cx).expect("blank document");
+            app.add_empty_layer(cx);
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Properties;
+            });
+        });
+        window.render_frame(cx);
+        let (primary_row, primary_core) = {
+            let state = content.read(cx).state_for_test();
+            let state = state.read(cx);
+            let row = state
+                .layers
+                .iter()
+                .find(|row| row.core_id.is_some())
+                .expect("the document has a layer");
+            (row.id, row.core_id.clone().expect("core id"))
+        };
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = primary_row;
+                state.selected_layers = vec![primary_row];
+            });
+        });
+        window.render_frame(cx);
+        let bounds = opacity_track(&content, cx);
+        press_opacity(window, bounds, 0.9, cx);
+        move_opacity(window, bounds, 0.4, cx);
+        assert!(content.read(cx).slider_dragging, "the drag is live");
+        content.update(cx, |app, cx| app.toggle_layer_locked(primary_core, cx));
+        assert!(
+            !content.read(cx).slider_dragging,
+            "locking the primary cancels the drag"
+        );
+        assert!(content.read(cx).last_slider_preview_update.is_none());
+        release_opacity(window, bounds, 0.4, cx);
+    })
+    .expect("test window remains open");
+}

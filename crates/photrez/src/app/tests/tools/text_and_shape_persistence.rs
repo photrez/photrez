@@ -1112,3 +1112,58 @@ fn closing_the_window_commits_an_open_text_session(cx: &mut gpui_kit::TestAppCon
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn the_shared_close_check_commits_an_open_text_session(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let layer_id = open_existing_text_session(window, &content, cx);
+        window.press("b", cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_content_for_test(&layer_id)
+                .as_deref(),
+            Some("a"),
+            "the draft is not committed yet"
+        );
+        let closed = content.update(cx, |app, cx| app.should_close_window(cx));
+        assert!(!closed, "the platform close request is refused");
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_content_for_test(&layer_id)
+                .as_deref(),
+            Some("ab"),
+            "the native close path commits the draft too"
+        );
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::DirtyClose),
+            "the newly dirty document is prompted for"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_whitespace_only_draft_still_patches_the_canvas(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_existing_text_session(window, &content, cx);
+        window.press("backspace", cx);
+        window.press("space", cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some(" "),
+            "the draft is a single space"
+        );
+        assert!(
+            !content.read(cx).preview_patch_rects_for_test().is_empty(),
+            "the blank draft still patches over the committed glyphs"
+        );
+    })
+    .expect("test window remains open");
+}
