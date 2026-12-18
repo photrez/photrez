@@ -56,6 +56,12 @@ impl ViewportCache {
         self.trim();
     }
 
+    /// Drop every buffer; the configured maximum stays.
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
     fn trim(&mut self) {
         while self.bytes > self.max_bytes {
             let Some(oldest) = self

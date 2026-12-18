@@ -4,6 +4,7 @@
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
+use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, Entity, FontWeight, TestSupportExt, div, px};
 
@@ -55,7 +56,61 @@ pub(crate) fn settings_body_live(
             history_index(performance.history_states),
             cx,
         ))
+        .child(dropdown_row(
+            state,
+            "settings-autosave",
+            t("settings.autosave"),
+            autosave_value(performance),
+            autosave_options(),
+            autosave_index(performance.autosave_interval_secs),
+            cx,
+        ))
+        .child(clear_cache_row(cx))
         .child(readout(performance))
+}
+
+fn clear_cache_row(cx: &gpui_kit::Context<crate::app::App>) -> Div {
+    let label = t("settings.clearCache");
+    h_flex().pl(px(8.0)).child(
+        Button::new("settings-clear-cache")
+            .h(px(FIELD_H))
+            .w(px(FIELD_W))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(color::FIELD_BORDER)
+            .bg(color::FIELD)
+            .text_size(px(11.5))
+            .text_color(color::TEXT)
+            .accessibility_label(label.clone())
+            .label(label)
+            .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                app.clear_caches(cx);
+            })),
+    )
+}
+
+fn autosave_options() -> Vec<String> {
+    vec![
+        t("settings.autosaveOff"),
+        t("settings.autosave1Min"),
+        t("settings.autosave3Min"),
+        t("settings.autosave5Min"),
+    ]
+}
+
+fn autosave_index(secs: u64) -> usize {
+    [0, 60, 180, 300]
+        .into_iter()
+        .position(|candidate| candidate == secs)
+        .unwrap_or(1)
+}
+
+fn autosave_value(performance: PerformanceSnapshot) -> String {
+    autosave_options()
+        .get(autosave_index(performance.autosave_interval_secs))
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn section_label(text: String) -> Div {
@@ -229,6 +284,7 @@ mod tests {
             gpu_auto: true,
             memory_limit_mb: Some(3072),
             history_states: 50,
+            autosave_interval_secs: 60,
         };
         assert_eq!(memory_value(performance), "3.0 GiB");
     }

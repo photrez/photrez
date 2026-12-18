@@ -106,6 +106,12 @@ impl App {
                 .and_then(|store| store.read(services::memory::HISTORY_KEY))
                 .as_deref(),
         );
+        let autosave_interval_secs = services::autosave::autosave_interval_secs(
+            settings
+                .as_ref()
+                .and_then(|store| store.read(services::autosave::INTERVAL_KEY))
+                .as_deref(),
+        );
 
         cx.bind_keys([
             KeyBinding::new("ctrl-n", NewDocumentAction, None),
@@ -311,7 +317,7 @@ impl App {
             // close prompt handled are written to the recovery store so the
             // next launch can restore them.
             if let Some(root) = this.autosave_cache_root.clone() {
-                let _ = this.autosave_dirty_sessions(&root);
+                this.flush_autosaves_for_quit(&root);
             }
             this.persist_bounds(true);
             async {}
@@ -488,6 +494,9 @@ impl App {
             #[cfg(test)]
             preview_pushes: Cell::new(0),
             autosave_task: None,
+            autosave_interval_secs,
+            autosave_in_flight: false,
+            autosave_superseded: false,
             tab_hover_task: None,
             tab_hover_doc: None,
             autosave_cache_root: None,

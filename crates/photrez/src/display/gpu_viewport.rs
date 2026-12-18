@@ -145,6 +145,11 @@ impl GpuViewport {
         self.shape_text.set_max_bytes(max_bytes);
     }
 
+    /// Drop every cached bitmap but keep the configured budget.
+    pub(crate) fn clear_shape_text_cache(&mut self) {
+        self.shape_text.clear();
+    }
+
     /// Drop cached bitmaps of every document except the active one.
     pub(crate) fn evict_inactive_documents(&mut self, keep: &str) {
         self.shape_text.evict_other_documents(keep);
@@ -307,6 +312,12 @@ impl ShapeTextCache {
     /// Bytes held by the cached bitmaps.
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    /// Drop every entry; the configured maximum stays.
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
     }
 
     /// Re-bound the cache and evict the oldest entries down to it.

@@ -168,7 +168,8 @@ impl App {
                     };
                 }
                 "layer-blend" | "tab-export" | "settings-language" | "settings-gpu"
-                | "settings-memory" | "settings-history" | "export-format" => {
+                | "settings-memory" | "settings-history" | "settings-autosave"
+                | "export-format" => {
                     // Applied after the panel closes; see the arms below.
                 }
                 "opt-shape-kind" => {
@@ -306,6 +307,11 @@ impl App {
             if let Some(states) = STATES.get(index) {
                 self.set_history_states(*states, cx);
             }
+        }
+        if id == "settings-autosave"
+            && let Some(secs) = crate::services::autosave::INTERVAL_CHOICES.get(index)
+        {
+            self.set_autosave_interval(*secs, cx);
         }
         if id == "export-format" {
             let format = [

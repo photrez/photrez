@@ -468,8 +468,14 @@ pub struct App {
     /// Raster layer buffers copied into the projection source cache.
     #[cfg(test)]
     projection_source_rebuilds: Cell<usize>,
-    /// The 60 s auto-save loop; dropping the task cancels it.
+    /// The auto-save loop; dropping the task cancels it.
     autosave_task: Option<gpui_kit::Task<()>>,
+    /// Seconds between autosaves; `0` is Off.
+    autosave_interval_secs: u64,
+    /// One background autosave write owns the store until it reports back.
+    autosave_in_flight: bool,
+    /// The quit flush owns the store: a returning sweep must not record or drop.
+    autosave_superseded: bool,
     /// Hover-to-switch while dragging a layer across document tabs: a
     /// one-shot 500 ms timer, dropped (cancelled) on any exit.
     tab_hover_task: Option<gpui_kit::Task<()>>,

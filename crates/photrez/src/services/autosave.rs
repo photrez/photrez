@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -6,16 +6,36 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::services::document::DocumentSaveSnapshot;
 use crate::services::error::ServiceError;
 use crate::services::file_io::FileIo;
 use crate::services::ptz_limits;
-use crate::services::save_stream::SaveStream;
+use crate::services::save_stream::{PublishMode, SaveStream};
 use crate::services::session::DocumentSession;
 
 const MANIFEST_NAME: &str = "manifest.json";
 const STALE_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const TEMP_FILE_ATTEMPTS: usize = 16;
 static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Settings key for the autosave interval in seconds; `0` is Off.
+pub(crate) const INTERVAL_KEY: &str = "photrez.autosave_interval_secs";
+pub(crate) const DEFAULT_INTERVAL_SECS: u64 = 60;
+/// The interval the Settings dropdown offers.
+pub(crate) const INTERVAL_CHOICES: [u64; 4] = [0, 60, 180, 300];
+
+/// Resolves a stored interval; junk or unsupported values are the 60 s default.
+pub(crate) fn autosave_interval_secs(stored: Option<&str>) -> u64 {
+    stored
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|secs| INTERVAL_CHOICES.contains(secs))
+        .unwrap_or(DEFAULT_INTERVAL_SECS)
+}
+
+/// A published autosave archive; a warning means the directory flush failed.
+pub(crate) struct AutosaveArchive {
+    pub(crate) warning: Option<String>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AutosaveEntry {
@@ -170,6 +190,133 @@ impl AutosaveStore {
             Some(message) => Err(ServiceError::Published(message)),
             None => Ok(true),
         }
+    }
+
+    /// Writes one archive without the manifest; the warning means published but unflushed.
+    pub(crate) fn write_archive_snapshot(
+        &self,
+        doc_id: &str,
+        snapshot: &DocumentSaveSnapshot,
+        files: &dyn FileIo,
+        save_stream: &SaveStream,
+    ) -> Result<AutosaveArchive, ServiceError> {
+        ptz_limits::validate_layer_id(doc_id)?;
+        if snapshot.document_id() != doc_id {
+            return Err(validation(
+                "autosave document ID does not match the snapshot",
+            ));
+        }
+        fs::create_dir_all(&self.autosave_dir).map_err(ServiceError::Io)?;
+        let path = self.archive_path(doc_id)?;
+        match snapshot.write_to(files, &path, save_stream, PublishMode::Replace) {
+            Ok(_) => Ok(AutosaveArchive { warning: None }),
+            // The archive is at the destination even though its directory
+            // flush failed; reporting it as missing would strand the only copy.
+            Err(ServiceError::Published(message)) => Ok(AutosaveArchive {
+                warning: Some(message),
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Records a published archive after the UI thread confirms it is wanted.
+    pub(crate) fn record_manifest_entry(
+        &self,
+        doc_id: &str,
+        display_name: &str,
+        unix_ms: u64,
+    ) -> Result<(), ServiceError> {
+        ptz_limits::validate_layer_id(doc_id)?;
+        let mut manifest = self.read_manifest()?;
+        manifest.entries.insert(
+            doc_id.to_owned(),
+            AutosaveEntry {
+                doc_id: doc_id.to_owned(),
+                display_name: display_name.to_owned(),
+                unix_ms: Some(unix_ms),
+            },
+        );
+        self.write_manifest(&manifest)
+    }
+
+    /// Drops the manifest entry first, so a crash leaves an unlisted archive, never a dangling entry.
+    pub(crate) fn remove_orphan_archive(&self, doc_id: &str) -> Result<(), ServiceError> {
+        let path = self.archive_path(doc_id)?;
+        let mut manifest = self.read_manifest()?;
+        if manifest.entries.remove(doc_id).is_some() {
+            self.write_manifest(&manifest)?;
+        }
+        remove_archive(&path)
+    }
+
+    /// Removes archives no open dirty session needs, plus orphan archives and temp files.
+    pub(crate) fn clear_unused_cache(
+        &self,
+        protected_dirty_ids: &HashSet<String>,
+    ) -> Result<usize, ServiceError> {
+        let mut manifest = self.read_manifest()?;
+        let mut removed = 0;
+        let mut manifest_changed = false;
+        let mut first_error = None;
+        for doc_id in manifest.entries.keys().cloned().collect::<Vec<_>>() {
+            if protected_dirty_ids.contains(&doc_id) {
+                continue;
+            }
+            match remove_archive(&self.archive_path(&doc_id)?) {
+                Ok(()) => {
+                    manifest.entries.remove(&doc_id);
+                    manifest_changed = true;
+                    removed += 1;
+                }
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        let temp_prefix = format!("{MANIFEST_NAME}.tmp");
+        match fs::read_dir(&self.autosave_dir) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let Some(name) = name.to_str() else { continue };
+                    if name == MANIFEST_NAME {
+                        continue;
+                    }
+                    let path = entry.path();
+                    let is_temp = !name.ends_with(".ptz")
+                        && (name.starts_with(&temp_prefix) || name.ends_with(".tmp"));
+                    let removal = if is_temp {
+                        remove_temp_file(&path)
+                    } else if let Some(doc_id) = name.strip_suffix(".ptz")
+                        && !manifest.entries.contains_key(doc_id)
+                        && !protected_dirty_ids.contains(doc_id)
+                    {
+                        remove_archive(&path)
+                    } else {
+                        continue;
+                    };
+                    match removal {
+                        Ok(()) => removed += 1,
+                        Err(error) => {
+                            if first_error.is_none() {
+                                first_error = Some(error);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ServiceError::Io(error)),
+        }
+        if manifest_changed {
+            self.write_manifest(&manifest)?;
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        Ok(removed)
     }
 
     pub(crate) fn list(&self) -> Result<Vec<AutosaveEntry>, ServiceError> {

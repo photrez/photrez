@@ -114,6 +114,12 @@ fn catalog_matches_reference_plus_named_deltas() {
         "properties.alignLeft",
         "properties.alignRight",
         // The Performance settings section is native-only.
+        "settings.autosave",
+        "settings.autosave1Min",
+        "settings.autosave3Min",
+        "settings.autosave5Min",
+        "settings.autosaveOff",
+        "settings.clearCache",
         "settings.historyStates",
         "settings.memoryAuto",
         "settings.memoryLimit",
@@ -444,7 +450,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            497,
+            503,
             "{} leaf count",
             locale.code()
         );
