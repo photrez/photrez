@@ -553,6 +553,9 @@ fn performance_settings_persist_and_apply(cx: &mut gpui_kit::TestAppContext) {
         );
         assert_eq!(content.read(cx).autosave_interval_secs, 180);
 
+        content.update(cx, |app, _| {
+            app.use_autosave_cache_root_for_test(directory.path().join("cache"));
+        });
         window.click("settings-clear-cache", cx);
         window.render_frame(cx);
         assert_eq!(

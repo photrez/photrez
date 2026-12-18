@@ -16,7 +16,7 @@ pub(crate) struct DocumentSession {
     source_path: Option<PathBuf>,
     /// Monotonic identity: a reopened document is a different session.
     session_id: u64,
-    /// Confirmed saves so far; any save invalidates an older autosave capture.
+    /// Saves that wrote the file; any save invalidates an older autosave capture.
     save_count: u64,
     revision: u64,
     saved_revision: u64,
@@ -204,6 +204,7 @@ impl DocumentSession {
                 // history; an undo back to it must not read as clean
                 // while this destination's durability is unconfirmed.
                 self.dirty_override = true;
+                self.save_count = self.save_count.saturating_add(1);
                 return Err(ServiceError::Published(message));
             }
             Err(ServiceError::PublishedUnconfirmed(message)) => {
@@ -212,6 +213,7 @@ impl DocumentSession {
                 // stay dirty until a confirmed save lands, and keep the
                 // old source path (the destination was not adopted).
                 self.dirty_override = true;
+                self.save_count = self.save_count.saturating_add(1);
                 return Err(ServiceError::PublishedUnconfirmed(message));
             }
             Err(error) => return Err(error),
@@ -454,6 +456,7 @@ mod tests {
                 &SaveStream,
             )
             .expect("the first save confirms");
+        assert_eq!(registry.get("bounded-raster-doc").unwrap().save_count(), 1);
         crate::services::save_stream::fail_next_parent_sync();
         let target = directory.path().join("saveas.ptz");
         let error = registry
@@ -464,6 +467,11 @@ mod tests {
         let session = registry.get("bounded-raster-doc").unwrap();
         assert_eq!(session.source_path(), Some(target.as_path()));
         assert!(session.is_dirty(), "unconfirmed durability stays dirty");
+        assert_eq!(
+            session.save_count(),
+            2,
+            "a published save still invalidates older autosave captures"
+        );
 
         registry.sync_dirty_to_marker("bounded-raster-doc").unwrap();
         assert!(

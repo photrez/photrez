@@ -18,6 +18,9 @@ use crate::state::{AutosaveStatus, RecoveryEntry};
 
 use super::App;
 
+/// How long the quit flush waits for an in-flight autosave to release its target.
+const QUIT_FLUSH_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// One document captured for an off-thread autosave write.
 struct AutosaveJob {
     doc_id: String,
@@ -177,7 +180,7 @@ impl App {
         let file_io = match self.ensure_file_io() {
             Ok(file_io) => file_io,
             Err(error) => {
-                self.report_autosave_error(ServiceError::Internal(error), cx);
+                self.set_autosave_error(ServiceError::Internal(error), cx);
                 return;
             }
         };
@@ -202,105 +205,129 @@ impl App {
         }
         if jobs.is_empty() {
             if let Some(error) = capture_error {
-                self.report_autosave_error(error, cx);
+                self.set_autosave_error(error, cx);
             }
             return;
         }
         let cache_root = cache_root.to_path_buf();
-        let store = AutosaveStore::new(&cache_root);
         self.autosave_in_flight = true;
+        self.autosave_superseded = false;
         self.state.update(cx, |state, _| {
             state.autosave_status = AutosaveStatus::Saving;
             state.autosave_error = None;
         });
         cx.notify();
         cx.spawn(async move |weak, cx| {
-            let results = cx
-                .background_spawn(async move {
-                    jobs.into_iter()
-                        .map(|job| {
-                            let outcome = store.write_archive_snapshot(
-                                &job.doc_id,
-                                &job.snapshot,
-                                file_io.as_ref(),
-                                &SaveStream,
-                            );
-                            AutosaveResult { job, outcome }
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            let _ = weak.update(cx, |app, cx| {
-                app.finish_autosave(&cache_root, results, capture_error, cx);
-            });
+            for job in jobs {
+                let store = AutosaveStore::new(&cache_root);
+                let file_io = file_io.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        let outcome = store.write_archive_snapshot(
+                            &job.doc_id,
+                            &job.snapshot,
+                            file_io.as_ref(),
+                            &SaveStream,
+                        );
+                        AutosaveResult { job, outcome }
+                    })
+                    .await;
+                // Record this archive before the next write starts.
+                if weak
+                    .update(cx, |app, cx| {
+                        app.record_autosave_result(&cache_root, result, cx)
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = weak.update(cx, |app, cx| app.finish_autosave(capture_error, cx));
         })
         .detach();
     }
 
-    /// Records wanted archives; drops ones a save or close superseded mid-write.
-    fn finish_autosave(
+    /// Records one completed archive, or drops it when a save, reopen, or close
+    /// superseded the capture.
+    fn record_autosave_result(
         &mut self,
         cache_root: &Path,
-        results: Vec<AutosaveResult>,
-        capture_error: Option<ServiceError>,
+        result: AutosaveResult,
         cx: &mut Context<Self>,
     ) {
+        if self.autosave_superseded {
+            return;
+        }
+        let AutosaveResult { job, outcome } = result;
         let store = AutosaveStore::new(cache_root);
-        let saved_at = now_ms();
-        let mut first_error = capture_error;
-        for AutosaveResult { job, outcome } in results {
-            match outcome {
-                Ok(AutosaveArchive { warning }) => {
-                    // A save, reopen, or close after the capture makes this archive stale.
-                    let keep = self.sessions.get(&job.doc_id).is_some_and(|session| {
-                        !session.is_closed()
-                            && session.is_dirty()
-                            && session.saved_revision() <= job.revision
-                            && session.session_id() == job.session_id
-                            && session.save_count() == job.save_count
-                    });
-                    if !keep {
-                        if let Err(error) = store.remove_orphan_archive(&job.doc_id)
-                            && first_error.is_none()
-                        {
-                            first_error = Some(error);
+        match outcome {
+            Ok(AutosaveArchive { warning }) => {
+                let keep = self.sessions.get(&job.doc_id).is_some_and(|session| {
+                    !session.is_closed()
+                        && session.is_dirty()
+                        && session.saved_revision() <= job.revision
+                        && session.session_id() == job.session_id
+                        && session.save_count() == job.save_count
+                });
+                if !keep {
+                    match store.remove_orphan_archive(&job.doc_id) {
+                        Ok(()) => self.set_autosave_saved(cx),
+                        Err(error) => self.set_autosave_error(error, cx),
+                    }
+                    return;
+                }
+                match store.record_manifest_entry(&job.doc_id, &job.display_name, now_ms()) {
+                    Ok(()) => match warning {
+                        Some(warning) => {
+                            self.set_autosave_error(ServiceError::Published(warning), cx)
                         }
-                        continue;
-                    }
-                    if let Err(error) =
-                        store.record_manifest_entry(&job.doc_id, &job.display_name, saved_at)
-                        && first_error.is_none()
-                    {
-                        first_error = Some(error);
-                    }
-                    if let Some(warning) = warning
-                        && first_error.is_none()
-                    {
-                        first_error = Some(ServiceError::Published(warning));
-                    }
+                        None => self.set_autosave_saved(cx),
+                    },
+                    Err(error) => self.set_autosave_error(error, cx),
                 }
-                Err(error) => {
-                    if first_error.is_none() {
-                        first_error = Some(error);
-                    }
+            }
+            Err(error) => self.set_autosave_error(error, cx),
+        }
+    }
+
+    fn finish_autosave(&mut self, capture_error: Option<ServiceError>, cx: &mut Context<Self>) {
+        self.autosave_in_flight = false;
+        self.autosave_superseded = false;
+        if let Some(error) = capture_error {
+            self.set_autosave_error(error, cx);
+        } else if self.state.read(cx).autosave_status != AutosaveStatus::Error {
+            self.set_autosave_saved(cx);
+        }
+        cx.notify();
+    }
+
+    /// Flush every dirty session on quit. An in-flight autosave keeps its
+    /// archive target reserved until its background write returns, so retry
+    /// briefly instead of losing the latest revision to a conflict.
+    pub(crate) fn flush_autosaves_for_quit(&mut self, cache_root: &Path) {
+        if self.autosave_in_flight {
+            self.autosave_superseded = true;
+        }
+        let deadline = std::time::Instant::now() + QUIT_FLUSH_TIMEOUT;
+        loop {
+            match self.autosave_dirty_sessions(cache_root) {
+                Err(ServiceError::Conflict(_)) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
+                _ => break,
             }
         }
-        self.autosave_in_flight = false;
-        self.state.update(cx, |state, _| match first_error {
-            Some(error) => {
-                state.autosave_status = AutosaveStatus::Error;
-                state.autosave_error = Some(error.to_string());
-            }
-            None => {
-                state.autosave_status = AutosaveStatus::Saved;
-                state.autosave_error = None;
-            }
+    }
+
+    fn set_autosave_saved(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, _| {
+            state.autosave_status = AutosaveStatus::Saved;
+            state.autosave_error = None;
         });
         cx.notify();
     }
 
-    fn report_autosave_error(&mut self, error: ServiceError, cx: &mut Context<Self>) {
+    fn set_autosave_error(&mut self, error: ServiceError, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             state.autosave_status = AutosaveStatus::Error;
             state.autosave_error = Some(error.to_string());

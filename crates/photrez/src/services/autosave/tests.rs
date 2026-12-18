@@ -90,6 +90,25 @@ fn clearing_unused_cache_removes_crashed_save_temp_files() {
 }
 
 #[test]
+fn a_protected_archive_with_a_temp_like_name_survives_clear() {
+    let directory = TestDirectory::new();
+    let store = AutosaveStore::new(directory.path());
+    fs::create_dir_all(store.autosave_dir()).expect("autosave directory is created");
+    let doc_id = "manifest.json.tmp-keep";
+    store
+        .record_manifest_entry(doc_id, "Keep", 1)
+        .expect("entry is recorded");
+    let archive = store.archive_path(doc_id).unwrap();
+    fs::write(&archive, b"keep").expect("archive is written");
+
+    let protected: HashSet<String> = [doc_id.to_owned()].into();
+    assert_eq!(store.clear_unused_cache(&protected).unwrap(), 0);
+
+    assert!(archive.exists(), "protected recovery is never a temp file");
+    assert_eq!(read_ids(&store), [doc_id]);
+}
+
+#[test]
 fn removing_an_orphan_archive_also_drops_its_manifest_entry() {
     let directory = TestDirectory::new();
     let store = AutosaveStore::new(directory.path());

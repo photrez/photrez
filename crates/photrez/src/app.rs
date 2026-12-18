@@ -474,6 +474,8 @@ pub struct App {
     autosave_interval_secs: u64,
     /// One background autosave write owns the store until it reports back.
     autosave_in_flight: bool,
+    /// The quit flush owns the store: a returning sweep must not record or drop.
+    autosave_superseded: bool,
     /// Hover-to-switch while dragging a layer across document tabs: a
     /// one-shot 500 ms timer, dropped (cancelled) on any exit.
     tab_hover_task: Option<gpui_kit::Task<()>>,

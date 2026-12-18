@@ -814,6 +814,48 @@ fn a_reopened_session_is_not_the_captured_one(cx: &mut gpui_kit::TestAppContext)
     );
 }
 
+/// The quit flush retries while a background write holds the archive target.
+#[gpui_kit::test]
+fn the_quit_flush_waits_for_an_in_flight_archive_target(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let cache = directory.path().join("quit-cache");
+    let autosave_dir = cache.join("autosave");
+    std::fs::create_dir_all(&autosave_dir).expect("autosave directory");
+    let files = LocalFileIo::new(directory.path(), directory.path().join("approvals.json"))
+        .expect("file boundary opens");
+    let target = files
+        .authorize_save_target(&autosave_dir.join("bounded-raster-doc.ptz"))
+        .expect("the archive target is authorized");
+    let handle = crate::services::save_stream::SaveStream
+        .begin(target, b"{}")
+        .expect("a writer holds the target");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        crate::services::save_stream::SaveStream
+            .end(handle)
+            .expect("the holding writer releases the target");
+    });
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, _cx| {
+            app.mark_active_document_dirty_for_test()
+                .expect("the session is dirty");
+            app.flush_autosaves_for_quit(&cache);
+        });
+    })
+    .expect("test window remains open");
+    release.join().expect("the holding writer finishes");
+
+    assert_eq!(
+        AutosaveStore::new(&cache)
+            .list()
+            .expect("manifest reads")
+            .len(),
+        1,
+        "the latest revision is archived after the target is released"
+    );
+}
+
 /// A closed session leaves no recovery entry.
 #[gpui_kit::test]
 fn a_close_while_autosave_is_in_flight_drops_the_archive(cx: &mut gpui_kit::TestAppContext) {

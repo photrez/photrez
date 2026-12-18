@@ -317,7 +317,7 @@ impl App {
             // close prompt handled are written to the recovery store so the
             // next launch can restore them.
             if let Some(root) = this.autosave_cache_root.clone() {
-                let _ = this.autosave_dirty_sessions(&root);
+                this.flush_autosaves_for_quit(&root);
             }
             this.persist_bounds(true);
             async {}
@@ -496,6 +496,7 @@ impl App {
             autosave_task: None,
             autosave_interval_secs,
             autosave_in_flight: false,
+            autosave_superseded: false,
             tab_hover_task: None,
             tab_hover_doc: None,
             autosave_cache_root: None,

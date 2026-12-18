@@ -285,7 +285,8 @@ impl AutosaveStore {
                         continue;
                     }
                     let path = entry.path();
-                    let is_temp = name.starts_with(&temp_prefix) || name.ends_with(".tmp");
+                    let is_temp = !name.ends_with(".ptz")
+                        && (name.starts_with(&temp_prefix) || name.ends_with(".tmp"));
                     let removal = if is_temp {
                         remove_temp_file(&path)
                     } else if let Some(doc_id) = name.strip_suffix(".ptz")
