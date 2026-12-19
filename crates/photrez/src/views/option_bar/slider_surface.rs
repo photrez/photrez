@@ -12,9 +12,9 @@ use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, App, Bounds, Context, DispatchPhase, Element, ElementId, FocusHandle,
-    GlobalElementId, Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IntoElement,
-    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    WeakEntity, Window, point, px, size,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, WeakEntity,
+    Window, point, px, size,
 };
 
 use crate::components::ui;
@@ -126,7 +126,7 @@ impl Element for BarSliderSurface {
                 return;
             }
             if let Some(current) = window.captured_hitbox() {
-                if down_capture.get().map(|(_, id)| id) != Some(current) {
+                if down_capture.get().map(|capture| capture.hitbox_id) != Some(current) {
                     return;
                 }
                 window.release_pointer();
@@ -141,7 +141,10 @@ impl Element for BarSliderSurface {
                 return;
             }
             window.capture_pointer(down_hitbox.id);
-            down_capture.set(Some((down_target, down_hitbox.id)));
+            down_capture.set(Some(crate::state::SliderCapture {
+                target: down_target,
+                hitbox_id: down_hitbox.id,
+            }));
             if let Some(handle) = down_focus.as_ref() {
                 window.focus(handle, cx);
             }
@@ -238,22 +241,24 @@ where
 
 fn owns_capture(
     window: &Window,
-    capture: &Cell<Option<(crate::state::SliderTarget, HitboxId)>>,
+    capture: &Cell<Option<crate::state::SliderCapture>>,
     target: crate::state::SliderTarget,
 ) -> bool {
     match capture.get() {
-        Some((owner, captured)) => owner == target && window.captured_hitbox() == Some(captured),
+        Some(capture) => {
+            capture.target == target && window.captured_hitbox() == Some(capture.hitbox_id)
+        }
         None => false,
     }
 }
 
 fn clear_lost_capture(
     window: &Window,
-    capture: &Cell<Option<(crate::state::SliderTarget, HitboxId)>>,
+    capture: &Cell<Option<crate::state::SliderCapture>>,
     target: crate::state::SliderTarget,
 ) -> bool {
     match capture.get() {
-        Some((owner, _)) if owner == target && window.captured_hitbox().is_none() => {
+        Some(held) if held.target == target && window.captured_hitbox().is_none() => {
             capture.set(None);
             true
         }

@@ -1191,7 +1191,7 @@ fn a_background_role_without_stored_locks_refuses_reset_nudge_and_move(
 fn a_position_lock_still_allows_size_edits(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
-    cx.update_window(window.into(), |_, _window, cx| {
+    cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
             app.create_document(400, 300, cx).expect("blank document");
             app.add_empty_layer(cx);
@@ -1201,6 +1201,17 @@ fn a_position_lock_still_allows_size_edits(cx: &mut gpui_kit::TestAppContext) {
             app.toggle_layer_lock(core_id, photrez_core::protocol::LockKind::Position, cx);
         });
         let before = transform(&content, cx);
+        drag_doc(window, (400, 300), (0.0, 0.0), (40.0, 30.0), cx);
+        let resized = transform(&content, cx);
+        assert_eq!(
+            (resized.0, resized.1),
+            (before.0, before.1),
+            "a position lock keeps X/Y through a resize"
+        );
+        assert!(
+            resized.2 < before.2 && resized.3 < before.3,
+            "the resize still commits its scale: {before:?} -> {resized:?}"
+        );
         content.update(cx, |app, cx| {
             app.set_transform_field("num-w", 200.0, cx)
                 .expect("the size field commits");

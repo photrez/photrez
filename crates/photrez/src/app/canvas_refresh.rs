@@ -233,29 +233,27 @@ fn layer_rect_aabb(
         .then_some((min_x, min_y, max_x - min_x, max_y - min_y))
 }
 
-/// The document-space AABB union of one layer's changed tiles, as
-/// `(left, top, right, bottom)`. A tile patch carries `(x, y, w, h)`, so a
-/// union never reads a width as a far edge.
+/// The document-space AABB of one layer's changed tiles plus a layer-pixel margin.
 fn tile_patch_bounds(
     transform: &Transform2D,
     layer_width: f64,
     layer_height: f64,
     patches: &[photrez_core::raster::tile::TilePatch],
+    margin: f64,
 ) -> Option<(f64, f64, f64, f64)> {
     let mut bounds: Option<(f64, f64, f64, f64)> = None;
     for patch in patches {
-        let right = patch.x.checked_add(patch.w as i64)?;
-        let bottom = patch.y.checked_add(patch.h as i64)?;
+        let patch_right = patch.x.checked_add(patch.w as i64)?;
+        let patch_bottom = patch.y.checked_add(patch.h as i64)?;
+        let left = (patch.x as f64 - margin).clamp(0.0, layer_width);
+        let top = (patch.y as f64 - margin).clamp(0.0, layer_height);
+        let right = (patch_right as f64 + margin).clamp(0.0, layer_width);
+        let bottom = (patch_bottom as f64 + margin).clamp(0.0, layer_height);
         let mapped = layer_rect_aabb(
             transform,
             layer_width,
             layer_height,
-            (
-                patch.x as f64,
-                patch.y as f64,
-                (right - patch.x) as f64,
-                (bottom - patch.y) as f64,
-            ),
+            (left, top, right - left, bottom - top),
         )?;
         let mapped_right = mapped.0 + mapped.2;
         let mapped_bottom = mapped.1 + mapped.3;
@@ -887,11 +885,15 @@ impl App {
                     return;
                 }
                 app.crop_preview_running = None;
-                // A newer crop frame shares the projection, so show this result; catch up below.
-                if app
-                    .crop_preview_key(cx)
-                    .as_ref()
-                    .is_some_and(|current| current.same_projection(&key))
+                let current = app.crop_preview_key(cx);
+                // A newer frame shares the projection, but an exact current one wins.
+                let exact_current = current.as_ref().is_some_and(|current| {
+                    app.crop_preview_displayed_key.as_ref() == Some(current)
+                });
+                if !exact_current
+                    && current
+                        .as_ref()
+                        .is_some_and(|current| current.same_projection(&key))
                 {
                     if let Some(image) = result {
                         let retired = app
@@ -1208,10 +1210,10 @@ impl App {
             .loaded_document()
             .content_snapshot();
         let layer = document.layers.iter().find(|layer| layer.id == layer_id)?;
-        let (left, top, right, bottom) =
-            tile_patch_bounds(&layer.transform, layer.width, layer.height, patches)?;
-        // A transformed layer can sample one pixel past its mapped box.
+        // The sample margin is in layer pixels: a magnified layer spreads it.
         let margin = 2.0;
+        let (left, top, right, bottom) =
+            tile_patch_bounds(&layer.transform, layer.width, layer.height, patches, margin)?;
         let left = (left.floor() - margin).clamp(0.0, document.width) as u32;
         let top = (top.floor() - margin).clamp(0.0, document.height) as u32;
         let right = (right.ceil() + margin).clamp(0.0, document.width) as u32;
@@ -2268,12 +2270,12 @@ mod tests {
             data: Vec::new(),
         };
         assert_eq!(
-            tile_patch_bounds(&identity, 4096.0, 1024.0, &[tile(256, 0)]),
+            tile_patch_bounds(&identity, 4096.0, 1024.0, &[tile(256, 0)], 0.0),
             Some((256.0, 0.0, 512.0, 256.0)),
             "a single offset tile spans its own width"
         );
         assert_eq!(
-            tile_patch_bounds(&identity, 4096.0, 1024.0, &[tile(0, 0), tile(256, 0)]),
+            tile_patch_bounds(&identity, 4096.0, 1024.0, &[tile(0, 0), tile(256, 0)], 0.0),
             Some((0.0, 0.0, 512.0, 256.0)),
             "two adjacent tiles span 512 px, not 768"
         );
@@ -2283,8 +2285,21 @@ mod tests {
             ..identity
         };
         assert_eq!(
-            tile_patch_bounds(&offset, 4096.0, 1024.0, &[tile(0, 0), tile(256, 0)]),
+            tile_patch_bounds(&offset, 4096.0, 1024.0, &[tile(0, 0), tile(256, 0)], 0.0),
             Some((100.0, 40.0, 612.0, 296.0))
+        );
+        let magnified = Transform2D {
+            scale_x: 8.0,
+            scale_y: 8.0,
+            ..identity
+        };
+        let plain = tile_patch_bounds(&magnified, 4096.0, 1024.0, &[tile(512, 0)], 0.0)
+            .expect("plain bounds");
+        let widened = tile_patch_bounds(&magnified, 4096.0, 1024.0, &[tile(512, 0)], 2.0)
+            .expect("widened bounds");
+        assert!(
+            widened.2 - widened.0 >= plain.2 - plain.0 + 16.0,
+            "two layer pixels become 16 document pixels at scale 8: {plain:?} vs {widened:?}"
         );
     }
 

@@ -4205,7 +4205,6 @@ fn modern_crop_preview_updates_mid_drag_while_a_newer_frame_renders(
             .expect("the second frame is rendering")
     });
 
-    // The drag continues while the second frame is still gated.
     content.update(cx, |app, cx| {
         app.state_for_test()
             .update(cx, |state, _| state.crop.offset = (11.0, -5.0));
@@ -4236,6 +4235,70 @@ fn modern_crop_preview_updates_mid_drag_while_a_newer_frame_renders(
     content.update(cx, |app, _| {
         assert_eq!(app.crop_preview_running, None);
         assert_eq!(app.crop_preview_displayed_key.as_ref(), Some(&key_c));
+    });
+}
+
+#[gpui_kit::test]
+fn modern_crop_preview_keeps_an_exact_current_frame_over_a_superseded_one(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(4, 4, cx).expect("blank document");
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Crop;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some([0.0, 0.0, 4.0, 4.0]);
+                state.crop.offset = (5.0, -3.0);
+                state.crop.rotation = 17.0;
+            });
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    let shown_a = content.update(cx, |app, _| {
+        app.crop_preview_displayed_key
+            .clone()
+            .expect("the first preview landed")
+    });
+
+    let (release_b, gate_b) = futures::channel::oneshot::channel();
+    content.update(cx, |app, _| app.crop_preview_test_gate = Some(gate_b));
+    content.update(cx, |app, cx| {
+        app.state_for_test()
+            .update(cx, |state, _| state.crop.offset = (8.0, -4.0));
+        cx.notify();
+    });
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+        .expect("test window remains open");
+
+    // Back to the exact crop A is already showing.
+    content.update(cx, |app, cx| {
+        app.state_for_test()
+            .update(cx, |state, _| state.crop.offset = (5.0, -3.0));
+        cx.notify();
+    });
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+        .expect("test window remains open");
+    let (_release_catchup, gate_catchup) = futures::channel::oneshot::channel();
+    content.update(cx, |app, _| app.crop_preview_test_gate = Some(gate_catchup));
+
+    release_b.send(()).expect("the second frame is gated");
+    cx.run_until_parked();
+    content.update(cx, |app, _| {
+        assert_eq!(
+            app.crop_preview_displayed_key.as_ref(),
+            Some(&shown_a),
+            "the superseded frame must not replace the exact-current preview"
+        );
+        assert_eq!(
+            app.crop_preview_running, None,
+            "an exact-current preview needs no catch-up render"
+        );
     });
 }
 

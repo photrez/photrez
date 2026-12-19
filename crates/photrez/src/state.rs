@@ -264,8 +264,12 @@ pub type BoundsCell = std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_k
 /// A pointer capture held across renders while a drag is in flight.
 pub type CaptureCell = std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>;
 /// A bar-slider pointer capture: the owning slider and its captured hitbox.
-pub type SliderCaptureCell =
-    std::rc::Rc<std::cell::Cell<Option<(SliderTarget, gpui_kit::HitboxId)>>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SliderCapture {
+    pub target: SliderTarget,
+    pub hitbox_id: gpui_kit::HitboxId,
+}
+pub type SliderCaptureCell = std::rc::Rc<std::cell::Cell<Option<SliderCapture>>>;
 
 /// The five settings the brush and the eraser each own.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -72,6 +72,7 @@ pub(crate) struct TransformDrag {
     pub mode: TransformMode,
     pub start_doc: Point,
     pub preview: Transform2D,
+    pub lock_position: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -296,6 +297,7 @@ impl App {
         if blocked {
             return false;
         }
+        let lock_position = effective_lock_position(&layer);
         self.clear_queued_transform_drag_update();
         self.invalidate_transform_preview();
         self.transform_drag = Some(TransformDrag {
@@ -308,6 +310,7 @@ impl App {
                 x: point.0,
                 y: point.1,
             },
+            lock_position,
             preview: layer.transform,
         });
         true
@@ -541,6 +544,11 @@ impl App {
                 }
             }
         };
+        // A position lock keeps X/Y through a resize; only the scale commits.
+        if matches!(drag.mode, TransformMode::Resize(_)) && drag.lock_position {
+            next.x = drag.start.x;
+            next.y = drag.start.y;
+        }
         self.snap_guides.clear();
         if matches!(drag.mode, TransformMode::Move)
             && !bypass_snap
