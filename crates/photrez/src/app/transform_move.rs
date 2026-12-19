@@ -49,6 +49,8 @@ pub(crate) enum TransformMode {
 pub(crate) struct GroupMember {
     pub id: String,
     pub start: Transform2D,
+    pub width: f64,
+    pub height: f64,
     pub lock_position: bool,
     pub lock_rotation: bool,
     pub background: bool,
@@ -104,6 +106,24 @@ fn mode_for_handle(handle: Handle) -> TransformMode {
         Handle::Move => TransformMode::Move,
         Handle::Rotate => TransformMode::Rotate,
         other => TransformMode::Resize(other),
+    }
+}
+
+/// Rotate a member's centre about the group centre, adding the delta to its own rotation.
+fn rotated_member(member: &GroupMember, group_center: Point, delta: f64) -> Transform2D {
+    let radians = delta * crate::app::transform_geometry::DEG;
+    let (cos, sin) = (radians.cos(), radians.sin());
+    let half_w = member.width * member.start.scale_x.abs() / 2.0;
+    let half_h = member.height * member.start.scale_y.abs() / 2.0;
+    let relative_x = member.start.x + half_w - group_center.x;
+    let relative_y = member.start.y + half_h - group_center.y;
+    let new_x = relative_x * cos - relative_y * sin;
+    let new_y = relative_x * sin + relative_y * cos;
+    Transform2D {
+        x: group_center.x + new_x - half_w,
+        y: group_center.y + new_y - half_h,
+        rotation: member.start.rotation + delta,
+        ..member.start.clone()
     }
 }
 
@@ -449,6 +469,8 @@ impl App {
             members.push(GroupMember {
                 id: layer.id.clone(),
                 start: layer.transform.clone(),
+                width: frame_w,
+                height: frame_h,
                 lock_position: effective_lock_position(layer),
                 lock_rotation: effective_lock_rotation(layer),
                 background: layer.is_background.unwrap_or(false),
@@ -785,23 +807,12 @@ impl App {
             }
             TransformMode::Rotate => {
                 let delta = apply_rotation_drag(group_center, drag.start_doc, doc, 0.0, shift);
-                let radians = delta * crate::app::transform_geometry::DEG;
-                let (cos, sin) = (radians.cos(), radians.sin());
                 drag.members
                     .iter()
                     .map(|member| {
-                        let relative_x = member.start.x - group_center.x;
-                        let relative_y = member.start.y - group_center.y;
-                        let new_x = relative_x * cos - relative_y * sin;
-                        let new_y = relative_x * sin + relative_y * cos;
                         (
                             member.id.clone(),
-                            Transform2D {
-                                x: group_center.x + new_x,
-                                y: group_center.y + new_y,
-                                rotation: member.start.rotation + delta,
-                                ..member.start.clone()
-                            },
+                            rotated_member(member, group_center, delta),
                         )
                     })
                     .collect()
@@ -1096,5 +1107,42 @@ impl App {
         }
         cx.notify();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(x: f64, y: f64, size: f64) -> GroupMember {
+        GroupMember {
+            id: "member".to_string(),
+            start: Transform2D {
+                x,
+                y,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
+            },
+            width: size,
+            height: size,
+            lock_position: false,
+            lock_rotation: false,
+            background: false,
+        }
+    }
+
+    /// A quarter turn orbits the member centre, not its top-left corner.
+    #[test]
+    fn group_rotation_orbits_the_member_centre() {
+        let member = member(100.0, 100.0, 100.0);
+        let group_center = Point { x: 250.0, y: 150.0 };
+        let rotated = rotated_member(&member, group_center, 90.0);
+        let centre = (rotated.x + 50.0, rotated.y + 50.0);
+        assert!((centre.0 - 250.0).abs() < 1e-6, "centre x {centre:?}");
+        assert!((centre.1 - 50.0).abs() < 1e-6, "centre y {centre:?}");
+        assert!((rotated.rotation - 90.0).abs() < 1e-6);
     }
 }
