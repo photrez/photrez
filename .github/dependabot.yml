@@ -4,18 +4,57 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 10
-    # A new release is not pulled in on the day it appears. The default
-    # cooldown is three days; seven gives a compromised version time to be
-    # withdrawn.
+      day: "monday"
+      time: "06:00"
+      timezone: "Asia/Jakarta"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    # Seven days lets a compromised release be withdrawn before it is pulled.
     cooldown:
       default-days: 7
+    groups:
+      rust-non-breaking:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # Pinned to the gpui-fast patch.
+      - dependency-name: "gpui-kit"
+      - dependency-name: "gpui-component"
+      # Coupled to the gpui-kit dependency tree.
+      - dependency-name: "windows-sys"
+        versions: [">= 0.53.0"]
+      - dependency-name: "windows"
+        versions: [">= 0.63.0"]
+      # Exact-pinned contracts.
+      - dependency-name: "zip"
+        versions: [">= 10.0.0"]
+      - dependency-name: "rmcp"
+        versions: [">= 3.12.0"]
+      # Pre-1.0 crates break on minor bumps.
+      - dependency-name: "tiny-skia"
+        versions: [">= 0.12.0"]
+      - dependency-name: "cosmic-text"
+        versions: [">= 0.20.0"]
 
   - package-ecosystem: "github-actions"
-    # Keeps configured workflow actions current.
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 10
+      day: "monday"
+      time: "06:00"
+      timezone: "Asia/Jakarta"
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "ci"
+      include: "scope"
     cooldown:
       default-days: 7
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns:
+          - "*"
