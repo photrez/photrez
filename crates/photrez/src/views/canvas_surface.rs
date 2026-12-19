@@ -145,32 +145,35 @@ impl Element for CanvasPointerSurface {
         let hover_bounds = Rc::clone(&self.bounds);
         let hover_hitbox = hitbox.clone();
         let hover_doc = self.doc_size;
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            if !hover_hitbox.contains(&event.position) {
-                if let Some(app) = hover_app.upgrade() {
-                    app.update(cx, |app, cx| {
-                        app.canvas_hover_end(cx);
-                    });
-                    // macOS hides through NSCursor in the app's cursor module;
-                    // Windows uses its native hidden mode. Only the Linux and
-                    // FreeBSD backends use the toolkit's persistent flag.
-                    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-                        cx.set_pointer_hidden(false);
-                    }
+            // `is_hovered_at`, not the geometric rect: a popover above owns the pointer.
+            let Some(app) = hover_app.upgrade() else {
+                return;
+            };
+            if !hover_hitbox.is_hovered_at(event.position, window) {
+                app.update(cx, |app, cx| {
+                    app.canvas_hover_end(cx);
+                });
+                // macOS hides through NSCursor; only Linux/FreeBSD use this flag.
+                if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+                    cx.set_pointer_hidden(false);
                 }
                 return;
             }
-            if let Some(app) = hover_app.upgrade() {
-                let hidden = app.update(cx, |app, cx| {
-                    app.canvas_hover(event, &hover_bounds, hover_doc, cx);
-                    app.system_pointer_hidden_for_gpui()
-                });
-                if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-                    cx.set_pointer_hidden(hidden);
+            let hidden = app.update(cx, |app, cx| {
+                // A popover that lets the move through still ends the hover first.
+                if app.state.read(cx).overlay_owns_canvas() {
+                    app.canvas_hover_end(cx);
+                    return false;
                 }
+                app.canvas_hover(event, &hover_bounds, hover_doc, cx);
+                app.system_pointer_hidden_for_gpui()
+            });
+            if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+                cx.set_pointer_hidden(hidden);
             }
         });
 

@@ -664,3 +664,41 @@ fn locking_the_primary_layer_cancels_the_opacity_drag(cx: &mut gpui_kit::TestApp
     })
     .expect("test window remains open");
 }
+/// A short window clips the Properties column and the wheel scrolls it.
+#[gpui_kit::test]
+fn properties_panel_scrolls_under_the_wheel(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.simulate_window_resize(
+        window.into(),
+        gpui_kit::size(gpui_kit::px(1366.), gpui_kit::px(500.)),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Properties;
+            });
+        });
+        window.render_frame(cx);
+        let before = window.find("prop-constrain-ratio").bounds();
+        let panel = window.find("inspector-body-properties").bounds();
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position: panel.center(),
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-120.),
+                )),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let after = window.find("prop-constrain-ratio").bounds();
+        assert!(
+            after.origin.y < before.origin.y,
+            "the wheel scrolls the Properties column: {before:?} -> {after:?}"
+        );
+    })
+    .expect("test window remains open");
+}

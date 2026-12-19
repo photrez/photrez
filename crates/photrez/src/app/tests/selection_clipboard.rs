@@ -2,7 +2,7 @@
 // cut clears the mask and undo brings the pixels back, delete clears only masked pixels,
 // and a paste into a second document adds the clipboard there.
 
-use super::canvas_input::{history_cursor, pixels};
+use super::canvas_input::{history_cursor, pixels, set_tool};
 use super::selection::{history_rows, set_selection};
 use super::*;
 use gpui_kit::test::TestWindowExt as _;
@@ -224,6 +224,77 @@ fn cross_document_paste_adds_the_clipboard_to_the_active_document(
         assert!(
             !source_labels.iter().any(|label| label == "Paste"),
             "the paste belongs to the target document's history"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Paste follows the clipboard after Deselect, and the grid splits 228px evenly.
+#[gpui_kit::test]
+fn selection_overflow_pastes_from_the_clipboard_after_deselect(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        set_selection(&content, cx, 0.0, 0.0, 1.0, 1.0);
+        content.update(cx, |app, cx| {
+            app.copy_selection(cx).expect("copy arms the clipboard");
+            app.deselect(cx).expect("deselect clears the marquee");
+        });
+        assert!(
+            content.read(cx).core_selection_for_test().is_none(),
+            "the clipboard outlives the selection"
+        );
+        window.render_frame(cx);
+
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+
+        let layers_before = content
+            .read(cx)
+            .active_core_layer_count_for_test()
+            .expect("fixture layer count");
+        window.click("opt-sel-paste", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .active_core_layer_count_for_test()
+                .expect("fixture layer count"),
+            layers_before + 1,
+            "Paste stays live with a clipboard and no selection"
+        );
+
+        let panel = window.find("opt-more-panel").bounds();
+        assert!(
+            panel.size.width >= gpui_kit::px(228.0),
+            "the selection popover is wide enough for two columns: {panel:?}"
+        );
+        let right = panel.origin.x + panel.size.width;
+        for id in [
+            "opt-sel-cut",
+            "opt-sel-copy",
+            "opt-sel-paste",
+            "opt-sel-invert",
+            "opt-sel-delete",
+            "opt-sel-deselect",
+        ] {
+            let cell = window.find(id).bounds();
+            assert!(
+                cell.origin.x >= panel.origin.x && cell.origin.x + cell.size.width <= right,
+                "{id} stays inside the popover border: {cell:?} in {panel:?}"
+            );
+            assert!(
+                cell.size.width >= gpui_kit::px(100.0),
+                "{id} takes its half of the 228px grid: {cell:?}"
+            );
+        }
+
+        let source = include_str!("../../views/option_bar/variants.rs");
+        assert!(
+            source.contains("tools.options.deleteSelection"),
+            "the overflow delete row is labelled as clearing the selection"
         );
     })
     .expect("test window remains open");

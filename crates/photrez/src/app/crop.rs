@@ -515,6 +515,10 @@ impl App {
             self.select_confirm(cx);
             return;
         }
+        // Enter outside the Crop tool is not a crop command: no error line.
+        if self.state.read(cx).active_tool != ToolId::Crop {
+            return;
+        }
         let result = self.apply_crop(cx);
         match result {
             Ok(()) => self.set_status_error(None, cx),

@@ -219,20 +219,16 @@ impl App {
             ),
             KeyBinding::new("home", layer_nav::LayersPanelFirst, Some("LayersPanel")),
             KeyBinding::new("end", layer_nav::LayersPanelLast, Some("LayersPanel")),
-            KeyBinding::new("ctrl-z", history::UndoDocument, Some("Canvas")),
-            KeyBinding::new("ctrl-shift-z", history::RedoDocument, Some("Canvas")),
-            KeyBinding::new("ctrl-y", history::RedoDocument, Some("Canvas")),
-            KeyBinding::new("ctrl-0", viewport::FitToScreenAction, Some("Canvas")),
-            KeyBinding::new("ctrl-1", viewport::ActualSizeAction, Some("Canvas")),
-            KeyBinding::new(
-                "ctrl-alt-0",
-                viewport::ZoomToSelectionAction,
-                Some("Canvas"),
-            ),
-            KeyBinding::new("ctrl-=", viewport::ZoomInAction, Some("Canvas")),
-            KeyBinding::new("ctrl-shift-=", viewport::ZoomInAction, Some("Canvas")),
-            KeyBinding::new("ctrl--", viewport::ZoomOutAction, Some("Canvas")),
-            KeyBinding::new("ctrl-shift--", viewport::ZoomOutAction, Some("Canvas")),
+            KeyBinding::new("ctrl-z", history::UndoDocument, None),
+            KeyBinding::new("ctrl-shift-z", history::RedoDocument, None),
+            KeyBinding::new("ctrl-y", history::RedoDocument, None),
+            KeyBinding::new("ctrl-0", viewport::FitToScreenAction, None),
+            KeyBinding::new("ctrl-1", viewport::ActualSizeAction, None),
+            KeyBinding::new("ctrl-alt-0", viewport::ZoomToSelectionAction, None),
+            KeyBinding::new("ctrl-=", viewport::ZoomInAction, None),
+            KeyBinding::new("ctrl-shift-=", viewport::ZoomInAction, None),
+            KeyBinding::new("ctrl--", viewport::ZoomOutAction, None),
+            KeyBinding::new("ctrl-shift--", viewport::ZoomOutAction, None),
             KeyBinding::new("enter", crop::ApplyCropAction, Some("Canvas")),
             KeyBinding::new("left", crop::NudgeCropLeft, Some("Canvas")),
             KeyBinding::new("right", crop::NudgeCropRight, Some("Canvas")),
@@ -242,33 +238,21 @@ impl App {
             KeyBinding::new("shift-right", crop::NudgeCropRightLarge, Some("Canvas")),
             KeyBinding::new("shift-up", crop::NudgeCropUpLarge, Some("Canvas")),
             KeyBinding::new("shift-down", crop::NudgeCropDownLarge, Some("Canvas")),
-            KeyBinding::new("ctrl-j", layers::DuplicateLayerAction, Some("Canvas")),
-            KeyBinding::new("ctrl-shift-n", NewLayerAction, Some("Canvas")),
-            KeyBinding::new("ctrl-alt-a", SelectAllLayersAction, Some("Canvas")),
-            KeyBinding::new("ctrl-shift-alt-e", StampVisibleAction, Some("Canvas")),
-            KeyBinding::new(
-                "ctrl-shift-;",
-                tool_settings::ToggleSnapAction,
-                Some("Canvas"),
-            ),
-            KeyBinding::new("ctrl-e", layers::MergeLayerDownAction, Some("Canvas")),
-            KeyBinding::new(
-                "ctrl-shift-e",
-                layers::FlattenDocumentAction,
-                Some("Canvas"),
-            ),
+            KeyBinding::new("ctrl-j", layers::DuplicateLayerAction, None),
+            KeyBinding::new("ctrl-shift-n", NewLayerAction, None),
+            KeyBinding::new("ctrl-alt-a", SelectAllLayersAction, None),
+            KeyBinding::new("ctrl-shift-alt-e", StampVisibleAction, None),
+            KeyBinding::new("ctrl-shift-;", tool_settings::ToggleSnapAction, None),
+            KeyBinding::new("ctrl-e", layers::MergeLayerDownAction, None),
+            KeyBinding::new("ctrl-shift-e", layers::FlattenDocumentAction, None),
             KeyBinding::new("ctrl-a", selection::SelectAllAction, Some("Canvas")),
-            KeyBinding::new("ctrl-d", selection::DeselectAction, Some("Canvas")),
+            KeyBinding::new("ctrl-d", selection::DeselectAction, None),
             KeyBinding::new(
                 "ctrl-t",
                 selection::ToggleSelectionEditModeAction,
                 Some("Canvas"),
             ),
-            KeyBinding::new(
-                "ctrl-shift-i",
-                selection::InvertSelectionAction,
-                Some("Canvas"),
-            ),
+            KeyBinding::new("ctrl-shift-i", selection::InvertSelectionAction, None),
             KeyBinding::new("ctrl-c", selection::CopySelectionAction, Some("Canvas")),
             KeyBinding::new("ctrl-x", selection::CutSelectionAction, Some("Canvas")),
             KeyBinding::new("ctrl-v", selection::PasteSelectionAction, Some("Canvas")),
@@ -278,6 +262,8 @@ impl App {
                 selection::DeleteSelectionAction,
                 Some("Canvas"),
             ),
+            KeyBinding::new("alt-backspace", FillForegroundAction, None),
+            KeyBinding::new("ctrl-backspace", FillBackgroundAction, None),
             KeyBinding::new("[", canvas_input::DecreaseBrushSize, Some("Canvas")),
             KeyBinding::new("]", canvas_input::IncreaseBrushSize, Some("Canvas")),
             KeyBinding::new(
@@ -600,13 +586,32 @@ impl App {
             cx,
             App::cancel_canvas_gesture_action,
         );
-        register_global_action::<history::UndoDocument>(cx, App::undo_document_action);
-        register_global_action::<history::RedoDocument>(cx, App::redo_document_action);
-        register_global_action::<viewport::ZoomInAction>(cx, App::zoom_in_action);
-        register_global_action::<viewport::ZoomOutAction>(cx, App::zoom_out_action);
-        register_global_action::<viewport::FitToScreenAction>(cx, App::fit_to_screen_action);
-        register_global_action::<viewport::ActualSizeAction>(cx, App::actual_size_action);
-        register_global_action::<viewport::ZoomToSelectionAction>(
+        // A live text editor owns Ctrl+Z/Y; the other guarded shortcuts stand down during input.
+        register_global_action::<history::UndoDocument>(cx, |app, action, cx| {
+            if app.state.read(cx).text_edit.is_some() {
+                app.text_edit_undo(false, cx);
+                return;
+            }
+            if app.shortcut_input_blocked(cx) {
+                return;
+            }
+            app.undo_document_action(action, cx);
+        });
+        register_global_action::<history::RedoDocument>(cx, |app, action, cx| {
+            if app.state.read(cx).text_edit.is_some() {
+                app.text_edit_undo(true, cx);
+                return;
+            }
+            if app.shortcut_input_blocked(cx) {
+                return;
+            }
+            app.redo_document_action(action, cx);
+        });
+        register_guarded_action::<viewport::ZoomInAction>(cx, App::zoom_in_action);
+        register_guarded_action::<viewport::ZoomOutAction>(cx, App::zoom_out_action);
+        register_guarded_action::<viewport::FitToScreenAction>(cx, App::fit_to_screen_action);
+        register_guarded_action::<viewport::ActualSizeAction>(cx, App::actual_size_action);
+        register_guarded_action::<viewport::ZoomToSelectionAction>(
             cx,
             App::zoom_to_selection_action,
         );
@@ -619,20 +624,20 @@ impl App {
         register_global_action::<crop::NudgeCropRightLarge>(cx, App::nudge_crop_right_large);
         register_global_action::<crop::NudgeCropUpLarge>(cx, App::nudge_crop_up_large);
         register_global_action::<crop::NudgeCropDownLarge>(cx, App::nudge_crop_down_large);
-        register_global_action::<layers::DuplicateLayerAction>(cx, App::duplicate_layer_action);
-        register_global_action::<layers::NewLayerAction>(cx, App::new_layer_action);
-        register_global_action::<layers::SelectAllLayersAction>(cx, App::select_all_layers_action);
-        register_global_action::<layers::StampVisibleAction>(cx, App::stamp_visible_action);
-        register_global_action::<tool_settings::ToggleSnapAction>(cx, App::toggle_snap_action);
-        register_global_action::<layers::MergeLayerDownAction>(cx, App::merge_layer_down_action);
-        register_global_action::<layers::FlattenDocumentAction>(cx, App::flatten_document_action);
+        register_guarded_action::<layers::DuplicateLayerAction>(cx, App::duplicate_layer_action);
+        register_guarded_action::<layers::NewLayerAction>(cx, App::new_layer_action);
+        register_guarded_action::<layers::SelectAllLayersAction>(cx, App::select_all_layers_action);
+        register_guarded_action::<layers::StampVisibleAction>(cx, App::stamp_visible_action);
+        register_guarded_action::<tool_settings::ToggleSnapAction>(cx, App::toggle_snap_action);
+        register_guarded_action::<layers::MergeLayerDownAction>(cx, App::merge_layer_down_action);
+        register_guarded_action::<layers::FlattenDocumentAction>(cx, App::flatten_document_action);
         register_global_action::<selection::SelectAllAction>(cx, App::select_all_action);
-        register_global_action::<selection::DeselectAction>(cx, App::deselect_action);
+        register_guarded_action::<selection::DeselectAction>(cx, App::deselect_action);
         register_global_action::<selection::ToggleSelectionEditModeAction>(
             cx,
             App::toggle_selection_edit_mode_action,
         );
-        register_global_action::<selection::InvertSelectionAction>(
+        register_guarded_action::<selection::InvertSelectionAction>(
             cx,
             App::invert_selection_action,
         );
@@ -643,6 +648,8 @@ impl App {
             cx,
             App::delete_selection_action,
         );
+        register_guarded_action::<FillForegroundAction>(cx, App::fill_foreground_action);
+        register_guarded_action::<FillBackgroundAction>(cx, App::fill_background_action);
         if let Some(path) = open_path {
             let result = match app.file_io.clone() {
                 Some(file_io) => app.open_startup_document(&path, file_io.as_ref(), cx),

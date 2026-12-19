@@ -1,7 +1,8 @@
 use super::canvas_input::{
-    drag_doc, layer_rows, mount_archive_app, page, pixels, select_layer, set_tool, tab_to_canvas,
-    window_point,
+    drag_doc, history_cursor, layer_rows, mount_archive_app, page, pixels, select_layer, set_tool,
+    tab_to_canvas, window_point,
 };
+use super::selection::{set_selection, status_error};
 use super::*;
 use crate::state::ToolId;
 use gpui_kit::test::TestWindowExt as _;
@@ -1094,7 +1095,7 @@ fn brush_bar_numeric_fields_are_live(cx: &mut gpui_kit::TestAppContext) {
 
         set_tool(&content, cx, ToolId::Eraser, 1.0);
         window.render_frame(cx);
-        // The overflow panel stays open across the tool switch.
+        // The overflow panel stays open across a direct state switch.
         window.click("opt-brush-smoothing", cx);
         window.press("3", cx);
         window.press("0", cx);
@@ -1148,6 +1149,53 @@ fn select_supports_arrow_navigation_and_click_away(cx: &mut gpui_kit::TestAppCon
         assert!(
             !content.read(cx).state_for_test().read(cx).more_open,
             "clicking the canvas closes the overflow panel too"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn switching_tools_closes_the_overflow_and_select_popovers(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        window.render_frame(cx);
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        assert!(
+            content.read(cx).state_for_test().read(cx).more_open,
+            "the overflow panel is open"
+        );
+        assert!(window.try_find("opt-more-panel").is_some());
+
+        tab_to_canvas(window, cx);
+        window.press("v", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert!(
+            !state.more_open,
+            "the tool switch closes the overflow panel"
+        );
+        assert!(
+            window.try_find("opt-more-panel").is_none(),
+            "no stale overflow panel survives the switch"
+        );
+
+        window.press("m", cx);
+        window.render_frame(cx);
+        window.click("opt-select-shape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).open_select,
+            Some("opt-select-shape")
+        );
+        window.press("v", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).open_select,
+            None,
+            "the tool switch closes the shape dropdown"
         );
     })
     .expect("test window remains open");
@@ -1230,6 +1278,259 @@ fn move_with_one_selected_layer_paints_the_rest_transform_frame(cx: &mut gpui_ki
             .expect("Move at rest draws the frame a group selection draws");
         assert_eq!(frame.corners.len(), 4);
         assert_eq!(frame.handles.len(), 8);
+    })
+    .expect("test window remains open");
+}
+
+/// Enter belongs to Crop only and leaves no error line or history entry outside it.
+#[gpui_kit::test]
+fn enter_outside_crop_is_a_silent_no_op(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        let cursor_before = history_cursor(&content, cx);
+        let layers_before = content.read(cx).state_for_test().read(cx).layers.len();
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            status_error(&content, cx),
+            None,
+            "Enter outside Crop must not write an error line"
+        );
+        assert_eq!(history_cursor(&content, cx), cursor_before);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).layers.len(),
+            layers_before
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Delete clears the pixel selection first, then the selected layer.
+#[gpui_kit::test]
+fn delete_prefers_the_pixel_selection_then_the_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        window.render_frame(cx);
+        set_selection(&content, cx, 0.0, 0.0, 1.0, 1.0);
+        tab_to_canvas(window, cx);
+        let layers_before = content
+            .read(cx)
+            .active_core_layer_count_for_test()
+            .expect("fixture layer count");
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .active_core_layer_count_for_test()
+                .expect("fixture layer count"),
+            layers_before,
+            "a pixel selection deletes pixels, not the layer"
+        );
+
+        content.update(cx, |app, cx| {
+            app.deselect(cx).expect("deselect");
+            app.add_empty_layer(cx);
+            let top = app
+                .state_for_test()
+                .read(cx)
+                .layers
+                .first()
+                .map(|row| row.id)
+                .expect("the new layer is on top");
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = top;
+                state.selected_layers = vec![top];
+            });
+        });
+        window.render_frame(cx);
+        let with_layer = content
+            .read(cx)
+            .active_core_layer_count_for_test()
+            .expect("fixture layer count");
+        assert_eq!(with_layer, layers_before + 1);
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .active_core_layer_count_for_test()
+                .expect("fixture layer count"),
+            layers_before,
+            "without a pixel selection Delete removes the selected layer"
+        );
+
+        // The Background guard survives the new routing.
+        content.update(cx, |app, cx| {
+            app.add_empty_layer(cx);
+            let background = app
+                .state_for_test()
+                .read(cx)
+                .layers
+                .iter()
+                .find(|row| row.name == "Background")
+                .map(|row| row.id)
+                .expect("background row");
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = background;
+                state.selected_layers = vec![background];
+            });
+            app.set_status_error(None, cx);
+        });
+        window.render_frame(cx);
+        let guarded = content
+            .read(cx)
+            .active_core_layer_count_for_test()
+            .expect("fixture layer count");
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .active_core_layer_count_for_test()
+                .expect("fixture layer count"),
+            guarded,
+            "the Background cannot be deleted"
+        );
+        assert!(
+            status_error(&content, cx)
+                .as_deref()
+                .is_some_and(|error| error.contains("background")),
+            "the Background refusal is reported: {:?}",
+            status_error(&content, cx)
+        );
+
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers.clear();
+            });
+            app.set_status_error(None, cx);
+        });
+        window.render_frame(cx);
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            status_error(&content, cx),
+            None,
+            "Delete with nothing selected is silent"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Promoted chords fire off-canvas and stand down while a numeric field is open.
+#[gpui_kit::test]
+fn ctrl_j_duplicates_off_canvas_but_not_while_a_field_is_open(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("layer-row-0", cx);
+        window.render_frame(cx);
+        let before = content.read(cx).state_for_test().read(cx).layers.len();
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).layers.len(),
+            before + 1,
+            "Ctrl+J works with focus in the Layers panel"
+        );
+
+        let after = content.read(cx).state_for_test().read(cx).layers.len();
+        window.click("prop-x", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .num_field
+                .is_some(),
+            "the numeric field is open"
+        );
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).layers.len(),
+            after,
+            "Ctrl+J stands down while a numeric field owns the keys"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Fill Foreground/Background paint the mask; a locked layer refuses.
+#[gpui_kit::test]
+fn fill_foreground_and_background_respect_the_mask_and_locks(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(4, 4, cx).expect("blank document");
+            app.state_for_test().update(cx, |state, _| {
+                state.fg_color = [255, 0, 0, 255];
+                state.bg_color = [0, 0, 255, 255];
+            });
+        });
+        set_selection(&content, cx, 0.0, 0.0, 2.0, 2.0);
+        tab_to_canvas(window, cx);
+        let (_, _, before) = pixels(&content, cx);
+
+        window.press("alt-backspace", cx);
+        window.render_frame(cx);
+        let (_, _, filled) = pixels(&content, cx);
+        assert_eq!(&filled[0..4], &[255, 0, 0, 255], "the mask fills with FG");
+        for index in [2usize, 8, 10] {
+            let at = index * 4;
+            assert_eq!(&filled[at..at + 4], &before[at..at + 4], "outside the mask");
+        }
+        assert_eq!(
+            &filled[(2 * 4 + 2) * 4..(2 * 4 + 2) * 4 + 4],
+            &before[(2 * 4 + 2) * 4..(2 * 4 + 2) * 4 + 4],
+            "the mask stops at its 2x2 box"
+        );
+
+        window.press("ctrl-backspace", cx);
+        window.render_frame(cx);
+        let (_, _, background) = pixels(&content, cx);
+        assert_eq!(
+            &background[0..4],
+            &[0, 0, 255, 255],
+            "the mask fills with BG"
+        );
+
+        let core_id = content
+            .read(cx)
+            .active_core_layer_ids_for_test()
+            .first()
+            .cloned()
+            .expect("one layer");
+        content.update(cx, |app, cx| app.toggle_layer_locked(core_id, cx));
+        window.render_frame(cx);
+        let locked_before = pixels(&content, cx).2;
+        window.press("alt-backspace", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            pixels(&content, cx).2,
+            locked_before,
+            "a locked layer refuses the fill"
+        );
+        assert!(
+            status_error(&content, cx)
+                .as_deref()
+                .is_some_and(|error| error.contains("locked")),
+            "the refusal is reported: {:?}",
+            status_error(&content, cx)
+        );
     })
     .expect("test window remains open");
 }

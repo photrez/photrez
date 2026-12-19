@@ -335,10 +335,9 @@ impl App {
                 }
             }
         }
-        // A non-active layer under the Move pointer gets a
-        // 1 px accent outline. No drag, marquee or transform session may own the
-        // pointer while it paints.
+        // A non-active layer under the Move pointer gets a 1 px accent outline.
         if state.active_tool == crate::state::ToolId::Move
+            && state.move_auto_select
             && self.pending_gesture.is_none()
             && self.transform_drag.is_none()
             && self.move_marquee.is_none()
@@ -375,12 +374,14 @@ impl App {
                             .and_then(|content| {
                                 content.layers.iter().find(|layer| layer.id == core_id).map(
                                     |layer| {
-                                        (
-                                            layer.transform.x,
-                                            layer.transform.y,
-                                            layer.width * layer.transform.scale_x.abs(),
-                                            layer.height * layer.transform.scale_y.abs(),
+                                        let (frame_w, frame_h) =
+                                            crate::app::transform_geometry::layer_frame_size(layer);
+                                        crate::app::transform_geometry::layer_corners(
+                                            &layer.transform,
+                                            frame_w,
+                                            frame_h,
                                         )
+                                        .map(|corner| [corner.x, corner.y])
                                     },
                                 )
                             });
@@ -484,10 +485,7 @@ impl App {
         })
     }
     #[cfg(test)]
-    pub(crate) fn hover_highlight_for_test(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<(f64, f64, f64, f64)> {
+    pub(crate) fn hover_highlight_for_test(&self, cx: &Context<Self>) -> Option<[[f64; 2]; 4]> {
         self.canvas_overlay(cx).hover_highlight
     }
     #[cfg(test)]

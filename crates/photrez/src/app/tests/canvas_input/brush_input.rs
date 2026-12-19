@@ -266,6 +266,11 @@ fn hovering_a_non_active_layer_paints_the_hover_highlight(cx: &mut gpui_kit::Tes
         });
         set_tool(&content, cx, ToolId::Shape, 1.0);
         drag_doc(window, (100, 100), (10.0, 10.0), (60.0, 60.0), cx);
+        // A quarter turn keeps the square shape but rotates its frame corners.
+        content.update(cx, |app, cx| {
+            app.rotate_selected_layers_90(true, cx)
+                .expect("the shape rotates");
+        });
         set_tool(&content, cx, ToolId::Move, 1.0);
         window.render_frame(cx);
         // Make the Background active so the shape is a hover candidate.
@@ -299,15 +304,33 @@ fn hovering_a_non_active_layer_paints_the_hover_highlight(cx: &mut gpui_kit::Tes
         let highlight = content
             .update(cx, |app, cx| app.hover_highlight_for_test(cx))
             .expect("the hovered shape paints its outline");
-        // Native shape layers are document-sized with the shape params inside
-        // them, so the outline follows the layer box exactly, scaled by
-        // `layer.width * scaleX`.
+        // The rotated frame quad from `layer_frame_size`, not the bitmap box.
+        let expected = [[60.0, 10.0], [60.0, 60.0], [10.0, 60.0], [10.0, 10.0]];
+        for (corner, expected) in highlight.iter().zip(expected) {
+            assert!(
+                (corner[0] - expected[0]).abs() < 1e-4 && (corner[1] - expected[1]).abs() < 1e-4,
+                "corner {corner:?} != {expected:?} in highlight={highlight:?}"
+            );
+        }
+
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.move_auto_select = false);
+        });
+        window.render_frame(cx);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: over_shape,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
         assert!(
-            (highlight.0 - 10.0).abs() < 1e-6
-                && (highlight.1 - 10.0).abs() < 1e-6
-                && (highlight.2 - 100.0).abs() < 1e-6
-                && (highlight.3 - 100.0).abs() < 1e-6,
-            "highlight={highlight:?}"
+            content
+                .update(cx, |app, cx| app.hover_highlight_for_test(cx))
+                .is_none(),
+            "Auto-Select off paints no outline for a layer a click would not select"
         );
 
         // Native shape layers are document-sized, so a point inside the page
@@ -331,6 +354,89 @@ fn hovering_a_non_active_layer_paints_the_hover_highlight(cx: &mut gpui_kit::Tes
                 .update(cx, |app, cx| app.hover_highlight_for_test(cx))
                 .is_none(),
             "empty canvas paints no outline"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A popover over the canvas owns the pointer and ends the canvas hover.
+#[gpui_kit::test]
+fn hovering_a_popover_over_the_canvas_ends_the_hover(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        drag_doc(window, (100, 100), (10.0, 10.0), (60.0, 60.0), cx);
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+        let background = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .find(|row| row.name == "Background")
+            .map(|row| row.id)
+            .expect("background row");
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = background;
+                state.selected_layers = vec![background];
+            });
+        });
+        window.render_frame(cx);
+
+        let (bounds, placement) = page(window, (100, 100));
+        let over_shape = window_point(bounds, placement, (100, 100), 30.0, 30.0);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: over_shape,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .update(cx, |app, cx| app.hover_highlight_for_test(cx))
+                .is_some(),
+            "the bare canvas hovers the shape"
+        );
+
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: over_shape,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .context_menu
+                .is_some(),
+            "the right-click menu is open over the shape"
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: over_shape,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .update(cx, |app, cx| app.hover_highlight_for_test(cx))
+                .is_none(),
+            "the popover above the canvas ends the hover"
         );
     })
     .expect("test window remains open");

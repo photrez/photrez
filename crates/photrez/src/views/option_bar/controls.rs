@@ -202,11 +202,12 @@ pub(super) fn suffix_span(s: &'static str) -> impl IntoElement {
     dim_span(s)
 }
 
-/// A select dropdown in its closed state.
+/// A closed select; a disabled one drops the chevron and dims.
 pub(super) fn select_dropdown(
     icon: Option<&'static [u8]>,
     prefix: Option<&str>,
     value: String,
+    enabled: bool,
 ) -> Div {
     let mut btn = div()
         .h(px(CTRL_H))
@@ -221,6 +222,9 @@ pub(super) fn select_dropdown(
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(500.));
+    if !enabled {
+        btn = btn.opacity(0.4);
+    }
 
     if let Some(data) = icon {
         btn = btn.child(
@@ -246,12 +250,14 @@ pub(super) fn select_dropdown(
             .child(value),
     };
 
-    btn.child(label).child(
-        Icon::default()
-            .data(icons::with_stroke(icons::CHEVRON_DOWN, STROKE_DROPDOWN))
-            .size(px(ICON_SM))
-            .text_color(ZINC),
-    )
+    btn.child(label).when(enabled, |el| {
+        el.child(
+            Icon::default()
+                .data(icons::with_stroke(icons::CHEVRON_DOWN, STROKE_DROPDOWN))
+                .size(px(ICON_SM))
+                .text_color(ZINC),
+        )
+    })
 }
 
 /// Hover tooltip: the control publishes its id on hover and a

@@ -199,7 +199,7 @@ fn inspector_body(
             .flex_1()
             .min_h(px(0.0))
             .overflow_hidden()
-            .child(adjustments_panel::render(state, cx)),
+            .child(adjustments_panel::render(state, layer_thumbs, cx)),
         InspectorTab::Presets => presets_stub(),
         InspectorTab::Properties => {
             v_flex()

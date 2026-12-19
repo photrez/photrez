@@ -991,3 +991,24 @@ fn a_move_after_a_live_write_supersedes_the_retained_value(cx: &mut gpui_kit::Te
     })
     .expect("test window remains open");
 }
+
+/// The Selected Layer card reuses the shared thumbnail, badge included.
+#[gpui_kit::test]
+fn selected_layer_thumbnail_reuses_the_shared_layer_thumb(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Adjustments;
+                state.selected_layer_type = Some("text".to_string());
+            });
+        });
+        window.render_frame(cx);
+        assert!(
+            window.try_find("layer-text-badge").is_some(),
+            "the adjustments thumbnail is the shared one, badge included"
+        );
+    })
+    .expect("test window remains open");
+}

@@ -9,6 +9,9 @@ use photrez_core::document::content::{LayerType, PtzLayer, Transform2D};
 pub(crate) const DEG: f64 = std::f64::consts::PI / 180.0;
 pub(crate) const HANDLE_HIT_PX: f64 = 16.0;
 
+/// Screen-pixel dead band past a handle, kept under the 24px top rotate pin.
+pub(crate) const HANDLE_DEADZONE_PX: f64 = 4.0;
+
 /// The size the selection frame uses for a layer.
 ///
 /// A shape layer's bitmap is document-sized while the drawn rectangle lives in
@@ -309,6 +312,19 @@ fn detect_handle_with_rotate(
         || local.y < rect_y
         || local.y > rect_y + effective_h;
     if outside {
+        // A dead band past the corner handles keeps a resize near-miss from rotating.
+        let dx = (rect_x - local.x)
+            .max(local.x - (rect_x + effective_w))
+            .max(0.0);
+        let dy = (rect_y - local.y)
+            .max(local.y - (rect_y + effective_h))
+            .max(0.0);
+        if dx > 0.0
+            && dy > 0.0
+            && dx.hypot(dy) <= (HANDLE_HIT_PX + HANDLE_DEADZONE_PX) / zoom.max(f64::EPSILON)
+        {
+            return None;
+        }
         let expanded_left = rect_x - rotate_threshold;
         let expanded_top = rect_y - rotate_threshold;
         let expanded_w = effective_w + rotate_threshold * 2.0;
@@ -828,6 +844,32 @@ mod tests {
         assert_eq!(detect_handle(far, &transform, 200.0, 100.0, 1.0), None);
         assert_eq!(
             detect_press_handle(far, &transform, 200.0, 100.0, 1.0),
+            None
+        );
+    }
+
+    #[test]
+    fn the_handle_deadzone_precedes_the_rotate_ring() {
+        let transform = base(|_| {});
+        // 14px diagonally past the NW corner: past the handle, inside the dead band.
+        assert_eq!(
+            detect_press_handle(Point { x: 86.0, y: 86.0 }, &transform, 200.0, 100.0, 1.0),
+            None,
+            "a corner near-miss must not flip from resize to rotate"
+        );
+        // The 24px top rotate pin stays inside the adaptive ring.
+        assert_eq!(
+            detect_press_handle(Point { x: 200.0, y: 76.0 }, &transform, 200.0, 100.0, 1.0),
+            Some(Handle::Rotate)
+        );
+        // Side handles keep their immediate ring: 20px left of the W handle.
+        assert_eq!(
+            detect_press_handle(Point { x: 80.0, y: 150.0 }, &transform, 200.0, 100.0, 1.0),
+            Some(Handle::Rotate)
+        );
+        // Screen px: 9.19 doc px from the corner is 18.4 px at 2x zoom.
+        assert_eq!(
+            detect_press_handle(Point { x: 93.5, y: 93.5 }, &transform, 200.0, 100.0, 2.0),
             None
         );
     }

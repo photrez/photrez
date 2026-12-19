@@ -215,6 +215,12 @@ impl App {
         };
         self.state.update(cx, |state, _| {
             state.active_tool = tool;
+            state.more_open = false;
+            state.open_select = None;
+            state.stroke_popover_open = false;
+            state.text_stroke_popover_open = false;
+            state.crop.ratio_open = false;
+            state.crop.unit_open = false;
             if tool == ToolId::Selection {
                 state.selection_shape = SelectionShape::Rect;
             }

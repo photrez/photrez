@@ -40,23 +40,6 @@ fn section_header(icon: &'static [u8], label: &str, trailing: Option<gpui_kit::A
     row
 }
 
-/// Layer thumbnail frame: 34x34, 1px border, 3px corners. This static
-/// view has no preview bitmap, and the captured layer stores no
-/// bitmap entry, so the empty chrome is the resting content.
-///
-/// The design asks for an accent border here,
-/// but the global border colour resets it to `#333333` (see module docs).
-fn layer_thumb() -> Div {
-    div()
-        .w(px(THUMB))
-        .h(px(THUMB))
-        .rounded(px(R3))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(CHECKER_MEAN)
-        .flex_shrink_0()
-}
-
 fn section_shell() -> Div {
     v_flex()
         .w_full()
@@ -68,7 +51,14 @@ fn section_shell() -> Div {
 }
 
 /// The Selected Layer section.
-pub(super) fn selected_layer_section(name: &str, layer_type: &str, width: u32, height: u32) -> Div {
+pub(super) fn selected_layer_section(
+    name: &str,
+    layer_type: &str,
+    width: u32,
+    height: u32,
+    thumb: Option<&std::sync::Arc<gpui_kit::RenderImage>>,
+    is_text: bool,
+) -> Div {
     section_shell()
         .child(section_header(
             icons::with_stroke(icons::LAYERS, 1.75),
@@ -86,7 +76,7 @@ pub(super) fn selected_layer_section(name: &str, layer_type: &str, width: u32, h
                 .border_color(color::BORDER)
                 .bg(color::FIELD)
                 .p(px(BOX_PAD))
-                .child(layer_thumb())
+                .child(crate::views::layers::layer_thumb(thumb, is_text))
                 .child(
                     v_flex()
                         .flex_1()
