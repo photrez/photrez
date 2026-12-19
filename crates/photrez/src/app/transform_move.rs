@@ -49,6 +49,8 @@ pub(crate) enum TransformMode {
 pub(crate) struct GroupMember {
     pub id: String,
     pub start: Transform2D,
+    pub width: f64,
+    pub height: f64,
     pub lock_position: bool,
     pub lock_rotation: bool,
     pub background: bool,
@@ -104,6 +106,50 @@ fn mode_for_handle(handle: Handle) -> TransformMode {
         Handle::Move => TransformMode::Move,
         Handle::Rotate => TransformMode::Rotate,
         other => TransformMode::Resize(other),
+    }
+}
+
+/// Rotate a member's centre about the group centre, adding the delta to its own rotation.
+fn rotated_member(member: &GroupMember, group_center: Point, delta: f64) -> Transform2D {
+    let radians = delta * crate::app::transform_geometry::DEG;
+    let (cos, sin) = (radians.cos(), radians.sin());
+    let half_w = member.width * member.start.scale_x.abs() / 2.0;
+    let half_h = member.height * member.start.scale_y.abs() / 2.0;
+    let relative_x = member.start.x + half_w - group_center.x;
+    let relative_y = member.start.y + half_h - group_center.y;
+    let new_x = relative_x * cos - relative_y * sin;
+    let new_y = relative_x * sin + relative_y * cos;
+    Transform2D {
+        x: group_center.x + new_x - half_w,
+        y: group_center.y + new_y - half_h,
+        rotation: member.start.rotation + delta,
+        ..member.start.clone()
+    }
+}
+
+/// Whether a group member takes part in a mode's edit.
+fn member_answers_mode(member: &GroupMember, mode: TransformMode) -> bool {
+    match mode {
+        TransformMode::Move => !member.lock_position,
+        TransformMode::Rotate => !member.lock_rotation,
+        TransformMode::Resize(_) => !(member.background && member.lock_position),
+    }
+}
+
+/// Whether a layer accepts a mode's edit: unlocked and not locked on that axis.
+fn layer_answers_mode(
+    layer: &photrez_core::document::content::PtzLayer,
+    mode: TransformMode,
+) -> bool {
+    if layer.locked {
+        return false;
+    }
+    match mode {
+        TransformMode::Move => !effective_lock_position(layer),
+        TransformMode::Rotate => !effective_lock_rotation(layer),
+        TransformMode::Resize(_) => {
+            !(layer.is_background == Some(true) && effective_lock_position(layer))
+        }
     }
 }
 
@@ -257,6 +303,11 @@ impl App {
         self.transform_drag.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn group_frame_for_test(&self, cx: &Context<Self>) -> Option<LayerBounds> {
+        self.group_members(cx).map(|(_, bounds)| bounds)
+    }
+
     /// Start a transform gesture when the pointer hits a handle or the frame of
     /// the selected layer(s) while the Move tool is active.
     pub(crate) fn begin_transform_drag(
@@ -288,13 +339,7 @@ impl App {
         if !self.mode_is_allowed(mode, cx) {
             return false;
         }
-        let blocked = layer.locked
-            || (mode == TransformMode::Move && effective_lock_position(&layer))
-            || (mode == TransformMode::Rotate && effective_lock_rotation(&layer))
-            || (matches!(mode, TransformMode::Resize(_))
-                && layer.is_background == Some(true)
-                && effective_lock_position(&layer));
-        if blocked {
+        if !layer_answers_mode(&layer, mode) {
             return false;
         }
         let lock_position = effective_lock_position(&layer);
@@ -314,6 +359,73 @@ impl App {
             preview: layer.transform,
         });
         true
+    }
+
+    /// The handle a press hits on the active frame: group frame or primary layer.
+    pub(crate) fn active_frame_handle_at(
+        &self,
+        point: (f64, f64),
+        zoom: f64,
+        cx: &Context<Self>,
+    ) -> Option<Handle> {
+        if let Some((_, (x, y, width, height))) = self.group_members(cx) {
+            let group_transform = Transform2D {
+                x,
+                y,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
+            };
+            return detect_press_handle(
+                Point {
+                    x: point.0,
+                    y: point.1,
+                },
+                &group_transform,
+                width,
+                height,
+                zoom,
+            );
+        }
+        let (_, layer) = self.selected_layer_for_cursor(cx).ok()?;
+        let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(&layer);
+        detect_press_handle(
+            Point {
+                x: point.0,
+                y: point.1,
+            },
+            &layer.transform,
+            frame_w,
+            frame_h,
+            zoom,
+        )
+    }
+
+    /// Whether the pointer sits on a resize/rotate handle the active frame would drag.
+    pub(crate) fn active_frame_handle_owns(&self, point: (f64, f64), cx: &Context<Self>) -> bool {
+        if !self.state.read(cx).show_transform_controls {
+            return false;
+        }
+        let zoom = self
+            .effective_camera()
+            .map(|camera| f64::from(camera.zoom))
+            .unwrap_or(1.0);
+        let Some(handle) = self.active_frame_handle_at(point, zoom, cx) else {
+            return false;
+        };
+        let mode = mode_for_handle(handle);
+        if mode == TransformMode::Move || !self.mode_is_allowed(mode, cx) {
+            return false;
+        }
+        if let Some((members, _)) = self.group_members(cx) {
+            return members
+                .iter()
+                .any(|member| member_answers_mode(member, mode));
+        }
+        self.selected_layer_for_cursor(cx)
+            .is_ok_and(|(_, layer)| layer_answers_mode(&layer, mode))
     }
 
     fn group_members(&self, cx: &Context<Self>) -> Option<(Vec<GroupMember>, LayerBounds)> {
@@ -340,16 +452,10 @@ impl App {
         let mut max_y = f64::NEG_INFINITY;
         for id in selected_ids {
             let layer = content.layers.iter().find(|layer| layer.id == id)?;
-            if !layer.visible || layer.locked {
+            if !layer.visible {
                 continue;
             }
-            members.push(GroupMember {
-                id: layer.id.clone(),
-                start: layer.transform.clone(),
-                lock_position: effective_lock_position(layer),
-                lock_rotation: effective_lock_rotation(layer),
-                background: layer.is_background.unwrap_or(false),
-            });
+            // The displayed group frame includes locked layers; edits skip them.
             let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(layer);
             let (x, y, w, h) =
                 crate::app::transform_geometry::layer_aabb(&layer.transform, frame_w, frame_h);
@@ -357,8 +463,20 @@ impl App {
             min_y = min_y.min(y);
             max_x = max_x.max(x + w);
             max_y = max_y.max(y + h);
+            if layer.locked {
+                continue;
+            }
+            members.push(GroupMember {
+                id: layer.id.clone(),
+                start: layer.transform.clone(),
+                width: frame_w,
+                height: frame_h,
+                lock_position: effective_lock_position(layer),
+                lock_rotation: effective_lock_rotation(layer),
+                background: layer.is_background.unwrap_or(false),
+            });
         }
-        if members.len() < 2 || !min_x.is_finite() || !min_y.is_finite() {
+        if members.is_empty() || !min_x.is_finite() || !min_y.is_finite() {
             return None;
         }
         Some((
@@ -406,11 +524,7 @@ impl App {
         if !self.mode_is_allowed(mode, cx) {
             return false;
         }
-        members.retain(|member| match mode {
-            TransformMode::Move => !member.lock_position,
-            TransformMode::Rotate => !member.lock_rotation,
-            TransformMode::Resize(_) => !(member.background && member.lock_position),
-        });
+        members.retain(|member| member_answers_mode(member, mode));
         if members.is_empty() {
             return false;
         }
@@ -693,23 +807,12 @@ impl App {
             }
             TransformMode::Rotate => {
                 let delta = apply_rotation_drag(group_center, drag.start_doc, doc, 0.0, shift);
-                let radians = delta * crate::app::transform_geometry::DEG;
-                let (cos, sin) = (radians.cos(), radians.sin());
                 drag.members
                     .iter()
                     .map(|member| {
-                        let relative_x = member.start.x - group_center.x;
-                        let relative_y = member.start.y - group_center.y;
-                        let new_x = relative_x * cos - relative_y * sin;
-                        let new_y = relative_x * sin + relative_y * cos;
                         (
                             member.id.clone(),
-                            Transform2D {
-                                x: group_center.x + new_x,
-                                y: group_center.y + new_y,
-                                rotation: member.start.rotation + delta,
-                                ..member.start.clone()
-                            },
+                            rotated_member(member, group_center, delta),
                         )
                     })
                     .collect()
@@ -1004,5 +1107,42 @@ impl App {
         }
         cx.notify();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(x: f64, y: f64, size: f64) -> GroupMember {
+        GroupMember {
+            id: "member".to_string(),
+            start: Transform2D {
+                x,
+                y,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
+            },
+            width: size,
+            height: size,
+            lock_position: false,
+            lock_rotation: false,
+            background: false,
+        }
+    }
+
+    /// A quarter turn orbits the member centre, not its top-left corner.
+    #[test]
+    fn group_rotation_orbits_the_member_centre() {
+        let member = member(100.0, 100.0, 100.0);
+        let group_center = Point { x: 250.0, y: 150.0 };
+        let rotated = rotated_member(&member, group_center, 90.0);
+        let centre = (rotated.x + 50.0, rotated.y + 50.0);
+        assert!((centre.0 - 250.0).abs() < 1e-6, "centre x {centre:?}");
+        assert!((centre.1 - 50.0).abs() < 1e-6, "centre y {centre:?}");
+        assert!((rotated.rotation - 90.0).abs() < 1e-6);
     }
 }

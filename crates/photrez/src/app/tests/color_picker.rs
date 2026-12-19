@@ -913,3 +913,24 @@ fn eyedropper_sample_click_while_the_picker_is_open(cx: &mut gpui_kit::TestAppCo
     })
     .expect("test window remains open");
 }
+
+/// The picker is an input surface: a promoted chord must not edit the layer.
+#[gpui_kit::test]
+fn ctrl_j_stands_down_while_the_color_picker_is_open(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("fg-swatch", cx);
+        window.render_frame(cx);
+        assert!(window.find("color-picker").visible());
+        let before = content.read(cx).state_for_test().read(cx).layers.len();
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).layers.len(),
+            before,
+            "the picker owns the keys, so Ctrl+J does not duplicate"
+        );
+    })
+    .expect("test window remains open");
+}

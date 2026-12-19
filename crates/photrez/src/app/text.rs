@@ -116,26 +116,7 @@ impl App {
         let control = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         if control && matches!(key, "z" | "y") {
             let redo = key == "y" || event.keystroke.modifiers.shift;
-            let mut changed = false;
-            self.state.update(cx, |state, _| {
-                let Some(session) = state.text_edit.as_mut() else {
-                    return;
-                };
-                if redo {
-                    if let Some(next) = session.redo_stack.pop() {
-                        session.undo_stack.push(session.content.clone());
-                        session.content = next;
-                        changed = true;
-                    }
-                } else if let Some(previous) = session.undo_stack.pop() {
-                    session.redo_stack.push(session.content.clone());
-                    session.content = previous;
-                    changed = true;
-                }
-            });
-            if changed {
-                self.refresh_text_preview(cx);
-            }
+            self.text_edit_undo(redo, cx);
             return true;
         }
         if key == "escape" {
@@ -189,6 +170,31 @@ impl App {
             self.refresh_text_preview(cx);
         }
         self.state.read(cx).text_edit.is_some()
+    }
+
+    /// Undo (or redo) inside the live text session; true when the buffer changed.
+    pub(crate) fn text_edit_undo(&mut self, redo: bool, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        self.state.update(cx, |state, _| {
+            let Some(session) = state.text_edit.as_mut() else {
+                return;
+            };
+            if redo {
+                if let Some(next) = session.redo_stack.pop() {
+                    session.undo_stack.push(session.content.clone());
+                    session.content = next;
+                    changed = true;
+                }
+            } else if let Some(previous) = session.undo_stack.pop() {
+                session.redo_stack.push(session.content.clone());
+                session.content = previous;
+                changed = true;
+            }
+        });
+        if changed {
+            self.refresh_text_preview(cx);
+        }
+        changed
     }
 
     /// Commit the editor buffer to the layer as one history entry and close.

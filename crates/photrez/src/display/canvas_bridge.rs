@@ -813,15 +813,25 @@ fn canvas_element_inner(
                     }
                 }
             }
-            if let Some(highlight) = overlay.hover_highlight
-                && let Some(rect) =
-                    doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, highlight)
-            {
-                window.paint_quad(outline(
-                    rect,
-                    color::ACCENT.opacity(0.8),
-                    BorderStyle::Solid,
-                ));
+            if let Some(corners) = overlay.hover_highlight {
+                let points: Vec<Option<Point<Pixels>>> = corners
+                    .iter()
+                    .map(|corner| doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, *corner))
+                    .collect();
+                if points.iter().all(Option::is_some) {
+                    let mut path = PathBuilder::stroke(px(1.0));
+                    for (index, point) in points.into_iter().flatten().enumerate() {
+                        if index == 0 {
+                            path.move_to(point);
+                        } else {
+                            path.line_to(point);
+                        }
+                    }
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color::ACCENT.opacity(0.8));
+                    }
+                }
             }
             if let Some(cursor) = overlay.brush_cursor
                 && doc_w > 0.

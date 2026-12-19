@@ -57,6 +57,33 @@ impl App {
         state.active_tool == crate::state::ToolId::Crop && state.crop.rect.is_some()
     }
 
+    /// The window-global history route: input guards win, then text undo, then history.
+    pub(crate) fn history_shortcut(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let (blocked, editing) = {
+            let state = self.state.read(cx);
+            (
+                state.color_picker.is_some()
+                    || state.active_dialog.is_some()
+                    || state.loading.is_some()
+                    || state.num_field.is_some()
+                    || state.crop.edit.is_some(),
+                state.text_edit.is_some(),
+            )
+        };
+        if blocked {
+            return;
+        }
+        if editing {
+            self.text_edit_undo(redo, cx);
+            return;
+        }
+        if redo {
+            self.redo_document_action(&RedoDocument, cx);
+        } else {
+            self.undo_document_action(&UndoDocument, cx);
+        }
+    }
+
     /// Undo enablement: a live
     /// transform session, the crop tool's mini undo, or core history.
     pub(crate) fn can_undo_document(&self, cx: &Context<Self>) -> bool {

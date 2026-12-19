@@ -73,6 +73,66 @@ fn menu_shortcut_bindings_drive_their_commands(cx: &mut gpui_kit::TestAppContext
 }
 
 #[gpui_kit::test]
+fn titlebar_undo_redo_buttons_follow_the_history(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 150, cx).expect("blank document");
+        });
+        super::canvas_input::unlock_background_transform(&content, cx);
+        window.render_frame(cx);
+
+        let idle = content
+            .read(cx)
+            .selected_transform_for_test(cx)
+            .expect("selected layer");
+        window.click("undo", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).selected_transform_for_test(cx),
+            Some(idle),
+            "an empty history leaves the dimmed undo button inert"
+        );
+
+        content.update(cx, |app, cx| {
+            app.nudge_selected_layer(10.0, 0.0, cx).expect("nudge");
+        });
+        window.render_frame(cx);
+        let nudged = content
+            .read(cx)
+            .selected_transform_for_test(cx)
+            .expect("selected layer");
+
+        window.click("undo", cx);
+        window.render_frame(cx);
+        let undone = content
+            .read(cx)
+            .selected_transform_for_test(cx)
+            .expect("selected layer");
+        assert!(
+            (undone.0 - (nudged.0 - 10.0)).abs() < 1e-6,
+            "the titlebar undo button steps the history: {nudged:?} -> {undone:?}"
+        );
+
+        window.click("redo", cx);
+        window.render_frame(cx);
+        let redone = content
+            .read(cx)
+            .selected_transform_for_test(cx)
+            .expect("selected layer");
+        assert!(
+            (redone.0 - nudged.0).abs() < 1e-6,
+            "the titlebar redo button restores the nudged transform"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn ctrl_shift_p_toggles_the_side_panels(cx: &mut gpui_kit::TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
 

@@ -9,6 +9,7 @@ use crate::tokens::color;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, FontWeight, TestSupportExt, div, px, relative};
 
@@ -146,7 +147,15 @@ pub fn render(
         // Every scrollable area reserves a 6px trailing gutter, even with
         // nothing to scroll; the measured box (x 12..259) wins over the design's
         // prose.
-        .child(v_flex().flex_1().overflow_hidden().child(body))
+        .child(
+            v_flex()
+                .id("properties-scroll")
+                .test_support()
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scrollbar()
+                .child(body),
+        )
 }
 
 /// The no-document branch both inspector panels mount: icon + two centred

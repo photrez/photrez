@@ -824,8 +824,11 @@ fn move_auto_select_click_picks_the_layer_under_the_pointer(cx: &mut gpui_kit::T
         assert_eq!(rows.len(), 2, "the fixture has two layers");
         assert_eq!(selected, rows[0].id, "the top layer starts selected");
 
-        // The top layer is 1x1 at the document origin, so the right half only
-        // intersects the bottom layer.
+        // Handles are hidden: a visible handle outranks auto-select (own test).
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.show_transform_controls = false);
+        });
         drag_doc(window, (2, 1), (1.5, 0.5), (1.5, 0.5), cx);
         let (_, selected) = layer_rows(&content, cx);
         assert_eq!(
@@ -839,6 +842,10 @@ fn move_auto_select_click_picks_the_layer_under_the_pointer(cx: &mut gpui_kit::T
             selected, rows[0].id,
             "the click selects the top layer again"
         );
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.show_transform_controls = true);
+        });
 
         window.click("opt-auto-select", cx);
         window.render_frame(cx);

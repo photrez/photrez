@@ -196,7 +196,13 @@ pub(super) fn overflow_action_button(
                 .text_color(if enabled { color::TEXT } else { ZINC }),
         );
     }
-    button.child(div().child(label))
+    button.child(
+        div()
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(label),
+    )
 }
 
 /// The overflow panel's 1px section divider, in the divider colour.

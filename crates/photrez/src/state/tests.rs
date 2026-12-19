@@ -23,6 +23,30 @@ fn default_state_has_document_and_dock_open() {
     assert_eq!(s.layer_tab, LayerTab::Layers);
 }
 
+/// Every floating surface that can cover the canvas releases its hover.
+#[test]
+fn overlay_owns_canvas_covers_every_floating_surface() {
+    let mut s = AppState::default();
+    assert!(!s.overlay_owns_canvas());
+    s.more_open = true;
+    assert!(
+        s.overlay_owns_canvas(),
+        "the overflow panel owns the canvas"
+    );
+    s.more_open = false;
+    s.layer_context_menu = Some((0.0, 0.0, "layer".to_string()));
+    assert!(s.overlay_owns_canvas(), "the layer menu owns the canvas");
+    s.layer_context_menu = None;
+    s.stroke_popover_open = true;
+    assert!(s.overlay_owns_canvas(), "the shape stroke popover owns it");
+    s.stroke_popover_open = false;
+    s.text_stroke_popover_open = true;
+    assert!(s.overlay_owns_canvas(), "the text stroke popover owns it");
+    s.text_stroke_popover_open = false;
+    s.crop.unit_open = true;
+    assert!(s.overlay_owns_canvas(), "the crop unit list owns it");
+}
+
 /// A Background refuses size rows; an ordinary position lock refuses only X/Y.
 #[test]
 fn transform_readout_editability_splits_background_from_position_lock() {

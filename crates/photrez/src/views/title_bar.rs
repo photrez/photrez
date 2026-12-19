@@ -6,7 +6,8 @@ use gpui_kit::component::Icon;
 use gpui_kit::base::StyledExt;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Entity, FontWeight, ImageSource, RenderImage, SvgRenderer, TestSupportExt, Window, div, img, px,
+    ClickEvent, Entity, FontWeight, ImageSource, MouseButton, RenderImage, SvgRenderer,
+    TestSupportExt, Window, WindowControlArea, div, img, px,
 };
 
 use crate::components::ui;
@@ -50,6 +51,8 @@ pub fn init(svg: &SvgRenderer) {
 pub fn render(
     window: &mut Window,
     state: &Entity<AppState>,
+    can_undo: bool,
+    can_redo: bool,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     h_flex()
@@ -66,7 +69,7 @@ pub fn render(
         .font_family(ui::FONT_UI)
         .child(left_group(state, cx))
         .child(center_group(state, cx))
-        .child(right_group(window, state, cx))
+        .child(right_group(window, state, can_undo, can_redo, cx))
 }
 
 fn left_group(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl IntoElement {
@@ -223,15 +226,32 @@ fn pad_x(_label: &str) -> f32 {
     title::MENU_PX
 }
 
-/// This cell has no drag-region or double-click handler.
+/// The empty titlebar span: window drag region plus double-click zoom.
 fn center_group(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl IntoElement {
     let document_name = state.read(cx).document_name.clone();
     h_flex()
+        .id("titlebar-drag")
+        .test_support()
         .min_w(px(title::CENTER_MIN_W))
         .flex_1()
         .items_center()
         .justify_center()
         .self_stretch()
+        .when(cfg!(target_os = "windows"), |el| {
+            el.window_control_area(WindowControlArea::Drag)
+        })
+        .when(cfg!(not(target_os = "windows")), |el| {
+            // Windows maximises a caption double-click in its hit test.
+            el.on_mouse_down(
+                MouseButton::Left,
+                |event: &gpui_kit::MouseDownEvent, window, _| match titlebar_press(
+                    event.click_count,
+                ) {
+                    TitlebarPress::Zoom => window.zoom_window(),
+                    TitlebarPress::Move => window.start_window_move(),
+                },
+            )
+        })
         .child(
             h_flex()
                 .items_center()
@@ -266,31 +286,47 @@ fn center_group(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl
 fn right_group(
     window: &mut Window,
     state: &Entity<AppState>,
+    can_undo: bool,
+    can_redo: bool,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let dock_open = state.read(cx).dock_open;
     h_flex()
         .min_w(px(0.))
         .items_center()
-        .child(undo_group(dock_open, window, state, cx))
+        .child(undo_group(dock_open, can_undo, can_redo, window, state, cx))
         .child(window_controls(window, cx.weak_entity()))
 }
 
 /// At 1366px, the 81px group places undo at x=1153, matching `manifest.json`.
 fn undo_group(
     dock_open: bool,
+    can_undo: bool,
+    can_redo: bool,
     window: &Window,
     state: &Entity<AppState>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
+    // A live text draft owns the buttons, so their availability follows its stacks.
+    let (can_undo, can_redo) = match state.read(cx).text_edit.as_ref() {
+        Some(session) => (
+            !session.undo_stack.is_empty(),
+            !session.redo_stack.is_empty(),
+        ),
+        None => (can_undo, can_redo),
+    };
     h_flex()
         .mr(px(title::UNDO_MR))
         .items_center()
         .gap(px(title::UNDO_GAP))
         .overflow_hidden()
         .text_color(color::ICON)
-        .child(icon_button("undo", icons::UNDO))
-        .child(icon_button("redo", icons::REDO))
+        .child(icon_button("undo", icons::UNDO, can_undo, cx, |app, cx| {
+            app.history_shortcut(false, cx);
+        }))
+        .child(icon_button("redo", icons::REDO, can_redo, cx, |app, cx| {
+            app.history_shortcut(true, cx);
+        }))
         .child(rule())
         .when(window.bounds().size.width < px(1024.0), |row| {
             row.child(panel_toggle(dock_open, state, cx))
@@ -329,23 +365,55 @@ fn panel_toggle(
         )
 }
 
-fn icon_button(id: &'static str, icon: &'static [u8]) -> impl IntoElement {
-    div()
+type TitleAction = fn(&mut crate::app::App, &mut Context<crate::app::App>);
+
+/// What a press on the titlebar drag region does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitlebarPress {
+    Move,
+    Zoom,
+}
+
+fn titlebar_press(click_count: usize) -> TitlebarPress {
+    if click_count >= 2 {
+        TitlebarPress::Zoom
+    } else {
+        TitlebarPress::Move
+    }
+}
+
+/// A titlebar icon button; a disabled one dims and stays inert.
+fn icon_button(
+    id: &'static str,
+    icon: &'static [u8],
+    enabled: bool,
+    cx: &Context<crate::app::App>,
+    action: TitleAction,
+) -> impl IntoElement {
+    let mut button = div()
         .id(id)
+        .test_support()
         .h_flex()
         .size(px(title::UNDO_BTN))
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .rounded(px(title::RADIUS))
-        .hover(|s| s.bg(color::WHITE_45).text_color(color::TEXT))
         .child(
             Icon::default()
                 .data(icon)
                 .size(px(title::ICON_16))
                 // Icon tint resolves before hover styles, so hover changes only the button background.
                 .text_color(color::ICON),
-        )
+        );
+    if enabled {
+        button = button
+            .hover(|s| s.bg(color::WHITE_45).text_color(color::TEXT))
+            .on_click(cx.listener(move |app, _: &ClickEvent, _window, cx| action(app, cx)));
+    } else {
+        button = button.opacity(0.4);
+    }
+    button
 }
 
 fn rule() -> impl IntoElement {
@@ -368,6 +436,13 @@ mod tests {
         assert_eq!(pad_x("File"), title::MENU_PX);
         assert_eq!(pad_x("Settings"), title::MENU_PX);
         assert_eq!(pad_x(""), title::MENU_PX);
+    }
+
+    #[test]
+    fn a_titlebar_press_zooms_on_double_click_and_moves_otherwise() {
+        assert_eq!(titlebar_press(1), TitlebarPress::Move);
+        assert_eq!(titlebar_press(2), TitlebarPress::Zoom);
+        assert_eq!(titlebar_press(3), TitlebarPress::Zoom);
     }
 
     #[test]

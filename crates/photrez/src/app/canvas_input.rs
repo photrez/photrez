@@ -83,6 +83,7 @@ mod pointer;
 mod selection_rotation;
 mod test_accessors;
 mod tool_applies;
+pub(crate) use tool_applies::{FillBackgroundAction, FillForegroundAction};
 
 impl App {
     /// Drop the platform pointer capture and the shared slot (lost window).
@@ -96,6 +97,17 @@ impl App {
     /// a dialog can never double as a canvas gesture behind it.
     pub(crate) fn modal_input_active(&self, cx: &Context<Self>) -> bool {
         self.state.read(cx).active_dialog.is_some() || self.state.read(cx).loading.is_some()
+    }
+
+    /// Window-global shortcuts stand down during text, numeric or dialog input.
+    pub(crate) fn shortcut_input_blocked(&self, cx: &Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        state.text_edit.is_some()
+            || state.num_field.is_some()
+            || state.crop.edit.is_some()
+            || state.color_picker.is_some()
+            || state.active_dialog.is_some()
+            || state.loading.is_some()
     }
 
     pub(crate) fn cancel_crop_gesture(&mut self, cx: &mut Context<Self>) -> bool {

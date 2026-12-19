@@ -10,8 +10,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, Context, Div, Entity, FontWeight, MouseButton, Pixels, TestSupportExt, div, hsla, px,
-    relative,
+    Bounds, Context, Div, Entity, FontWeight, Pixels, TestSupportExt, div, hsla, px, relative,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -199,7 +198,7 @@ fn inspector_body(
             .flex_1()
             .min_h(px(0.0))
             .overflow_hidden()
-            .child(adjustments_panel::render(state, cx)),
+            .child(adjustments_panel::render(state, layer_thumbs, cx)),
         InspectorTab::Presets => presets_stub(),
         InspectorTab::Properties => {
             v_flex()
@@ -373,6 +372,18 @@ fn zoom_button(
     }
 }
 
+/// The Navigator header's collapse toggle, shared by its tab and chevron.
+fn collapse_listener(
+    state: &Entity<AppState>,
+    cx: &Context<crate::app::App>,
+) -> impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
+    let state = state.clone();
+    cx.listener(move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
+        state.update(cx, |s, _| s.navigator_collapsed = !s.navigator_collapsed);
+        cx.notify();
+    })
+}
+
 /// The Navigator collapses to its 38px header; without a document, zoom controls are disabled and dimmed to 50%.
 #[allow(clippy::too_many_arguments)] // one section reading one state record plus its canvas inputs
 fn navigator(
@@ -412,50 +423,73 @@ fn navigator(
         cx,
         fit,
     );
-    let state_for_collapse = state.clone();
+    let tab = h_flex()
+        .id("navigator-tab")
+        .test_support()
+        .relative()
+        .h_full()
+        .items_center()
+        .px(px(TAB_PAD_X))
+        .text_size(px(TAB_TEXT))
+        .font_family(ui::FONT_UI)
+        .font_weight(FontWeight(500.))
+        .text_color(if collapsed {
+            color::TEXT_DIM
+        } else {
+            color::TEXT
+        })
+        .hover(|style| style.text_color(color::TEXT))
+        .on_click(collapse_listener(state, cx))
+        .child(t("panels.navigator"))
+        .when(!collapsed, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .bottom(px(0.0))
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .h(px(UNDERLINE_H))
+                    .bg(color::ACCENT),
+            )
+        });
+    let collapse = h_flex()
+        .id("navigator-collapse")
+        .test_support()
+        .h_full()
+        .items_center()
+        .justify_center()
+        .px(px(6.0))
+        .text_color(color::TEXT_DIM)
+        .hover(|style| style.text_color(color::TEXT))
+        .on_click(collapse_listener(state, cx))
+        .child(
+            Icon::default()
+                .data(if collapsed {
+                    icons::CHEVRON_RIGHT
+                } else {
+                    icons::CHEVRON_DOWN
+                })
+                .size(px(14.0))
+                .text_color(color::TEXT_DIM),
+        );
     let header = h_flex()
         .w_full()
         .h(px(NAV_HEADER_H))
         .flex_shrink_0()
         .items_center()
         .justify_between()
-        .px(px(12.0))
         .when(!collapsed, |el| {
             el.border_b(px(SPLIT_BORDER)).border_color(color::BORDER)
         })
+        .child(tab)
         .child(
             h_flex()
-                .id("navigator-collapse")
-                .test_support()
                 .items_center()
                 .gap(px(6.0))
-                .on_click(
-                    cx.listener(move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
-                        state_for_collapse
-                            .update(cx, |s, _| s.navigator_collapsed = !s.navigator_collapsed);
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    Icon::default()
-                        .data(if collapsed {
-                            icons::CHEVRON_RIGHT
-                        } else {
-                            icons::CHEVRON_DOWN
-                        })
-                        .size(px(14.0))
-                        .text_color(color::TEXT_DIM),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_family(ui::FONT_UI)
-                        .font_weight(FontWeight(500.))
-                        .text_color(color::TEXT)
-                        .child(t("panels.navigator")),
-                ),
-        )
-        .when(!collapsed, |el| el.child(fit));
+                .pr(px(12.0))
+                .when(!collapsed, |el| el.child(fit))
+                .child(collapse),
+        );
     if collapsed {
         return v_flex()
             .w_full()
@@ -479,24 +513,19 @@ fn navigator(
             canvas_bounds,
             Rc::clone(&navigator_bounds),
         );
-        preview.child(preview_element).child(
-            div()
-                .id("navigator-hitbox")
-                .test_support()
-                .absolute()
-                .inset(px(0.0))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(
-                        |app: &mut crate::app::App,
-                         event: &gpui_kit::MouseDownEvent,
-                         _window,
-                         cx| {
-                            app.navigator_pan_to(event.position, cx);
-                        },
-                    ),
-                ),
-        )
+        let nav_pan_capture = state.read(cx).bounds.nav_pan_capture.clone();
+        preview
+            .child(preview_element)
+            .child(zoom_track::PointerCaptureSurface::new(
+                div()
+                    .id("navigator-hitbox")
+                    .test_support()
+                    .absolute()
+                    .inset(px(0.0)),
+                cx.entity().downgrade(),
+                nav_pan_capture,
+                zoom_track::DragTarget::NavigatorPan,
+            ))
     } else {
         preview.child(
             div()
@@ -560,11 +589,13 @@ fn navigator(
             true,
         ));
     let track = if has_document {
-        zoom_track::ZoomSurface::new(
+        zoom_track::PointerCaptureSurface::new(
             track_visual,
             cx.entity().downgrade(),
-            zoom_bounds,
             zoom_capture,
+            zoom_track::DragTarget::ZoomTrack {
+                bounds: zoom_bounds,
+            },
         )
         .into_any_element()
     } else {

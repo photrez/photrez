@@ -31,6 +31,8 @@ pub(super) fn fade_in_row(
     state: &gpui_kit::Entity<AppState>,
     active_tool: &ToolId,
     committed_selection: Option<photrez_core::document::content::SelectionState>,
+    has_copyable_selection: bool,
+    has_selection_clipboard: bool,
     readout: Option<crate::state::LayerTransformReadout>,
     cx: &Context<crate::app::App>,
 ) -> (impl IntoElement, Option<Div>) {
@@ -44,7 +46,15 @@ pub(super) fn fade_in_row(
         .overflow_hidden();
     let row = match active_tool {
         ToolId::Move => move_items(state, row, readout, cx, &mut more),
-        ToolId::Selection => selection_items(state, row, committed_selection, cx, &mut more),
+        ToolId::Selection => selection_items(
+            state,
+            row,
+            committed_selection,
+            has_copyable_selection,
+            has_selection_clipboard,
+            cx,
+            &mut more,
+        ),
         ToolId::Crop => crop_items(state, row, cx, &mut more),
         ToolId::Brush => brush_items(state, row, false, cx, &mut more),
         ToolId::Eraser => brush_items(state, row, true, cx, &mut more),
@@ -279,6 +289,8 @@ fn selection_items(
     state: &gpui_kit::Entity<AppState>,
     row: Div,
     committed: Option<photrez_core::document::content::SelectionState>,
+    has_copyable_selection: bool,
+    has_selection_clipboard: bool,
     cx: &Context<crate::app::App>,
     more: &mut Option<Div>,
 ) -> Div {
@@ -350,6 +362,7 @@ fn selection_items(
             None,
             Some(format!("{}: ", String::from(t!("tools.options.style"))).as_str()),
             String::from(t!("tools.options.normal")),
+            false,
         ))
         .child(divider())
         .when(show_group_labels_960(), |el| {
@@ -400,6 +413,8 @@ fn selection_items(
             state,
             more_open,
             committed.is_some(),
+            has_copyable_selection,
+            has_selection_clipboard,
             cx,
         ));
     }
@@ -412,49 +427,56 @@ fn selection_more_dropdown(
     state: &gpui_kit::Entity<AppState>,
     open: bool,
     has_selection: bool,
+    has_copyable_selection: bool,
+    has_selection_clipboard: bool,
     cx: &Context<crate::app::App>,
 ) -> Div {
     use crate::app::{
         CopySelectionAction, CutSelectionAction, DeselectAction, InvertSelectionAction,
         PasteSelectionAction,
     };
+    // One cell of the two-column grid: flex_1 shares the row, w_full would overflow it.
+    fn cell(button: impl IntoElement) -> Div {
+        div().flex_1().min_w(px(0.0)).child(button)
+    }
     let grid = gpui_kit::base::v_flex()
+        .w(px(228.0))
         .gap(px(ITEM_GAP))
         .child(
             h_flex()
                 .gap(px(ITEM_GAP))
-                .child(overflow_action_button(
+                .child(cell(overflow_action_button(
                     "opt-sel-cut",
                     String::from(t!("menus.items.cut")),
                     Some(icons::SLICE),
-                    has_selection,
+                    has_copyable_selection,
                     true,
                     cx,
                     |app, cx| app.cut_selection_action(&CutSelectionAction, cx),
-                ))
-                .child(overflow_action_button(
+                )))
+                .child(cell(overflow_action_button(
                     "opt-sel-copy",
                     String::from(t!("menus.items.copy")),
                     Some(icons::COPY),
-                    has_selection,
+                    has_copyable_selection,
                     true,
                     cx,
                     |app, cx| app.copy_selection_action(&CopySelectionAction, cx),
-                )),
+                ))),
         )
         .child(
             h_flex()
                 .gap(px(ITEM_GAP))
-                .child(overflow_action_button(
+                .child(cell(overflow_action_button(
                     "opt-sel-paste",
                     String::from(t!("menus.items.paste")),
                     Some(icons::SQUARE_DASHED),
-                    has_selection,
+                    has_selection_clipboard,
                     true,
                     cx,
                     |app, cx| app.paste_selection_action(&PasteSelectionAction, cx),
-                ))
-                .child(overflow_action_button(
+                )))
+                .child(cell(overflow_action_button(
                     "opt-sel-invert",
                     String::from(t!("menus.items.invertSelection")),
                     Some(icons::FLIP_H),
@@ -462,14 +484,14 @@ fn selection_more_dropdown(
                     true,
                     cx,
                     |app, cx| app.invert_selection_action(&InvertSelectionAction, cx),
-                )),
+                ))),
         )
         .child(
             h_flex()
                 .gap(px(ITEM_GAP))
-                .child(overflow_action_button(
+                .child(cell(overflow_action_button(
                     "opt-sel-delete",
-                    String::from(t!("layers.deleteLayer")),
+                    String::from(t!("tools.options.deleteSelection")),
                     Some(icons::TRASH),
                     has_selection,
                     true,
@@ -481,8 +503,8 @@ fn selection_more_dropdown(
                             Err(error) => app.set_status_error(Some(error), cx),
                         }
                     },
-                ))
-                .child(overflow_action_button(
+                )))
+                .child(cell(overflow_action_button(
                     "opt-sel-deselect",
                     String::from(t!("menus.items.deselect")),
                     Some(icons::X),
@@ -490,7 +512,7 @@ fn selection_more_dropdown(
                     true,
                     cx,
                     |app, cx| app.deselect_action(&DeselectAction, cx),
-                )),
+                ))),
         );
     let body = gpui_kit::base::v_flex()
         .gap(px(ITEM_GAP))

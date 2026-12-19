@@ -363,7 +363,6 @@ impl App {
             ToolId::PaintBucket => self.fill_bucket(x, y, cx),
             ToolId::Eyedropper => self.sample_eyedropper(x, y, cx),
             ToolId::Move => {
-                let zoom = display_scale(bounds, doc_size, camera);
                 if event.modifiers.alt
                     && let Err(error) = self.duplicate_selected_layer_id(cx)
                 {
@@ -371,12 +370,28 @@ impl App {
                     return;
                 }
                 let modify = event.modifiers.shift || event.modifiers.control;
+                // The live zoom drives both the priority query and the drag start.
+                let handle_zoom = self
+                    .effective_camera()
+                    .map(|camera| f64::from(camera.zoom))
+                    .unwrap_or(1.0);
+                let active_handle = if !modify && self.state.read(cx).show_transform_controls {
+                    self.active_frame_handle_at((x, y), handle_zoom, cx)
+                } else {
+                    None
+                };
+                if active_handle
+                    .is_some_and(|handle| handle != crate::app::transform_geometry::Handle::Move)
+                    && self.begin_transform_drag((x, y), handle_zoom, cx)
+                {
+                    return;
+                }
                 if self.state.read(cx).move_auto_select
                     && self.move_auto_select_click(x, y, modify, cx)
                 {
                     return;
                 }
-                if self.begin_transform_drag((x, y), zoom, cx) {
+                if self.begin_transform_drag((x, y), handle_zoom, cx) {
                     return;
                 }
                 // A press that misses every layer starts the layer marquee;
@@ -430,6 +445,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.pointer_alt = event.modifiers.alt;
+        self.pointer_modify = event.modifiers.shift || event.modifiers.control;
         if self.update_pan(event, cx) {
             return;
         }
@@ -748,6 +764,7 @@ impl App {
         let _ = bounds;
         let _ = doc_size;
         self.hover_pos = Some(event.position);
+        self.pointer_modify = event.modifiers.shift || event.modifiers.control;
         let tool = self.state.read(cx).active_tool;
         let policy = self.canvas_cursor_policy(cx);
         crate::app::cursor::set_tool_cursor(crate::app::cursor::tool_cursor_index(tool, policy));
@@ -787,6 +804,24 @@ impl App {
             }
         }
         self.sync_photrez_system_pointer(cx, tool, policy);
+    }
+
+    /// Shift/Control changed without a pointer move: refresh the hover gate.
+    pub(crate) fn canvas_modifiers_changed(
+        &mut self,
+        modifiers: gpui_kit::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let modify = modifiers.shift || modifiers.control;
+        if self.pointer_modify != modify {
+            self.pointer_modify = modify;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pointer_modify_for_test(&self) -> bool {
+        self.pointer_modify
     }
 
     /// The 22.5-degree bucket of the pointer around the layer centre.

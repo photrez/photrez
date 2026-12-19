@@ -226,6 +226,24 @@ impl App {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.navigator_pan(position, false, cx)
+    }
+
+    /// Keep centring during a Navigator drag, clamped to the document edge.
+    pub(crate) fn navigator_drag_to(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.navigator_pan(position, true, cx)
+    }
+
+    fn navigator_pan(
+        &mut self,
+        position: Point<Pixels>,
+        clamp_to_document: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(nav) = self.navigator_bounds.get() else {
             return false;
         };
@@ -244,9 +262,14 @@ impl App {
             - crate::display::canvas_bridge::NAV_PAD;
         let x = (local_x - layout.offset_x) / layout.scale;
         let y = (local_y - layout.offset_y) / layout.scale;
-        if x < 0. || y < 0. || x > doc_w || y > doc_h {
-            return false;
-        }
+        let (x, y) = if clamp_to_document {
+            (x.clamp(0.0, doc_w), y.clamp(0.0, doc_h))
+        } else {
+            if x < 0. || y < 0. || x > doc_w || y > doc_h {
+                return false;
+            }
+            (x, y)
+        };
         let Some(mut camera) = self.effective_camera() else {
             return false;
         };

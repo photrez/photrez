@@ -44,9 +44,6 @@ const ROW_GAP: f32 = 10.0;
 /// 8px inside the "Selected Layer" box.
 const BOX_PAD: f32 = 8.0;
 
-/// The layer thumbnail's canvas is 34x34.
-const THUMB: f32 = 34.0;
-
 /// 2px between the layer name and its type line — the type line carries a
 /// 2px top margin rather than a flex gap.
 const TYPE_MT: f32 = 2.0;
@@ -116,13 +113,6 @@ const CHEVRON: f32 = 16.0;
 const RESET: f32 = 20.0;
 const RESET_ICON: f32 = 14.0;
 
-const CHECKER_MEAN: Hsla = Hsla {
-    h: 0.0,
-    s: 0.0,
-    l: 0.208,
-    a: 1.0,
-};
-
 // Coming-soon icons use raw Tailwind colors, not editor tokens.
 
 /// The HSL Color section icon's blue — measured core: `#00bcff`.
@@ -170,10 +160,16 @@ pub fn format_display_value(value: i32) -> String {
 
 pub fn render(
     state: &gpui_kit::Entity<crate::state::AppState>,
+    layer_thumbs: &[Option<std::sync::Arc<gpui_kit::RenderImage>>],
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let (has_document, layer_name, layer_type, layer_w, layer_h) = {
+    let (has_document, layer_name, layer_type, layer_w, layer_h, thumb, is_text) = {
         let s = state.read(cx);
+        let thumb_index = s
+            .layers
+            .iter()
+            .position(|row| row.id == s.selected_layer)
+            .unwrap_or(0);
         (
             s.has_document,
             s.active_layer_name.clone(),
@@ -184,6 +180,10 @@ pub fn render(
             },
             s.active_layer_width,
             s.active_layer_height,
+            layer_thumbs
+                .get(thumb_index)
+                .and_then(|thumb| thumb.as_ref()),
+            s.selected_layer_type.as_deref() == Some("text"),
         )
     };
     let open_sections = state.read(cx).open_adjustment_sections.clone();
@@ -215,6 +215,8 @@ pub fn render(
                         layer_type,
                         layer_w,
                         layer_h,
+                        thumb,
+                        is_text,
                     ))
                     .child(basic_section(state, cx))
                     // Each group starts collapsed, as in the capture, and opens on

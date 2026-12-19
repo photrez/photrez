@@ -306,6 +306,8 @@ pub fn render(
     state: &gpui_kit::Entity<AppState>,
     width: f32,
     committed_selection: Option<photrez_core::document::content::SelectionState>,
+    has_copyable_selection: bool,
+    has_selection_clipboard: bool,
     transform_readout: Option<crate::state::LayerTransformReadout>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
@@ -315,6 +317,8 @@ pub fn render(
         state,
         &active_tool,
         committed_selection,
+        has_copyable_selection,
+        has_selection_clipboard,
         transform_readout,
         cx,
     );

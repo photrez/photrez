@@ -258,7 +258,7 @@ pub(crate) fn render(
             // AppTitleBar — 46px (title bar)
             div()
                 .h(px(TITLEBAR_H))
-                .child(title_bar::render(window, state, cx)),
+                .child(title_bar::render(window, state, can_undo, can_redo, cx)),
         )
         .child(
             // The main row: takes the spare width, shrinks below its content.
@@ -314,6 +314,8 @@ pub(crate) fn render(
                                                     - RAIL_W
                                                     - if dock_open { dock_w } else { 0.0 },
                                                 committed_selection,
+                                                has_copyable_selection,
+                                                has_selection_clipboard,
                                                 transform_readout,
                                                 cx,
                                             ),
@@ -702,6 +704,11 @@ fn canvas_hitbox(
                 app.canvas_space_up(event, cx)
             }),
         )
+        .on_modifiers_changed(cx.listener(
+            |app: &mut crate::app::App, event: &gpui_kit::ModifiersChangedEvent, _window, cx| {
+                app.canvas_modifiers_changed(event.modifiers, cx)
+            },
+        ))
         .on_hover(cx.listener(|app, hovered: &bool, _window, cx| {
             if !hovered {
                 app.canvas_hover_end(cx);

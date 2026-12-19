@@ -188,8 +188,21 @@ impl App {
         if self.transform_drag.is_some() || self.group_transform_drag.is_some() {
             return;
         }
-        let result = self.delete_selection(cx);
-        self.run_selection_action(result, cx);
+        // An open field owns Backspace: let its key listener edit the buffer.
+        if self.shortcut_input_blocked(cx) {
+            cx.propagate();
+            return;
+        }
+        // Delete means the pixel selection, else the selected layer, else nothing.
+        if self.pixel_selection_present() {
+            let result = self.delete_selection(cx);
+            self.run_selection_action(result, cx);
+            return;
+        }
+        if self.selected_core_ids(cx).is_empty() {
+            return;
+        }
+        self.delete_selected_layer(cx);
     }
 
     fn run_selection_action(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {

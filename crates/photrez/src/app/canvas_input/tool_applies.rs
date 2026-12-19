@@ -5,6 +5,13 @@ use super::*;
 use crate::app::tool_settings::shape_gradient_from_paint;
 use photrez_core::document::content::Transform2D;
 use photrez_core::document::layer_params::{ShapeFillKind, ShapeGradient};
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct FillForegroundAction;
+
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct FillBackgroundAction;
 
 /// A Line has no interior, so a gradient has nothing to paint. Keep the
 /// foreground fallback there; closed shapes keep the requested gradient.
@@ -291,6 +298,7 @@ impl App {
         transform: &Transform2D,
         layer_width: f64,
         layer_height: f64,
+        respect_rotation: bool,
     ) -> (bool, i32, i32, i32, i32, u32, bool) {
         let Some(doc_id) = self.active_document.as_ref().map(|doc| doc.doc_id.clone()) else {
             return (false, 0, 0, 0, 0, 0, false);
@@ -309,7 +317,9 @@ impl App {
             _ => 0,
         };
         let inverted = selection.inverted.unwrap_or(false);
-        if crate::app::transform_geometry::is_identity_transform(transform) {
+        if crate::app::transform_geometry::is_identity_transform(transform)
+            && (!respect_rotation || selection.angle == 0.0)
+        {
             return (
                 true,
                 selection.x.round() as i32,
@@ -400,6 +410,7 @@ impl App {
             &target.transform,
             f64::from(target.width),
             f64::from(target.height),
+            false,
         );
         let filled = photrez_core::raster::kernel::gradient_fill(
             &target.base_pixels,
@@ -443,6 +454,7 @@ impl App {
                 &target.transform,
                 f64::from(target.width),
                 f64::from(target.height),
+                false,
             );
             let local = crate::app::transform_geometry::document_to_layer_local(
                 x,
@@ -483,6 +495,81 @@ impl App {
                 contiguous,
             );
             self.apply_pixel_region(target, filled, "Fill", cx)
+        })();
+        if let Err(error) = result {
+            self.set_status_error(Some(error), cx);
+        }
+    }
+
+    pub(crate) fn fill_foreground_action(
+        &mut self,
+        _: &FillForegroundAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.fill_selected_layer(true, cx);
+    }
+
+    pub(crate) fn fill_background_action(
+        &mut self,
+        _: &FillBackgroundAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.fill_selected_layer(false, cx);
+    }
+
+    /// Fill the layer with the foreground/background colour inside the transformed selection mask, honouring layer locks.
+    fn fill_selected_layer(&mut self, foreground: bool, cx: &mut Context<Self>) {
+        let result = (|| {
+            let color = {
+                let state = self.state.read(cx);
+                if foreground {
+                    state.fg_color
+                } else {
+                    state.bg_color
+                }
+            };
+            let target = self
+                .active_paint_target(false, cx)
+                .map_err(|error| format!("Fill: {error}"))?;
+            let (has_mask, mx, my, mw, mh, shape, inverted) = self.selection_fill_mask(
+                cx,
+                &target.transform,
+                f64::from(target.width),
+                f64::from(target.height),
+                true,
+            );
+            // A constant two-stop gradient paints the mask with one solid colour.
+            let filled = photrez_core::raster::kernel::gradient_fill(
+                &target.base_pixels,
+                target.width,
+                target.height,
+                0,
+                0.0,
+                0.0,
+                f64::from(target.width),
+                0.0,
+                &[0.0, 1.0],
+                &[
+                    color[0], color[1], color[2], color[3], color[0], color[1], color[2], color[3],
+                ],
+                has_mask,
+                mx,
+                my,
+                mw,
+                mh,
+                shape,
+                inverted,
+            );
+            self.apply_pixel_region(
+                target,
+                filled,
+                if foreground {
+                    "Fill Foreground"
+                } else {
+                    "Fill Background"
+                },
+                cx,
+            )
         })();
         if let Err(error) = result {
             self.set_status_error(Some(error), cx);

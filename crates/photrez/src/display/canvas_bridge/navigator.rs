@@ -253,8 +253,8 @@ pub(crate) struct CanvasOverlay {
     pub guides: Vec<(bool, f64)>,
     /// Move-tool layer marquee `(x, y, width, height)` in document space.
     pub move_marquee: Option<(f64, f64, f64, f64)>,
-    /// Move-tool hover outline `(x, y, width, height)` for a non-active layer.
-    pub hover_highlight: Option<(f64, f64, f64, f64)>,
+    /// Move-tool hover outline as document-space corners (TL, TR, BR, BL).
+    pub hover_highlight: Option<[[f64; 2]; 4]>,
     /// Brush/eraser ring painted at the pointer (screen-visible cursor).
     pub brush_cursor: Option<BrushCursor>,
     /// Painted tool icon when the OS has no native tool cursor.

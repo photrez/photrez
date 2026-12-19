@@ -91,6 +91,7 @@ mod transform_move;
 mod viewport;
 mod viewport_cache;
 
+pub(crate) use canvas_input::{FillBackgroundAction, FillForegroundAction};
 pub(crate) use commands::PRINT_PAPERS;
 pub(crate) use history::{RedoDocument, UndoDocument};
 pub(crate) use layers::{
@@ -449,6 +450,8 @@ pub struct App {
     /// Alt as the pointer last reported it, so a Move drag can show the clone
     /// cursor without a modifier event of its own.
     pointer_alt: bool,
+    /// Shift/Control as the pointer last reported them, for hover suppression.
+    pointer_modify: bool,
     /// The live space/middle-button pan drag.
     pan: Option<viewport::PanDrag>,
     /// An option-bar slider drag is in flight.
@@ -503,13 +506,26 @@ pub struct App {
 /// The weak entity keeps a dismissed window's handler inert.
 fn register_global_action<A: gpui_kit::Action>(
     cx: &mut Context<App>,
-    handler: fn(&mut App, &A, &mut Context<App>),
+    handler: impl Fn(&mut App, &A, &mut Context<App>) + 'static,
 ) {
     let weak_app = cx.weak_entity();
     gpui_kit::App::on_action(cx, move |action: &A, app_cx: &mut gpui_kit::App| {
         if let Some(app) = weak_app.upgrade() {
             app.update(app_cx, |app, cx| handler(app, action, cx));
         }
+    });
+}
+
+/// A window-global shortcut that stands down during text, numeric or dialog input.
+fn register_guarded_action<A: gpui_kit::Action>(
+    cx: &mut Context<App>,
+    handler: fn(&mut App, &A, &mut Context<App>),
+) {
+    register_global_action::<A>(cx, move |app, action, cx| {
+        if app.shortcut_input_blocked(cx) {
+            return;
+        }
+        handler(app, action, cx);
     });
 }
 

@@ -6,11 +6,9 @@ use crate::tokens::color;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, FontWeight, Hsla, TestSupportExt, div, px};
-
-/// Baseline dock crop is 533×750 at (833,46); this panel is 260×527 at (1106,84).
-const PANEL_W: f32 = 260.0;
 
 /// Baseline height: 527px = 611 - 84; the flex root adapts to other window heights.
 #[expect(
@@ -109,15 +107,21 @@ pub fn render(
     }
 
     v_flex()
-        .w(px(PANEL_W))
+        .id("history-root")
+        .test_support()
+        .w_full()
         .flex_1()
         .min_h(px(0.0))
         .bg(color::PANEL)
-        .child(list)
+        .child(
+            list.id("history-list")
+                .overflow_y_scrollbar()
+                .pr(px(SCROLLBAR_GUTTER)),
+        )
 }
 
 fn list_column(rows: &[crate::state::HistoryRow], cx: &gpui_kit::Context<crate::app::App>) -> Div {
-    let mut list = v_flex().flex_1().overflow_hidden().pr(px(SCROLLBAR_GUTTER));
+    let mut list = v_flex().flex_1().min_h(px(0.0));
     for (index, item) in rows.iter().enumerate() {
         list = list.child(history_row(index, item, cx));
     }
