@@ -298,6 +298,7 @@ impl App {
         transform: &Transform2D,
         layer_width: f64,
         layer_height: f64,
+        respect_rotation: bool,
     ) -> (bool, i32, i32, i32, i32, u32, bool) {
         let Some(doc_id) = self.active_document.as_ref().map(|doc| doc.doc_id.clone()) else {
             return (false, 0, 0, 0, 0, 0, false);
@@ -316,7 +317,9 @@ impl App {
             _ => 0,
         };
         let inverted = selection.inverted.unwrap_or(false);
-        if crate::app::transform_geometry::is_identity_transform(transform) {
+        if crate::app::transform_geometry::is_identity_transform(transform)
+            && (!respect_rotation || selection.angle == 0.0)
+        {
             return (
                 true,
                 selection.x.round() as i32,
@@ -407,6 +410,7 @@ impl App {
             &target.transform,
             f64::from(target.width),
             f64::from(target.height),
+            false,
         );
         let filled = photrez_core::raster::kernel::gradient_fill(
             &target.base_pixels,
@@ -450,6 +454,7 @@ impl App {
                 &target.transform,
                 f64::from(target.width),
                 f64::from(target.height),
+                false,
             );
             let local = crate::app::transform_geometry::document_to_layer_local(
                 x,
@@ -531,6 +536,7 @@ impl App {
                 &target.transform,
                 f64::from(target.width),
                 f64::from(target.height),
+                true,
             );
             // A constant two-stop gradient paints the mask with one solid colour.
             let filled = photrez_core::raster::kernel::gradient_fill(

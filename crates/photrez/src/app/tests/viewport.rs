@@ -576,3 +576,69 @@ fn navigator_header_is_a_tab_strip(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// A press in the Navigator's letterbox padding arms no pan drag.
+#[gpui_kit::test]
+fn navigator_padding_press_arms_no_pan(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+        });
+        window.render_frame(cx);
+        set_camera(
+            &content,
+            cx,
+            Camera::new(0.0, 0.0, 1.0).expect("valid camera"),
+        );
+        window.render_frame(cx);
+        let nav = content
+            .read(cx)
+            .navigator_bounds
+            .get()
+            .expect("the navigator is laid out");
+        let before = camera(&content, cx);
+        let padding = point(
+            px(f32::from(nav.origin.x) + 6.0),
+            px(f32::from(nav.origin.y) + f32::from(nav.size.height) - 6.0),
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: padding,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let centre = point(
+            px(f32::from(nav.origin.x) + f32::from(nav.size.width) / 2.0),
+            px(f32::from(nav.origin.y) + f32::from(nav.size.height) / 2.0),
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: centre,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: centre,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let after = camera(&content, cx);
+        assert_eq!(
+            (after.x, after.y),
+            (before.x, before.y),
+            "a rejected press must not arm panning"
+        );
+    })
+    .expect("test window remains open");
+}

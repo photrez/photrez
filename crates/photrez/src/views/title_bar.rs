@@ -314,10 +314,10 @@ fn undo_group(
         .overflow_hidden()
         .text_color(color::ICON)
         .child(icon_button("undo", icons::UNDO, can_undo, cx, |app, cx| {
-            app.undo_document_action(&crate::app::UndoDocument, cx)
+            app.history_shortcut(false, cx);
         }))
         .child(icon_button("redo", icons::REDO, can_redo, cx, |app, cx| {
-            app.redo_document_action(&crate::app::RedoDocument, cx)
+            app.history_shortcut(true, cx);
         }))
         .child(rule())
         .when(window.bounds().size.width < px(1024.0), |row| {

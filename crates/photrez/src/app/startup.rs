@@ -467,6 +467,7 @@ impl App {
             navigator_preview_suspended: false,
             space_pressed: false,
             pointer_alt: false,
+            pointer_modify: false,
             pan: None,
             slider_dragging: false,
             slider_drag_opacity: false,
@@ -586,26 +587,11 @@ impl App {
             cx,
             App::cancel_canvas_gesture_action,
         );
-        // A live text editor owns Ctrl+Z/Y; the other guarded shortcuts stand down during input.
-        register_global_action::<history::UndoDocument>(cx, |app, action, cx| {
-            if app.state.read(cx).text_edit.is_some() {
-                app.text_edit_undo(false, cx);
-                return;
-            }
-            if app.shortcut_input_blocked(cx) {
-                return;
-            }
-            app.undo_document_action(action, cx);
+        register_global_action::<history::UndoDocument>(cx, |app, _, cx| {
+            app.history_shortcut(false, cx);
         });
-        register_global_action::<history::RedoDocument>(cx, |app, action, cx| {
-            if app.state.read(cx).text_edit.is_some() {
-                app.text_edit_undo(true, cx);
-                return;
-            }
-            if app.shortcut_input_blocked(cx) {
-                return;
-            }
-            app.redo_document_action(action, cx);
+        register_global_action::<history::RedoDocument>(cx, |app, _, cx| {
+            app.history_shortcut(true, cx);
         });
         register_guarded_action::<viewport::ZoomInAction>(cx, App::zoom_in_action);
         register_guarded_action::<viewport::ZoomOutAction>(cx, App::zoom_out_action);

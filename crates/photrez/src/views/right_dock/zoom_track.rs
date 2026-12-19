@@ -123,17 +123,19 @@ impl Element for PointerCaptureSurface {
             if blocked {
                 return;
             }
-            window.capture_pointer(down_hitbox.id);
-            down_capture.set(Some(down_hitbox.id));
             if let Some(app) = down_app.upgrade() {
-                app.update(cx, |app, cx| match down_target.clone() {
+                let accepted = app.update(cx, |app, cx| match down_target.clone() {
                     DragTarget::ZoomTrack { .. } => {
                         app.set_zoom_from_x(f32::from(event.position.x), cx);
+                        true
                     }
-                    DragTarget::NavigatorPan => {
-                        let _ = app.navigator_pan_to(event.position, cx);
-                    }
+                    DragTarget::NavigatorPan => app.navigator_pan_to(event.position, cx),
                 });
+                // A rejected press arms no drag: the pointer stays free.
+                if accepted {
+                    window.capture_pointer(down_hitbox.id);
+                    down_capture.set(Some(down_hitbox.id));
+                }
             }
         });
 

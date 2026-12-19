@@ -188,6 +188,11 @@ impl App {
         if self.transform_drag.is_some() || self.group_transform_drag.is_some() {
             return;
         }
+        // An open field owns Backspace: let its key listener edit the buffer.
+        if self.shortcut_input_blocked(cx) {
+            cx.propagate();
+            return;
+        }
         // Delete means the pixel selection, else the selected layer, else nothing.
         if self.pixel_selection_present() {
             let result = self.delete_selection(cx);

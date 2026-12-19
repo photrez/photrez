@@ -372,14 +372,18 @@ impl App {
                 }
                 let modify = event.modifiers.shift || event.modifiers.control;
                 // A resize/rotate handle on the active frame outranks auto-select.
+                let handle_zoom = self
+                    .effective_camera()
+                    .map(|camera| f64::from(camera.zoom))
+                    .unwrap_or(1.0);
                 let active_handle = if !modify && self.state.read(cx).show_transform_controls {
-                    self.active_frame_handle_at((x, y), zoom, cx)
+                    self.active_frame_handle_at((x, y), handle_zoom, cx)
                 } else {
                     None
                 };
                 if active_handle
                     .is_some_and(|handle| handle != crate::app::transform_geometry::Handle::Move)
-                    && self.begin_transform_drag((x, y), zoom, cx)
+                    && self.begin_transform_drag((x, y), handle_zoom, cx)
                 {
                     return;
                 }
@@ -442,6 +446,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.pointer_alt = event.modifiers.alt;
+        self.pointer_modify = event.modifiers.shift || event.modifiers.control;
         if self.update_pan(event, cx) {
             return;
         }
@@ -760,6 +765,7 @@ impl App {
         let _ = bounds;
         let _ = doc_size;
         self.hover_pos = Some(event.position);
+        self.pointer_modify = event.modifiers.shift || event.modifiers.control;
         let tool = self.state.read(cx).active_tool;
         let policy = self.canvas_cursor_policy(cx);
         crate::app::cursor::set_tool_cursor(crate::app::cursor::tool_cursor_index(tool, policy));
@@ -799,6 +805,11 @@ impl App {
             }
         }
         self.sync_photrez_system_pointer(cx, tool, policy);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pointer_modify_for_test(&self) -> bool {
+        self.pointer_modify
     }
 
     /// The 22.5-degree bucket of the pointer around the layer centre.

@@ -1631,6 +1631,50 @@ fn active_handle_priority_beats_auto_select(cx: &mut gpui_kit::TestAppContext) {
             cx,
         );
         window.render_frame(cx);
+
+        // Shift keeps auto-select live, so the lower outline stays visible.
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: rotate,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content.read(cx).pointer_modify_for_test(),
+            "the hover records the held modifier"
+        );
+        assert!(
+            content
+                .update(cx, |app, cx| app.hover_highlight_for_test(cx))
+                .is_some(),
+            "a shift-click may select the lower layer, so its outline stays"
+        );
+
+        // A locked active layer has no draggable handle either.
+        content.update(cx, |app, cx| {
+            app.toggle_layer_locked(active_core.clone(), cx);
+        });
+        window.render_frame(cx);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: rotate,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .update(cx, |app, cx| app.hover_highlight_for_test(cx))
+                .is_some(),
+            "a locked active layer owns no handle, so the lower outline stays"
+        );
     })
     .expect("test window remains open");
 }
@@ -1651,6 +1695,144 @@ fn move_overflow_reset_keeps_its_full_width(cx: &mut gpui_kit::TestAppContext) {
             reset.size.width,
             panel.size.width - gpui_kit::px(18.0),
             "the reset row fills the panel's 8px inset and 1px border: {reset:?} in {panel:?}"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A rotated selection fills the box of its rotated corners.
+#[gpui_kit::test]
+fn fill_accounts_for_a_rotated_selection(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(10, 10, cx).expect("blank document");
+            app.state_for_test().update(cx, |state, _| {
+                state.fg_color = [255, 0, 0, 255];
+            });
+            app.set_core_selection_for_test(
+                photrez_core::document::content::SelectionState {
+                    x: 4.0,
+                    y: 4.0,
+                    width: 4.0,
+                    height: 2.0,
+                    angle: 90.0,
+                    shape: Some(SelectionShape::Rect),
+                    inverted: None,
+                },
+                cx,
+            )
+            .expect("core accepts the rotated selection");
+        });
+        tab_to_canvas(window, cx);
+        let (_, _, before) = pixels(&content, cx);
+        window.press("alt-backspace", cx);
+        window.render_frame(cx);
+        let (_, _, filled) = pixels(&content, cx);
+        let at = |buffer: &[u8], x: usize, y: usize| {
+            let index = (y * 10 + x) * 4;
+            buffer[index..index + 4].to_vec()
+        };
+        // (4,4,4,2) turned 90 degrees spans (5,3)..(7,7).
+        assert_eq!(
+            at(&filled, 5, 3),
+            vec![255, 0, 0, 255],
+            "rotated corner fills"
+        );
+        assert_eq!(
+            at(&filled, 6, 6),
+            vec![255, 0, 0, 255],
+            "rotated centre fills"
+        );
+        assert_eq!(
+            at(&filled, 4, 4),
+            at(&before, 4, 4),
+            "unrotated corner stays"
+        );
+        assert_eq!(at(&filled, 7, 4), at(&before, 7, 4), "unrotated edge stays");
+    })
+    .expect("test window remains open");
+}
+
+/// Backspace in an open crop size field edits the buffer and deletes nothing.
+#[gpui_kit::test]
+fn backspace_in_a_crop_field_edits_the_buffer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Crop;
+                state.crop.edit = Some("12".to_string());
+            });
+        });
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        let layers_before = content.read(cx).state_for_test().read(cx).layers.len();
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test();
+        assert_eq!(
+            state.read(cx).crop.edit.as_deref(),
+            Some("1"),
+            "the field edits its buffer"
+        );
+        assert_eq!(
+            state.read(cx).layers.len(),
+            layers_before,
+            "the layer survives"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The group frame includes a visible locked member; only editable members drag.
+#[gpui_kit::test]
+fn group_frame_includes_a_locked_member(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        drag_doc(window, (100, 100), (10.0, 10.0), (30.0, 30.0), cx);
+        drag_doc(window, (100, 100), (40.0, 40.0), (60.0, 60.0), cx);
+        drag_doc(window, (100, 100), (70.0, 70.0), (90.0, 90.0), cx);
+        let rows: Vec<_> = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .filter(|row| row.name == "Shape")
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(rows.len(), 3);
+        let locked_core = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .find(|row| row.id == rows[2])
+            .and_then(|row| row.core_id.clone())
+            .expect("third shape core id");
+        content.update(cx, |app, cx| {
+            app.toggle_layer_locked(locked_core, cx);
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers = rows.clone();
+                state.selected_layer = rows[0];
+            });
+        });
+        window.render_frame(cx);
+        let frame = content
+            .update(cx, |app, cx| app.group_frame_for_test(cx))
+            .expect("three visible layers form a group frame");
+        assert!(
+            (frame.0 - 10.0).abs() < 1e-6 && (frame.2 - 80.0).abs() < 1e-6,
+            "the displayed frame spans the locked member too: {frame:?}"
         );
     })
     .expect("test window remains open");

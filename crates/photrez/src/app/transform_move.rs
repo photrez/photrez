@@ -107,6 +107,32 @@ fn mode_for_handle(handle: Handle) -> TransformMode {
     }
 }
 
+/// Whether a group member takes part in a mode's edit.
+fn member_answers_mode(member: &GroupMember, mode: TransformMode) -> bool {
+    match mode {
+        TransformMode::Move => !member.lock_position,
+        TransformMode::Rotate => !member.lock_rotation,
+        TransformMode::Resize(_) => !(member.background && member.lock_position),
+    }
+}
+
+/// Whether a layer accepts a mode's edit: unlocked and not locked on that axis.
+fn layer_answers_mode(
+    layer: &photrez_core::document::content::PtzLayer,
+    mode: TransformMode,
+) -> bool {
+    if layer.locked {
+        return false;
+    }
+    match mode {
+        TransformMode::Move => !effective_lock_position(layer),
+        TransformMode::Rotate => !effective_lock_rotation(layer),
+        TransformMode::Resize(_) => {
+            !(layer.is_background == Some(true) && effective_lock_position(layer))
+        }
+    }
+}
+
 impl App {
     fn mode_is_allowed(&self, mode: TransformMode, cx: &Context<Self>) -> bool {
         self.state.read(cx).show_transform_controls || mode == TransformMode::Move
@@ -257,6 +283,11 @@ impl App {
         self.transform_drag.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn group_frame_for_test(&self, cx: &Context<Self>) -> Option<LayerBounds> {
+        self.group_members(cx).map(|(_, bounds)| bounds)
+    }
+
     /// Start a transform gesture when the pointer hits a handle or the frame of
     /// the selected layer(s) while the Move tool is active.
     pub(crate) fn begin_transform_drag(
@@ -288,13 +319,7 @@ impl App {
         if !self.mode_is_allowed(mode, cx) {
             return false;
         }
-        let blocked = layer.locked
-            || (mode == TransformMode::Move && effective_lock_position(&layer))
-            || (mode == TransformMode::Rotate && effective_lock_rotation(&layer))
-            || (matches!(mode, TransformMode::Resize(_))
-                && layer.is_background == Some(true)
-                && effective_lock_position(&layer));
-        if blocked {
+        if !layer_answers_mode(&layer, mode) {
             return false;
         }
         let lock_position = effective_lock_position(&layer);
@@ -358,25 +383,29 @@ impl App {
         )
     }
 
-    /// Whether the pointer sits on a resize/rotate handle of the active frame.
+    /// Whether the pointer sits on a resize/rotate handle the active frame would drag.
     pub(crate) fn active_frame_handle_owns(&self, point: (f64, f64), cx: &Context<Self>) -> bool {
         if !self.state.read(cx).show_transform_controls {
             return false;
         }
         let zoom = self
-            .active_document
-            .as_ref()
-            .map(|document| {
-                let (doc_w, doc_h) = document.canvas.dimensions();
-                crate::app::canvas_input::display_scale(
-                    &self.canvas_bounds,
-                    (doc_w, doc_h),
-                    self.active_camera(),
-                )
-            })
+            .effective_camera()
+            .map(|camera| f64::from(camera.zoom))
             .unwrap_or(1.0);
-        self.active_frame_handle_at(point, zoom, cx)
-            .is_some_and(|handle| handle != Handle::Move)
+        let Some(handle) = self.active_frame_handle_at(point, zoom, cx) else {
+            return false;
+        };
+        let mode = mode_for_handle(handle);
+        if mode == TransformMode::Move || !self.mode_is_allowed(mode, cx) {
+            return false;
+        }
+        if let Some((members, _)) = self.group_members(cx) {
+            return members
+                .iter()
+                .any(|member| member_answers_mode(member, mode));
+        }
+        self.selected_layer_for_cursor(cx)
+            .is_ok_and(|(_, layer)| layer_answers_mode(&layer, mode))
     }
 
     fn group_members(&self, cx: &Context<Self>) -> Option<(Vec<GroupMember>, LayerBounds)> {
@@ -403,7 +432,18 @@ impl App {
         let mut max_y = f64::NEG_INFINITY;
         for id in selected_ids {
             let layer = content.layers.iter().find(|layer| layer.id == id)?;
-            if !layer.visible || layer.locked {
+            if !layer.visible {
+                continue;
+            }
+            // The displayed group frame includes locked layers; edits skip them.
+            let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(layer);
+            let (x, y, w, h) =
+                crate::app::transform_geometry::layer_aabb(&layer.transform, frame_w, frame_h);
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x + w);
+            max_y = max_y.max(y + h);
+            if layer.locked {
                 continue;
             }
             members.push(GroupMember {
@@ -413,13 +453,6 @@ impl App {
                 lock_rotation: effective_lock_rotation(layer),
                 background: layer.is_background.unwrap_or(false),
             });
-            let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(layer);
-            let (x, y, w, h) =
-                crate::app::transform_geometry::layer_aabb(&layer.transform, frame_w, frame_h);
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x + w);
-            max_y = max_y.max(y + h);
         }
         if members.len() < 2 || !min_x.is_finite() || !min_y.is_finite() {
             return None;
@@ -469,11 +502,7 @@ impl App {
         if !self.mode_is_allowed(mode, cx) {
             return false;
         }
-        members.retain(|member| match mode {
-            TransformMode::Move => !member.lock_position,
-            TransformMode::Rotate => !member.lock_rotation,
-            TransformMode::Resize(_) => !(member.background && member.lock_position),
-        });
+        members.retain(|member| member_answers_mode(member, mode));
         if members.is_empty() {
             return false;
         }

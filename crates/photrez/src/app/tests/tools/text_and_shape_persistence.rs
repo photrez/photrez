@@ -1167,3 +1167,48 @@ fn a_whitespace_only_draft_still_patches_the_canvas(cx: &mut gpui_kit::TestAppCo
     })
     .expect("test window remains open");
 }
+
+/// The titlebar Undo follows the live text session instead of closing it.
+#[gpui_kit::test]
+fn titlebar_undo_edits_a_text_draft_instead_of_closing_it(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_existing_text_session(window, &content, cx);
+        window.press("b", cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some("ab")
+        );
+        window.click("undo", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some("a"),
+            "the button undoes the draft"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// An open color picker outranks the text draft's own undo for history chords.
+#[gpui_kit::test]
+fn the_color_picker_blocks_history_chords_over_a_text_draft(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_existing_text_session(window, &content, cx);
+        window.press("b", cx);
+        window.click("fg-swatch", cx);
+        window.render_frame(cx);
+        assert!(window.find("color-picker").visible());
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some("ab"),
+            "the picker owns the chord, so the draft is untouched"
+        );
+    })
+    .expect("test window remains open");
+}

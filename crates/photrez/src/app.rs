@@ -450,6 +450,8 @@ pub struct App {
     /// Alt as the pointer last reported it, so a Move drag can show the clone
     /// cursor without a modifier event of its own.
     pointer_alt: bool,
+    /// Shift/Control as the pointer last reported them, for hover suppression.
+    pointer_modify: bool,
     /// The live space/middle-button pan drag.
     pan: Option<viewport::PanDrag>,
     /// An option-bar slider drag is in flight.
