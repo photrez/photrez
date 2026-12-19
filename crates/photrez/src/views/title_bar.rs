@@ -307,6 +307,14 @@ fn undo_group(
     state: &Entity<AppState>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
+    // A live text draft owns the buttons, so their availability follows its stacks.
+    let (can_undo, can_redo) = match state.read(cx).text_edit.as_ref() {
+        Some(session) => (
+            !session.undo_stack.is_empty(),
+            !session.redo_stack.is_empty(),
+        ),
+        None => (can_undo, can_redo),
+    };
     h_flex()
         .mr(px(title::UNDO_MR))
         .items_center()

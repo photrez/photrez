@@ -1187,6 +1187,13 @@ fn titlebar_undo_edits_a_text_draft_instead_of_closing_it(cx: &mut gpui_kit::Tes
             Some("a"),
             "the button undoes the draft"
         );
+        window.click("redo", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some("ab"),
+            "the redo button is live from the draft's redo stack"
+        );
     })
     .expect("test window remains open");
 }

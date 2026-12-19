@@ -454,7 +454,7 @@ impl App {
                 background: layer.is_background.unwrap_or(false),
             });
         }
-        if members.len() < 2 || !min_x.is_finite() || !min_y.is_finite() {
+        if members.is_empty() || !min_x.is_finite() || !min_y.is_finite() {
             return None;
         }
         Some((

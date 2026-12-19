@@ -704,6 +704,11 @@ fn canvas_hitbox(
                 app.canvas_space_up(event, cx)
             }),
         )
+        .on_modifiers_changed(cx.listener(
+            |app: &mut crate::app::App, event: &gpui_kit::ModifiersChangedEvent, _window, cx| {
+                app.canvas_modifiers_changed(event.modifiers, cx)
+            },
+        ))
         .on_hover(cx.listener(|app, hovered: &bool, _window, cx| {
             if !hovered {
                 app.canvas_hover_end(cx);

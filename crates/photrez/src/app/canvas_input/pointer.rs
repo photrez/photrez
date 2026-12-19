@@ -363,7 +363,6 @@ impl App {
             ToolId::PaintBucket => self.fill_bucket(x, y, cx),
             ToolId::Eyedropper => self.sample_eyedropper(x, y, cx),
             ToolId::Move => {
-                let zoom = display_scale(bounds, doc_size, camera);
                 if event.modifiers.alt
                     && let Err(error) = self.duplicate_selected_layer_id(cx)
                 {
@@ -371,7 +370,7 @@ impl App {
                     return;
                 }
                 let modify = event.modifiers.shift || event.modifiers.control;
-                // A resize/rotate handle on the active frame outranks auto-select.
+                // The live zoom drives both the priority query and the drag start.
                 let handle_zoom = self
                     .effective_camera()
                     .map(|camera| f64::from(camera.zoom))
@@ -392,7 +391,7 @@ impl App {
                 {
                     return;
                 }
-                if self.begin_transform_drag((x, y), zoom, cx) {
+                if self.begin_transform_drag((x, y), handle_zoom, cx) {
                     return;
                 }
                 // A press that misses every layer starts the layer marquee;
@@ -805,6 +804,19 @@ impl App {
             }
         }
         self.sync_photrez_system_pointer(cx, tool, policy);
+    }
+
+    /// Shift/Control changed without a pointer move: refresh the hover gate.
+    pub(crate) fn canvas_modifiers_changed(
+        &mut self,
+        modifiers: gpui_kit::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let modify = modifiers.shift || modifiers.control;
+        if self.pointer_modify != modify {
+            self.pointer_modify = modify;
+            cx.notify();
+        }
     }
 
     #[cfg(test)]

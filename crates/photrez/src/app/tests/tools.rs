@@ -1656,6 +1656,55 @@ fn active_handle_priority_beats_auto_select(cx: &mut gpui_kit::TestAppContext) {
             "a shift-click may select the lower layer, so its outline stays"
         );
 
+        // Releasing Shift without moving refreshes the gate too.
+        let _ = window.dispatch_event(
+            PlatformInput::ModifiersChanged(gpui_kit::ModifiersChangedEvent {
+                modifiers: gpui_kit::Modifiers::default(),
+                capslock: Default::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .update(cx, |app, cx| app.hover_highlight_for_test(cx))
+                .is_none(),
+            "the modifier release restores the handle suppression"
+        );
+
+        // Auto-Select off: a press outside the live rotate ring starts no rotate.
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.move_auto_select = false);
+        });
+        window.render_frame(cx);
+        let far = window_point(bounds, placement, (100, 100), 50.0, 120.0);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: far,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(
+            content.read(cx).transform_drag_for_test().is_none(),
+            "the fallback drag start uses the live zoom, not the capped one"
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: far,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.move_auto_select = true);
+        });
+
         // A locked active layer has no draggable handle either.
         content.update(cx, |app, cx| {
             app.toggle_layer_locked(active_core.clone(), cx);
@@ -1833,6 +1882,65 @@ fn group_frame_includes_a_locked_member(cx: &mut gpui_kit::TestAppContext) {
         assert!(
             (frame.0 - 10.0).abs() < 1e-6 && (frame.2 - 80.0).abs() < 1e-6,
             "the displayed frame spans the locked member too: {frame:?}"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// One editable member keeps the displayed group frame and its SE handle.
+#[gpui_kit::test]
+fn group_frame_stays_aligned_with_one_editable_member(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        drag_doc(window, (100, 100), (10.0, 10.0), (30.0, 30.0), cx);
+        drag_doc(window, (100, 100), (70.0, 70.0), (90.0, 90.0), cx);
+        let rows: Vec<_> = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .filter(|row| row.name == "Shape")
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        let first_core = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .find(|row| row.id == rows[0])
+            .and_then(|row| row.core_id.clone())
+            .expect("first shape core id");
+        content.update(cx, |app, cx| {
+            app.toggle_layer_locked(first_core, cx);
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers = rows.clone();
+                state.selected_layer = rows[0];
+            });
+        });
+        window.render_frame(cx);
+        let frame = content
+            .update(cx, |app, cx| app.group_frame_for_test(cx))
+            .expect("one editable member keeps the displayed group frame");
+        assert!(
+            (frame.0 - 10.0).abs() < 1e-6 && (frame.2 - 80.0).abs() < 1e-6,
+            "the frame spans both visible members: {frame:?}"
+        );
+        assert_eq!(
+            content.update(cx, |app, cx| app.active_frame_handle_at(
+                (frame.0 + frame.2, frame.1 + frame.3),
+                1.0,
+                cx
+            )),
+            Some(crate::app::transform_geometry::Handle::Se),
+            "the displayed SE corner is the SE handle"
         );
     })
     .expect("test window remains open");
