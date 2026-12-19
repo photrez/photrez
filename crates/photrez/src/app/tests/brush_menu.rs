@@ -170,6 +170,66 @@ fn brush_menu_sliders_drive_size_hardness_and_strength(cx: &mut gpui_kit::TestAp
 }
 
 #[gpui_kit::test]
+fn dragging_the_size_track_leaves_hardness_and_strength_alone(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.brush_preset_index = 0);
+        });
+        window.render_frame(cx);
+        let position = window.find("canvas-hitbox").bounds().center();
+        right_click(window, position, cx);
+        window.render_frame(cx);
+        let size = surface_bounds(&content, cx, |state| state.bounds.brush_menu_size.get());
+        let (hardness_before, strength_before) = {
+            let state = content.read(cx).state_for_test().read(cx);
+            (state.brush.hardness, state.brush.opacity)
+        };
+        window.release_pointer();
+        let y = size.origin.y + size.size.height / 2.0;
+        let at = |fraction: f32| gpui_kit::point(size.origin.x + size.size.width * fraction, y);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at(0.3),
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: at(0.7),
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at(0.7),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert!(state.brush.size > 20.0, "Size follows its own drag");
+        assert_eq!(
+            state.brush.hardness, hardness_before,
+            "Hardness must not move"
+        );
+        assert_eq!(
+            state.brush.opacity, strength_before,
+            "Strength must not move"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn brush_menu_preset_applies_every_value_and_closes(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

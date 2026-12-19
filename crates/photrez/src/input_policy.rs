@@ -136,6 +136,7 @@ pub struct PaintTarget {
     pub layer_id: String,
     pub width: u32,
     pub height: u32,
+    pub transform: photrez_core::document::content::Transform2D,
     pub base_pixels: Vec<u8>,
 }
 
@@ -146,6 +147,8 @@ pub struct BrushTarget {
     pub layer_id: String,
     pub width: u32,
     pub height: u32,
+    /// The layer placement that maps document points into the stroke buffer.
+    pub transform: photrez_core::document::content::Transform2D,
     /// The Background layer erases to the background swatch, not to
     /// transparent pixels.
     pub is_background: bool,

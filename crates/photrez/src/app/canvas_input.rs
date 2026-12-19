@@ -720,6 +720,7 @@ impl App {
             .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
         Ok(BrushTarget {
             doc_id,
+            transform: layer.transform.clone(),
             layer_id: layer.id,
             width: canonical.width,
             height: canonical.height,
@@ -747,6 +748,7 @@ impl App {
             .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
         Ok(PaintTarget {
             doc_id,
+            transform: layer.transform.clone(),
             layer_id: layer.id,
             width: canonical.width,
             height: canonical.height,

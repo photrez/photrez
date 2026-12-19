@@ -83,7 +83,7 @@ pub(in super::super) fn text_stroke_control(
     slider_focus: Option<gpui_kit::FocusHandle>,
     panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     slider_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    capture: std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>,
+    capture: crate::state::SliderCaptureCell,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let mut wrapper =
@@ -122,7 +122,7 @@ fn text_stroke_popover(
     field_focus: Option<gpui_kit::FocusHandle>,
     slider_focus: Option<gpui_kit::FocusHandle>,
     slider_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    capture: std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>,
+    capture: crate::state::SliderCaptureCell,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let enabled = width > 0.0;
@@ -362,7 +362,7 @@ fn text_stroke_width_slider(
     width: f64,
     focus: Option<gpui_kit::FocusHandle>,
     slider_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    capture: std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>,
+    capture: crate::state::SliderCaptureCell,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let pct = width.clamp(0.0, 100.0) as f32;

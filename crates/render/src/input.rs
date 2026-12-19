@@ -26,9 +26,7 @@ pub struct RenderLayerTiles<'a> {
     pub lod: u32,
 }
 
-/// A document-space region of one layer supplied by a live edit. The
-/// compositor uses it in place of the canonical buffer inside the region, so
-/// an in-progress stroke can composite with every other layer.
+/// A layer-local region of one layer supplied by a live edit, drawn under its transform.
 pub struct RenderLayerRegion<'a> {
     pub x: u32,
     pub y: u32,

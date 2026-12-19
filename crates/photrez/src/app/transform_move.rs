@@ -6,7 +6,8 @@ use photrez_core::document::content::Transform2D;
 use photrez_core::protocol::{Command, TransformPatch};
 
 use crate::app::transform_geometry::{
-    Handle, Point, apply_resize_handle, apply_rotation_drag, detect_press_handle, layer_center,
+    Handle, Point, apply_resize_handle, apply_rotation_drag, detect_press_handle,
+    effective_lock_position, effective_lock_rotation, layer_center,
 };
 use crate::state::LayerTransformReadout;
 
@@ -50,6 +51,7 @@ pub(crate) struct GroupMember {
     pub start: Transform2D,
     pub lock_position: bool,
     pub lock_rotation: bool,
+    pub background: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +72,7 @@ pub(crate) struct TransformDrag {
     pub mode: TransformMode,
     pub start_doc: Point,
     pub preview: Transform2D,
+    pub lock_position: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -124,8 +127,9 @@ impl App {
             scale_x: layer.transform.scale_x,
             scale_y: layer.transform.scale_y,
             locked: layer.locked,
-            lock_position: layer.lock_position.unwrap_or(false),
-            lock_rotation: layer.lock_rotation.unwrap_or(false),
+            lock_position: effective_lock_position(&layer),
+            lock_rotation: effective_lock_rotation(&layer),
+            background: layer.is_background.unwrap_or(false),
         })
     }
 
@@ -141,8 +145,11 @@ impl App {
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
         let axis = id.chars().next_back().unwrap_or(' ');
         let blocked = layer.locked
-            || (matches!(axis, 'x' | 'y') && layer.lock_position.unwrap_or(false))
-            || (axis == 'r' && layer.lock_rotation.unwrap_or(false));
+            || (matches!(axis, 'x' | 'y') && effective_lock_position(&layer))
+            || (axis == 'r' && effective_lock_rotation(&layer))
+            || (matches!(axis, 'w' | 'h')
+                && layer.is_background == Some(true)
+                && effective_lock_position(&layer));
         if blocked || !value.is_finite() {
             return Ok(());
         }
@@ -282,11 +289,15 @@ impl App {
             return false;
         }
         let blocked = layer.locked
-            || (mode == TransformMode::Move && layer.lock_position.unwrap_or(false))
-            || (mode == TransformMode::Rotate && layer.lock_rotation.unwrap_or(false));
+            || (mode == TransformMode::Move && effective_lock_position(&layer))
+            || (mode == TransformMode::Rotate && effective_lock_rotation(&layer))
+            || (matches!(mode, TransformMode::Resize(_))
+                && layer.is_background == Some(true)
+                && effective_lock_position(&layer));
         if blocked {
             return false;
         }
+        let lock_position = effective_lock_position(&layer);
         self.clear_queued_transform_drag_update();
         self.invalidate_transform_preview();
         self.transform_drag = Some(TransformDrag {
@@ -299,6 +310,7 @@ impl App {
                 x: point.0,
                 y: point.1,
             },
+            lock_position,
             preview: layer.transform,
         });
         true
@@ -334,8 +346,9 @@ impl App {
             members.push(GroupMember {
                 id: layer.id.clone(),
                 start: layer.transform.clone(),
-                lock_position: layer.lock_position.unwrap_or(false),
-                lock_rotation: layer.lock_rotation.unwrap_or(false),
+                lock_position: effective_lock_position(layer),
+                lock_rotation: effective_lock_rotation(layer),
+                background: layer.is_background.unwrap_or(false),
             });
             let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(layer);
             let (x, y, w, h) =
@@ -396,7 +409,7 @@ impl App {
         members.retain(|member| match mode {
             TransformMode::Move => !member.lock_position,
             TransformMode::Rotate => !member.lock_rotation,
-            TransformMode::Resize(_) => true,
+            TransformMode::Resize(_) => !(member.background && member.lock_position),
         });
         if members.is_empty() {
             return false;
@@ -531,6 +544,11 @@ impl App {
                 }
             }
         };
+        // A position lock keeps X/Y through a resize; only the scale commits.
+        if matches!(drag.mode, TransformMode::Resize(_)) && drag.lock_position {
+            next.x = drag.start.x;
+            next.y = drag.start.y;
+        }
         self.snap_guides.clear();
         if matches!(drag.mode, TransformMode::Move)
             && !bypass_snap
@@ -920,7 +938,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
-        if layer.locked || layer.lock_position.unwrap_or(false) {
+        if layer.locked || effective_lock_position(&layer) {
             return Ok(());
         }
         self.apply_core_command(

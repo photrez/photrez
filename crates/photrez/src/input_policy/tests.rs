@@ -1,12 +1,25 @@
 use super::*;
 use std::rc::Rc;
 
+fn identity() -> photrez_core::document::content::Transform2D {
+    photrez_core::document::content::Transform2D {
+        x: 0.0,
+        y: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+    }
+}
+
 fn target() -> BrushTarget {
     BrushTarget {
         doc_id: "doc".into(),
         layer_id: "layer".into(),
         width: 1,
         height: 1,
+        transform: identity(),
         is_background: false,
     }
 }
@@ -161,6 +174,7 @@ fn scaled_preview_renders_the_scaled_tip_not_its_corner() {
             layer_id: "layer".into(),
             width: 1024,
             height: 1024,
+            transform: identity(),
             is_background: false,
         },
         512.0,
@@ -241,6 +255,7 @@ fn scaled_preview_respects_cap_and_document_bounds() {
             layer_id: "layer".into(),
             width: 8,
             height: 8,
+            transform: identity(),
             is_background: false,
         },
         2.0,
@@ -291,6 +306,7 @@ fn region_preview_matches_the_document_preview_for_the_same_crop() {
             layer_id: "layer".into(),
             width: 64,
             height: 64,
+            transform: identity(),
             is_background: false,
         },
         30.0,
@@ -372,6 +388,7 @@ fn region_preview_rejects_a_base_that_does_not_cover_the_crop() {
             layer_id: "layer".into(),
             width: 64,
             height: 64,
+            transform: identity(),
             is_background: false,
         },
         32.0,

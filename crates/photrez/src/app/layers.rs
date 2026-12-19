@@ -359,9 +359,10 @@ impl App {
     ) -> Result<(), String> {
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
         let blocked = layer.locked
-            || (layer.lock_position.unwrap_or(false)
+            || (crate::app::transform_geometry::effective_lock_position(&layer)
                 && (layer.transform.x != 0.0 || layer.transform.y != 0.0))
-            || (layer.lock_rotation.unwrap_or(false) && layer.transform.rotation != 0.0);
+            || (crate::app::transform_geometry::effective_lock_rotation(&layer)
+                && layer.transform.rotation != 0.0);
         if blocked {
             return Ok(());
         }

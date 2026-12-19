@@ -23,6 +23,40 @@ fn default_state_has_document_and_dock_open() {
     assert_eq!(s.layer_tab, LayerTab::Layers);
 }
 
+/// A Background refuses size rows; an ordinary position lock refuses only X/Y.
+#[test]
+fn transform_readout_editability_splits_background_from_position_lock() {
+    let readout = LayerTransformReadout {
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+        rotation: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        locked: false,
+        lock_position: true,
+        lock_rotation: false,
+        background: true,
+    };
+    assert!(!readout.editable('x'), "a locked Background refuses X");
+    assert!(!readout.editable('w'), "a locked Background refuses width");
+    let background_unlocked = LayerTransformReadout {
+        lock_position: false,
+        ..readout
+    };
+    assert!(
+        background_unlocked.editable('w'),
+        "an explicitly unlocked Background keeps width"
+    );
+    let position_locked = LayerTransformReadout {
+        background: false,
+        ..readout
+    };
+    assert!(!position_locked.editable('x'), "a position lock stops X");
+    assert!(position_locked.editable('w'), "a position lock keeps width");
+}
+
 /// Brush defaults: 20 px, 80 % hard, full strength.
 #[test]
 fn brush_defaults_match_the_pinned_values() {

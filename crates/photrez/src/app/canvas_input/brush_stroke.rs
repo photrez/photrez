@@ -2,6 +2,10 @@
 //! committing a stroke, and the preview patches that ride on top of it.
 
 use super::*;
+use crate::app::transform_geometry::{
+    document_to_layer_local, is_identity_transform, layer_local_to_document,
+};
+use photrez_core::document::content::Transform2D;
 
 impl App {
     /// Shift rule for the brush: once the pointer has moved 5 screen px,
@@ -55,6 +59,19 @@ impl App {
                 && (f64::from(stroke.target.width) != width
                     || f64::from(stroke.target.height) != height)
         })
+    }
+
+    /// Map a document-space point onto the active stroke's layer-local buffer.
+    pub(super) fn brush_local_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let target = &self.input.active_brush()?.target;
+        let point = document_to_layer_local(
+            x,
+            y,
+            &target.transform,
+            f64::from(target.width),
+            f64::from(target.height),
+        );
+        Some((point.x, point.y))
     }
 
     pub(super) fn clear_brush_axis(&mut self) {
@@ -113,8 +130,22 @@ impl App {
         self.paint_smoother.set_strength(smoothing);
         self.paint_smoother.reset();
         let alpha = (opacity * flow).clamp(0.0, 1.0);
-        let stroke =
-            brush::begin_stroke(target, x, y, size, eraser && !paint_background, alpha, tip);
+        let local = document_to_layer_local(
+            x,
+            y,
+            &target.transform,
+            f64::from(target.width),
+            f64::from(target.height),
+        );
+        let stroke = brush::begin_stroke(
+            target,
+            local.x,
+            local.y,
+            size,
+            eraser && !paint_background,
+            alpha,
+            tip,
+        );
         if !self.input.begin_brush(stroke) {
             self.set_status_error(Some("Brush: a gesture is already active".into()), cx);
             false
@@ -395,9 +426,7 @@ impl App {
         cx.notify();
     }
 
-    /// Push every display tile the stroke dirtied since the last preview.
-    /// Working per display tile keeps the region input, the composite output,
-    /// and the upload bounded even when a sparse diagonal spans the page.
+    /// Push dirty stroke tiles as whole display tiles, reading their layer-local inverse.
     pub(super) fn push_brush_preview(&mut self, cx: &mut Context<Self>) -> Result<bool, String> {
         let Some((doc_id, tile_size, doc_width, doc_height)) =
             self.active_document.as_ref().map(|document| {
@@ -412,7 +441,7 @@ impl App {
         else {
             return Ok(false);
         };
-        let (layer_id, regions) = {
+        let (layer_id, dirty) = {
             let Some(stroke) = self.input.active_brush_mut() else {
                 return Ok(false);
             };
@@ -421,35 +450,67 @@ impl App {
             }
             let layer_id = stroke.target.layer_id.clone();
             let (buffer_width, buffer_height) = stroke.buffer.dimensions();
-            let mut tiles = std::collections::BTreeSet::new();
-            for (tx, ty) in stroke.buffer.take_pending_tiles() {
-                let x = tx.saturating_mul(photrez_core::raster::brush::stroke_buffer::STROKE_TILE);
-                let y = ty.saturating_mul(photrez_core::raster::brush::stroke_buffer::STROKE_TILE);
-                tiles.insert((x / tile_size, y / tile_size));
-            }
             let stroke_tile = photrez_core::raster::brush::stroke_buffer::STROKE_TILE;
-            let regions: Vec<(u32, u32, u32, u32)> = tiles
+            let dirty: Vec<(u32, u32, u32, u32)> = stroke
+                .buffer
+                .take_pending_tiles()
                 .into_iter()
                 .filter_map(|(tx, ty)| {
-                    let (x, y, width, height) = align_preview_region(
-                        tx.saturating_mul(tile_size),
-                        ty.saturating_mul(tile_size),
-                        stroke_tile,
-                        stroke_tile,
-                        tile_size,
-                        buffer_width,
-                        buffer_height,
-                        doc_width,
-                        doc_height,
-                    );
-                    (width > 0 && height > 0).then_some((x, y, width, height))
+                    let x = tx.saturating_mul(stroke_tile);
+                    let y = ty.saturating_mul(stroke_tile);
+                    let right = x.saturating_add(stroke_tile).min(buffer_width);
+                    let bottom = y.saturating_add(stroke_tile).min(buffer_height);
+                    (x < right && y < bottom).then_some((x, y, right - x, bottom - y))
                 })
                 .collect();
-            (layer_id, regions)
+            (layer_id, dirty)
         };
+        let (transform, layer_width, layer_height) = {
+            let Some(session) = self.sessions.get(&doc_id) else {
+                return Ok(false);
+            };
+            let view = session.loaded_document().content_snapshot();
+            let Some(layer) = view.layers.iter().find(|layer| layer.id == layer_id) else {
+                return Ok(false);
+            };
+            (layer.transform.clone(), layer.width, layer.height)
+        };
+        let mut display_tiles = std::collections::BTreeSet::new();
+        for rect in dirty {
+            let bounds = layer_rect_document_bounds(&transform, layer_width, layer_height, rect);
+            let (x0, y0, x1, y1) =
+                stroke_display_tile_range(bounds, tile_size, doc_width, doc_height);
+            for ty in y0..y1 {
+                for tx in x0..x1 {
+                    display_tiles.insert((tx, ty));
+                }
+            }
+        }
         let mut pushed = false;
-        for region in regions {
-            pushed |= self.push_brush_preview_region(&doc_id, &layer_id, region, cx)?;
+        for (tx, ty) in display_tiles {
+            let x = tx.saturating_mul(tile_size);
+            let y = ty.saturating_mul(tile_size);
+            if x >= doc_width || y >= doc_height {
+                continue;
+            }
+            let document_region = (
+                x,
+                y,
+                tile_size.min(doc_width - x),
+                tile_size.min(doc_height - y),
+            );
+            let layer_region =
+                layer_read_region(&transform, layer_width, layer_height, document_region);
+            if layer_region.2 == 0 || layer_region.3 == 0 {
+                continue;
+            }
+            pushed |= self.push_brush_preview_region(
+                &doc_id,
+                &layer_id,
+                document_region,
+                layer_region,
+                cx,
+            )?;
         }
         Ok(pushed)
     }
@@ -458,7 +519,8 @@ impl App {
         &mut self,
         doc_id: &str,
         layer_id: &str,
-        region: (u32, u32, u32, u32),
+        document_region: (u32, u32, u32, u32),
+        layer_region: (u32, u32, u32, u32),
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
         let rgba = {
@@ -472,10 +534,13 @@ impl App {
             let Some(layer) = loaded.document.get_layer(layer_id) else {
                 return Ok(false);
             };
-            let Some(rgba) = stroke
-                .buffer
-                .region_rgba(layer, region.0, region.1, region.2, region.3)
-            else {
+            let Some(rgba) = stroke.buffer.region_rgba(
+                layer,
+                layer_region.0,
+                layer_region.1,
+                layer_region.2,
+                layer_region.3,
+            ) else {
                 return Ok(false);
             };
             rgba
@@ -490,15 +555,15 @@ impl App {
                 return Ok(false);
             }
             let requested = photrez_core::render::compositor::CompositeRegion {
-                x: region.0,
-                y: region.1,
-                width: region.2,
-                height: region.3,
+                x: document_region.0,
+                y: document_region.1,
+                width: document_region.2,
+                height: document_region.3,
             };
             let input = StrokePreviewInput {
                 canonical: &loaded.document,
                 layer_id,
-                region,
+                region: layer_region,
                 pixels: rgba,
             };
             match photrez_core::render::compositor::composite_view_in_region_with_font_data(
@@ -542,11 +607,12 @@ impl App {
             return false;
         };
         let content = session.loaded_document().content_snapshot();
+        // The fast path pushes layer-local patches onto a document-space canvas.
         content.layers.len() == 1
-            && matches!(
-                content.layers.first().map(|layer| &layer.layer_type),
-                Some(LayerType::Raster)
-            )
+            && content.layers.first().is_some_and(|layer| {
+                matches!(layer.layer_type, LayerType::Raster)
+                    && is_identity_transform(&layer.transform)
+            })
     }
 
     pub(super) fn display_after_brush(
@@ -595,39 +661,117 @@ impl App {
     }
 }
 
-/// Grow a stroke-tile dirty rectangle to whole display tiles, clipped to the
-/// layer buffer and the document, so a preview upsert replaces whole tiles and
-/// the compositor sees the same clipped region it hands to the layer override.
-#[allow(clippy::too_many_arguments)] // the rect, the tile edge and both clipping bounds
-fn align_preview_region(
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
+/// The bounding box of a rectangle's four corners after `map`.
+fn mapped_rect_bounds(
+    rect: (u32, u32, u32, u32),
+    mut map: impl FnMut(f64, f64) -> (f64, f64),
+) -> (f64, f64, f64, f64) {
+    let (x, y, width, height) = rect;
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (corner_x, corner_y) in [
+        (f64::from(x), f64::from(y)),
+        (f64::from(x) + f64::from(width), f64::from(y)),
+        (f64::from(x), f64::from(y) + f64::from(height)),
+        (
+            f64::from(x) + f64::from(width),
+            f64::from(y) + f64::from(height),
+        ),
+    ] {
+        let (mapped_x, mapped_y) = map(corner_x, corner_y);
+        min_x = min_x.min(mapped_x);
+        min_y = min_y.min(mapped_y);
+        max_x = max_x.max(mapped_x);
+        max_y = max_y.max(mapped_y);
+    }
+    (min_x, min_y, max_x, max_y)
+}
+
+/// Document-space bounds of one layer-local rectangle.
+fn layer_rect_document_bounds(
+    transform: &Transform2D,
+    layer_width: f64,
+    layer_height: f64,
+    rect: (u32, u32, u32, u32),
+) -> (f64, f64, f64, f64) {
+    mapped_rect_bounds(rect, |x, y| {
+        let point = layer_local_to_document(x, y, transform, layer_width, layer_height);
+        (point.x, point.y)
+    })
+}
+
+/// Display tiles a dirty layer rect touches, including one pixel of bilinear halo.
+fn stroke_display_tile_range(
+    bounds: (f64, f64, f64, f64),
     tile: u32,
-    buffer_width: u32,
-    buffer_height: u32,
     doc_width: u32,
     doc_height: u32,
 ) -> (u32, u32, u32, u32) {
-    if tile == 0 || width == 0 || height == 0 {
-        return (x, y, width, height);
+    display_tile_range(
+        (
+            bounds.0 - 1.0,
+            bounds.1 - 1.0,
+            bounds.2 + 1.0,
+            bounds.3 + 1.0,
+        ),
+        tile,
+        doc_width,
+        doc_height,
+    )
+}
+
+/// Display-tile index ranges (x0, y0, x1, y1 exclusive) covering document bounds.
+fn display_tile_range(
+    bounds: (f64, f64, f64, f64),
+    tile: u32,
+    doc_width: u32,
+    doc_height: u32,
+) -> (u32, u32, u32, u32) {
+    if tile == 0 || doc_width == 0 || doc_height == 0 {
+        return (0, 0, 0, 0);
     }
-    let limit_width = buffer_width.min(doc_width);
-    let limit_height = buffer_height.min(doc_height);
-    let x0 = (x / tile) * tile;
-    let y0 = (y / tile) * tile;
-    let x1 = x
-        .saturating_add(width)
-        .div_ceil(tile)
-        .saturating_mul(tile)
-        .min(limit_width.max(x0));
-    let y1 = y
-        .saturating_add(height)
-        .div_ceil(tile)
-        .saturating_mul(tile)
-        .min(limit_height.max(y0));
-    (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
+    let tiles_x = doc_width.div_ceil(tile);
+    let tiles_y = doc_height.div_ceil(tile);
+    let tile = f64::from(tile);
+    let x0 = (bounds.0 / tile).floor().max(0.0) as u32;
+    let y0 = (bounds.1 / tile).floor().max(0.0) as u32;
+    let x1 = ((bounds.2 / tile).ceil().max(0.0) as u32).min(tiles_x);
+    let y1 = ((bounds.3 / tile).ceil().max(0.0) as u32).min(tiles_y);
+    (x0.min(x1), y0.min(y1), x1, y1)
+}
+
+/// The layer-local rectangle that must be read to cover one document rectangle.
+fn layer_read_region(
+    transform: &Transform2D,
+    layer_width: f64,
+    layer_height: f64,
+    region: (u32, u32, u32, u32),
+) -> (u32, u32, u32, u32) {
+    // Identity regions read exactly themselves, keeping previews byte-identical.
+    let margin = if is_identity_transform(transform) {
+        0.0
+    } else {
+        1.0
+    };
+    let (min_u, min_v, max_u, max_v) = mapped_rect_bounds(region, |x, y| {
+        let point = document_to_layer_local(x, y, transform, layer_width, layer_height);
+        (point.x, point.y)
+    });
+    let read_x0 = (min_u.floor() - margin).clamp(0.0, layer_width);
+    let read_y0 = (min_v.floor() - margin).clamp(0.0, layer_height);
+    let read_x1 = (max_u.ceil() + margin).clamp(0.0, layer_width);
+    let read_y1 = (max_v.ceil() + margin).clamp(0.0, layer_height);
+    if read_x1 <= read_x0 || read_y1 <= read_y0 {
+        return (0, 0, 0, 0);
+    }
+    (
+        read_x0 as u32,
+        read_y0 as u32,
+        (read_x1 - read_x0) as u32,
+        (read_y1 - read_y0) as u32,
+    )
 }
 
 /// Canonical layers plus one live stroke region, so a preview composites with
@@ -651,60 +795,83 @@ impl photrez_core::render::RenderInput for StrokePreviewInput<'_> {
     fn layer_region(
         &self,
         layer_id: &str,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        _x: u32,
+        _y: u32,
+        _width: u32,
+        _height: u32,
     ) -> Option<photrez_core::render::RenderLayerRegion<'_>> {
-        (layer_id == self.layer_id && (x, y, width, height) == self.region).then_some(
-            photrez_core::render::RenderLayerRegion {
-                x,
-                y,
-                width,
-                height,
-                pixels: &self.pixels,
-            },
-        )
+        // The region is layer-local; only one layer is overridden per composite.
+        (layer_id == self.layer_id).then_some(photrez_core::render::RenderLayerRegion {
+            x: self.region.0,
+            y: self.region.1,
+            width: self.region.2,
+            height: self.region.3,
+            pixels: &self.pixels,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::align_preview_region;
+    use super::{display_tile_range, layer_read_region, stroke_display_tile_range};
+    use photrez_core::document::content::Transform2D;
+
+    fn identity() -> Transform2D {
+        Transform2D {
+            x: 0.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        }
+    }
 
     #[test]
-    fn a_dirty_rect_grows_to_whole_display_tiles() {
+    fn document_bounds_expand_to_whole_display_tiles_with_edge_clipping() {
         assert_eq!(
-            align_preview_region(256, 0, 256, 256, 512, 4096, 1024, 4096, 1024),
-            (0, 0, 512, 512)
+            display_tile_range((100.0, 50.0, 356.0, 306.0), 512, 4096, 1024),
+            (0, 0, 1, 1)
         );
         assert_eq!(
-            align_preview_region(0, 0, 512, 512, 512, 4096, 1024, 4096, 1024),
-            (0, 0, 512, 512),
-            "an aligned rect is unchanged"
+            display_tile_range((500.0, 0.0, 1100.0, 10.0), 512, 4096, 1024),
+            (0, 0, 3, 1)
         );
         assert_eq!(
-            align_preview_region(512, 256, 256, 256, 512, 4096, 1024, 4096, 1024),
-            (512, 0, 512, 512),
-            "a rect crossing a tile edge grows both ways"
+            display_tile_range((-100.0, -100.0, 10.0, 10.0), 512, 4096, 1024),
+            (0, 0, 1, 1)
+        );
+        assert_eq!(
+            display_tile_range((4000.0, 1000.0, 9000.0, 9000.0), 512, 4096, 1024),
+            (7, 1, 8, 2),
+            "the document clips the last partial tile"
+        );
+        assert_eq!(
+            stroke_display_tile_range((0.0, 0.0, 512.0, 512.0), 512, 4096, 1024),
+            (0, 0, 2, 2),
+            "the bilinear halo includes the tile a boundary pixel samples"
         );
     }
 
     #[test]
-    fn an_edge_rect_clips_to_the_buffer_and_the_document() {
+    fn an_identity_layer_reads_the_requested_region_exactly() {
         assert_eq!(
-            align_preview_region(3840, 768, 256, 256, 512, 4096, 1024, 4096, 1024),
-            (3584, 512, 512, 512)
+            layer_read_region(&identity(), 4096.0, 1024.0, (512, 0, 512, 512)),
+            (512, 0, 512, 512)
         );
-        assert_eq!(
-            align_preview_region(3840, 768, 256, 256, 512, 4096, 1024, 4000, 1000),
-            (3584, 512, 416, 488),
-            "the document clips a larger layer buffer"
-        );
-        assert_eq!(
-            align_preview_region(3840, 768, 256, 256, 512, 3900, 900, 4096, 1024),
-            (3584, 512, 316, 388),
-            "a layer smaller than the document clips itself"
-        );
+    }
+
+    #[test]
+    fn a_translated_layer_reads_the_inverse_region_with_a_sample_margin() {
+        let translated = Transform2D {
+            x: 100.0,
+            y: 50.0,
+            ..identity()
+        };
+        let (x, y, width, height) =
+            layer_read_region(&translated, 4096.0, 1024.0, (200, 100, 512, 512));
+        assert_eq!((x, y), (99, 49), "one pixel of margin around the inverse");
+        assert_eq!((width, height), (514, 514));
     }
 }

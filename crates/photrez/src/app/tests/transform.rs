@@ -1,5 +1,6 @@
 use super::canvas_input::{
-    drag_doc, history_cursor, page, tab_to_canvas, unlock_background_transform,
+    drag_doc, history_cursor, layer_rows, mount_archive_app, page, select_layer, tab_to_canvas,
+    unlock_background_transform,
 };
 use super::*;
 use crate::state::ToolId;
@@ -1047,6 +1048,178 @@ fn a_position_locked_layer_cannot_be_moved_from_the_canvas(cx: &mut gpui_kit::Te
             history_cursor(&content, cx),
             cursor_before,
             "a refused drag must not add a history entry"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_background_layer_refuses_resize_rotate_and_numeric_edits(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+            app.state_for_test()
+                .update(cx, |state, _| state.active_tool = ToolId::Move);
+        });
+        window.render_frame(cx);
+        let before = transform(&content, cx);
+        let cursor_before = history_cursor(&content, cx);
+
+        content.update(cx, |app, cx| {
+            for (id, value) in [
+                ("num-x", 10.0),
+                ("num-y", 10.0),
+                ("num-w", 100.0),
+                ("num-h", 100.0),
+                ("num-r", 45.0),
+            ] {
+                app.set_transform_field(id, value, cx)
+                    .unwrap_or_else(|error| panic!("{id} refused with {error}"));
+            }
+        });
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "a Background must refuse numeric transform fields"
+        );
+
+        // Resize from the SE corner.
+        drag_doc(window, (400, 300), (400.0, 300.0), (440.0, 330.0), cx);
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "a Background must refuse a corner resize"
+        );
+
+        // Rotate from the band above the top edge.
+        drag_doc(window, (400, 300), (200.0, -50.0), (250.0, -40.0), cx);
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "a Background must refuse a rotate drag"
+        );
+
+        // A refused drag falls through to the marquee; re-select before the nudge.
+        let (rows, _) = layer_rows(&content, cx);
+        select_layer(&content, cx, rows[0].id);
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "a Background must refuse the arrow nudge"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            cursor_before,
+            "refused transforms add no history"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_background_role_without_stored_locks_refuses_reset_nudge_and_move(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with_legacy_background(),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        let (rows, _) = layer_rows(&content, cx);
+        let bottom = rows
+            .iter()
+            .find(|row| row.core_id.as_deref() == Some("bottom"))
+            .expect("the Background row exists")
+            .id;
+        select_layer(&content, cx, bottom);
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.active_tool = ToolId::Move);
+        });
+        window.render_frame(cx);
+        let before = transform(&content, cx);
+        assert_eq!(before.0, 1.0, "the fixture Background starts moved");
+        let cursor_before = history_cursor(&content, cx);
+
+        content.update(cx, |app, cx| {
+            app.reset_selected_transform(cx)
+                .expect("a refusal is not an error");
+        });
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "reset must refuse a Background whose locks are not stored"
+        );
+
+        tab_to_canvas(window, cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "nudge must refuse a Background whose locks are not stored"
+        );
+
+        drag_doc(window, (2, 1), (1.5, 0.5), (1.8, 0.5), cx);
+        // A refused press falls through to the marquee; read the Background again.
+        select_layer(&content, cx, bottom);
+        window.render_frame(cx);
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "a canvas move must refuse a Background whose locks are not stored"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            cursor_before,
+            "refused transforms add no history"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A position lock stops X/Y but leaves scale edits available, as core does.
+#[gpui_kit::test]
+fn a_position_lock_still_allows_size_edits(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        let core_id = selected_core_id(&content, cx);
+        content.update(cx, |app, cx| {
+            app.toggle_layer_lock(core_id, photrez_core::protocol::LockKind::Position, cx);
+        });
+        let before = transform(&content, cx);
+        drag_doc(window, (400, 300), (0.0, 0.0), (40.0, 30.0), cx);
+        let resized = transform(&content, cx);
+        assert_eq!(
+            (resized.0, resized.1),
+            (before.0, before.1),
+            "a position lock keeps X/Y through a resize"
+        );
+        assert!(
+            resized.2 < before.2 && resized.3 < before.3,
+            "the resize still commits its scale: {before:?} -> {resized:?}"
+        );
+        content.update(cx, |app, cx| {
+            app.set_transform_field("num-w", 200.0, cx)
+                .expect("the size field commits");
+        });
+        let after = transform(&content, cx);
+        assert!(
+            (after.2 - 0.5).abs() < 1e-9,
+            "a position lock keeps the width editable: {before:?} -> {after:?}"
         );
     })
     .expect("test window remains open");
