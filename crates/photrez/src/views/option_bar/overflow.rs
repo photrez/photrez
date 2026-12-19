@@ -175,7 +175,7 @@ pub(super) fn overflow_action_button(
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(500.))
         .text_color(if enabled { color::TEXT } else { ZINC })
-        .when(full_width, |el| el.flex_1().min_w(px(0.0)));
+        .when(full_width, |el| el.w_full());
     if enabled {
         button = button
             .border_1()

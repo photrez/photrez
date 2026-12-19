@@ -474,6 +474,8 @@ pub struct MeasuredBounds {
     /// The Navigator zoom track's pointer capture, held across renders so a
     /// drag started on the track keeps routing move and release events.
     pub nav_zoom_capture: CaptureCell,
+    /// Pointer capture for the Navigator preview's drag-to-pan surface.
+    pub nav_pan_capture: CaptureCell,
     /// The crop ratio and size-unit triggers, so their lists paint in the
     /// overlay layer instead of inside the fixed-height bar.
     pub crop_ratio: BoundsCell,
@@ -512,6 +514,7 @@ impl Default for MeasuredBounds {
             adjustment_sliders: std::array::from_fn(|_| BoundsCell::default()),
             nav_zoom_track: BoundsCell::default(),
             nav_zoom_capture: CaptureCell::default(),
+            nav_pan_capture: CaptureCell::default(),
             crop_ratio: BoundsCell::default(),
             crop_unit: BoundsCell::default(),
             crop_straighten_slider: BoundsCell::default(),
@@ -781,11 +784,16 @@ impl AppState {
         self.active_dialog.is_some()
             || self.open_menu.is_some()
             || self.open_select.is_some()
+            || self.more_open
             || self.context_menu.is_some()
+            || self.layer_context_menu.is_some()
             || self.brush_menu.is_some()
             || self.color_picker.is_some()
             || self.selection_flyout_open
+            || self.stroke_popover_open
+            || self.text_stroke_popover_open
             || self.crop.ratio_open
+            || self.crop.unit_open
             || self.export_format_open
             || self.loading.is_some()
     }

@@ -241,15 +241,16 @@ fn center_group(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl
             el.window_control_area(WindowControlArea::Drag)
         })
         .when(cfg!(not(target_os = "windows")), |el| {
-            el.on_mouse_down(MouseButton::Left, |_, window, _| {
-                window.start_window_move();
-            })
-            // Windows already maximises a caption double-click in its hit test.
-            .on_click(|event: &ClickEvent, window, _| {
-                if event.click_count() == 2 {
-                    window.zoom_window();
-                }
-            })
+            // Windows maximises a caption double-click in its hit test.
+            el.on_mouse_down(
+                MouseButton::Left,
+                |event: &gpui_kit::MouseDownEvent, window, _| match titlebar_press(
+                    event.click_count,
+                ) {
+                    TitlebarPress::Zoom => window.zoom_window(),
+                    TitlebarPress::Move => window.start_window_move(),
+                },
+            )
         })
         .child(
             h_flex()
@@ -358,6 +359,21 @@ fn panel_toggle(
 
 type TitleAction = fn(&mut crate::app::App, &mut Context<crate::app::App>);
 
+/// What a press on the titlebar drag region does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitlebarPress {
+    Move,
+    Zoom,
+}
+
+fn titlebar_press(click_count: usize) -> TitlebarPress {
+    if click_count >= 2 {
+        TitlebarPress::Zoom
+    } else {
+        TitlebarPress::Move
+    }
+}
+
 /// A titlebar icon button; a disabled one dims and stays inert.
 fn icon_button(
     id: &'static str,
@@ -412,6 +428,13 @@ mod tests {
         assert_eq!(pad_x("File"), title::MENU_PX);
         assert_eq!(pad_x("Settings"), title::MENU_PX);
         assert_eq!(pad_x(""), title::MENU_PX);
+    }
+
+    #[test]
+    fn a_titlebar_press_zooms_on_double_click_and_moves_otherwise() {
+        assert_eq!(titlebar_press(1), TitlebarPress::Move);
+        assert_eq!(titlebar_press(2), TitlebarPress::Zoom);
+        assert_eq!(titlebar_press(3), TitlebarPress::Zoom);
     }
 
     #[test]

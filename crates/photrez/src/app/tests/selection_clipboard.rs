@@ -296,6 +296,10 @@ fn selection_overflow_pastes_from_the_clipboard_after_deselect(cx: &mut gpui_kit
             source.contains("tools.options.deleteSelection"),
             "the overflow delete row is labelled as clearing the selection"
         );
+        assert!(
+            source.matches("has_copyable_selection").count() >= 3,
+            "cut/copy are gated on the copyable selection, not just a marquee"
+        );
     })
     .expect("test window remains open");
 }

@@ -428,3 +428,151 @@ fn navigator_click_centres_the_clicked_document_point(cx: &mut gpui_kit::TestApp
         .expect("test window remains open");
     }
 }
+
+/// The Navigator preview pans on drag and clamps at the document edge.
+#[gpui_kit::test]
+fn navigator_drag_pans_and_clamps_at_the_document_edge(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+        });
+        window.render_frame(cx);
+        let viewport_w = content.read(cx).viewport_size().expect("canvas laid out").0;
+        set_camera(
+            &content,
+            cx,
+            Camera::new(0.0, 0.0, 1.0).expect("valid camera"),
+        );
+        window.render_frame(cx);
+        let (doc_w, doc_h) = {
+            let app = content.read(cx);
+            let (w, h) = app
+                .active_document
+                .as_ref()
+                .expect("fixture document")
+                .canvas
+                .dimensions();
+            (w as f32, h as f32)
+        };
+        let layout = crate::display::canvas_bridge::navigator_layout(doc_w, doc_h)
+            .expect("the fixture has a navigator layout");
+        let nav = content
+            .read(cx)
+            .navigator_bounds
+            .get()
+            .expect("the navigator is laid out");
+        let origin_x = f32::from(nav.origin.x) + (f32::from(nav.size.width) - 208.0) / 2.0;
+        let origin_y = f32::from(nav.origin.y) + 16.0;
+        let centre = point(
+            px(origin_x + layout.offset_x + layout.width / 2.0),
+            px(origin_y + layout.offset_y + layout.height / 2.0),
+        );
+        let before = camera(&content, cx);
+
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: centre,
+                ..Default::default()
+            }),
+            cx,
+        );
+        // Far past the right edge: the drag clamps instead of dropping.
+        let far = point(
+            px(origin_x + layout.offset_x + layout.width + 400.0),
+            centre.y,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: far,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: far,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let after = camera(&content, cx);
+        assert!(
+            after.x < before.x,
+            "dragging right pans the camera left: {before:?} -> {after:?}"
+        );
+        let expected_x = viewport_w / 2.0 - doc_w * after.zoom;
+        assert!(
+            (after.x - expected_x).abs() < 0.01,
+            "the drag clamps at the document edge: x={} expected {expected_x}",
+            after.x
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The Navigator header is a tab strip with Fit and a collapse chevron on the right.
+#[gpui_kit::test]
+fn navigator_header_is_a_tab_strip(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let section = window.find("navigator").bounds();
+        let tab = window.find("navigator-tab").bounds();
+        let collapse = window.find("navigator-collapse").bounds();
+        let fit = window.find("navigator-fit").bounds();
+        assert!(
+            (tab.origin.x - section.origin.x).abs() < gpui_kit::px(1.0),
+            "the tab is flush left: tab={tab:?} section={section:?}"
+        );
+        assert!(
+            (f32::from(tab.size.height) - 37.0).abs() < 0.01,
+            "the tab fills the 38px header minus its 1px border: {tab:?}"
+        );
+        assert!(
+            fit.origin.x > tab.origin.x + tab.size.width,
+            "fit is right of the tab"
+        );
+        assert!(
+            collapse.origin.x >= fit.origin.x + fit.size.width,
+            "the chevron trails fit"
+        );
+
+        window.click("navigator-collapse", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .navigator_collapsed,
+            "the chevron collapses the Navigator"
+        );
+        assert!(
+            window.try_find("navigator-fit").is_none(),
+            "collapsed hides fit"
+        );
+        assert!(window.try_find("navigator-tab").is_some(), "the tab stays");
+
+        window.click("navigator-tab", cx);
+        window.render_frame(cx);
+        assert!(
+            !content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .navigator_collapsed,
+            "the tab reopens the Navigator"
+        );
+        assert!(window.try_find("navigator-fit").is_some());
+    })
+    .expect("test window remains open");
+}

@@ -316,6 +316,69 @@ impl App {
         true
     }
 
+    /// The handle a press hits on the active frame: group frame or primary layer.
+    pub(crate) fn active_frame_handle_at(
+        &self,
+        point: (f64, f64),
+        zoom: f64,
+        cx: &Context<Self>,
+    ) -> Option<Handle> {
+        if let Some((_, (x, y, width, height))) = self.group_members(cx) {
+            let group_transform = Transform2D {
+                x,
+                y,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
+            };
+            return detect_press_handle(
+                Point {
+                    x: point.0,
+                    y: point.1,
+                },
+                &group_transform,
+                width,
+                height,
+                zoom,
+            );
+        }
+        let (_, layer) = self.selected_layer_for_cursor(cx).ok()?;
+        let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(&layer);
+        detect_press_handle(
+            Point {
+                x: point.0,
+                y: point.1,
+            },
+            &layer.transform,
+            frame_w,
+            frame_h,
+            zoom,
+        )
+    }
+
+    /// Whether the pointer sits on a resize/rotate handle of the active frame.
+    pub(crate) fn active_frame_handle_owns(&self, point: (f64, f64), cx: &Context<Self>) -> bool {
+        if !self.state.read(cx).show_transform_controls {
+            return false;
+        }
+        let zoom = self
+            .active_document
+            .as_ref()
+            .map(|document| {
+                let (doc_w, doc_h) = document.canvas.dimensions();
+                crate::app::canvas_input::display_scale(
+                    &self.canvas_bounds,
+                    (doc_w, doc_h),
+                    self.active_camera(),
+                )
+            })
+            .unwrap_or(1.0);
+        self.active_frame_handle_at(point, zoom, cx)
+            .is_some_and(|handle| handle != Handle::Move)
+    }
+
     fn group_members(&self, cx: &Context<Self>) -> Option<(Vec<GroupMember>, LayerBounds)> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let content = self

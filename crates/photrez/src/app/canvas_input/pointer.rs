@@ -371,6 +371,18 @@ impl App {
                     return;
                 }
                 let modify = event.modifiers.shift || event.modifiers.control;
+                // A resize/rotate handle on the active frame outranks auto-select.
+                let active_handle = if !modify && self.state.read(cx).show_transform_controls {
+                    self.active_frame_handle_at((x, y), zoom, cx)
+                } else {
+                    None
+                };
+                if active_handle
+                    .is_some_and(|handle| handle != crate::app::transform_geometry::Handle::Move)
+                    && self.begin_transform_drag((x, y), zoom, cx)
+                {
+                    return;
+                }
                 if self.state.read(cx).move_auto_select
                     && self.move_auto_select_click(x, y, modify, cx)
                 {

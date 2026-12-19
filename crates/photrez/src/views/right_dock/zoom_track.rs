@@ -1,9 +1,9 @@
-//! Capture surface for the Navigator's zoom track. A plain `div` receives
-//! `on_mouse_move` only while hovered, so a drag released outside the track
-//! would be lost; this element inserts a hitbox, captures it on left-down, and
-//! routes move and release through the capture, the way the option bar's
-//! slider surface does. The value side lives in `App::set_zoom_from_x`, so
-//! this element carries no slider machinery of its own.
+//! Capture surfaces for the Navigator: its zoom track and its drag-to-pan
+//! preview. A plain `div` receives `on_mouse_move` only while hovered, so a
+//! drag released outside would be lost; this element inserts a hitbox,
+//! captures it on left-down, and routes move and release through the capture.
+//! The values live in `App` (`set_zoom_from_x`, `navigator_pan_to`,
+//! `navigator_drag_to`), so this element carries no math of its own.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,30 +14,41 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, WeakEntity, Window,
 };
 
-pub(crate) struct ZoomSurface {
-    visual: AnyElement,
-    app: WeakEntity<crate::app::App>,
-    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    capture: Rc<Cell<Option<HitboxId>>>,
+/// What a captured drag drives.
+#[derive(Clone)]
+pub(crate) enum DragTarget {
+    /// The Navigator zoom track, mapping pointer x to zoom.
+    ZoomTrack {
+        bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    },
+    /// The Navigator preview, centring the camera under the pointer.
+    NavigatorPan,
 }
 
-impl ZoomSurface {
+pub(crate) struct PointerCaptureSurface {
+    visual: AnyElement,
+    app: WeakEntity<crate::app::App>,
+    capture: Rc<Cell<Option<HitboxId>>>,
+    target: DragTarget,
+}
+
+impl PointerCaptureSurface {
     pub(crate) fn new(
         visual: impl IntoElement,
         app: WeakEntity<crate::app::App>,
-        bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
         capture: Rc<Cell<Option<HitboxId>>>,
+        target: DragTarget,
     ) -> Self {
         Self {
             visual: visual.into_any_element(),
             app,
-            bounds,
             capture,
+            target,
         }
     }
 }
 
-impl IntoElement for ZoomSurface {
+impl IntoElement for PointerCaptureSurface {
     type Element = Self;
 
     fn into_element(self) -> Self::Element {
@@ -45,7 +56,7 @@ impl IntoElement for ZoomSurface {
     }
 }
 
-impl Element for ZoomSurface {
+impl Element for PointerCaptureSurface {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;
 
@@ -90,11 +101,14 @@ impl Element for ZoomSurface {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.bounds.set(Some(bounds));
+        if let DragTarget::ZoomTrack { bounds: track } = &self.target {
+            track.set(Some(bounds));
+        }
 
         let down_hitbox = hitbox.clone();
         let down_app = self.app.clone();
         let down_capture = Rc::clone(&self.capture);
+        let down_target = self.target.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
                 || event.button != MouseButton::Left
@@ -102,7 +116,7 @@ impl Element for ZoomSurface {
             {
                 return;
             }
-            // A modal dialog owns the input: the track behind it takes no drag.
+            // A modal dialog owns the input: the surface behind it takes no drag.
             let blocked = down_app
                 .upgrade()
                 .is_some_and(|app| app.update(cx, |app, cx| app.modal_input_active(cx)));
@@ -112,14 +126,20 @@ impl Element for ZoomSurface {
             window.capture_pointer(down_hitbox.id);
             down_capture.set(Some(down_hitbox.id));
             if let Some(app) = down_app.upgrade() {
-                app.update(cx, |app, cx| {
-                    app.set_zoom_from_x(f32::from(event.position.x), cx);
+                app.update(cx, |app, cx| match down_target.clone() {
+                    DragTarget::ZoomTrack { .. } => {
+                        app.set_zoom_from_x(f32::from(event.position.x), cx);
+                    }
+                    DragTarget::NavigatorPan => {
+                        let _ = app.navigator_pan_to(event.position, cx);
+                    }
                 });
             }
         });
 
         let move_app = self.app.clone();
         let move_capture = Rc::clone(&self.capture);
+        let move_target = self.target.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !owns_capture(window, &move_capture) {
                 return;
@@ -131,8 +151,13 @@ impl Element for ZoomSurface {
                     move_capture.set(None);
                     return;
                 }
-                app.update(cx, |app, cx| {
-                    app.set_zoom_from_x(f32::from(event.position.x), cx);
+                app.update(cx, |app, cx| match move_target.clone() {
+                    DragTarget::ZoomTrack { .. } => {
+                        app.set_zoom_from_x(f32::from(event.position.x), cx);
+                    }
+                    DragTarget::NavigatorPan => {
+                        let _ = app.navigator_drag_to(event.position, cx);
+                    }
                 });
             }
         });

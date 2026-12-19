@@ -1534,3 +1534,124 @@ fn fill_foreground_and_background_respect_the_mask_and_locks(cx: &mut gpui_kit::
     })
     .expect("test window remains open");
 }
+
+/// A rotate handle on the active frame outranks auto-select and hides the lower hover.
+#[gpui_kit::test]
+fn active_handle_priority_beats_auto_select(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        // A wide shape underneath, then the small active shape on top.
+        drag_doc(window, (100, 100), (5.0, 5.0), (95.0, 95.0), cx);
+        drag_doc(window, (100, 100), (30.0, 30.0), (70.0, 70.0), cx);
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+
+        let (bounds, placement) = page(window, (100, 100));
+        // 5px under the shape: on its S handle, over the lower shape.
+        let rotate = window_point(bounds, placement, (100, 100), 50.0, 75.0);
+        let active_core = {
+            let state = content.read(cx).state_for_test().read(cx);
+            state
+                .layers
+                .iter()
+                .find(|row| row.id == state.selected_layer)
+                .and_then(|row| row.core_id.clone())
+                .expect("the active shape has a core id")
+        };
+        let lower = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .filter(|row| row.name == "Shape")
+            .filter_map(|row| row.core_id.clone())
+            .find(|id| *id != active_core)
+            .expect("the lower shape row");
+        assert_eq!(
+            content.read(cx).layer_hit_at(50.0, 75.0),
+            Some(lower),
+            "the rotate point is over the lower shape"
+        );
+        assert!(
+            content.update(cx, |app, cx| app.active_frame_handle_owns((50.0, 75.0), cx)),
+            "the point is on the active rotate handle"
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: rotate,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .update(cx, |app, cx| app.hover_highlight_for_test(cx))
+                .is_none(),
+            "the active rotate handle owns the hover"
+        );
+
+        let shape = content.read(cx).state_for_test().read(cx).selected_layer;
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: rotate,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let drag = content
+            .read(cx)
+            .transform_drag_for_test()
+            .expect("the rotate handle starts a transform drag");
+        assert!(
+            matches!(
+                drag.mode,
+                crate::app::transform_move::TransformMode::Resize(_)
+                    | crate::app::transform_move::TransformMode::Rotate
+            ),
+            "the handle press wins over auto-select: {:?}",
+            drag.mode
+        );
+        let selected = content.read(cx).state_for_test().read(cx).selected_layer;
+        assert_eq!(selected, shape, "the active selection is kept");
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: rotate,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+}
+
+/// The Move overflow's vertical Reset row still spans the panel.
+#[gpui_kit::test]
+fn move_overflow_reset_keeps_its_full_width(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        let panel = window.find("opt-more-panel").bounds();
+        let reset = window.find("opt-move-reset").bounds();
+        assert_eq!(
+            reset.size.width,
+            panel.size.width - gpui_kit::px(18.0),
+            "the reset row fills the panel's 8px inset and 1px border: {reset:?} in {panel:?}"
+        );
+    })
+    .expect("test window remains open");
+}

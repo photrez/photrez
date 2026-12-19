@@ -314,6 +314,7 @@ pub(crate) fn render(
                                                     - RAIL_W
                                                     - if dock_open { dock_w } else { 0.0 },
                                                 committed_selection,
+                                                has_copyable_selection,
                                                 has_selection_clipboard,
                                                 transform_readout,
                                                 cx,

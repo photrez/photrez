@@ -354,6 +354,7 @@ impl App {
                     doc_size,
                     self.active_camera(),
                 )
+                && !self.active_frame_handle_owns((x, y), cx)
                 && let Some(core_id) = self.layer_hit_at(x, y)
             {
                 let active_core = state
