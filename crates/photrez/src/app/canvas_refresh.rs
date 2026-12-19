@@ -795,15 +795,14 @@ impl App {
         })
     }
 
+    /// Keep showing the newest preview while a drag tick's frame is still rendering.
     pub(super) fn crop_preview_active_for_overlay(&self, cx: &Context<Self>) -> bool {
-        let Some(key) = self.crop_preview_key(cx) else {
+        if self.crop_preview_key(cx).is_none() {
             return false;
-        };
-        self.crop_preview_displayed_key.as_ref() == Some(&key)
-            && self
-                .active_document
-                .as_ref()
-                .is_some_and(|document| document.canvas.has_crop_preview())
+        }
+        self.active_document
+            .as_ref()
+            .is_some_and(|document| document.canvas.has_crop_preview())
     }
 
     pub(crate) fn maybe_schedule_crop_preview(&mut self, cx: &mut Context<Self>) {

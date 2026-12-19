@@ -260,6 +260,9 @@ pub struct NewDocPreset {
 pub type BoundsCell = std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>;
 /// A pointer capture held across renders while a drag is in flight.
 pub type CaptureCell = std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>;
+/// A bar-slider pointer capture: the owning slider and its captured hitbox.
+pub type SliderCaptureCell =
+    std::rc::Rc<std::cell::Cell<Option<(SliderTarget, gpui_kit::HitboxId)>>>;
 
 /// The five settings the brush and the eraser each own.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -475,7 +478,7 @@ pub struct MeasuredBounds {
     /// The Properties panel's opacity track.
     pub opacity_slider: BoundsCell,
     /// Pointer capture held by the bar slider while dragging.
-    pub slider_capture: CaptureCell,
+    pub slider_capture: SliderCaptureCell,
     /// The open option-bar dropdown panel (click-away).
     pub select_panel: BoundsCell,
     /// The overflow panel itself (click-away), held apart from the dropdown
@@ -491,7 +494,7 @@ pub struct MeasuredBounds {
     pub brush_menu_hardness: BoundsCell,
     pub brush_menu_strength: BoundsCell,
     /// Pointer capture held by a brush-menu slider while dragging.
-    pub brush_menu_capture: CaptureCell,
+    pub brush_menu_capture: SliderCaptureCell,
 }
 
 impl Default for MeasuredBounds {
@@ -507,7 +510,7 @@ impl Default for MeasuredBounds {
             crop_straighten_slider: BoundsCell::default(),
             tolerance_slider: BoundsCell::default(),
             opacity_slider: BoundsCell::default(),
-            slider_capture: CaptureCell::default(),
+            slider_capture: SliderCaptureCell::default(),
             select_panel: BoundsCell::default(),
             more_panel: BoundsCell::default(),
             stroke_panel: BoundsCell::default(),
@@ -516,7 +519,7 @@ impl Default for MeasuredBounds {
             brush_menu_size: BoundsCell::default(),
             brush_menu_hardness: BoundsCell::default(),
             brush_menu_strength: BoundsCell::default(),
-            brush_menu_capture: CaptureCell::default(),
+            brush_menu_capture: SliderCaptureCell::default(),
         }
     }
 }

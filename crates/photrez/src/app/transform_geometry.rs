@@ -26,18 +26,26 @@ pub(crate) fn layer_frame_size(layer: &PtzLayer) -> (f64, f64) {
     }
 }
 
-/// Whether the Move tool may transform this layer. The general lock blocks
-/// every transform. A Background's missing per-axis locks read as locked,
-/// because older files mark the role without storing the fields; an explicit
-/// `false` unlocks the axis. Fully locked axes block move and rotation.
+/// The position lock in force; a Background's missing per-axis lock reads as locked.
+pub(crate) fn effective_lock_position(layer: &PtzLayer) -> bool {
+    layer
+        .lock_position
+        .unwrap_or_else(|| layer.is_background.unwrap_or(false))
+}
+
+/// The rotation lock in force for a layer; see [`effective_lock_position`].
+pub(crate) fn effective_lock_rotation(layer: &PtzLayer) -> bool {
+    layer
+        .lock_rotation
+        .unwrap_or_else(|| layer.is_background.unwrap_or(false))
+}
+
+/// Whether the Move tool may transform this layer: no base lock, not both axes locked.
 pub(crate) fn layer_can_transform(layer: &PtzLayer) -> bool {
     if layer.locked {
         return false;
     }
-    let background = layer.is_background.unwrap_or(false);
-    let lock_position = layer.lock_position.unwrap_or(background);
-    let lock_rotation = layer.lock_rotation.unwrap_or(background);
-    !(lock_position && lock_rotation)
+    !(effective_lock_position(layer) && effective_lock_rotation(layer))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,6 +151,16 @@ pub(crate) fn layer_aabb(transform: &Transform2D, width: f64, height: f64) -> (f
     (min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
+pub(crate) fn is_identity_transform(transform: &Transform2D) -> bool {
+    transform.x == 0.0
+        && transform.y == 0.0
+        && transform.scale_x == 1.0
+        && transform.scale_y == 1.0
+        && transform.rotation == 0.0
+        && !transform.flip_h
+        && !transform.flip_v
+}
+
 pub(crate) fn document_to_layer_local(
     doc_x: f64,
     doc_y: f64,
@@ -150,6 +168,9 @@ pub(crate) fn document_to_layer_local(
     width: f64,
     height: f64,
 ) -> Point {
+    if is_identity_transform(transform) {
+        return Point { x: doc_x, y: doc_y };
+    }
     let center = layer_center(transform, width, height);
     let rotated = rotate_point(
         Point {
@@ -166,6 +187,34 @@ pub(crate) fn document_to_layer_local(
     Point {
         x: (if sx != 0.0 { rotated.x / sx } else { 0.0 }) + width / 2.0,
         y: (if sy != 0.0 { rotated.y / sy } else { 0.0 }) + height / 2.0,
+    }
+}
+
+/// The inverse of [`document_to_layer_local`]: layer-local pixels to document space.
+pub(crate) fn layer_local_to_document(
+    local_x: f64,
+    local_y: f64,
+    transform: &Transform2D,
+    width: f64,
+    height: f64,
+) -> Point {
+    if is_identity_transform(transform) {
+        return Point {
+            x: local_x,
+            y: local_y,
+        };
+    }
+    let center = layer_center(transform, width, height);
+    let flip_x = if transform.flip_h { -1.0 } else { 1.0 };
+    let flip_y = if transform.flip_v { -1.0 } else { 1.0 };
+    let scaled = Point {
+        x: (local_x - width / 2.0) * transform.scale_x * flip_x,
+        y: (local_y - height / 2.0) * transform.scale_y * flip_y,
+    };
+    let rotated = rotate_point(scaled, Point { x: 0.0, y: 0.0 }, transform.rotation);
+    Point {
+        x: rotated.x + center.x,
+        y: rotated.y + center.y,
     }
 }
 
@@ -666,6 +715,83 @@ mod tests {
             layer_aabb(&plain, 200.0, 100.0),
             layer_aabb(&flipped, 200.0, 100.0)
         );
+    }
+
+    fn lock_test_layer(
+        background: Option<bool>,
+        lock_position: Option<bool>,
+        lock_rotation: Option<bool>,
+    ) -> PtzLayer {
+        PtzLayer {
+            id: "lock-test".to_owned(),
+            name: "lock-test".to_owned(),
+            layer_type: LayerType::Raster,
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            is_background: background,
+            lock_transparency: None,
+            lock_position,
+            lock_rotation,
+            has_adjustments: None,
+            basic_adjustment: None,
+            resource_id: None,
+            blend_mode: photrez_core::document::content::BlendMode::Normal,
+            transform: base(|_| {}),
+            width: 10.0,
+            height: 10.0,
+            shape_params: None,
+            text_data: None,
+        }
+    }
+
+    #[test]
+    fn a_background_role_locks_the_axes_it_does_not_store() {
+        let background = lock_test_layer(Some(true), None, None);
+        assert!(effective_lock_position(&background));
+        assert!(effective_lock_rotation(&background));
+        assert!(!layer_can_transform(&background));
+
+        let plain = lock_test_layer(None, None, None);
+        assert!(!effective_lock_position(&plain));
+        assert!(!effective_lock_rotation(&plain));
+        assert!(layer_can_transform(&plain));
+
+        let unlocked = lock_test_layer(Some(true), Some(false), Some(false));
+        assert!(!effective_lock_position(&unlocked));
+        assert!(!effective_lock_rotation(&unlocked));
+        assert!(layer_can_transform(&unlocked));
+    }
+
+    #[test]
+    fn local_document_round_trips_a_rotated_scaled_layer() {
+        let transform = base(|t| {
+            t.scale_x = 1.5;
+            t.scale_y = 0.75;
+            t.rotation = 33.0;
+        });
+        let local = Point { x: 12.0, y: 7.0 };
+        let document = layer_local_to_document(local.x, local.y, &transform, 200.0, 100.0);
+        let back = document_to_layer_local(document.x, document.y, &transform, 200.0, 100.0);
+        close(back.x, local.x);
+        close(back.y, local.y);
+    }
+
+    #[test]
+    fn identity_mapping_keeps_the_input_point_byte_identical() {
+        let identity = Transform2D {
+            x: 0.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+        };
+        let point = document_to_layer_local(0.1, 1234.5678, &identity, 200.0, 100.0);
+        assert_eq!((point.x, point.y), (0.1, 1234.5678));
+        let back = layer_local_to_document(point.x, point.y, &identity, 200.0, 100.0);
+        assert_eq!((back.x, back.y), (0.1, 1234.5678));
     }
 
     #[test]

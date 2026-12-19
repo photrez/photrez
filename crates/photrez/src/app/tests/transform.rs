@@ -1,5 +1,6 @@
 use super::canvas_input::{
-    drag_doc, history_cursor, page, tab_to_canvas, unlock_background_transform,
+    drag_doc, history_cursor, layer_rows, page, select_layer, tab_to_canvas,
+    unlock_background_transform,
 };
 use super::*;
 use crate::state::ToolId;
@@ -1047,6 +1048,75 @@ fn a_position_locked_layer_cannot_be_moved_from_the_canvas(cx: &mut gpui_kit::Te
             history_cursor(&content, cx),
             cursor_before,
             "a refused drag must not add a history entry"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_background_layer_refuses_resize_rotate_and_numeric_edits(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+            app.state_for_test()
+                .update(cx, |state, _| state.active_tool = ToolId::Move);
+        });
+        window.render_frame(cx);
+        let before = transform(&content, cx);
+        let cursor_before = history_cursor(&content, cx);
+
+        content.update(cx, |app, cx| {
+            for (id, value) in [
+                ("num-x", 10.0),
+                ("num-y", 10.0),
+                ("num-w", 100.0),
+                ("num-h", 100.0),
+                ("num-r", 45.0),
+            ] {
+                app.set_transform_field(id, value, cx)
+                    .unwrap_or_else(|error| panic!("{id} refused with {error}"));
+            }
+        });
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "a Background must refuse numeric transform fields"
+        );
+
+        // Resize from the SE corner.
+        drag_doc(window, (400, 300), (400.0, 300.0), (440.0, 330.0), cx);
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "a Background must refuse a corner resize"
+        );
+
+        // Rotate from the band above the top edge.
+        drag_doc(window, (400, 300), (200.0, -50.0), (250.0, -40.0), cx);
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "a Background must refuse a rotate drag"
+        );
+
+        // A refused drag falls through to the marquee; re-select before the nudge.
+        let (rows, _) = layer_rows(&content, cx);
+        select_layer(&content, cx, rows[0].id);
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "a Background must refuse the arrow nudge"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            cursor_before,
+            "refused transforms add no history"
         );
     })
     .expect("test window remains open");

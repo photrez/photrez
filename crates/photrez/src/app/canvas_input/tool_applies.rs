@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::app::tool_settings::shape_gradient_from_paint;
+use photrez_core::document::content::Transform2D;
 use photrez_core::document::layer_params::{ShapeFillKind, ShapeGradient};
 
 /// A Line has no interior, so a gradient has nothing to paint. Keep the
@@ -286,9 +287,13 @@ impl App {
         Ok(())
     }
 
+    /// The document selection as a layer-local mask: the box of its mapped corners.
     pub(super) fn selection_fill_mask(
         &self,
         cx: &Context<Self>,
+        transform: &Transform2D,
+        layer_width: f64,
+        layer_height: f64,
     ) -> (bool, i32, i32, i32, i32, u32, bool) {
         let Some(doc_id) = self.active_document.as_ref().map(|doc| doc.doc_id.clone()) else {
             return (false, 0, 0, 0, 0, 0, false);
@@ -306,12 +311,36 @@ impl App {
             Some(CoreSelectionShape::Ellipse) => 1,
             _ => 0,
         };
+        let corners = crate::app::transform_geometry::rotated_rect_corners(
+            selection.x,
+            selection.y,
+            selection.width,
+            selection.height,
+            selection.angle,
+        );
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for corner in corners {
+            let local = crate::app::transform_geometry::document_to_layer_local(
+                corner.x,
+                corner.y,
+                transform,
+                layer_width,
+                layer_height,
+            );
+            min_x = min_x.min(local.x);
+            min_y = min_y.min(local.y);
+            max_x = max_x.max(local.x);
+            max_y = max_y.max(local.y);
+        }
         (
             true,
-            selection.x.round() as i32,
-            selection.y.round() as i32,
-            selection.width.round() as i32,
-            selection.height.round() as i32,
+            min_x.round() as i32,
+            min_y.round() as i32,
+            (max_x - min_x).round() as i32,
+            (max_y - min_y).round() as i32,
             shape,
             selection.inverted.unwrap_or(false),
         )
@@ -343,16 +372,35 @@ impl App {
         } else {
             (fg, bg)
         };
-        let (has_mask, mx, my, mw, mh, shape, inverted) = self.selection_fill_mask(cx);
+        let local_start = crate::app::transform_geometry::document_to_layer_local(
+            start.0,
+            start.1,
+            &target.transform,
+            f64::from(target.width),
+            f64::from(target.height),
+        );
+        let local_end = crate::app::transform_geometry::document_to_layer_local(
+            end.0,
+            end.1,
+            &target.transform,
+            f64::from(target.width),
+            f64::from(target.height),
+        );
+        let (has_mask, mx, my, mw, mh, shape, inverted) = self.selection_fill_mask(
+            cx,
+            &target.transform,
+            f64::from(target.width),
+            f64::from(target.height),
+        );
         let filled = photrez_core::raster::kernel::gradient_fill(
             &target.base_pixels,
             target.width,
             target.height,
             u32::from(radial),
-            start.0,
-            start.1,
-            end.0,
-            end.1,
+            local_start.x,
+            local_start.y,
+            local_end.x,
+            local_end.y,
             &[0.0, 1.0],
             &[
                 from[0], from[1], from[2], from[3], to[0], to[1], to[2], to[3],
@@ -381,9 +429,21 @@ impl App {
                     state.fill_contiguous,
                 )
             };
-            let (has_mask, mx, my, mw, mh, shape, inverted) = self.selection_fill_mask(cx);
-            let sx = (x.max(0.0) as u32).min(target.width.saturating_sub(1));
-            let sy = (y.max(0.0) as u32).min(target.height.saturating_sub(1));
+            let (has_mask, mx, my, mw, mh, shape, inverted) = self.selection_fill_mask(
+                cx,
+                &target.transform,
+                f64::from(target.width),
+                f64::from(target.height),
+            );
+            let local = crate::app::transform_geometry::document_to_layer_local(
+                x,
+                y,
+                &target.transform,
+                f64::from(target.width),
+                f64::from(target.height),
+            );
+            let sx = (local.x.max(0.0) as u32).min(target.width.saturating_sub(1));
+            let sy = (local.y.max(0.0) as u32).min(target.height.saturating_sub(1));
             let filled = photrez_core::raster::kernel::flood_fill(
                 &target.base_pixels,
                 target.width,

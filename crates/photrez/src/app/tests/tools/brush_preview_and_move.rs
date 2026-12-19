@@ -331,6 +331,92 @@ fn eraser_preview_matches_the_commit_on_a_lower_layer(cx: &mut gpui_kit::TestApp
     assert_preview_matches_commit(cx, ToolId::Eraser, None);
 }
 
+#[gpui_kit::test]
+fn brush_preview_matches_the_commit_on_a_transformed_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(64, 64, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        set_tool(&content, cx, ToolId::Brush, 6.0);
+        content.update(cx, |app, cx| {
+            let doc_id = app
+                .active_document
+                .as_ref()
+                .expect("active document")
+                .doc_id
+                .clone();
+            let layer_id = app
+                .selected_layer_for_cursor(cx)
+                .expect("selected layer")
+                .1
+                .id;
+            app.apply_core_command(
+                &doc_id,
+                photrez_core::protocol::Command::TransformLayer {
+                    id: layer_id,
+                    transform: photrez_core::protocol::TransformPatch {
+                        x: 20.0,
+                        y: 10.0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        rotation: 0.0,
+                        flip_h: Some(false),
+                        flip_v: Some(false),
+                    },
+                },
+                false,
+                cx,
+            )
+            .expect("the layer transform applies");
+        });
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (64, 64));
+        let start = window_point(bounds, placement, (64, 64), 24.0, 14.0);
+        let end = window_point(bounds, placement, (64, 64), 40.0, 14.0);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        let preview = content
+            .read(cx)
+            .preview_pixel_for_test(32, 14)
+            .expect("the preview covers pixel (32, 14)");
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: end,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let committed = content
+            .read(cx)
+            .active_composite_pixel_for_test(32, 14)
+            .expect("the committed composite");
+        assert_eq!(
+            preview, committed,
+            "the live preview must show the committed composite on a moved layer"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// A same-size fill can land while a stroke is held. The preview and the
 /// commit must rebuild against the current layer, or the seeded tile restores
 /// pixels the fill replaced outside the dab.

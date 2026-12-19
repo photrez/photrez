@@ -4046,7 +4046,10 @@ fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
         assert_ne!(size, size_a);
         assert_eq!(app.crop_preview_displayed_key.as_ref(), Some(&displayed_a));
         assert_eq!(app.crop_preview_size_for_test(), Some(size_a));
-        assert!(!app.canvas_overlay(cx).crop_preview_active);
+        assert!(
+            app.canvas_overlay(cx).crop_preview_active,
+            "the last preview stays visible while the replacement renders"
+        );
         (size, running)
     });
 
@@ -4072,7 +4075,10 @@ fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
         assert_eq!(app.crop_preview_running.as_ref(), Some(&key_b));
         assert_eq!(app.crop_preview_displayed_key.as_ref(), Some(&displayed_a));
         assert_eq!(app.crop_preview_size_for_test(), Some(size_a));
-        assert!(!app.canvas_overlay(cx).crop_preview_active);
+        assert!(
+            app.canvas_overlay(cx).crop_preview_active,
+            "a newer frame must not drop the visible preview"
+        );
         size
     });
 
@@ -4087,7 +4093,10 @@ fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
         assert_ne!(running, key_b);
         assert_eq!(app.crop_preview_displayed_key.as_ref(), Some(&displayed_a));
         assert_eq!(app.crop_preview_size_for_test(), Some(size_a));
-        assert!(!app.canvas_overlay(cx).crop_preview_active);
+        assert!(
+            app.canvas_overlay(cx).crop_preview_active,
+            "the stale result keeps the last preview until the latest one lands"
+        );
         running
     });
 
@@ -4122,7 +4131,10 @@ fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
             .expect("inactive preview work is running")
             .clone();
         assert_ne!(running, key_c);
-        assert!(!app.canvas_overlay(cx).crop_preview_active);
+        assert!(
+            app.canvas_overlay(cx).crop_preview_active,
+            "the displayed preview outlives an in-flight replacement"
+        );
         running
     });
     content.update(cx, |app, cx| {

@@ -23,7 +23,7 @@ pub(super) fn position_size(
     scale_to_fit: bool,
     scale: u32,
     scale_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    capture: std::rc::Rc<std::cell::Cell<Option<gpui_kit::HitboxId>>>,
+    capture: crate::state::SliderCaptureCell,
     scale_focus: Option<gpui_kit::FocusHandle>,
     doc_w: u32,
     doc_h: u32,

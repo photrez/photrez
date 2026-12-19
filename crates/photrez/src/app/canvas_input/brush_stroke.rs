@@ -2,6 +2,10 @@
 //! committing a stroke, and the preview patches that ride on top of it.
 
 use super::*;
+use crate::app::transform_geometry::{
+    document_to_layer_local, is_identity_transform, layer_local_to_document,
+};
+use photrez_core::document::content::Transform2D;
 
 impl App {
     /// Shift rule for the brush: once the pointer has moved 5 screen px,
@@ -55,6 +59,19 @@ impl App {
                 && (f64::from(stroke.target.width) != width
                     || f64::from(stroke.target.height) != height)
         })
+    }
+
+    /// Map a document-space point onto the active stroke's layer-local buffer.
+    pub(super) fn brush_local_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let target = &self.input.active_brush()?.target;
+        let point = document_to_layer_local(
+            x,
+            y,
+            &target.transform,
+            f64::from(target.width),
+            f64::from(target.height),
+        );
+        Some((point.x, point.y))
     }
 
     pub(super) fn clear_brush_axis(&mut self) {
@@ -113,8 +130,22 @@ impl App {
         self.paint_smoother.set_strength(smoothing);
         self.paint_smoother.reset();
         let alpha = (opacity * flow).clamp(0.0, 1.0);
-        let stroke =
-            brush::begin_stroke(target, x, y, size, eraser && !paint_background, alpha, tip);
+        let local = document_to_layer_local(
+            x,
+            y,
+            &target.transform,
+            f64::from(target.width),
+            f64::from(target.height),
+        );
+        let stroke = brush::begin_stroke(
+            target,
+            local.x,
+            local.y,
+            size,
+            eraser && !paint_background,
+            alpha,
+            tip,
+        );
         if !self.input.begin_brush(stroke) {
             self.set_status_error(Some("Brush: a gesture is already active".into()), cx);
             false
@@ -461,6 +492,32 @@ impl App {
         region: (u32, u32, u32, u32),
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
+        let (doc_width, doc_height) = self
+            .active_document
+            .as_ref()
+            .map(|document| document.canvas.dimensions())
+            .ok_or_else(|| "no active document".to_string())?;
+        let regions = {
+            let Some(session) = self.sessions.get(doc_id) else {
+                return Ok(false);
+            };
+            let loaded = session.loaded_document();
+            let view = loaded.content_snapshot();
+            let Some(layer) = view.layers.iter().find(|layer| layer.id == layer_id) else {
+                return Ok(false);
+            };
+            let Some(regions) = preview_regions(
+                &layer.transform,
+                layer.width,
+                layer.height,
+                region,
+                doc_width,
+                doc_height,
+            ) else {
+                return Ok(false);
+            };
+            regions
+        };
         let rgba = {
             let Some(session) = self.sessions.get(doc_id) else {
                 return Ok(false);
@@ -472,10 +529,13 @@ impl App {
             let Some(layer) = loaded.document.get_layer(layer_id) else {
                 return Ok(false);
             };
-            let Some(rgba) = stroke
-                .buffer
-                .region_rgba(layer, region.0, region.1, region.2, region.3)
-            else {
+            let Some(rgba) = stroke.buffer.region_rgba(
+                layer,
+                regions.layer.0,
+                regions.layer.1,
+                regions.layer.2,
+                regions.layer.3,
+            ) else {
                 return Ok(false);
             };
             rgba
@@ -490,15 +550,15 @@ impl App {
                 return Ok(false);
             }
             let requested = photrez_core::render::compositor::CompositeRegion {
-                x: region.0,
-                y: region.1,
-                width: region.2,
-                height: region.3,
+                x: regions.document.0,
+                y: regions.document.1,
+                width: regions.document.2,
+                height: regions.document.3,
             };
             let input = StrokePreviewInput {
                 canonical: &loaded.document,
                 layer_id,
-                region,
+                region: regions.layer,
                 pixels: rgba,
             };
             match photrez_core::render::compositor::composite_view_in_region_with_font_data(
@@ -595,6 +655,99 @@ impl App {
     }
 }
 
+/// One live preview: the document rect to composite and the layer-local rect to read.
+struct PreviewRegions {
+    document: (u32, u32, u32, u32),
+    layer: (u32, u32, u32, u32),
+}
+
+fn preview_regions(
+    transform: &Transform2D,
+    layer_width: f64,
+    layer_height: f64,
+    region: (u32, u32, u32, u32),
+    doc_width: u32,
+    doc_height: u32,
+) -> Option<PreviewRegions> {
+    let (x, y, width, height) = region;
+    if width == 0 || height == 0 || layer_width <= 0.0 || layer_height <= 0.0 {
+        return None;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (corner_x, corner_y) in [
+        (f64::from(x), f64::from(y)),
+        (f64::from(x) + f64::from(width), f64::from(y)),
+        (f64::from(x), f64::from(y) + f64::from(height)),
+        (
+            f64::from(x) + f64::from(width),
+            f64::from(y) + f64::from(height),
+        ),
+    ] {
+        let point =
+            layer_local_to_document(corner_x, corner_y, transform, layer_width, layer_height);
+        min_x = min_x.min(point.x);
+        min_y = min_y.min(point.y);
+        max_x = max_x.max(point.x);
+        max_y = max_y.max(point.y);
+    }
+    let requested_x0 = min_x.floor().max(0.0);
+    let requested_y0 = min_y.floor().max(0.0);
+    let requested_x1 = max_x.ceil().min(f64::from(doc_width));
+    let requested_y1 = max_y.ceil().min(f64::from(doc_height));
+    if requested_x1 <= requested_x0 || requested_y1 <= requested_y0 {
+        return None;
+    }
+    let requested = (
+        requested_x0 as u32,
+        requested_y0 as u32,
+        (requested_x1 - requested_x0) as u32,
+        (requested_y1 - requested_y0) as u32,
+    );
+    // Identity regions read exactly themselves, keeping previews byte-identical.
+    let margin = if is_identity_transform(transform) {
+        0.0
+    } else {
+        1.0
+    };
+    let mut min_u = f64::INFINITY;
+    let mut min_v = f64::INFINITY;
+    let mut max_u = f64::NEG_INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for (corner_x, corner_y) in [
+        (requested_x0, requested_y0),
+        (requested_x1, requested_y0),
+        (requested_x0, requested_y1),
+        (requested_x1, requested_y1),
+    ] {
+        let point =
+            document_to_layer_local(corner_x, corner_y, transform, layer_width, layer_height);
+        min_u = min_u.min(point.x);
+        min_v = min_v.min(point.y);
+        max_u = max_u.max(point.x);
+        max_v = max_v.max(point.y);
+    }
+    let read_x0 = (min_u.floor() - margin).clamp(0.0, layer_width);
+    let read_y0 = (min_v.floor() - margin).clamp(0.0, layer_height);
+    let read_x1 = (max_u.ceil() + margin).clamp(0.0, layer_width);
+    let read_y1 = (max_v.ceil() + margin).clamp(0.0, layer_height);
+    if read_x1 <= read_x0 || read_y1 <= read_y0 {
+        return None;
+    }
+    let layer = (
+        read_x0 as u32,
+        read_y0 as u32,
+        (read_x1 - read_x0) as u32,
+        (read_y1 - read_y0) as u32,
+    );
+    Some(PreviewRegions {
+        document: requested,
+        layer,
+    })
+}
+
 /// Grow a stroke-tile dirty rectangle to whole display tiles, clipped to the
 /// layer buffer and the document, so a preview upsert replaces whole tiles and
 /// the compositor sees the same clipped region it hands to the layer override.
@@ -651,20 +804,19 @@ impl photrez_core::render::RenderInput for StrokePreviewInput<'_> {
     fn layer_region(
         &self,
         layer_id: &str,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        _x: u32,
+        _y: u32,
+        _width: u32,
+        _height: u32,
     ) -> Option<photrez_core::render::RenderLayerRegion<'_>> {
-        (layer_id == self.layer_id && (x, y, width, height) == self.region).then_some(
-            photrez_core::render::RenderLayerRegion {
-                x,
-                y,
-                width,
-                height,
-                pixels: &self.pixels,
-            },
-        )
+        // The region is layer-local; only one layer is overridden per composite.
+        (layer_id == self.layer_id).then_some(photrez_core::render::RenderLayerRegion {
+            x: self.region.0,
+            y: self.region.1,
+            width: self.region.2,
+            height: self.region.3,
+            pixels: &self.pixels,
+        })
     }
 }
 

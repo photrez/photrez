@@ -417,6 +417,308 @@ fn bucket_honours_the_pixel_selection_mask(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+fn click_doc_canvas(
+    window: &mut gpui_kit::Window,
+    doc: (u32, u32),
+    at: (f32, f32),
+    cx: &mut gpui_kit::App,
+) {
+    let (bounds, placement) = page(window, doc);
+    let position = window_point(bounds, placement, doc, at.0, at.1);
+    let _ = window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            ..Default::default()
+        }),
+        cx,
+    );
+    let _ = window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        }),
+        cx,
+    );
+    let _ = window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+fn set_selected_layer_transform(
+    content: &Entity<App>,
+    cx: &mut gpui_kit::App,
+    x: f64,
+    y: f64,
+    scale: f64,
+) {
+    content.update(cx, |app, cx| {
+        let doc_id = app
+            .active_document
+            .as_ref()
+            .expect("active document")
+            .doc_id
+            .clone();
+        let layer_id = app
+            .selected_layer_for_cursor(cx)
+            .expect("selected layer")
+            .1
+            .id;
+        app.apply_core_command(
+            &doc_id,
+            photrez_core::protocol::Command::TransformLayer {
+                id: layer_id,
+                transform: photrez_core::protocol::TransformPatch {
+                    x,
+                    y,
+                    scale_x: scale,
+                    scale_y: scale,
+                    rotation: 0.0,
+                    flip_h: Some(false),
+                    flip_v: Some(false),
+                },
+            },
+            false,
+            cx,
+        )
+        .expect("the layer transform applies");
+    });
+}
+
+fn patch_selected_layer(
+    content: &Entity<App>,
+    cx: &mut gpui_kit::App,
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
+) {
+    content.update(cx, |app, cx| {
+        let doc_id = app
+            .active_document
+            .as_ref()
+            .expect("active document")
+            .doc_id
+            .clone();
+        let layer_id = app
+            .selected_layer_for_cursor(cx)
+            .expect("selected layer")
+            .1
+            .id;
+        app.sessions
+            .get_mut(&doc_id)
+            .expect("session")
+            .loaded_document_mut()
+            .document
+            .apply_pixel_patch(
+                &layer_id,
+                vec![photrez_core::raster::tile::TilePatch {
+                    x: 0,
+                    y: 0,
+                    w: width as usize,
+                    h: height as usize,
+                    data,
+                }],
+            )
+            .expect("the pixel patch applies");
+    });
+}
+
+fn pixel_at(data: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let at = ((y * width + x) * 4) as usize;
+    data[at..at + 4].try_into().expect("four channels")
+}
+
+#[gpui_kit::test]
+fn brush_maps_document_points_through_the_layer_transform(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 100, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        set_tool(&content, cx, ToolId::Brush, 3.0);
+        set_selected_layer_transform(&content, cx, 100.0, 50.0, 0.5);
+        window.render_frame(cx);
+        // Document (110, 60) is layer-local (20, 20) after the move + scale.
+        click_doc_canvas(window, (200, 100), (110.0, 60.0), cx);
+        let (width, _, data) = pixels(&content, cx);
+        assert_ne!(
+            pixel_at(&data, width, 20, 20),
+            [0, 0, 0, 0],
+            "the dab lands at layer-local (20, 20)"
+        );
+        assert_eq!(
+            pixel_at(&data, width, 110, 60),
+            [0, 0, 0, 0],
+            "nothing paints at the raw document point"
+        );
+
+        set_tool(&content, cx, ToolId::Eraser, 3.0);
+        set_state(&content, cx, |state| state.eraser.size = 3.0);
+        click_doc_canvas(window, (200, 100), (110.0, 60.0), cx);
+        let (width, _, data) = pixels(&content, cx);
+        assert_eq!(
+            pixel_at(&data, width, 20, 20),
+            [0, 0, 0, 0],
+            "the eraser maps the same document point to layer-local (20, 20)"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn bucket_seeds_from_the_transformed_layer_point(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 100, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        set_selected_layer_transform(&content, cx, 100.0, 50.0, 0.5);
+        let mut split = Vec::with_capacity(200 * 100 * 4);
+        for _y in 0..100 {
+            for x in 0..200 {
+                if x < 100 {
+                    split.extend_from_slice(&[255, 0, 0, 255]);
+                } else {
+                    split.extend_from_slice(&[0, 0, 255, 255]);
+                }
+            }
+        }
+        patch_selected_layer(&content, cx, 200, 100, split);
+        window.render_frame(cx);
+        set_tool(&content, cx, ToolId::PaintBucket, 1.0);
+        set_state(&content, cx, |state| {
+            state.fg_color = [0, 255, 0, 255];
+            state.fill_tolerance = 0;
+            state.fill_contiguous = true;
+        });
+        // Document (110, 60) is layer-local (20, 20): inside the red half.
+        click_doc_canvas(window, (200, 100), (110.0, 60.0), cx);
+        let (width, _, data) = pixels(&content, cx);
+        assert_eq!(
+            pixel_at(&data, width, 20, 20),
+            [0, 255, 0, 255],
+            "the seed hits the red half at layer-local (20, 20)"
+        );
+        assert_eq!(
+            pixel_at(&data, width, 120, 20),
+            [0, 0, 255, 255],
+            "the blue half is untouched"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn gradient_endpoints_map_through_the_layer_transform(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 100, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        set_selected_layer_transform(&content, cx, 100.0, 50.0, 0.5);
+        window.render_frame(cx);
+        set_tool(&content, cx, ToolId::Gradient, 1.0);
+        set_state(&content, cx, |state| {
+            state.fg_color = [255, 0, 0, 255];
+            state.bg_color = [0, 0, 255, 255];
+            state.gradient_radial = false;
+            state.gradient_reverse = false;
+            state.gradient_fg_transparent = false;
+        });
+        // The endpoints map to layer-local (20, 20) and (120, 20).
+        drag_doc(window, (200, 100), (110.0, 60.0), (160.0, 60.0), cx);
+        let (width, _, data) = pixels(&content, cx);
+        let start = pixel_at(&data, width, 20, 20);
+        let near_end = pixel_at(&data, width, 105, 20);
+        assert!(
+            start[0] > start[2],
+            "the mapped start is the foreground red: {start:?}"
+        );
+        assert!(
+            near_end[2] > near_end[0],
+            "x=105 is 85% along the mapped gradient, so it is blue: {near_end:?}"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn bucket_fills_a_transparent_layer_and_respects_a_transformed_mask(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 100, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        set_tool(&content, cx, ToolId::PaintBucket, 1.0);
+        set_state(&content, cx, |state| {
+            state.fg_color = [0, 255, 0, 255];
+            state.fill_tolerance = 255;
+            state.fill_contiguous = true;
+        });
+        window.render_frame(cx);
+        click_doc_canvas(window, (200, 100), (50.0, 50.0), cx);
+        let (width, _, data) = pixels(&content, cx);
+        assert_eq!(
+            pixel_at(&data, width, 150, 80),
+            [0, 255, 0, 255],
+            "a transparent layer fills across the whole layer"
+        );
+
+        content.update(cx, |app, cx| {
+            app.step_history(true, cx).expect("undo the fill");
+        });
+        set_selected_layer_transform(&content, cx, 100.0, 50.0, 0.5);
+        content.update(cx, |app, cx| {
+            app.set_core_selection_for_test(
+                photrez_core::document::content::SelectionState {
+                    x: 110.,
+                    y: 60.,
+                    width: 20.,
+                    height: 20.,
+                    angle: 0.,
+                    shape: Some(photrez_core::document::content::SelectionShape::Rect),
+                    inverted: None,
+                },
+                cx,
+            )
+            .expect("selection is accepted");
+        });
+        window.render_frame(cx);
+        // The document selection maps to layer-local (20, 20)..(60, 60).
+        click_doc_canvas(window, (200, 100), (120.0, 70.0), cx);
+        let (width, _, data) = pixels(&content, cx);
+        assert_eq!(
+            pixel_at(&data, width, 40, 40),
+            [0, 255, 0, 255],
+            "the fill covers the mapped selection"
+        );
+        assert_eq!(
+            pixel_at(&data, width, 10, 10),
+            [0, 0, 0, 0],
+            "outside the mapped selection stays transparent"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn shape_kind_option_creates_an_ellipse_layer(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

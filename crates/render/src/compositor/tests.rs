@@ -160,19 +160,17 @@ impl RenderInput for RegionInput<'_> {
     fn layer_region(
         &self,
         layer_id: &str,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        _x: u32,
+        _y: u32,
+        _width: u32,
+        _height: u32,
     ) -> Option<RenderLayerRegion<'_>> {
-        (layer_id == self.layer_id && (x, y, width, height) == self.region).then(|| {
-            RenderLayerRegion {
-                x,
-                y,
-                width,
-                height,
-                pixels: &self.pixels,
-            }
+        (layer_id == self.layer_id).then(|| RenderLayerRegion {
+            x: self.region.0,
+            y: self.region.1,
+            width: self.region.2,
+            height: self.region.3,
+            pixels: &self.pixels,
         })
     }
 }
@@ -245,6 +243,110 @@ fn region_override_replaces_one_layer_inside_the_composite() {
     }
     assert_eq!(overridden.region, requested);
     assert_eq!(overridden.pixels, expected);
+}
+
+#[test]
+fn region_override_follows_the_layer_transform() {
+    let mut registry = MapInput::default();
+    seed(&mut registry, "bottom", 4, 4, [255, 0, 0, 255]);
+    let mut layer = raster_layer("bottom", 4.0, 4.0, 1.0, true);
+    layer.transform.x = 1.0;
+    let content = document(vec![layer]);
+
+    let region = (1, 1, 2, 2);
+    let green = [0u8, 255, 0, 255];
+    let override_pixels: Vec<u8> = green
+        .iter()
+        .copied()
+        .cycle()
+        .take(region.2 as usize * region.3 as usize * 4)
+        .collect();
+    let input = RegionInput {
+        base: &registry,
+        layer_id: "bottom",
+        region,
+        pixels: override_pixels,
+    };
+    // The override's transformed footprint: region + (1, 0).
+    let requested = CompositeRegion {
+        x: 2,
+        y: 1,
+        width: 2,
+        height: 2,
+    };
+    let overridden = composite_layers_in_region_with_font_data(&content, &input, None, requested)
+        .expect("override composite");
+
+    let mut expected_registry = MapInput::default();
+    let mut expected_bottom = [255u8, 0, 0, 255].repeat(16);
+    for y in region.1..region.1 + region.3 {
+        for x in region.0..region.0 + region.2 {
+            let at = ((y * 4 + x) as usize) * 4;
+            expected_bottom[at..at + 4].copy_from_slice(&green);
+        }
+    }
+    expected_registry
+        .add_layer("bottom", 4, 4, expected_bottom)
+        .expect("expected bottom");
+    let full = composite_layers_in_region_with_font_data(
+        &content,
+        &expected_registry,
+        None,
+        CompositeRegion {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        },
+    )
+    .expect("canonical composite");
+    let mut expected = Vec::new();
+    for y in requested.y..requested.y + requested.height {
+        for x in requested.x..requested.x + requested.width {
+            let at = ((y * 4 + x) as usize) * 4;
+            expected.extend_from_slice(&full.pixels[at..at + 4]);
+        }
+    }
+    assert_eq!(overridden.region, requested);
+    assert_eq!(
+        overridden.pixels, expected,
+        "override {:?} vs canonical {:?}",
+        overridden.pixels, expected
+    );
+}
+
+#[test]
+fn a_full_layer_region_override_matches_the_canonical_composite() {
+    let mut registry = MapInput::default();
+    seed(&mut registry, "bottom", 4, 4, [255, 0, 0, 255]);
+    let mut layer = raster_layer("bottom", 4.0, 4.0, 1.0, true);
+    layer.transform.x = 0.5;
+    layer.transform.y = 0.25;
+    layer.transform.scale_x = 1.5;
+    layer.transform.scale_y = 0.75;
+    layer.transform.rotation = 30.0;
+    layer.transform.flip_h = true;
+    let content = document(vec![layer]);
+
+    let region = (0, 0, 4, 4);
+    let pixels = [255u8, 0, 0, 255].repeat(16);
+    let input = RegionInput {
+        base: &registry,
+        layer_id: "bottom",
+        region,
+        pixels,
+    };
+    let requested = CompositeRegion {
+        x: 0,
+        y: 0,
+        width: 4,
+        height: 4,
+    };
+    let overridden = composite_layers_in_region_with_font_data(&content, &input, None, requested)
+        .expect("override composite");
+    let canonical = composite_layers_in_region_with_font_data(&content, &registry, None, requested)
+        .expect("canonical composite");
+    assert_eq!(overridden.pixels, canonical.pixels);
 }
 
 #[test]

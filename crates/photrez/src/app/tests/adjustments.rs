@@ -393,6 +393,72 @@ fn the_adjustment_tracks_answer_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+#[gpui_kit::test]
+fn dragging_one_adjustment_track_leaves_its_siblings_alone(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.gpu_viewport.force_healthy_for_test();
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Adjustments;
+            });
+        });
+        window.render_frame(cx);
+        let bounds = slider_bounds(&content, cx, 0);
+        let y = bounds.origin.y + bounds.size.height / 2.0;
+        let at = |fraction: f32| {
+            gpui_kit::point(
+                bounds.origin.x + gpui_kit::px(f32::from(bounds.size.width) * fraction),
+                y,
+            )
+        };
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: at(0.5),
+                ..Default::default()
+            }),
+            cx,
+        );
+        // Flush the press, then move with a frame between so the first sibling writes.
+        let _ = window.simulate_next_frame(cx);
+        window.render_frame(cx);
+        for fraction in [0.7, 0.8] {
+            let _ = window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position: at(fraction),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            let _ = window.simulate_next_frame(cx);
+            window.render_frame(cx);
+        }
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert!(
+                state.adjustment_brightness > 20.0,
+                "Bright follows its own drag: {}",
+                state.adjustment_brightness
+            );
+            assert_eq!(state.adjustment_contrast, 0.0, "Contrast must not move");
+            assert_eq!(state.adjustment_saturation, 0.0, "Saturate must not move");
+        }
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: at(0.8),
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+}
+
 /// Pointer moves during a drag show a preview without touching core; the
 /// release commits once. A drag at the current value composites nothing.
 #[gpui_kit::test]

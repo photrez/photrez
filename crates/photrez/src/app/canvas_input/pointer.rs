@@ -726,7 +726,10 @@ impl App {
             y,
         );
         let (smooth_x, smooth_y) = self.paint_smoother.add(x, y);
-        let produced = self.input.update_brush(smooth_x, smooth_y);
+        let produced = self
+            .brush_local_point(smooth_x, smooth_y)
+            .map(|(local_x, local_y)| self.input.update_brush(local_x, local_y))
+            .unwrap_or(0);
         if produced > 0 {
             self.stamp_active_brush(produced);
             self.queue_brush_preview(window, cx);
@@ -1032,8 +1035,11 @@ impl App {
                 y,
             );
             let (smooth_x, smooth_y) = self.paint_smoother.add(x, y);
-            let produced = self.input.update_brush(smooth_x, smooth_y);
-            self.stamp_active_brush(produced);
+            let local = self.brush_local_point(smooth_x, smooth_y);
+            if let Some((local_x, local_y)) = local {
+                let produced = self.input.update_brush(local_x, local_y);
+                self.stamp_active_brush(produced);
+            }
         }
         if let Some(pending) = self.pending_gesture.take() {
             // A release outside the canvas surface (a toolbar click while the
