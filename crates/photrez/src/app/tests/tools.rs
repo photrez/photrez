@@ -621,6 +621,40 @@ fn bucket_seeds_from_the_transformed_layer_point(cx: &mut gpui_kit::TestAppConte
 }
 
 #[gpui_kit::test]
+fn bucket_outside_the_transformed_layer_paints_nothing(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 100, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        set_selected_layer_transform(&content, cx, 100.0, 50.0, 0.5);
+        window.render_frame(cx);
+        set_tool(&content, cx, ToolId::PaintBucket, 1.0);
+        set_state(&content, cx, |state| state.fg_color = [0, 255, 0, 255]);
+        let (_, _, before) = pixels(&content, cx);
+        let version = content
+            .read(cx)
+            .active_core_history_version_for_test()
+            .expect("history version");
+        // Document (10, 10) is layer-local (-180, -80), outside the layer.
+        click_doc_canvas(window, (200, 100), (10.0, 10.0), cx);
+        let (_, _, after) = pixels(&content, cx);
+        assert_eq!(after, before, "a click outside the layer changes no pixel");
+        assert_eq!(
+            content
+                .read(cx)
+                .active_core_history_version_for_test()
+                .expect("history version"),
+            version,
+            "a click outside the layer adds no history"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn gradient_endpoints_map_through_the_layer_transform(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

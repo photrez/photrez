@@ -336,11 +336,12 @@ fn a_full_layer_region_override_matches_the_canonical_composite() {
         region,
         pixels,
     };
+    // The override is the whole layer, so it must size itself from the override.
     let requested = CompositeRegion {
-        x: 0,
-        y: 0,
-        width: 4,
-        height: 4,
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 2,
     };
     let overridden = composite_layers_in_region_with_font_data(&content, &input, None, requested)
         .expect("override composite");

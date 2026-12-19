@@ -430,8 +430,8 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
             };
             resolved.push(ResolvedLayer {
                 source: LayerSource::Rows(source),
-                width: region.width as usize,
-                height: region.height as usize,
+                width: region_pixels.width as usize,
+                height: region_pixels.height as usize,
                 transform: Cow::Owned(transform),
                 opacity: opacity_alpha(layer.opacity),
                 blend_mode: &layer.blend_mode,

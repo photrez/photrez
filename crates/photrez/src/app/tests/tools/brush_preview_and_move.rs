@@ -417,6 +417,110 @@ fn brush_preview_matches_the_commit_on_a_transformed_layer(cx: &mut gpui_kit::Te
     .expect("test window remains open");
 }
 
+#[gpui_kit::test]
+fn brush_preview_stays_tile_aligned_on_a_scaled_translated_layer(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(512, 512, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        set_tool(&content, cx, ToolId::Brush, 12.0);
+        content.update(cx, |app, cx| {
+            let doc_id = app
+                .active_document
+                .as_ref()
+                .expect("active document")
+                .doc_id
+                .clone();
+            let layer_id = app
+                .selected_layer_for_cursor(cx)
+                .expect("selected layer")
+                .1
+                .id;
+            app.apply_core_command(
+                &doc_id,
+                photrez_core::protocol::Command::TransformLayer {
+                    id: layer_id,
+                    transform: photrez_core::protocol::TransformPatch {
+                        x: 40.0,
+                        y: 20.0,
+                        scale_x: 1.5,
+                        scale_y: 1.5,
+                        rotation: 0.0,
+                        flip_h: Some(false),
+                        flip_v: Some(false),
+                    },
+                },
+                false,
+                cx,
+            )
+            .expect("the layer transform applies");
+        });
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (512, 512));
+        let at = |x: f32, y: f32| window_point(bounds, placement, (512, 512), x, y);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at(100.0, 100.0),
+                ..Default::default()
+            }),
+            cx,
+        );
+        for (x, y) in [(140.0, 120.0), (120.0, 160.0), (160.0, 180.0)] {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: at(x, y),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            // Flush the coalesced preview so every segment reaches the canvas.
+            let _ = window.simulate_next_frame(cx);
+            window.render_frame(cx);
+        }
+        let tile = content
+            .read(cx)
+            .active_canvas_tile_size_for_test()
+            .expect("active canvas");
+        let rects = content.read(cx).preview_patch_rects_for_test();
+        assert!(!rects.is_empty(), "the stroke previewed");
+        for (x, y, width, height) in rects {
+            assert_eq!(x % tile, 0, "preview x {x} is a display tile edge");
+            assert_eq!(y % tile, 0, "preview y {y} is a display tile edge");
+            assert!(width == tile || x + width == 512);
+            assert!(height == tile || y + height == 512);
+        }
+        let preview = content
+            .read(cx)
+            .preview_pixel_for_test(130, 130)
+            .expect("the preview covers (130, 130)");
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at(160.0, 180.0),
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let committed = content
+            .read(cx)
+            .active_composite_pixel_for_test(130, 130)
+            .expect("the committed composite");
+        assert_eq!(
+            preview, committed,
+            "the preview matches the commit: preview {preview:?} commit {committed:?}"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// A same-size fill can land while a stroke is held. The preview and the
 /// commit must rebuild against the current layer, or the seeded tile restores
 /// pixels the fill replaced outside the dab.

@@ -522,25 +522,31 @@ fn multi_layer_archive() -> Vec<u8> {
 /// Same two-layer project with the top layer optionally locked, for the
 /// selected-layer paint tests.
 pub(super) fn multi_layer_archive_with(top_locked: bool) -> Vec<u8> {
-    multi_layer_archive_layers(top_locked, false, false)
+    multi_layer_archive_layers(top_locked, false, false, 0.0)
 }
 
 /// Same two-layer project with the top layer carrying a basic adjustment, for
 /// the layer row's adjustments indicator.
 pub(super) fn multi_layer_archive_with_adjusted_top() -> Vec<u8> {
-    multi_layer_archive_layers(false, true, false)
+    multi_layer_archive_layers(false, true, false, 0.0)
 }
 
 /// Same two-layer project with the bottom layer marked as the document's
 /// Background, for the row lock's background rule.
 pub(super) fn multi_layer_archive_with_background() -> Vec<u8> {
-    multi_layer_archive_layers(false, false, true)
+    multi_layer_archive_layers(false, false, true, 0.0)
+}
+
+/// Same two-layer project with a moved Background that stores no per-axis locks.
+pub(super) fn multi_layer_archive_with_legacy_background() -> Vec<u8> {
+    multi_layer_archive_layers(false, false, true, 1.0)
 }
 
 fn multi_layer_archive_layers(
     top_locked: bool,
     top_adjusted: bool,
     bottom_background: bool,
+    bottom_x: f64,
 ) -> Vec<u8> {
     use std::io::Write as _;
 
@@ -558,7 +564,7 @@ fn multi_layer_archive_layers(
             "locked": locked,
             "blendMode": "normal",
             "transform": {
-                "x": 0.0,
+                "x": if id == "bottom" { bottom_x } else { 0.0 },
                 "y": 0.0,
                 "scaleX": 1.0,
                 "scaleY": 1.0,

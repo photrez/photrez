@@ -87,10 +87,9 @@ impl App {
                 .iter()
                 .find(|layer| layer.id == id)
                 .ok_or_else(|| "the selected layer is missing from the document".to_string())?;
-            // Core rejects a move patch that changes a locked layer; send
-            // nothing for it instead of failing the gesture.
+            // Core rejects a move patch on a locked layer; send nothing instead.
             if (end.0 - start.0 != 0.0 || end.1 - start.1 != 0.0)
-                && (layer.locked || layer.lock_position == Some(true))
+                && (layer.locked || crate::app::transform_geometry::effective_lock_position(layer))
             {
                 return Ok(());
             }
@@ -117,12 +116,11 @@ impl App {
                     .layers
                     .iter()
                     .find(|layer| layer.id == id)
-                    // Core rejects the whole batch when any patch violates
-                    // a lock, so locked members send no patch at all and
-                    // cannot block the eligible layers from moving.
+                    // A lock violation rejects the whole batch, so locked members send no patch.
                     .filter(|layer| {
                         !((end.0 - start.0 != 0.0 || end.1 - start.1 != 0.0)
-                            && (layer.locked || layer.lock_position == Some(true)))
+                            && (layer.locked
+                                || crate::app::transform_geometry::effective_lock_position(layer)))
                     })
                     .map(|layer| {
                         let transform = TransformPatch {
@@ -220,8 +218,7 @@ impl App {
             cx,
         );
         if result.is_ok() {
-            // The shape tool selects the layer it just created; reproject with the
-            // new core id so the Properties/Inspector fields follow it too.
+            // Reproject with the new core id so the inspector fields follow the layer.
             self.project_layers_with_selection(Some(id.as_str()), cx);
         }
         result
@@ -442,8 +439,17 @@ impl App {
                 f64::from(target.width),
                 f64::from(target.height),
             );
-            let sx = (local.x.max(0.0) as u32).min(target.width.saturating_sub(1));
-            let sy = (local.y.max(0.0) as u32).min(target.height.saturating_sub(1));
+            if !local.x.is_finite()
+                || !local.y.is_finite()
+                || local.x < 0.0
+                || local.y < 0.0
+                || local.x >= f64::from(target.width)
+                || local.y >= f64::from(target.height)
+            {
+                return Ok(());
+            }
+            let sx = local.x as u32;
+            let sy = local.y as u32;
             let filled = photrez_core::raster::kernel::flood_fill(
                 &target.base_pixels,
                 target.width,

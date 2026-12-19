@@ -1,5 +1,5 @@
 use super::canvas_input::{
-    drag_doc, history_cursor, layer_rows, page, select_layer, tab_to_canvas,
+    drag_doc, history_cursor, layer_rows, mount_archive_app, page, select_layer, tab_to_canvas,
     unlock_background_transform,
 };
 use super::*;
@@ -1112,6 +1112,70 @@ fn a_background_layer_refuses_resize_rotate_and_numeric_edits(cx: &mut gpui_kit:
             transform(&content, cx),
             before,
             "a Background must refuse the arrow nudge"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            cursor_before,
+            "refused transforms add no history"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_background_role_without_stored_locks_refuses_reset_nudge_and_move(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with_legacy_background(),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        let (rows, _) = layer_rows(&content, cx);
+        let bottom = rows
+            .iter()
+            .find(|row| row.core_id.as_deref() == Some("bottom"))
+            .expect("the Background row exists")
+            .id;
+        select_layer(&content, cx, bottom);
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.active_tool = ToolId::Move);
+        });
+        window.render_frame(cx);
+        let before = transform(&content, cx);
+        assert_eq!(before.0, 1.0, "the fixture Background starts moved");
+        let cursor_before = history_cursor(&content, cx);
+
+        content.update(cx, |app, cx| {
+            app.reset_selected_transform(cx)
+                .expect("a refusal is not an error");
+        });
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "reset must refuse a Background whose locks are not stored"
+        );
+
+        tab_to_canvas(window, cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "nudge must refuse a Background whose locks are not stored"
+        );
+
+        drag_doc(window, (2, 1), (1.5, 0.5), (1.8, 0.5), cx);
+        // A refused press falls through to the marquee; read the Background again.
+        select_layer(&content, cx, bottom);
+        window.render_frame(cx);
+        assert_eq!(
+            transform(&content, cx),
+            before,
+            "a canvas move must refuse a Background whose locks are not stored"
         );
         assert_eq!(
             history_cursor(&content, cx),

@@ -35,6 +35,18 @@ pub(super) struct CropPreviewKey {
     rotation: u64,
 }
 
+impl CropPreviewKey {
+    /// The projection inputs; a newer crop frame reuses the same base image.
+    fn same_projection(&self, other: &Self) -> bool {
+        self.doc_id == other.doc_id
+            && self.version == other.version
+            && self.cache_generation == other.cache_generation
+            && self.viewport == other.viewport
+            && self.window_scale == other.window_scale
+            && self.camera == other.camera
+    }
+}
+
 #[derive(Clone, Copy)]
 struct CropPreviewTransform {
     frame: Option<[f64; 4]>,
@@ -868,7 +880,12 @@ impl App {
                     return;
                 }
                 app.crop_preview_running = None;
-                if app.crop_preview_key(cx).as_ref() == Some(&key) {
+                // A newer crop frame shares the projection, so show this result; catch up below.
+                if app
+                    .crop_preview_key(cx)
+                    .as_ref()
+                    .is_some_and(|current| current.same_projection(&key))
+                {
                     if let Some(image) = result {
                         let retired = app
                             .active_document
