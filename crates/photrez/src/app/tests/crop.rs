@@ -4047,8 +4047,8 @@ fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
         assert_eq!(app.crop_preview_displayed_key.as_ref(), Some(&displayed_a));
         assert_eq!(app.crop_preview_size_for_test(), Some(size_a));
         assert!(
-            app.canvas_overlay(cx).crop_preview_active,
-            "the last preview stays visible while the replacement renders"
+            !app.canvas_overlay(cx).crop_preview_active,
+            "a projection change hides the old preview"
         );
         (size, running)
     });
@@ -4076,8 +4076,8 @@ fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
         assert_eq!(app.crop_preview_displayed_key.as_ref(), Some(&displayed_a));
         assert_eq!(app.crop_preview_size_for_test(), Some(size_a));
         assert!(
-            app.canvas_overlay(cx).crop_preview_active,
-            "a newer frame must not drop the visible preview"
+            !app.canvas_overlay(cx).crop_preview_active,
+            "a resize changes the projection, so the old preview hides"
         );
         size
     });
@@ -4094,8 +4094,8 @@ fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
         assert_eq!(app.crop_preview_displayed_key.as_ref(), Some(&displayed_a));
         assert_eq!(app.crop_preview_size_for_test(), Some(size_a));
         assert!(
-            app.canvas_overlay(cx).crop_preview_active,
-            "the stale result keeps the last preview until the latest one lands"
+            !app.canvas_overlay(cx).crop_preview_active,
+            "the stale result belongs to another projection"
         );
         running
     });
@@ -4132,8 +4132,8 @@ fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
             .clone();
         assert_ne!(running, key_c);
         assert!(
-            app.canvas_overlay(cx).crop_preview_active,
-            "the displayed preview outlives an in-flight replacement"
+            !app.canvas_overlay(cx).crop_preview_active,
+            "the displayed preview belongs to another projection"
         );
         running
     });

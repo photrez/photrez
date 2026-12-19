@@ -621,6 +621,52 @@ fn bucket_seeds_from_the_transformed_layer_point(cx: &mut gpui_kit::TestAppConte
 }
 
 #[gpui_kit::test]
+fn bucket_keeps_a_rotated_selection_rect_on_an_identity_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        set_tool(&content, cx, ToolId::PaintBucket, 1.0);
+        set_state(&content, cx, |state| {
+            state.fill_tolerance = 255;
+            state.fg_color = [0, 255, 0, 255];
+        });
+        content.update(cx, |app, cx| {
+            app.set_core_selection_for_test(
+                SelectionState {
+                    x: 40.,
+                    y: 40.,
+                    width: 20.,
+                    height: 20.,
+                    angle: 45.,
+                    shape: Some(SelectionShape::Rect),
+                    inverted: None,
+                },
+                cx,
+            )
+            .expect("selection is accepted");
+        });
+        window.render_frame(cx);
+        click_doc_canvas(window, (100, 100), (50.0, 50.0), cx);
+        let (width, _, data) = pixels(&content, cx);
+        assert_eq!(
+            pixel_at(&data, width, 50, 50),
+            [0, 255, 0, 255],
+            "the seed fills inside the selection"
+        );
+        assert_eq!(
+            pixel_at(&data, width, 37, 37),
+            [0, 0, 0, 0],
+            "an identity layer keeps the stored rect, not its rotated bounding box"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn bucket_outside_the_transformed_layer_paints_nothing(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

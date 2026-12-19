@@ -478,7 +478,8 @@ impl App {
         let mut display_tiles = std::collections::BTreeSet::new();
         for rect in dirty {
             let bounds = layer_rect_document_bounds(&transform, layer_width, layer_height, rect);
-            let (x0, y0, x1, y1) = display_tile_range(bounds, tile_size, doc_width, doc_height);
+            let (x0, y0, x1, y1) =
+                stroke_display_tile_range(bounds, tile_size, doc_width, doc_height);
             for ty in y0..y1 {
                 for tx in x0..x1 {
                     display_tiles.insert((tx, ty));
@@ -606,11 +607,12 @@ impl App {
             return false;
         };
         let content = session.loaded_document().content_snapshot();
+        // The fast path pushes layer-local patches onto a document-space canvas.
         content.layers.len() == 1
-            && matches!(
-                content.layers.first().map(|layer| &layer.layer_type),
-                Some(LayerType::Raster)
-            )
+            && content.layers.first().is_some_and(|layer| {
+                matches!(layer.layer_type, LayerType::Raster)
+                    && is_identity_transform(&layer.transform)
+            })
     }
 
     pub(super) fn display_after_brush(
@@ -698,6 +700,26 @@ fn layer_rect_document_bounds(
         let point = layer_local_to_document(x, y, transform, layer_width, layer_height);
         (point.x, point.y)
     })
+}
+
+/// Display tiles a dirty layer rect touches, including one pixel of bilinear halo.
+fn stroke_display_tile_range(
+    bounds: (f64, f64, f64, f64),
+    tile: u32,
+    doc_width: u32,
+    doc_height: u32,
+) -> (u32, u32, u32, u32) {
+    display_tile_range(
+        (
+            bounds.0 - 1.0,
+            bounds.1 - 1.0,
+            bounds.2 + 1.0,
+            bounds.3 + 1.0,
+        ),
+        tile,
+        doc_width,
+        doc_height,
+    )
 }
 
 /// Display-tile index ranges (x0, y0, x1, y1 exclusive) covering document bounds.
@@ -791,7 +813,7 @@ impl photrez_core::render::RenderInput for StrokePreviewInput<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_tile_range, layer_read_region};
+    use super::{display_tile_range, layer_read_region, stroke_display_tile_range};
     use photrez_core::document::content::Transform2D;
 
     fn identity() -> Transform2D {
@@ -824,6 +846,11 @@ mod tests {
             display_tile_range((4000.0, 1000.0, 9000.0, 9000.0), 512, 4096, 1024),
             (7, 1, 8, 2),
             "the document clips the last partial tile"
+        );
+        assert_eq!(
+            stroke_display_tile_range((0.0, 0.0, 512.0, 512.0), 512, 4096, 1024),
+            (0, 0, 2, 2),
+            "the bilinear halo includes the tile a boundary pixel samples"
         );
     }
 

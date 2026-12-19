@@ -809,7 +809,14 @@ impl App {
 
     /// Keep showing the newest preview while a drag tick's frame is still rendering.
     pub(super) fn crop_preview_active_for_overlay(&self, cx: &Context<Self>) -> bool {
-        if self.crop_preview_key(cx).is_none() {
+        let Some(key) = self.crop_preview_key(cx) else {
+            return false;
+        };
+        if !self
+            .crop_preview_displayed_key
+            .as_ref()
+            .is_some_and(|shown| shown.same_projection(&key))
+        {
             return false;
         }
         self.active_document

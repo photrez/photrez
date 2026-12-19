@@ -51,6 +51,7 @@ pub(crate) struct GroupMember {
     pub start: Transform2D,
     pub lock_position: bool,
     pub lock_rotation: bool,
+    pub background: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +128,7 @@ impl App {
             locked: layer.locked,
             lock_position: effective_lock_position(&layer),
             lock_rotation: effective_lock_rotation(&layer),
+            background: layer.is_background.unwrap_or(false),
         })
     }
 
@@ -142,8 +144,11 @@ impl App {
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
         let axis = id.chars().next_back().unwrap_or(' ');
         let blocked = layer.locked
-            || (matches!(axis, 'x' | 'y' | 'w' | 'h') && effective_lock_position(&layer))
-            || (axis == 'r' && effective_lock_rotation(&layer));
+            || (matches!(axis, 'x' | 'y') && effective_lock_position(&layer))
+            || (axis == 'r' && effective_lock_rotation(&layer))
+            || (matches!(axis, 'w' | 'h')
+                && layer.is_background == Some(true)
+                && effective_lock_position(&layer));
         if blocked || !value.is_finite() {
             return Ok(());
         }
@@ -283,9 +288,11 @@ impl App {
             return false;
         }
         let blocked = layer.locked
-            || (matches!(mode, TransformMode::Move | TransformMode::Resize(_))
-                && effective_lock_position(&layer))
-            || (mode == TransformMode::Rotate && effective_lock_rotation(&layer));
+            || (mode == TransformMode::Move && effective_lock_position(&layer))
+            || (mode == TransformMode::Rotate && effective_lock_rotation(&layer))
+            || (matches!(mode, TransformMode::Resize(_))
+                && layer.is_background == Some(true)
+                && effective_lock_position(&layer));
         if blocked {
             return false;
         }
@@ -338,6 +345,7 @@ impl App {
                 start: layer.transform.clone(),
                 lock_position: effective_lock_position(layer),
                 lock_rotation: effective_lock_rotation(layer),
+                background: layer.is_background.unwrap_or(false),
             });
             let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(layer);
             let (x, y, w, h) =
@@ -396,8 +404,9 @@ impl App {
             return false;
         }
         members.retain(|member| match mode {
-            TransformMode::Move | TransformMode::Resize(_) => !member.lock_position,
+            TransformMode::Move => !member.lock_position,
             TransformMode::Rotate => !member.lock_rotation,
+            TransformMode::Resize(_) => !(member.background && member.lock_position),
         });
         if members.is_empty() {
             return false;

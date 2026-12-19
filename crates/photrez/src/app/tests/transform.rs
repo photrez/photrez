@@ -1186,6 +1186,34 @@ fn a_background_role_without_stored_locks_refuses_reset_nudge_and_move(
     .expect("test window remains open");
 }
 
+/// A position lock stops X/Y but leaves scale edits available, as core does.
+#[gpui_kit::test]
+fn a_position_lock_still_allows_size_edits(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+            app.add_empty_layer(cx);
+        });
+        let core_id = selected_core_id(&content, cx);
+        content.update(cx, |app, cx| {
+            app.toggle_layer_lock(core_id, photrez_core::protocol::LockKind::Position, cx);
+        });
+        let before = transform(&content, cx);
+        content.update(cx, |app, cx| {
+            app.set_transform_field("num-w", 200.0, cx)
+                .expect("the size field commits");
+        });
+        let after = transform(&content, cx);
+        assert!(
+            (after.2 - 0.5).abs() < 1e-9,
+            "a position lock keeps the width editable: {before:?} -> {after:?}"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// The arrow-key nudge reads the same transform as the Move bar, so a locked
 /// layer must ignore it too.
 #[gpui_kit::test]

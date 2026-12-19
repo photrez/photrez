@@ -176,6 +176,8 @@ pub struct LayerTransformReadout {
     pub locked: bool,
     pub lock_position: bool,
     pub lock_rotation: bool,
+    /// A Background refuses size edits even when an axis lock is cleared.
+    pub background: bool,
 }
 
 impl LayerTransformReadout {
@@ -188,6 +190,7 @@ impl LayerTransformReadout {
         match axis {
             'x' | 'y' => !self.lock_position,
             'r' => !self.lock_rotation,
+            'w' | 'h' => !(self.background && self.lock_position),
             _ => true,
         }
     }

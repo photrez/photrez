@@ -418,6 +418,36 @@ fn brush_preview_matches_the_commit_on_a_transformed_layer(cx: &mut gpui_kit::Te
 }
 
 #[gpui_kit::test]
+fn a_transformed_single_layer_skips_the_document_space_fast_path(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+        });
+        crate::app::tests::canvas_input::unlock_background_transform(&content, cx);
+        content.update(cx, |app, cx| {
+            app.set_transform_field("num-x", 10.0, cx)
+                .expect("the transform field commits");
+        });
+        let doc_id = content
+            .read(cx)
+            .active_document
+            .as_ref()
+            .expect("active document")
+            .doc_id
+            .clone();
+        assert!(
+            !content.read(cx).can_patch_single_layer(&doc_id),
+            "a moved layer's patches are layer-local, not document-space"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn brush_preview_stays_tile_aligned_on_a_scaled_translated_layer(
     cx: &mut gpui_kit::TestAppContext,
 ) {

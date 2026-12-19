@@ -308,6 +308,18 @@ impl App {
             Some(CoreSelectionShape::Ellipse) => 1,
             _ => 0,
         };
+        let inverted = selection.inverted.unwrap_or(false);
+        if crate::app::transform_geometry::is_identity_transform(transform) {
+            return (
+                true,
+                selection.x.round() as i32,
+                selection.y.round() as i32,
+                selection.width.round() as i32,
+                selection.height.round() as i32,
+                shape,
+                inverted,
+            );
+        }
         let corners = crate::app::transform_geometry::rotated_rect_corners(
             selection.x,
             selection.y,
@@ -339,7 +351,7 @@ impl App {
             (max_x - min_x).round() as i32,
             (max_y - min_y).round() as i32,
             shape,
-            selection.inverted.unwrap_or(false),
+            inverted,
         )
     }
 
