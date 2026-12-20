@@ -627,6 +627,7 @@ impl App {
             x: point.0,
             y: point.1,
         };
+        let mut constrained_axis = None;
         let mut next = match drag.mode {
             TransformMode::Move => {
                 let (dx, dy) = constrained_move_delta(
@@ -634,6 +635,10 @@ impl App {
                     doc.y - drag.start_doc.y,
                     shift,
                 );
+                let length = dx.hypot(dy);
+                if shift && length > 0.0 {
+                    constrained_axis = Some((dx / length, dy / length));
+                }
                 Transform2D {
                     x: drag.start.x + dx,
                     y: drag.start.y + dy,
@@ -688,12 +693,20 @@ impl App {
                 next.y += dy;
                 self.snap_guides = guides;
             }
-            // Snapping may pull the locked axis: project back onto the Shift axis.
-            if shift {
-                let (dx, dy) =
-                    constrained_move_delta(next.x - drag.start.x, next.y - drag.start.y, true);
-                next.x = drag.start.x + dx;
-                next.y = drag.start.y + dy;
+            // Project the snap back onto the pointer's axis; drop discarded guides.
+            if let Some((axis_x, axis_y)) = constrained_axis {
+                let total_x = next.x - drag.start.x;
+                let total_y = next.y - drag.start.y;
+                let along = total_x * axis_x + total_y * axis_y;
+                next.x = drag.start.x + axis_x * along;
+                next.y = drag.start.y + axis_y * along;
+                self.snap_guides.retain(|(vertical, _)| {
+                    if *vertical {
+                        axis_x.abs() > 0.0
+                    } else {
+                        axis_y.abs() > 0.0
+                    }
+                });
             }
         }
         if let Some(state) = self.transform_drag.as_mut() {

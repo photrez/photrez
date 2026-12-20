@@ -5,8 +5,8 @@ use rust_i18n::t;
 pub(super) fn main_controls(
     x_enabled: bool,
     y_enabled: bool,
-    rotation_enabled: bool,
     flip_enabled: bool,
+    reset_enabled: bool,
     cx: &Context<crate::app::App>,
 ) -> Div {
     h_flex()
@@ -18,7 +18,7 @@ pub(super) fn main_controls(
         .child(divider())
         .child(flip_group(flip_enabled, cx))
         .child(divider())
-        .child(reset_button(x_enabled || y_enabled || rotation_enabled, cx))
+        .child(reset_button(reset_enabled, cx))
 }
 
 pub(super) fn align_group(

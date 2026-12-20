@@ -464,6 +464,71 @@ fn shift_move_constrains_the_drag_to_the_nearest_axis(cx: &mut gpui_kit::TestApp
     .expect("test window remains open");
 }
 
+/// A short Shift drag keeps its axis even when guide snapping pulls the other one.
+#[gpui_kit::test]
+fn short_shift_move_keeps_its_axis_through_snapping(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        new_doc(&content, cx, 200, 150);
+        content.update(cx, |app, cx| {
+            app.set_transform_field("num-x", 50.0, cx)
+                .expect("x applies");
+            app.set_transform_field("num-y", 1.0, cx)
+                .expect("y applies");
+            app.state_for_test().update(cx, |state, _| {
+                state.snap_enabled = true;
+                state.snap_to_canvas = true;
+            });
+        });
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (200, 150));
+        let start = super::canvas_input::window_point(bounds, placement, (200, 150), 60.0, 60.0);
+        let moved = super::canvas_input::window_point(bounds, placement, (200, 150), 61.0, 60.0);
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: moved,
+                modifiers: gpui_kit::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            cx,
+        );
+        let drag = content.read(cx).transform_drag_for_test().expect("drag");
+        assert!(
+            (drag.preview.y - drag.start.y).abs() < 1e-6,
+            "the snapped canvas edge must not pull the locked axis: {} -> {}",
+            drag.start.y,
+            drag.preview.y
+        );
+        assert!(
+            (drag.preview.x - drag.start.x - 1.0).abs() < 0.5,
+            "the free axis keeps its pointer delta: {} -> {}",
+            drag.start.x,
+            drag.preview.x
+        );
+        assert!(
+            !content
+                .read(cx)
+                .snap_guides_for_test()
+                .iter()
+                .any(|(vertical, _)| !vertical),
+            "the discarded horizontal guide is not published"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn multi_selection_drag_moves_every_selected_layer(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

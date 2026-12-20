@@ -171,8 +171,8 @@ fn move_items(
             el.child(main_controls(
                 gates.align,
                 gates.align,
-                gates.rotation,
                 gates.flip,
+                gates.reset,
                 cx,
             ))
         });
@@ -185,8 +185,6 @@ fn move_items(
 /// Which Move-bar groups answer an edit for the selected layer.
 #[derive(Clone, Copy)]
 struct MoveGates {
-    x: bool,
-    y: bool,
     rotation: bool,
     flip: bool,
     align: bool,
@@ -198,8 +196,6 @@ impl MoveGates {
         let align = selection_can_align(state);
         let Some(readout) = readout else {
             return Self {
-                x: false,
-                y: false,
                 rotation: false,
                 flip: false,
                 align,
@@ -216,8 +212,6 @@ impl MoveGates {
             || readout.scale_y != 1.0
             || readout.flipped;
         Self {
-            x: readout.editable('x'),
-            y: readout.editable('y'),
             rotation: readout.editable('r'),
             flip: !readout.locked && !readout.background,
             align,
@@ -251,42 +245,42 @@ fn move_more_dropdown(
             .child(overflow_icon_button(
                 "opt-move-align-left",
                 icons::ALIGN_LEFT,
-                gates.x,
+                gates.align,
                 cx,
                 align_clicked(0),
             ))
             .child(overflow_icon_button(
                 "opt-move-align-center-h",
                 icons::ALIGN_H,
-                gates.x,
+                gates.align,
                 cx,
                 align_clicked(1),
             ))
             .child(overflow_icon_button(
                 "opt-move-align-right",
                 icons::ALIGN_RIGHT,
-                gates.x,
+                gates.align,
                 cx,
                 align_clicked(2),
             ))
             .child(overflow_icon_button(
                 "opt-move-align-top",
                 icons::ALIGN_TOP,
-                gates.y,
+                gates.align,
                 cx,
                 align_clicked(3),
             ))
             .child(overflow_icon_button(
                 "opt-move-align-center-v",
                 icons::ALIGN_V,
-                gates.y,
+                gates.align,
                 cx,
                 align_clicked(4),
             ))
             .child(overflow_icon_button(
                 "opt-move-align-bottom",
                 icons::ALIGN_BOTTOM,
-                gates.y,
+                gates.align,
                 cx,
                 align_clicked(5),
             )),
