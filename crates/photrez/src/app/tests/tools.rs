@@ -322,6 +322,59 @@ fn gradient_drag_paints_the_overlay_line(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+/// Shift snaps the live gradient vector and badge to 45° at the same length.
+#[gpui_kit::test]
+fn shift_snaps_the_gradient_guide_to_45_degrees(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Gradient, 1.0);
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (400, 200));
+        let from = window_point(bounds, placement, (400, 200), 50.0, 50.0);
+        let to = window_point(bounds, placement, (400, 200), 250.0, 150.0);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui_kit::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let line = content
+            .update(cx, |app, cx| app.gradient_line_for_test(cx))
+            .expect("the gradient drag paints its guide line");
+        assert!(
+            (line.end[0] - 208.1).abs() < 0.5 && (line.end[1] - 208.1).abs() < 0.5,
+            "the vector snaps to 45° at the same length: {line:?}"
+        );
+        let badge = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .gradient_badge
+            .expect("the badge follows the snapped vector");
+        assert!((badge.angle - 45.0).abs() < 0.05, "angle={}", badge.angle);
+        assert_eq!(badge.distance, 224.0, "distance={}", badge.distance);
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn brush_opacity_scales_the_stroke_alpha(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

@@ -50,6 +50,14 @@ impl App {
         {
             selection.angle = rotation.preview_angle;
         }
+        if let Some(resize) = self.selection_resize_drag.as_ref()
+            && let Some(selection) = overlay.selection.as_mut()
+        {
+            selection.x = resize.preview.x;
+            selection.y = resize.preview.y;
+            selection.w = resize.preview.width;
+            selection.h = resize.preview.height;
+        }
         if let Some(selection) = overlay.selection.as_mut() {
             selection.edit_mode = self.selection_edit_mode
                 && state.active_tool == crate::state::ToolId::Selection

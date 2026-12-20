@@ -110,7 +110,8 @@ impl App {
         {
             let camera = self.active_camera();
             if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera)
-                && self.selection_rotate_start(bounds, doc_size, point, cx)
+                && (self.selection_resize_start(point, cx)
+                    || self.selection_rotate_start(point, cx))
             {
                 return;
             }
@@ -487,6 +488,13 @@ impl App {
         if self.update_pan(event, cx) {
             return;
         }
+        if self.selection_resize_drag.is_some() {
+            let camera = self.active_camera();
+            if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
+                self.selection_resize_update(point, cx);
+            }
+            return;
+        }
         if self.selection_rotation_drag.is_some() {
             let camera = self.active_camera();
             if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
@@ -656,6 +664,12 @@ impl App {
                 pending.shift = event.modifiers.shift;
                 pending.alt = event.modifiers.alt;
             }
+            if pending.tool == ToolId::Gradient {
+                pending.shift = event.modifiers.shift;
+                if pending.shift {
+                    pending.last = snap_angle_45(pending.start, pending.last);
+                }
+            }
             if pending.crop_modern_create {
                 if let Some(start) = canvas_doc_coords_free(
                     crop_pointer_screen_point(pending.start_screen),
@@ -684,8 +698,8 @@ impl App {
                 pending.crop_replacement_started = true;
             }
             if pending.tool == ToolId::Gradient {
-                let dx = x - pending.start.0;
-                let dy = y - pending.start.1;
+                let dx = pending.last.0 - pending.start.0;
+                let dy = pending.last.1 - pending.start.1;
                 let distance = (dx * dx + dy * dy).sqrt().round();
                 let degrees = (dy.atan2(dx).to_degrees() + 360.0) % 360.0;
                 gradient_badge = Some(crate::state::GradientBadge {
@@ -1026,6 +1040,14 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.stop_edge_scroll();
+        if self.selection_resize_drag.is_some() {
+            let camera = self.active_camera();
+            if let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
+                self.selection_resize_update((x, y), cx);
+            }
+            self.selection_resize_finish(cx);
+            return;
+        }
         if self.selection_rotation_drag.is_some() {
             // Apply the mouse-up coordinate before the commit, like the transform
             // drag: a fast rotation released between two move samples must not
@@ -1121,6 +1143,9 @@ impl App {
                 if pending.tool == ToolId::Shape {
                     pending.shift = event.modifiers.shift;
                     pending.alt = event.modifiers.alt;
+                }
+                if pending.tool == ToolId::Gradient {
+                    pending.shift = event.modifiers.shift;
                 }
                 if let Some((x, y)) = mapped {
                     pending.last = (x, y);

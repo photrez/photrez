@@ -484,6 +484,8 @@ pub struct MeasuredBounds {
     pub crop_straighten_slider: BoundsCell,
     /// The Paint Bucket tolerance slider.
     pub tolerance_slider: BoundsCell,
+    /// The Brush/Eraser bar's wide Size slider.
+    pub brush_bar_size: BoundsCell,
     /// The Properties panel's opacity track.
     pub opacity_slider: BoundsCell,
     /// Pointer capture held by the bar slider while dragging.
@@ -519,6 +521,7 @@ impl Default for MeasuredBounds {
             crop_unit: BoundsCell::default(),
             crop_straighten_slider: BoundsCell::default(),
             tolerance_slider: BoundsCell::default(),
+            brush_bar_size: BoundsCell::default(),
             opacity_slider: BoundsCell::default(),
             slider_capture: SliderCaptureCell::default(),
             select_panel: BoundsCell::default(),
@@ -625,6 +628,8 @@ pub struct AppState {
     pub eraser: BrushSettings,
     /// Index into the brush preset cycle for the active paint tool.
     pub brush_preset_index: usize,
+    /// The eraser's own preset index, so brush presets never leak across tools.
+    pub eraser_preset_index: usize,
     pub fill_tolerance: u32,
     pub fill_contiguous: bool,
     pub gradient_radial: bool,

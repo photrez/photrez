@@ -6,6 +6,7 @@ use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Platfo
 use photrez_core::document::content::{SelectionShape, SelectionState};
 
 mod commands;
+mod resize;
 mod rotate;
 
 pub(super) use super::dispatch;

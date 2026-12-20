@@ -396,11 +396,17 @@ impl App {
         &mut self,
         start: (f64, f64),
         end: (f64, f64),
+        shift: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let target = self
             .active_paint_target(false, cx)
             .map_err(|error| format!("Gradient: {error}"))?;
+        let end = if shift {
+            snap_angle_45(start, end)
+        } else {
+            end
+        };
         let (fg, bg, radial, reverse, fg_transparent) = {
             let state = self.state.read(cx);
             (
@@ -411,13 +417,14 @@ impl App {
                 state.gradient_fg_transparent,
             )
         };
-        let (from, to) = if fg_transparent {
-            (fg, [fg[0], fg[1], fg[2], 0])
-        } else if reverse {
-            (bg, fg)
-        } else {
-            (fg, bg)
-        };
+        // Fade the foreground first, then Reverse swaps, matching the Shape fill.
+        let (mut from, mut to) = (fg, bg);
+        if fg_transparent {
+            to = [fg[0], fg[1], fg[2], 0];
+        }
+        if reverse {
+            std::mem::swap(&mut from, &mut to);
+        }
         let local_start = crate::app::transform_geometry::document_to_layer_local(
             start.0,
             start.1,

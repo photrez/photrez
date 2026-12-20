@@ -277,6 +277,8 @@ pub struct App {
     transform_drag: Option<transform_move::TransformDrag>,
     /// The live Selection-tool rotation of the committed selection.
     selection_rotation_drag: Option<canvas_input::SelectionRotationDrag>,
+    /// The live Selection-tool resize of the committed selection.
+    selection_resize_drag: Option<canvas_input::SelectionResizeDrag>,
     /// Selection transform mode (Ctrl+T): paints the eight
     /// resize handles and the rotate pin, and arms the pin drag.
     selection_edit_mode: bool,

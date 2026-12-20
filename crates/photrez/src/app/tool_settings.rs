@@ -558,10 +558,11 @@ impl App {
             smoothing,
         };
         self.state.update(cx, |state, _| {
-            state.brush_preset_index = index;
             if eraser {
+                state.eraser_preset_index = index;
                 state.eraser = preset;
             } else {
+                state.brush_preset_index = index;
                 state.brush = preset;
             }
         });
@@ -794,7 +795,7 @@ impl App {
             state.eraser.hardness = 1.0;
             state.eraser.opacity = 1.0;
             state.eraser.flow = 1.0;
-            state.brush_preset_index = usize::MAX;
+            state.eraser_preset_index = usize::MAX;
         });
         cx.notify();
     }
@@ -808,7 +809,11 @@ impl App {
     ) {
         let eraser = self.state.read(cx).active_tool == crate::state::ToolId::Eraser;
         self.state.update(cx, |state, _| {
-            state.brush_preset_index = usize::MAX;
+            if eraser {
+                state.eraser_preset_index = usize::MAX;
+            } else {
+                state.brush_preset_index = usize::MAX;
+            }
             let settings = if eraser {
                 &mut state.eraser
             } else {

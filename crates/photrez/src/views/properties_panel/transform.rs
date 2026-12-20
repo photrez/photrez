@@ -30,37 +30,32 @@ pub(super) fn section(
     readout: Option<crate::state::LayerTransformReadout>,
     cx: &Context<crate::app::App>,
 ) -> Div {
-    let status = {
-        let s = state.read(cx);
-        s.layer_flags
-            .get(s.selected_layer as usize)
-            .copied()
-            .and_then(|flags| {
-                if flags.locked {
-                    Some((
-                        "properties-status-layer-locked",
-                        String::from(t!("properties.layerLockedTransform")),
-                    ))
-                } else if flags.lock_position && flags.lock_rotation {
-                    Some((
-                        "properties-status-pos-rot",
-                        String::from(t!("properties.posRotLocked")),
-                    ))
-                } else if flags.lock_position {
-                    Some((
-                        "properties-status-pos",
-                        String::from(t!("properties.posLocked")),
-                    ))
-                } else if flags.lock_rotation {
-                    Some((
-                        "properties-status-rot",
-                        String::from(t!("properties.rotLocked")),
-                    ))
-                } else {
-                    None
-                }
-            })
-    };
+    // Effective locks come from the readout, so a Background still shows its hint.
+    let status = readout.and_then(|readout| {
+        if readout.locked {
+            Some((
+                "properties-status-layer-locked",
+                String::from(t!("properties.layerLockedTransform")),
+            ))
+        } else if readout.lock_position && readout.lock_rotation {
+            Some((
+                "properties-status-pos-rot",
+                String::from(t!("properties.posRotLocked")),
+            ))
+        } else if readout.lock_position {
+            Some((
+                "properties-status-pos",
+                String::from(t!("properties.posLocked")),
+            ))
+        } else if readout.lock_rotation {
+            Some((
+                "properties-status-rot",
+                String::from(t!("properties.rotLocked")),
+            ))
+        } else {
+            None
+        }
+    });
     let (session, constrain, opacity, slider_bounds, slider_capture, track_focus) = {
         let s = state.read(cx);
         (

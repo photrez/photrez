@@ -628,8 +628,11 @@ impl App {
         };
         let mut next = match drag.mode {
             TransformMode::Move => {
-                let dx = doc.x - drag.start_doc.x;
-                let dy = doc.y - drag.start_doc.y;
+                let (dx, dy) = constrained_move_delta(
+                    doc.x - drag.start_doc.x,
+                    doc.y - drag.start_doc.y,
+                    shift,
+                );
                 Transform2D {
                     x: drag.start.x + dx,
                     y: drag.start.y + dy,
@@ -745,10 +748,11 @@ impl App {
             x: gx + gw / 2.0,
             y: gy + gh / 2.0,
         };
+        let (move_dx, move_dy) =
+            constrained_move_delta(doc.x - drag.start_doc.x, doc.y - drag.start_doc.y, shift);
         let mut previews: Vec<(String, Transform2D)> = match drag.mode {
             TransformMode::Move => {
-                let dx = doc.x - drag.start_doc.x;
-                let dy = doc.y - drag.start_doc.y;
+                let (dx, dy) = (move_dx, move_dy);
                 drag.members
                     .iter()
                     .map(|member| {
@@ -832,10 +836,10 @@ impl App {
                 mode: crate::state::HudMode::Move,
                 x: screen.0,
                 y: screen.1,
-                a: doc.x - drag.start_doc.x,
-                b: doc.y - drag.start_doc.y,
+                a: move_dx,
+                b: move_dy,
                 scale_percent: 0.0,
-                snap: false,
+                snap: shift,
             }),
             TransformMode::Rotate => Some(crate::state::HudInfo {
                 mode: crate::state::HudMode::Rotate,
@@ -1108,6 +1112,18 @@ impl App {
     }
 }
 
+/// Project a Move delta onto the nearest horizontal, vertical or 45° axis.
+fn constrained_move_delta(dx: f64, dy: f64, shift: bool) -> (f64, f64) {
+    if !shift {
+        return (dx, dy);
+    }
+    let step = std::f64::consts::FRAC_PI_4;
+    let angle = (dy.atan2(dx) / step).round() * step;
+    let (axis_x, axis_y) = (angle.cos(), angle.sin());
+    let along = dx * axis_x + dy * axis_y;
+    (axis_x * along, axis_y * along)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1130,6 +1146,20 @@ mod tests {
             lock_rotation: false,
             background: false,
         }
+    }
+
+    #[test]
+    fn constrained_move_projects_onto_the_nearest_axis() {
+        assert_eq!(constrained_move_delta(10.0, 2.0, false), (10.0, 2.0));
+        let (dx, dy) = constrained_move_delta(10.0, 2.0, true);
+        assert!((dx - 10.0).abs() < 1e-6 && dy.abs() < 1e-6, "{dx} {dy}");
+        let (dx, dy) = constrained_move_delta(4.0, 10.0, true);
+        assert!(dx.abs() < 1e-6 && (dy - 10.0).abs() < 1e-6, "{dx} {dy}");
+        let (dx, dy) = constrained_move_delta(10.0, 8.0, true);
+        assert!(
+            (dx - 9.0).abs() < 1e-6 && (dy - 9.0).abs() < 1e-6,
+            "{dx} {dy}"
+        );
     }
 
     /// A quarter turn orbits the member centre, not its top-left corner.

@@ -260,13 +260,17 @@ fn canvas_tool_shortcuts_require_canvas_focus_and_variants(cx: &mut gpui_kit::Te
         content.update(cx, |app, cx| {
             let state = app.state_for_test().read(cx);
             assert_eq!(state.active_tool, ToolId::Selection);
-            assert_eq!(state.selection_shape, SelectionShape::Rect);
+            assert_eq!(
+                state.selection_shape,
+                SelectionShape::Ellipse,
+                "re-entering Selection keeps the marquee shape"
+            );
         });
         window.press("shift-m", cx);
         content.update(cx, |app, cx| {
             let state = app.state_for_test().read(cx);
             assert_eq!(state.active_tool, ToolId::Selection);
-            assert_eq!(state.selection_shape, SelectionShape::Ellipse);
+            assert_eq!(state.selection_shape, SelectionShape::Rect);
         });
 
         window.press("c", cx);
@@ -274,7 +278,7 @@ fn canvas_tool_shortcuts_require_canvas_focus_and_variants(cx: &mut gpui_kit::Te
         content.update(cx, |app, cx| {
             let state = app.state_for_test().read(cx);
             assert_eq!(state.active_tool, ToolId::Crop);
-            assert_eq!(state.selection_shape, SelectionShape::Rect);
+            assert_eq!(state.selection_shape, SelectionShape::Ellipse);
         });
 
         for (key, tool) in [

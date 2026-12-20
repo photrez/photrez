@@ -376,6 +376,7 @@ impl App {
             move_marquee: None,
             transform_drag: None,
             selection_rotation_drag: None,
+            selection_resize_drag: None,
             selection_edit_mode: false,
             group_transform_drag: None,
             pending_transform_drag_update: None,

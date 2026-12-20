@@ -29,7 +29,7 @@ pub(super) fn brush_items(
                 s.eraser.opacity,
                 s.eraser.flow,
                 s.eraser.smoothing,
-                s.brush_preset_index,
+                s.eraser_preset_index,
                 s.open_select,
                 s.select_cursor,
             )
@@ -77,7 +77,8 @@ pub(super) fn brush_items(
             cx,
         ))
         .when(show_paint_size_slider(), |el| {
-            el.child(brush_size_slider(p.slider_pct))
+            let percent = crate::app::brush_menu::paint_size_to_slider(size) as f32;
+            el.child(brush_size_slider(percent, state, cx))
         })
         .child(divider())
         .child(brush_field(
@@ -184,69 +185,49 @@ pub(super) fn brush_more_dropdown(
         )
     };
     let editing = |id: &'static str| editing_value(state.read(cx).num_field.as_ref(), id);
-    let trigger = more_dropdown_button(cx).on_click(
-        cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| app.toggle_more_menu(window, cx)),
-    );
-    let mut wrapper = div().relative().flex_shrink_0().child(trigger);
-    if open {
-        let mut panel = div()
-            .id("opt-more-panel")
-            .test_support()
-            .absolute()
-            .top(px(CTRL_H + 4.0))
-            .right(px(0.0))
-            .w(px(200.0))
-            .flex()
-            .flex_col()
-            .gap(px(GAP))
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(color::BORDER)
-            .bg(color::BAR_POPOVER)
-            .p(px(8.0))
-            .occlude()
-            .child(brush_field(
-                "opt-brush-flow",
-                &String::from(t!("tools.options.flow")),
-                PAINT_INPUT_W_SM,
-                format!("{:.0}", flow * 100.0),
-                "%",
-                editing("opt-brush-flow"),
-                state.read(cx).num_field_focus_for("opt-brush-flow"),
-                cx,
-            ))
-            .child(brush_field(
-                "opt-brush-smoothing",
-                &String::from(t!("tools.options.smooth")),
-                PAINT_INPUT_W_SM,
-                format!("{smoothing:.0}"),
-                "%",
-                editing("opt-brush-smoothing"),
-                state.read(cx).num_field_focus_for("opt-brush-smoothing"),
-                cx,
-            ))
-            .child(tooltip(
-                state,
+    let mut body = gpui_kit::base::v_flex()
+        .w(px(200.0))
+        .gap(px(GAP))
+        .child(brush_field(
+            "opt-brush-flow",
+            &String::from(t!("tools.options.flow")),
+            PAINT_INPUT_W_SM,
+            format!("{:.0}", flow * 100.0),
+            "%",
+            editing("opt-brush-flow"),
+            state.read(cx).num_field_focus_for("opt-brush-flow"),
+            cx,
+        ))
+        .child(brush_field(
+            "opt-brush-smoothing",
+            &String::from(t!("tools.options.smooth")),
+            PAINT_INPUT_W_SM,
+            format!("{smoothing:.0}"),
+            "%",
+            editing("opt-brush-smoothing"),
+            state.read(cx).num_field_focus_for("opt-brush-smoothing"),
+            cx,
+        ))
+        .child(tooltip(
+            state,
+            "opt-brush-preset",
+            String::from(t!("tools.options.brushPresets")),
+            None,
+            cx,
+            live_select(
                 "opt-brush-preset",
-                String::from(t!("tools.options.brushPresets")),
                 None,
+                None,
+                preset_name.to_string(),
+                labels,
+                if preset_open { cursor } else { preset_active },
+                preset_open,
+                state.read(cx).bounds.select_panel.clone(),
                 cx,
-                live_select(
-                    "opt-brush-preset",
-                    None,
-                    None,
-                    preset_name.to_string(),
-                    labels,
-                    if preset_open { cursor } else { preset_active },
-                    preset_open,
-                    state.read(cx).bounds.select_panel.clone(),
-                    cx,
-                ),
-            ));
-        if eraser {
-            panel = panel.child(hard100_button("opt-more-hard100", cx));
-        }
-        wrapper = wrapper.child(panel);
+            ),
+        ));
+    if eraser {
+        body = body.child(hard100_button("opt-more-hard100", cx));
     }
-    wrapper
+    more_dropdown_overflow(open, state, cx, body)
 }

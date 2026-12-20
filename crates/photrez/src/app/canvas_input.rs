@@ -284,7 +284,7 @@ impl App {
                 let (x, y, width, height) = gesture_rect(&pending);
                 self.apply_shape((x, y), (x + width, y + height), cx)
             }
-            ToolId::Gradient => self.apply_gradient(pending.start, pending.last, cx),
+            ToolId::Gradient => self.apply_gradient(pending.start, pending.last, pending.shift, cx),
             ToolId::Move => self.apply_move(pending.start, pending.last, cx),
             ToolId::Text => {
                 // A drag past the click threshold creates an Area box; a click stays point text.
@@ -992,6 +992,22 @@ pub(crate) fn canvas_doc_position(
     Some((x as f64, y as f64))
 }
 
+/// Snap a drag vector to the nearest 45° while keeping its length.
+pub(crate) fn snap_angle_45(start: (f64, f64), end: (f64, f64)) -> (f64, f64) {
+    let dx = end.0 - start.0;
+    let dy = end.1 - start.1;
+    let length = dx.hypot(dy);
+    if length == 0.0 {
+        return end;
+    }
+    let step = std::f64::consts::FRAC_PI_4;
+    let angle = (dy.atan2(dx) / step).round() * step;
+    (
+        start.0 + length * angle.cos(),
+        start.1 + length * angle.sin(),
+    )
+}
+
 pub(crate) fn normalized_rect(start: (f64, f64), end: (f64, f64)) -> (f64, f64, f64, f64) {
     let x = start.0.min(end.0);
     let y = start.1.min(end.1);
@@ -1080,4 +1096,37 @@ pub(crate) struct SelectionRotationDrag {
     start_angle: f64,
     reference_angle: f64,
     pub(crate) preview_angle: f64,
+}
+
+/// One in-flight resize of the committed pixel selection by a Ctrl+T handle.
+#[derive(Clone, Debug)]
+pub(crate) struct SelectionResizeDrag {
+    selection: SelectionState,
+    handle: crate::app::transform_geometry::Handle,
+    pub(crate) preview: SelectionState,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snap_angle_45;
+
+    #[test]
+    fn snap_angle_keeps_the_length_and_rounds_to_45() {
+        let start = (10.0, 20.0);
+        let end = snap_angle_45(start, (110.0, 60.0));
+        let length = (end.0 - start.0).hypot(end.1 - start.1);
+        assert!((length - (100.0_f64.hypot(40.0))).abs() < 1e-6, "{end:?}");
+        assert!(
+            (end.1 - start.1).abs() < 1e-6,
+            "a shallow vector snaps flat: {end:?}"
+        );
+
+        let diagonal = snap_angle_45(start, (110.0, 110.0));
+        assert!((diagonal.0 - start.0 - diagonal.1 + start.1).abs() < 1e-6);
+        assert_eq!(
+            snap_angle_45(start, start),
+            start,
+            "a zero vector is unchanged"
+        );
+    }
 }

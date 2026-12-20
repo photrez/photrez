@@ -100,7 +100,8 @@ pub(super) fn position_group(
     focus_for: impl Fn(&'static str) -> Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let locked = readout.is_some_and(|readout| readout.locked);
+    let x_locked = readout.is_none_or(|readout| !readout.editable('x'));
+    let y_locked = readout.is_none_or(|readout| !readout.editable('y'));
     h_flex()
         .flex_shrink_0()
         .items_center()
@@ -110,7 +111,7 @@ pub(super) fn position_group(
             "X", // i18n-exempt: technical token (field label glyph)
             FIELD_W_XY,
             readout.map(|readout| readout.x),
-            locked,
+            x_locked,
             "px", // i18n-exempt: technical token (field label glyph)
             editing("num-x"),
             focus_for("num-x"),
@@ -121,7 +122,7 @@ pub(super) fn position_group(
             "Y", // i18n-exempt: technical token (field label glyph)
             FIELD_W_XY,
             readout.map(|readout| readout.y),
-            locked,
+            y_locked,
             "px", // i18n-exempt: technical token (field label glyph)
             editing("num-y"),
             focus_for("num-y"),
@@ -152,18 +153,51 @@ pub(super) fn size_group(readout: Option<crate::state::LayerTransformReadout>) -
         )) // i18n-exempt: technical token (field label glyph)
 }
 
-/// The brush size slider, gated behind `PAINT_SIZE_SLIDER`.
-pub(super) fn brush_size_slider(percent: f32) -> Div {
-    h_flex()
+/// The brush size slider: gated behind `PAINT_SIZE_SLIDER`, wired to the live paint size.
+pub(super) fn brush_size_slider(
+    percent: f32,
+    state: &gpui_kit::Entity<AppState>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let (bounds, capture, focus) = {
+        let s = state.read(cx);
+        (
+            s.bounds.brush_bar_size.clone(),
+            s.bounds.slider_capture.clone(),
+            s.slider_focus_for(crate::state::SliderTarget::BrushBarSize),
+        )
+    };
+    let visual = h_flex()
+        .id("opt-brush-size-slider")
+        .test_support()
         .relative()
         .flex_shrink_0()
         .w(px(BRUSH_SLIDER_W))
         .h(px(BRUSH_SLIDER_H))
         .items_center()
-        .child(ui::slider(percent, None, ui::SliderKind::BrushSize, true))
+        .child(ui::slider(percent, None, ui::SliderKind::BrushSize, true));
+    let visual = super::slider_surface::track_focus_and_keys(
+        visual,
+        &focus,
+        crate::state::SliderTarget::BrushBarSize,
+        cx,
+    );
+    super::slider_surface::BarSliderSurface::new(
+        visual,
+        cx.entity().downgrade(),
+        crate::state::SliderTarget::BrushBarSize,
+        bounds,
+        capture,
+        focus,
+    )
 }
 
-pub(super) fn fg_swatch_square() -> Div {
+/// Uppercase `#RRGGBB` for the HEX badge and its copy action.
+pub(super) fn hex_upper(color: [u8; 4]) -> String {
+    format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2])
+}
+
+pub(super) fn fg_swatch_square(fg: [u8; 4]) -> Div {
     let mut shadows = vec![ring_white_20()];
     shadows.extend(shadow_sm_layers());
     div()
@@ -172,12 +206,14 @@ pub(super) fn fg_swatch_square() -> Div {
         .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(color::BORDER)
-        .bg(FG)
+        .bg(crate::palette::hsla(fg))
         .shadow(shadows)
 }
 
-/// The "click to copy HEX" badge.
-pub(super) fn hex_badge() -> impl IntoElement {
+/// The "click to copy HEX" badge: shows the live foreground and copies it.
+pub(super) fn hex_badge(fg: [u8; 4], cx: &Context<crate::app::App>) -> impl IntoElement {
+    let hex = hex_upper(fg);
+    let copy_hex = hex.clone();
     toolbar_field("opt-copy-hex")
         .test_support()
         .gap(px(GAP))
@@ -185,7 +221,17 @@ pub(super) fn hex_badge() -> impl IntoElement {
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(600.))
         .text_color(color::WHITE)
-        .child(value_text("#E15A17".to_string()))
+        .on_click(
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_hex.clone()));
+                app.show_toast(
+                    format!("{} {copy_hex}", String::from(t!("tools.options.copied"))),
+                    crate::state::ToastSeverity::Info,
+                    cx,
+                );
+            }),
+        )
+        .child(value_text(hex))
         .child(
             Icon::default()
                 .data(icons::with_stroke(icons::COPY, 2.0))
@@ -307,7 +353,7 @@ pub(super) fn tolerance_slider(
     )
 }
 
-/// The endpoint order matches the fill path in `app/input.rs`.
+/// The endpoint order matches the fill path: fade the foreground, then Reverse swaps.
 pub(super) fn gradient_preview(
     fg: [u8; 4],
     bg: [u8; 4],
@@ -315,14 +361,15 @@ pub(super) fn gradient_preview(
     reverse: bool,
 ) -> (Hsla, Hsla) {
     let fg = crate::palette::hsla(fg);
-    let bg = crate::palette::hsla(bg);
+    let mut from = fg;
+    let mut to = crate::palette::hsla(bg);
     if fg_transparent {
-        (fg, Hsla { a: 0.0, ..fg })
-    } else if reverse {
-        (bg, fg)
-    } else {
-        (fg, bg)
+        to = Hsla { a: 0.0, ..fg };
     }
+    if reverse {
+        std::mem::swap(&mut from, &mut to);
+    }
+    (from, to)
 }
 
 pub(super) fn gradient_strip(from: Hsla, to: Hsla) -> Div {
@@ -368,7 +415,10 @@ pub(super) fn round_swatch(fill: Hsla) -> Div {
         .shadow(shadows)
 }
 
-pub(super) fn reverse_button(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
+pub(super) fn reverse_button(
+    active: bool,
+    cx: &gpui_kit::Context<crate::app::App>,
+) -> impl IntoElement {
     div()
         .id("opt-reverse")
         .test_support()
@@ -382,12 +432,12 @@ pub(super) fn reverse_button(cx: &gpui_kit::Context<crate::app::App>) -> impl In
         .gap(px(GAP))
         .rounded(px(RADIUS))
         .border_1()
-        .border_color(color::BORDER)
-        .bg(FIELD_40)
+        .border_color(if active { color::ACCENT } else { color::BORDER })
+        .bg(if active { ACCENT_20 } else { FIELD_40 })
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(600.))
-        .text_color(ZINC)
+        .text_color(if active { color::WHITE } else { ZINC })
         .child(div().text_size(px(TEXT_MD)).child("\u{21c4}")) // i18n-exempt: glyph or symbol
         .child(div().child(String::from(t!("tools.options.reverse"))))
 }
@@ -618,9 +668,13 @@ pub(super) fn caps_label(text: &str) -> Div {
         .child(text.to_string())
 }
 
-/// 22x18 flat swatch with a 2px radius, not the circular [`round_swatch`], to match the baseline.
-pub(super) fn crop_fill_swatch_group() -> impl IntoElement {
-    toolbar_field("opt-crop-use-bg")
+/// 22x18 flat swatch, not the circular [`round_swatch`]: live BG, dimmed while off, opens the picker.
+pub(super) fn crop_fill_swatch_group(
+    fill_checked: bool,
+    bg: [u8; 4],
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let mut group = toolbar_field("opt-crop-use-bg")
         .test_support()
         .gap(px(ITEM_GAP))
         .rounded(px(RADIUS_SM))
@@ -632,7 +686,7 @@ pub(super) fn crop_fill_swatch_group() -> impl IntoElement {
                 .rounded(px(RADIUS_SM))
                 .border_1()
                 .border_color(color::BORDER)
-                .bg(color::WHITE),
+                .bg(crate::palette::hsla(bg)),
         )
         .child(
             div()
@@ -641,7 +695,15 @@ pub(super) fn crop_fill_swatch_group() -> impl IntoElement {
                 .text_color(ZINC)
                 .font_weight(FontWeight(500.))
                 .child("Use BG"), // i18n-exempt: not in catalog
-        )
+        );
+    if fill_checked {
+        group = group.on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
+            app.open_color_picker(crate::state::ColorTarget::Background, window, cx);
+        }));
+    } else {
+        group = group.opacity(0.3);
+    }
+    group
 }
 
 /// ACCENT_15 is the measured Crop-bar blend, `#3a2b20` over `#1b1b1b`; no measurement covers the transform bar.

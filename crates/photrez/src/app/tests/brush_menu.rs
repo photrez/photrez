@@ -274,7 +274,7 @@ fn brush_menu_reset_restores_the_tool_defaults_and_closes(cx: &mut gpui_kit::Tes
             assert_eq!(state.eraser.opacity, 1.0);
             assert_eq!(state.eraser.flow, 1.0);
             assert_eq!(state.eraser.smoothing, 0.0);
-            assert_eq!(state.brush_preset_index, usize::MAX);
+            assert_eq!(state.eraser_preset_index, usize::MAX);
         }
         assert!(content.read(cx).brush_menu_for_test(cx).is_none());
     })
@@ -383,6 +383,38 @@ fn the_brush_menu_tracks_answer_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
             2000.0,
             "stepping Hardness leaves the Size the keyboard set"
         );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn brush_and_eraser_presets_stay_separate(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        content.update(cx, |app, cx| app.apply_brush_preset(1, cx));
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert_eq!(state.brush_preset_index, 1);
+            assert_eq!(state.eraser_preset_index, usize::MAX);
+        }
+
+        set_tool(&content, cx, ToolId::Eraser, 32.0);
+        content.update(cx, |app, cx| app.apply_brush_preset(4, cx));
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert_eq!(state.eraser_preset_index, 4);
+            assert_eq!(
+                state.brush_preset_index, 1,
+                "the eraser preset leaves the brush preset alone"
+            );
+        }
+
+        content.update(cx, |app, cx| app.eraser_full_strength(cx));
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(state.eraser_preset_index, usize::MAX);
+        assert_eq!(state.brush_preset_index, 1);
     })
     .expect("test window remains open");
 }

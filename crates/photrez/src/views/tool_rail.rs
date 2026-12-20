@@ -306,10 +306,10 @@ pub fn render_flyout(
                 .when(active, |el| el.bg(color::WHITE_10))
                 .hover(|style| style.bg(color::WHITE_5).text_color(color::TEXT))
                 .on_click(
-                    cx.listener(move |_, _, _, cx: &mut Context<crate::app::App>| {
+                    cx.listener(move |app, _, _, cx: &mut Context<crate::app::App>| {
+                        app.select_canvas_tool(ToolId::Selection, cx);
                         state.update(cx, |s, _| {
                             s.selection_shape = shape;
-                            s.active_tool = ToolId::Selection;
                             s.selection_flyout_open = false;
                         });
                         cx.notify();
