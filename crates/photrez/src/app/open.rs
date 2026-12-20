@@ -62,14 +62,19 @@ impl App {
         } else {
             let decode_path = path.clone();
             cx.spawn(async move |this, cx| {
-                let decoded = cx
+                let prepared = cx
                     .background_spawn(async move {
-                        crate::services::image_files::decode_import(file_io.as_ref(), &decode_path)
+                        let decoded = crate::services::image_files::decode_import(
+                            file_io.as_ref(),
+                            &decode_path,
+                        )
+                        .map_err(|error| format!("Open failed ({}): {error}", error.code()))?;
+                        prepare_import(decoded, &decode_path)
                     })
                     .await;
-                let result = this.update(cx, |app, cx| match decoded {
-                    Ok(decoded) => app.install_import(decoded, &path, cx),
-                    Err(error) => Err(format!("Open failed ({}): {error}", error.code())),
+                let result = this.update(cx, |app, cx| match prepared {
+                    Ok(loaded) => app.install_prepared_import(loaded, cx),
+                    Err(error) => Err(error),
                 });
                 let _ = this.update(cx, |app, cx| {
                     app.end_loading(cx);
@@ -133,6 +138,29 @@ fn prepare_project(
     let canvas = CanvasImage::from_rgba(loaded.display_width, loaded.display_height, rgba)
         .map_err(|error| format!("document presentation failed: {error:?}"))?;
     Ok((loaded, canvas))
+}
+
+/// Build the imported document where its decode ran, warming display mips.
+pub(crate) fn prepare_import(
+    decoded: crate::services::image_files::DecodedImport,
+    path: &Path,
+) -> Result<LoadedDocument, String> {
+    let name = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Imported image")
+        .to_owned();
+    let id = format!(
+        "import-{}-{}",
+        std::process::id(),
+        super::commands::next_import_id()
+    );
+    let loaded =
+        LoadedDocument::imported_image(id, name, decoded.width, decoded.height, decoded.rgba)
+            .map_err(|error| format!("import failed: {error:?}"))?;
+    prewarm_display_mips(&loaded);
+    Ok(loaded)
 }
 
 /// Build LOD 1..3 mips off-thread while the loading overlay still owns the window.

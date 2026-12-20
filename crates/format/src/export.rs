@@ -119,8 +119,43 @@ fn probe_dimensions(
     let mut decoder = probe
         .into_decoder()
         .map_err(|e| format!("Image dimensions probe failed: {e}"))?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    // The WebP metadata reader allocates a declared length: validate chunk extents.
+    let orientation =
+        if format == image::ImageFormat::WebP && !webp_declared_chunks_fit(image_bytes) {
+            Orientation::NoTransforms
+        } else {
+            decoder.orientation().unwrap_or(Orientation::NoTransforms)
+        };
     Ok((decoder.dimensions(), orientation))
+}
+
+/// Whether every declared WebP RIFF chunk fits inside `bytes`.
+fn webp_declared_chunks_fit(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.get(..12) else {
+        return false;
+    };
+    if &header[..4] != b"RIFF" || &header[8..12] != b"WEBP" {
+        return false;
+    }
+    let mut offset = 12usize;
+    while offset < bytes.len() {
+        let Some(chunk) = bytes.get(offset..offset + 8) else {
+            return false;
+        };
+        let declared = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as usize;
+        let padded = declared.saturating_add(declared & 1);
+        let Some(end) = offset
+            .checked_add(8)
+            .and_then(|start| start.checked_add(padded))
+        else {
+            return false;
+        };
+        if end > bytes.len() {
+            return false;
+        }
+        offset = end;
+    }
+    offset == bytes.len()
 }
 
 /// EXIF orientation turns the stored raster: 90 and 270 degrees swap the axes.

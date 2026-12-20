@@ -2008,6 +2008,173 @@ fn fill_trims_the_selection_box_on_a_rotated_scaled_layer(cx: &mut gpui_kit::Tes
     .expect("test window remains open");
 }
 
+/// Seeds a rotated elliptical selection over one scaled, rotated raster layer.
+fn rotated_ellipse_on_a_scaled_layer(content: &Entity<App>, cx: &mut gpui_kit::App) {
+    content.update(cx, |app, cx| {
+        app.create_document(120, 120, cx).expect("blank document");
+        app.new_layer_action(&crate::app::layers::NewLayerAction, cx);
+        app.set_core_selection_for_test(
+            SelectionState {
+                x: 30.0,
+                y: 58.5,
+                width: 60.0,
+                height: 3.0,
+                angle: 53.0,
+                shape: Some(SelectionShape::Ellipse),
+                inverted: None,
+            },
+            cx,
+        )
+        .expect("core accepts the elliptical selection");
+        app.set_transform_field("num-r", 8.0, cx).expect("rotate");
+        app.set_transform_field("num-w", 88.8, cx).expect("scale x");
+        app.set_transform_field("num-h", 88.8, cx).expect("scale y");
+    });
+}
+
+/// Changed layer pixels after one paint, compared with `before`.
+fn changed_pixels(content: &Entity<App>, cx: &mut gpui_kit::App, before: &[u8]) -> f64 {
+    let (_, _, after) = pixels(content, cx);
+    after
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(before.as_chunks::<4>().0)
+        .filter(|(after, before)| after != before)
+        .count() as f64
+}
+
+/// The exact rotated ellipse area, in layer pixels of the 74% layer.
+fn rotated_ellipse_area() -> f64 {
+    std::f64::consts::PI * 30.0 * 1.5 / (0.74 * 0.74)
+}
+
+#[gpui_kit::test]
+fn fill_trims_a_rotated_ellipse_selection(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        rotated_ellipse_on_a_scaled_layer(&content, cx);
+        set_state(&content, cx, |state| state.fg_color = [255, 0, 0, 255]);
+        tab_to_canvas(window, cx);
+        let (_, _, before) = pixels(&content, cx);
+        window.press("alt-backspace", cx);
+        window.render_frame(cx);
+        let painted = changed_pixels(&content, cx, &before);
+        let expected = rotated_ellipse_area();
+        assert!(
+            (painted - expected).abs() / expected < 0.15,
+            "painted {painted}, expected about {expected}"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn gradient_trims_a_rotated_ellipse_selection(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        rotated_ellipse_on_a_scaled_layer(&content, cx);
+        set_state(&content, cx, |state| {
+            state.fg_color = [255, 0, 0, 255];
+            state.bg_color = [0, 0, 255, 255];
+        });
+        set_tool(&content, cx, ToolId::Gradient, 1.0);
+        window.render_frame(cx);
+        let (_, _, before) = pixels(&content, cx);
+        let (bounds, placement) = page(window, (120, 120));
+        let from = window_point(bounds, placement, (120, 120), 20.0, 60.0);
+        let to = window_point(bounds, placement, (120, 120), 100.0, 60.0);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: to,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let painted = changed_pixels(&content, cx, &before);
+        let expected = rotated_ellipse_area();
+        assert!(
+            (painted - expected).abs() / expected < 0.15,
+            "painted {painted}, expected about {expected}"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// An inverted selection blocks bucket traversal; it does not just trim after.
+#[gpui_kit::test]
+fn an_inverted_selection_blocks_bucket_traversal(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(5, 3, cx).expect("blank document");
+            app.new_layer_action(&crate::app::layers::NewLayerAction, cx);
+        });
+        let mut red = Vec::new();
+        for _ in 0..15 {
+            red.extend_from_slice(&[255, 0, 0, 255]);
+        }
+        patch_selected_layer(&content, cx, 5, 3, red);
+        content.update(cx, |app, cx| {
+            app.set_core_selection_for_test(
+                SelectionState {
+                    x: 2.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 3.0,
+                    angle: 0.0,
+                    shape: Some(SelectionShape::Rect),
+                    inverted: Some(true),
+                },
+                cx,
+            )
+            .expect("core accepts the inverted selection");
+        });
+        set_tool(&content, cx, ToolId::PaintBucket, 1.0);
+        set_state(&content, cx, |state| {
+            state.fg_color = [0, 255, 0, 255];
+            state.fill_tolerance = 0;
+            state.fill_contiguous = true;
+        });
+        window.render_frame(cx);
+        click_doc_canvas(window, (5, 3), (0.5, 1.5), cx);
+        let (width, _, data) = pixels(&content, cx);
+        assert_eq!(
+            pixel_at(&data, width, 0, 1),
+            [0, 255, 0, 255],
+            "the seeded side fills"
+        );
+        assert_eq!(
+            pixel_at(&data, width, 4, 1),
+            [255, 0, 0, 255],
+            "the far side stays behind the selection barrier"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// Backspace in an open crop size field edits the buffer and deletes nothing.
 #[gpui_kit::test]
 fn backspace_in_a_crop_field_edits_the_buffer(cx: &mut gpui_kit::TestAppContext) {

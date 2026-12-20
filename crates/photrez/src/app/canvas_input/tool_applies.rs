@@ -46,13 +46,12 @@ fn shape_fill_for_kind(
 /// The selection constraint one paint kernel applies: its coarse box plus exact membership.
 pub(super) struct SelectionFill {
     pub mask: (i32, i32, i32, i32),
-    pub shape: u32,
     pub inverted: bool,
     pub coverage: crate::app::selection::SelectionCoverage,
 }
 
 impl SelectionFill {
-    /// Kernel mask arguments; an inverted selection has no coarse box to clip to.
+    /// Kernel mask arguments; a rectangular coarse box lets `apply_exact` trim.
     fn kernel_mask(&self) -> (bool, i32, i32, i32, i32, u32, bool) {
         if self.inverted {
             (false, 0, 0, 0, 0, 0, false)
@@ -63,9 +62,26 @@ impl SelectionFill {
                 self.mask.1,
                 self.mask.2,
                 self.mask.3,
-                self.shape,
+                0,
                 false,
             )
+        }
+    }
+
+    /// Bucket traversal keeps the inverted box as a barrier; the exact test trims.
+    fn bucket_kernel_mask(&self) -> (bool, i32, i32, i32, i32, u32, bool) {
+        if self.inverted {
+            (
+                true,
+                self.mask.0,
+                self.mask.1,
+                self.mask.2,
+                self.mask.3,
+                0,
+                true,
+            )
+        } else {
+            self.kernel_mask()
         }
     }
 
@@ -91,6 +107,24 @@ impl SelectionFill {
             }
         }
     }
+}
+
+/// Clamp a layer-local box to the layer and return the i32 kernel mask tuple.
+fn clamped_mask(
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    layer_width: f64,
+    layer_height: f64,
+) -> (i32, i32, i32, i32) {
+    let clamp_x = |value: f64| value.clamp(0.0, layer_width.max(0.0));
+    let clamp_y = |value: f64| value.clamp(0.0, layer_height.max(0.0));
+    let left = clamp_x(min_x.floor()) as i32;
+    let top = clamp_y(min_y.floor()) as i32;
+    let right = clamp_x(max_x.ceil()) as i32;
+    let bottom = clamp_y(max_y.ceil()) as i32;
+    (left, top, right - left, bottom - top)
 }
 
 impl App {
@@ -384,10 +418,6 @@ impl App {
             .content_snapshot()
             .selection?;
         let _ = cx;
-        let shape = match selection.shape {
-            Some(CoreSelectionShape::Ellipse) => 1,
-            _ => 0,
-        };
         let inverted = selection.inverted.unwrap_or(false);
         let coverage = crate::app::selection::SelectionCoverage::new(
             transform,
@@ -398,13 +428,15 @@ impl App {
         if crate::app::transform_geometry::is_identity_transform(transform)
             && selection.angle == 0.0
         {
-            let left = selection.x.floor() as i32;
-            let top = selection.y.floor() as i32;
-            let right = (selection.x + selection.width).ceil() as i32;
-            let bottom = (selection.y + selection.height).ceil() as i32;
             return Some(SelectionFill {
-                mask: (left, top, right - left, bottom - top),
-                shape,
+                mask: clamped_mask(
+                    selection.x,
+                    selection.y,
+                    selection.x + selection.width,
+                    selection.y + selection.height,
+                    layer_width,
+                    layer_height,
+                ),
                 inverted,
                 coverage,
             });
@@ -434,13 +466,7 @@ impl App {
             max_y = max_y.max(local.y);
         }
         Some(SelectionFill {
-            mask: (
-                min_x.floor() as i32,
-                min_y.floor() as i32,
-                (max_x.ceil() - min_x.floor()) as i32,
-                (max_y.ceil() - min_y.floor()) as i32,
-            ),
-            shape,
+            mask: clamped_mask(min_x, min_y, max_x, max_y, layer_width, layer_height),
             inverted,
             coverage,
         })
@@ -553,9 +579,10 @@ impl App {
                 f64::from(target.width),
                 f64::from(target.height),
             );
-            let (has_mask, mx, my, mw, mh, shape, inverted) = selection_fill
-                .as_ref()
-                .map_or((false, 0, 0, 0, 0, 0, false), SelectionFill::kernel_mask);
+            let (has_mask, mx, my, mw, mh, shape, inverted) = selection_fill.as_ref().map_or(
+                (false, 0, 0, 0, 0, 0, false),
+                SelectionFill::bucket_kernel_mask,
+            );
             let local = crate::app::transform_geometry::document_to_layer_local(
                 x,
                 y,
@@ -807,6 +834,26 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_extreme_selection_box_clamps_to_the_layer() {
+        assert_eq!(
+            clamped_mask(
+                -2147483648.0,
+                -2147483648.0,
+                2147483648.0,
+                2147483648.0,
+                32.0,
+                32.0
+            ),
+            (0, 0, 32, 32),
+            "a full i32 span cannot overflow the mask"
+        );
+        assert_eq!(
+            clamped_mask(10.4, 2.6, 14.6, 8.2, 32.0, 32.0),
+            (10, 2, 5, 7)
+        );
     }
 
     #[test]

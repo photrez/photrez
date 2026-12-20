@@ -94,6 +94,11 @@ impl TilePool {
         Some(entry.slice)
     }
 
+    /// Whether `key` still owns a slice, without touching its recency.
+    pub fn contains(&self, key: &TileKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
     /// Reserve a slice for `key`, evicting the least recently used tile when
     /// the pool is full. `None` means the pool holds no evictable slice.
     pub fn acquire(&mut self, key: TileKey) -> Option<Resident> {
@@ -204,6 +209,8 @@ mod tests {
         assert_eq!(pool.evictions(), 1);
         assert_eq!(pool.get(&key(2)), None);
         assert_eq!(pool.get(&key(1)), Some(0));
+        assert!(pool.contains(&key(1)));
+        assert!(!pool.contains(&key(2)));
     }
 
     #[test]

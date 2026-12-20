@@ -30,6 +30,11 @@ use crate::state::DialogId;
 
 static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// One import identity for a document prepared off the UI thread.
+pub(super) fn next_import_id() -> u64 {
+    NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Whether a new dialog replaces a bridge-consent prompt.
 #[cfg(feature = "agent-bridge")]
 pub(super) fn bridge_consent_is_displaced(current: Option<&DialogId>) -> bool {
@@ -550,20 +555,16 @@ impl App {
         path: &Path,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let name = path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .filter(|name| !name.is_empty())
-            .unwrap_or("Imported image")
-            .to_owned();
-        let id = format!(
-            "import-{}-{}",
-            std::process::id(),
-            NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed)
-        );
-        let mut loaded =
-            LoadedDocument::imported_image(id, name, decoded.width, decoded.height, decoded.rgba)
-                .map_err(|error| format!("import failed: {error:?}"))?;
+        let loaded = super::open::prepare_import(decoded, path)?;
+        self.install_prepared_import(loaded, cx)
+    }
+
+    /// Install a document an off-thread import already prepared and warmed.
+    pub(crate) fn install_prepared_import(
+        &mut self,
+        mut loaded: LoadedDocument,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let rgba = std::mem::take(&mut loaded.display_rgba);
         let canvas = CanvasImage::from_rgba(loaded.display_width, loaded.display_height, rgba)
             .map_err(|error| format!("image presentation failed: {error:?}"))?;

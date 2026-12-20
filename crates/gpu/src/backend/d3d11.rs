@@ -48,6 +48,9 @@ pub const MAX_LAYERS: u32 = 256;
 /// Indirection map edge: one entry per LOD 0 tile of a 16K document.
 pub const MAX_TILES: u32 = 64;
 
+/// A cold tile may exceed the frame budget up to this cap rather than stay blank.
+const COLD_UPLOAD_CAP: Duration = Duration::from_millis(50);
+
 /// Why a GPU frame was refused.
 #[derive(Debug)]
 pub enum GpuError {
@@ -329,6 +332,11 @@ impl GpuBackend {
         self.crop_preview = crop;
     }
 
+    /// Forget the fallback slices, as when the active document changes.
+    pub fn clear_resident_fallbacks(&mut self) {
+        self.last_resident.clear();
+    }
+
     /// Composite one frame. `active_layer` enables the below-layer cache: the
     /// layers under it are reused while their content is unchanged.
     pub fn compose(
@@ -420,6 +428,7 @@ impl GpuBackend {
         }
         self.stats.tiles_resident = self.pool.len() as u32;
         self.stats.tile_evictions = self.pool.evictions();
+        self.prune_last_resident();
 
         // Leave no view or target bound: the host renderer reuses this
         // immediate context for its own passes. This runs on the error path
@@ -595,17 +604,26 @@ impl GpuBackend {
             self.last_resident.remove(&address);
             return None;
         }
-        if start.elapsed() >= self.upload_budget {
+        let last_resident = self.last_resident_slice(address);
+        if start.elapsed() >= self.upload_budget && last_resident.is_some() {
             self.stats.uploads_deferred = true;
-            return self.last_resident_slice(address);
+            return last_resident;
         }
-        let deadline = start.checked_add(self.upload_budget);
+        // A cold tile has no fallback; finishing beats writing a blank marker.
+        let budget = if last_resident.is_some() {
+            self.upload_budget
+        } else {
+            self.upload_budget.max(COLD_UPLOAD_CAP)
+        };
+        let deadline = start.checked_add(budget);
         let tile = crate::mips::assemble(source, index, layer, lod, tx, ty, deadline)?;
         if !tile.complete {
-            // The gather stopped at the frame deadline; its built mips stay
-            // cached and the next frame resumes from them.
-            self.stats.uploads_deferred = true;
-            return self.last_resident_slice(address);
+            // The gather stopped at the deadline; its built mips resume next frame.
+            if last_resident.is_some() {
+                self.stats.uploads_deferred = true;
+                return last_resident;
+            }
+            return None;
         }
         // A blank tile takes no slice: an entry with no bytes would alias
         // whatever the slice held before.
@@ -657,6 +675,15 @@ impl GpuBackend {
                 None
             }
         }
+    }
+
+    /// Bound the fallback map: drop addresses whose block left the pool.
+    fn prune_last_resident(&mut self) {
+        if self.last_resident.len() <= self.pool.capacity() as usize * 2 {
+            return;
+        }
+        let pool = &self.pool;
+        self.last_resident.retain(|_, key| pool.contains(key));
     }
 
     /// Draw one layer, returning whether the pass wrote its target.
@@ -1060,7 +1087,11 @@ fn visible_tiles(
     lod: u32,
     crop: CropPreview,
 ) -> Option<(u32, u32, u32, u32)> {
-    if !viewport.page_visible() || layer.width == 0 || layer.height == 0 {
+    if viewport.page_width <= 0.0
+        || viewport.page_height <= 0.0
+        || layer.width == 0
+        || layer.height == 0
+    {
         return None;
     }
     let (sx, sy) = layer.transform.signed_scale();

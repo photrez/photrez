@@ -204,6 +204,22 @@ mod png_decode_tests {
     }
 
     #[test]
+    fn a_truncated_webp_chunk_is_not_trusted_for_orientation() {
+        let webp = encode_test_rgb(image::ImageFormat::WebP);
+        assert!(
+            webp_declared_chunks_fit(&webp),
+            "the encoder writes a whole RIFF"
+        );
+        let mut truncated = webp;
+        truncated.extend_from_slice(b"EXIF");
+        truncated.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(
+            !webp_declared_chunks_fit(&truncated),
+            "a declared length past the file is refused"
+        );
+    }
+
+    #[test]
     fn exif_orientation_reports_and_decodes_the_upright_image() {
         use image::ImageDecoder as _;
 

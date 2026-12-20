@@ -425,6 +425,23 @@ fn resident_tiles_render_when_the_upload_budget_is_spent() {
 }
 
 #[test]
+fn a_cold_frame_with_a_spent_budget_uploads_instead_of_blanking() {
+    let Some((_device, mut backend)) = backend("cold-budget") else {
+        return;
+    };
+    let frame = two_layer_frame(BlendMode::Normal);
+    backend.set_upload_budget(Duration::ZERO);
+    // The bottom layer as the active one keeps the below-layer cache out.
+    let (gpu, stats) = compose_and_read(&mut backend, &frame, Some(0));
+    assert!(
+        !stats.uploads_deferred,
+        "cold tiles finish under the safety cap instead of deferring to 0xFFFF"
+    );
+    let cpu = reference::render(&frame, frame.viewport);
+    assert_parity("cold-budget", &gpu, &cpu);
+}
+
+#[test]
 fn a_deferred_edit_keeps_the_last_resident_tile() {
     let Some((_device, mut backend)) = backend("deferred-fallback") else {
         return;
@@ -451,6 +468,88 @@ fn a_deferred_edit_keeps_the_last_resident_tile() {
     let (after, stats) = compose_and_read(&mut backend, &frame, Some(0));
     assert!(stats.tile_uploads > 0);
     assert_ne!(after, before, "the resumed upload shows the edited bytes");
+}
+
+#[test]
+fn a_crop_offset_can_reveal_a_page_outside_the_texture() {
+    let viewport = Viewport {
+        texture_width: 100,
+        texture_height: 100,
+        document_width: 100,
+        document_height: 100,
+        page_x: 200.0,
+        page_y: 0.0,
+        page_width: 100.0,
+        page_height: 100.0,
+    };
+    let layer = layer(100, 100, BlendMode::Normal, 255);
+    assert!(
+        visible_tiles(&viewport, &layer, 0, CropPreview::default()).is_none(),
+        "the page is outside the texture"
+    );
+    let crop = CropPreview {
+        offset_x: -150.0,
+        ..CropPreview::default()
+    };
+    assert!(
+        visible_tiles(&viewport, &layer, 0, crop).is_some(),
+        "the crop inverse brings the page back into the texture"
+    );
+}
+
+#[test]
+fn the_fallback_map_is_pruned_to_the_pool() {
+    let Some((_device, mut backend)) = backend("fallback-prune") else {
+        return;
+    };
+    backend.pool = TilePool::new(1);
+    let live = TileKey {
+        layer: 1,
+        block: 7,
+        lod: 0,
+        tx: 0,
+        ty: 0,
+    };
+    let _ = backend.pool.acquire(live);
+    backend.last_resident.insert((1, 0, 0, 0), live);
+    for address in 0..8u64 {
+        backend.last_resident.insert(
+            (address + 10, 0, 0, 0),
+            TileKey {
+                layer: address + 10,
+                block: address,
+                lod: 0,
+                tx: 0,
+                ty: 0,
+            },
+        );
+    }
+    backend.prune_last_resident();
+    assert_eq!(
+        backend.last_resident.len(),
+        1,
+        "only the still-resident address survives"
+    );
+    assert!(backend.last_resident.contains_key(&(1, 0, 0, 0)));
+}
+
+#[test]
+fn a_document_switch_forgets_resident_fallbacks() {
+    let Some((_device, mut backend)) = backend("fallback-document") else {
+        return;
+    };
+    backend.last_resident.insert(
+        (1, 0, 0, 0),
+        TileKey {
+            layer: 1,
+            block: 1,
+            lod: 0,
+            tx: 0,
+            ty: 0,
+        },
+    );
+    backend.clear_resident_fallbacks();
+    assert!(backend.last_resident.is_empty());
 }
 
 #[test]
@@ -641,7 +740,10 @@ fn a_deferred_frame_does_not_store_the_below_cache() {
     let Some((_device, mut backend)) = backend("below-defer") else {
         return;
     };
-    let frame = two_layer_frame(BlendMode::Normal);
+    let mut frame = two_layer_frame(BlendMode::Normal);
+    // One complete frame gives the edited tile a resident fallback to defer to.
+    let _ = compose_and_read(&mut backend, &frame, Some(1));
+    frame.layers[0].tiles[0].as_mut().expect("tile").block_id += 100;
     backend.set_upload_budget(Duration::ZERO);
     let (_, first) = compose_and_read(&mut backend, &frame, Some(1));
     assert!(first.uploads_deferred, "the budget deferred layer 0");

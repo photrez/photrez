@@ -866,6 +866,11 @@ impl App {
         })
     }
 
+    /// Whether a live Crop pan/rotate preview is active, CPU or GPU.
+    pub(super) fn crop_transform_active(&self, cx: &Context<Self>) -> bool {
+        self.crop_preview_key(cx).is_some()
+    }
+
     /// Keep showing the newest preview while a drag tick's frame is still rendering.
     pub(super) fn crop_preview_active_for_overlay(&self, cx: &Context<Self>) -> bool {
         // The GPU path applies the live crop itself; a CPU preview would hide it.

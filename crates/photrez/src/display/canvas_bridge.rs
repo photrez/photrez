@@ -319,7 +319,7 @@ fn page_origin(bounds_origin_x: f32, bounds_origin_y: f32, x: f32, y: f32) -> (f
 
 /// Snaps one page-relative edge to the device-pixel grid. A zero or non-finite
 /// scale is passed through; callers already reject non-finite placements.
-fn snap_edge(value: f32, scale: f32) -> f32 {
+pub(crate) fn snap_edge(value: f32, scale: f32) -> f32 {
     if !value.is_finite() || !scale.is_finite() || scale <= 0. {
         return value;
     }
@@ -503,6 +503,8 @@ fn canvas_element_inner(
         .crop_preview_active
         .then(|| canvas_image.crop_preview.clone())
         .flatten();
+    // The live crop replaces the page presentation even when the GPU draws it.
+    let crop_presented = overlay.crop_transform_active || crop_preview.is_some();
     // A crop preview replaces the page, and the GPU texture already includes
     // every visible layer, so only one of the two paths paints.
     let gpu_present = gpu_present.filter(|_| crop_preview.is_none());
@@ -543,11 +545,7 @@ fn canvas_element_inner(
                 checker.borrow_mut().image_for(viewport_w, viewport_h)
             });
             if let Some(image) = &checker_image {
-                let destination = if crop_preview.is_some() {
-                    bounds
-                } else {
-                    page_bounds
-                };
+                let destination = if crop_presented { bounds } else { page_bounds };
                 let _ = window.paint_image(
                     destination,
                     bounds,
@@ -636,7 +634,7 @@ fn canvas_element_inner(
             window.with_content_mask(Some(overlay_mask), |window| {
                 #[cfg(test)]
                 overlay_mask_probe::record(window.content_mask().bounds);
-                if crop_preview.is_none() {
+                if !crop_presented {
                     painted_artboard_chrome(window, page_bounds);
                 }
                 if let Some(selection) = overlay.selection {

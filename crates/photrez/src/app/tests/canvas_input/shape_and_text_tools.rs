@@ -197,6 +197,35 @@ fn shape_tool_handles_directly_transform_the_selected_shape(cx: &mut gpui_kit::T
             "a press inside the frame moves the shape"
         );
         release(window, (w, h), (center.0 as f32, center.1 as f32), cx);
+
+        // A handle past the page edge still transforms under Shift.
+        content.update(cx, |app, cx| {
+            app.set_transform_field("num-w", 195.0, cx)
+                .expect("grow past the page");
+        });
+        window.render_frame(cx);
+        let grown = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("the shape stays selected")
+            .1;
+        let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(&grown);
+        let se = (
+            (grown.transform.x + frame_w * grown.transform.scale_x) as f32,
+            (grown.transform.y + frame_h * grown.transform.scale_y) as f32,
+        );
+        assert!(se.0 > 200.0, "the handle lies outside the page: {se:?}");
+        press(window, (w, h), se, modifiers(true, false), cx);
+        {
+            let app = content.read(cx);
+            assert!(
+                app.transform_drag_for_test().is_some(),
+                "an outside-page handle transforms with Shift: se={se:?} transform={:?} pending={}",
+                app.selected_transform_for_test(cx),
+                app.pending_gesture.is_some()
+            );
+        }
+        release(window, (w, h), se, cx);
     })
     .expect("test window remains open");
 }
@@ -380,6 +409,13 @@ fn text_editing_navigates_selects_deletes_and_pastes(cx: &mut gpui_kit::TestAppC
             content.read(cx).text_edit_content_for_test(cx).as_deref(),
             Some("z"),
             "typing replaces the selection"
+        );
+        window.press("home", cx);
+        window.press("ctrl-delete", cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some(""),
+            "Ctrl+Delete still reaches the text editor instead of the fill shortcut"
         );
     })
     .expect("test window remains open");
