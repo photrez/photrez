@@ -179,9 +179,6 @@ pub(super) fn align_clicked(
     mode: u8,
 ) -> impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) {
     move |app, cx| {
-        if selected_core_layer_is_locked(app, cx) {
-            return;
-        }
         if let Err(error) = app.align_selected_layers(mode, cx) {
             app.set_status_error(Some(format!("Align: {error}")), cx);
         }

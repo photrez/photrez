@@ -163,6 +163,24 @@ fn a_background_refuses_flip_and_reset_from_the_move_bar_and_properties(
             cursor,
             "a refused reset writes no history"
         );
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        if window.try_find("opt-more-panel").is_none() {
+            window.click("opt-more", cx);
+            window.render_frame(cx);
+        }
+        window.click("opt-move-reset", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).selected_transform_for_test(cx),
+            Some(moved),
+            "the move reset refuses the Background too"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            cursor,
+            "the refused move reset writes no history"
+        );
     })
     .expect("test window remains open");
 }

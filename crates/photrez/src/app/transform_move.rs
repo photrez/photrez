@@ -689,24 +689,30 @@ impl App {
             if let Some((dx, dy, guides)) =
                 self.snap_offsets(&drag.layer_id, &next, camera_zoom, snap_targets)
             {
-                next.x += dx;
-                next.y += dy;
                 self.snap_guides = guides;
-            }
-            // Project the snap back onto the pointer's axis; drop discarded guides.
-            if let Some((axis_x, axis_y)) = constrained_axis {
-                let total_x = next.x - drag.start.x;
-                let total_y = next.y - drag.start.y;
-                let along = total_x * axis_x + total_y * axis_y;
-                next.x = drag.start.x + axis_x * along;
-                next.y = drag.start.y + axis_y * along;
-                self.snap_guides.retain(|(vertical, _)| {
-                    if *vertical {
-                        axis_x.abs() > 0.0
-                    } else {
-                        axis_y.abs() > 0.0
+                if let Some((axis_x, axis_y)) = constrained_axis {
+                    // Align one guide exactly along the axis instead of pulling off it.
+                    let mut best: Option<(f64, bool)> = None;
+                    for (delta, component, vertical) in [(dx, axis_x, true), (dy, axis_y, false)] {
+                        if delta != 0.0 && component.abs() > 1e-9 {
+                            let step = delta / component;
+                            if best.is_none_or(|(best_step, _)| step.abs() < best_step.abs()) {
+                                best = Some((step, vertical));
+                            }
+                        }
                     }
-                });
+                    if let Some((step, vertical)) = best {
+                        next.x += axis_x * step;
+                        next.y += axis_y * step;
+                        self.snap_guides
+                            .retain(|(is_vertical, _)| *is_vertical == vertical);
+                    } else {
+                        self.snap_guides.clear();
+                    }
+                } else {
+                    next.x += dx;
+                    next.y += dy;
+                }
             }
         }
         if let Some(state) = self.transform_drag.as_mut() {

@@ -203,6 +203,7 @@ impl MoveGates {
             };
         };
         let blocked = readout.locked
+            || readout.background
             || (readout.lock_position && (readout.x != 0.0 || readout.y != 0.0))
             || (readout.lock_rotation && readout.rotation != 0.0);
         let changed = readout.x != 0.0
