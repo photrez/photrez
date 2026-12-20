@@ -226,7 +226,12 @@ impl App {
         }
         if let Some(session) = self.state.read(cx).text_edit.clone() {
             let inside_editor = free_mapped.is_some_and(|(x, y)| {
-                let zoom = display_scale(bounds, doc_size, camera).max(f64::EPSILON);
+                // Hit tests use the live camera zoom; `display_scale` clamps to 1.
+                let zoom = self
+                    .effective_camera()
+                    .map(|camera| f64::from(camera.zoom))
+                    .unwrap_or(1.0)
+                    .max(f64::EPSILON);
                 let min_box = 24.0 / zoom;
                 let width = f64::from(session.preview.0).max(min_box);
                 let height = f64::from(session.preview.1).max(min_box);
@@ -243,6 +248,22 @@ impl App {
         let Some((x, y)) = mapped else {
             return;
         };
+        // The Text tool re-edits the text layer under the pointer instead of stacking another.
+        if tool == ToolId::Text
+            && let Some(core_id) = self.layer_hit_at(x, y)
+            && let Some(layer) = self.text_layer_for_edit(&core_id)
+            && let Some(data) = layer.text_data.clone()
+        {
+            self.move_auto_select_click(x, y, false, cx);
+            self.begin_text_edit_existing(
+                layer.id.clone(),
+                layer.transform.x,
+                layer.transform.y,
+                data,
+                cx,
+            );
+            return;
+        }
         if event.click_count >= 2
             && matches!(tool, ToolId::Move | ToolId::Selection)
             && let Some(core_id) = self.layer_hit_at(x, y)
@@ -416,6 +437,37 @@ impl App {
                 } else {
                     None
                 };
+                // Shape direct manipulation: a press on the selected shape's frame drags it.
+                if tool == ToolId::Shape
+                    && !event.modifiers.shift
+                    && !event.modifiers.control
+                    && !event.modifiers.alt
+                    && self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
+                        matches!(
+                            layer.layer_type,
+                            photrez_core::document::content::LayerType::Shape
+                        )
+                    })
+                {
+                    let zoom = self
+                        .effective_camera()
+                        .map(|camera| f64::from(camera.zoom))
+                        .unwrap_or(1.0);
+                    let handle = if self.state.read(cx).show_transform_controls {
+                        self.active_frame_handle_at((x, y), zoom, cx)
+                    } else {
+                        None
+                    };
+                    if handle.is_some_and(|handle| {
+                        handle != crate::app::transform_geometry::Handle::Move
+                    }) && self.begin_transform_drag((x, y), zoom, cx)
+                    {
+                        return;
+                    }
+                    if self.begin_transform_drag((x, y), zoom, cx) {
+                        return;
+                    }
+                }
                 self.pending_gesture = Some(PendingGesture {
                     tool,
                     start: (x, y),
@@ -614,6 +666,10 @@ impl App {
         if let Some(pending) = self.pending_gesture.as_mut() {
             pending.last = (x, y);
             pending.last_screen = (f64::from(event.position.x), f64::from(event.position.y));
+            if pending.tool == ToolId::Shape {
+                pending.shift = event.modifiers.shift;
+                pending.alt = event.modifiers.alt;
+            }
             if pending.crop_modern_create {
                 if let Some(start) = canvas_doc_coords_free(
                     crop_pointer_screen_point(pending.start_screen),
@@ -723,6 +779,7 @@ impl App {
                     }
                     cx.notify();
                 }
+                ToolId::Shape | ToolId::Text => cx.notify(),
                 _ => {}
             }
             if let Some(badge) = gradient_badge {
@@ -1055,6 +1112,10 @@ impl App {
                 }
             } else {
                 pending.last_screen = (f64::from(event.position.x), f64::from(event.position.y));
+                if pending.tool == ToolId::Shape {
+                    pending.shift = event.modifiers.shift;
+                    pending.alt = event.modifiers.alt;
+                }
                 if let Some((x, y)) = mapped {
                     pending.last = (x, y);
                 }

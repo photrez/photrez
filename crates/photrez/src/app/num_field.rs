@@ -10,7 +10,7 @@ use super::App;
 /// Every inline numeric field the app opens. A row whose id is absent here gets no focus
 /// handle, so Tab cannot reach it; adding a field means adding its id here as well.
 /// Traversal order comes from the view tree, not from this list.
-pub(crate) const NUM_FIELD_IDS: [&str; 27] = [
+pub(crate) const NUM_FIELD_IDS: [&str; 30] = [
     "opt-text-size",
     "opt-text-stroke-width",
     "opt-tolerance",
@@ -35,6 +35,9 @@ pub(crate) const NUM_FIELD_IDS: [&str; 27] = [
     "prop-r",
     "prop-w",
     "prop-h",
+    "prop-text-size",
+    "prop-text-line-height",
+    "prop-text-letter-spacing",
     "print-width",
     "print-height",
     "print-copies",
@@ -142,6 +145,24 @@ impl App {
         self.begin_num_field("opt-text-size", size, window, cx);
     }
 
+    /// The inspector's typography fields share this opener; `id` selects the value.
+    pub(crate) fn begin_text_property_field(
+        &mut self,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = {
+            let state = self.state.read(cx);
+            match id {
+                "prop-text-line-height" => state.selected_text_line_height,
+                "prop-text-letter-spacing" => state.selected_text_letter_spacing,
+                _ => state.selected_text_font_size,
+            }
+        };
+        self.begin_num_field(id, value, window, cx);
+    }
+
     pub(crate) fn begin_fill_tolerance_field(
         &mut self,
         window: &mut Window,
@@ -157,7 +178,13 @@ impl App {
     }
 
     pub(crate) fn begin_stroke_width_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let width = self.state.read(cx).shape_stroke_width;
+        let width = {
+            let state = self.state.read(cx);
+            state
+                .selected_shape
+                .as_ref()
+                .map_or(state.shape_stroke_width, |params| params.stroke.width)
+        };
         self.begin_num_field("opt-stroke-width", width, window, cx);
     }
 
@@ -360,7 +387,9 @@ impl App {
             return;
         }
         let result = match id {
-            "opt-text-size" => self.set_text_font_size(value, cx),
+            "opt-text-size" | "prop-text-size" => self.set_text_font_size(value, cx),
+            "prop-text-line-height" => self.set_text_line_height(value, cx),
+            "prop-text-letter-spacing" => self.set_text_letter_spacing(value, cx),
             "opt-tolerance" => self.set_fill_tolerance(value, cx),
             "opt-shape-radius" => self.set_shape_radius(value, cx),
             "opt-stroke-width" => self.set_shape_stroke_width(value, cx),
@@ -413,9 +442,36 @@ impl App {
         };
         match result {
             Ok(()) => self.set_status_error(None, cx),
-            Err(error) => self.set_status_error(Some(format!("Text: {error}")), cx),
+            Err(error) => {
+                self.set_status_error(Some(format!("{}: {error}", num_field_error_prefix(id))), cx)
+            }
         }
         cx.notify();
+    }
+}
+
+/// The status prefix one numeric field's failed commit reports.
+fn num_field_error_prefix(id: &str) -> &'static str {
+    match id {
+        "opt-text-size"
+        | "opt-text-stroke-width"
+        | "prop-text-size"
+        | "prop-text-line-height"
+        | "prop-text-letter-spacing" => "Text",
+        "opt-shape-radius" | "opt-stroke-width" => "Shape",
+        "opt-tolerance" => "Fill",
+        "opt-crop-angle" => "Crop",
+        "opt-brush-size"
+        | "opt-brush-hardness"
+        | "opt-brush-opacity"
+        | "opt-brush-flow"
+        | "opt-brush-smoothing" => "Brush",
+        "sel-x" | "sel-y" | "sel-w" | "sel-h" | "sel-r" => "Selection",
+        "num-x" | "num-y" | "num-r" | "prop-x" | "prop-y" | "prop-w" | "prop-h" | "prop-r" => {
+            "Transform"
+        }
+        "print-width" | "print-height" | "print-copies" => "Print",
+        _ => "Field",
     }
 }
 
@@ -431,4 +487,23 @@ fn numeric_key(event: &KeyDownEvent) -> Option<String> {
     let numeric =
         text.chars().count() == 1 && text.chars().all(|c| c.is_ascii_digit() || ".-".contains(c));
     numeric.then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::num_field_error_prefix;
+
+    #[test]
+    fn every_numeric_field_names_its_own_control_in_errors() {
+        assert_eq!(num_field_error_prefix("opt-shape-radius"), "Shape");
+        assert_eq!(num_field_error_prefix("opt-stroke-width"), "Shape");
+        assert_eq!(num_field_error_prefix("opt-text-size"), "Text");
+        assert_eq!(num_field_error_prefix("opt-text-stroke-width"), "Text");
+        assert_eq!(num_field_error_prefix("opt-tolerance"), "Fill");
+        assert_eq!(num_field_error_prefix("opt-crop-angle"), "Crop");
+        assert_eq!(num_field_error_prefix("sel-x"), "Selection");
+        assert_eq!(num_field_error_prefix("prop-r"), "Transform");
+        assert_eq!(num_field_error_prefix("print-copies"), "Print");
+        assert_eq!(num_field_error_prefix("opt-brush-flow"), "Brush");
+    }
 }

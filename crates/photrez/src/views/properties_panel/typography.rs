@@ -22,6 +22,7 @@ pub(super) fn typography_section(
         letter_spacing,
         color,
         stroke_on,
+        box_mode,
     ) = {
         let s = state.read(cx);
         (
@@ -34,17 +35,23 @@ pub(super) fn typography_section(
             s.selected_text_letter_spacing,
             s.selected_text_color.unwrap_or(s.fg_color),
             s.selected_text_stroke_width > 0.0,
+            s.selected_text_box_mode.clone(),
         )
     };
-    let weight_label = if font_weight >= 700.0 {
-        "Bold"
-    } else if font_weight >= 600.0 {
-        "Semibold"
-    } else if font_weight >= 500.0 {
-        "Medium"
-    } else {
-        "Regular"
+    let (open, cursor, panel_bounds, num_session) = {
+        let s = state.read(cx);
+        (
+            s.open_select,
+            s.select_cursor,
+            s.bounds.select_panel.clone(),
+            s.num_field.clone(),
+        )
     };
+    let editing =
+        |id: &'static str| crate::views::option_bar::editing_value(num_session.as_ref(), id);
+    let focus_for = |id: &'static str| state.read(cx).num_field_focus_for(id);
+    let area_active = box_mode == photrez_core::document::layer_params::TextBoxMode::Area;
+    let weight_index = crate::app::tool_settings::text_weight_index(font_weight);
     let align_button = |id: &'static str,
                         icon: &'static [u8],
                         target: TextAlign,
@@ -99,7 +106,14 @@ pub(super) fn typography_section(
             v_flex().mt(px(HEADER_GAP)).gap(px(8.0)).w_full().children([
                 ui::prop_row(
                     &String::from(t!("properties.font")),
-                    ui::select_field("Arial", None), // i18n-exempt: technical token
+                    // The font stack is fixed to the bundled face: read-only.
+                    div()
+                        .id("prop-text-font")
+                        .test_support()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .opacity(0.5)
+                        .child(ui::num_field(None, None, "Arial", None)), // i18n-exempt: technical token
                 )
                 .into_any_element(),
                 ui::prop_row(
@@ -107,13 +121,31 @@ pub(super) fn typography_section(
                     h_flex()
                         .flex_1()
                         .gap(px(SLOT_GAP))
-                        .child(ui::num_field(
+                        .child(ui::live_num_field(
+                            "prop-text-size",
                             None,
-                            Some(70.0),
                             &format!("{font_size:.0}"),
                             Some("px"),
+                            editing("prop-text-size").as_deref(),
+                            focus_for("prop-text-size"),
+                            crate::app::App::begin_text_property_field,
+                            cx,
                         ))
-                        .child(ui::select_field(weight_label, None)),
+                        .child(crate::views::option_bar::controls::live_select(
+                            "prop-text-weight",
+                            None,
+                            None,
+                            crate::app::tool_settings::TEXT_WEIGHT_LABELS[weight_index].to_string(),
+                            &crate::app::tool_settings::TEXT_WEIGHT_LABELS,
+                            if open == Some("prop-text-weight") {
+                                cursor
+                            } else {
+                                weight_index
+                            },
+                            open == Some("prop-text-weight"),
+                            panel_bounds.clone(),
+                            cx,
+                        )),
                 )
                 .into_any_element(),
                 ui::prop_row(
@@ -210,7 +242,21 @@ pub(super) fn typography_section(
                 .into_any_element(),
                 ui::prop_row(
                     &String::from(t!("properties.boxMode")),
-                    ui::select_field("Auto Width (Point)", None), // i18n-exempt: technical token
+                    crate::views::option_bar::controls::live_select(
+                        "prop-text-box-mode",
+                        None,
+                        None,
+                        if area_active {
+                            "Fixed Box".to_string() // i18n-exempt: not in catalog
+                        } else {
+                            "Auto Width".to_string() // i18n-exempt: not in catalog
+                        },
+                        &["Auto Width", "Fixed Box"], // i18n-exempt: not in catalog
+                        usize::from(area_active),
+                        open == Some("prop-text-box-mode"),
+                        panel_bounds.clone(),
+                        cx,
+                    ),
                 )
                 .into_any_element(),
                 ui::prop_row(
@@ -218,17 +264,25 @@ pub(super) fn typography_section(
                     h_flex()
                         .flex_1()
                         .gap(px(SLOT_GAP))
-                        .child(ui::num_field(
+                        .child(ui::live_num_field(
+                            "prop-text-line-height",
                             Some("Line H"),
-                            None,
                             &format!("{line_height:.1}"),
                             None,
+                            editing("prop-text-line-height").as_deref(),
+                            focus_for("prop-text-line-height"),
+                            crate::app::App::begin_text_property_field,
+                            cx,
                         ))
-                        .child(ui::num_field(
+                        .child(ui::live_num_field(
+                            "prop-text-letter-spacing",
                             Some("Letter"),
-                            None,
                             &format!("{letter_spacing:.0}"),
                             Some("px"),
+                            editing("prop-text-letter-spacing").as_deref(),
+                            focus_for("prop-text-letter-spacing"),
+                            crate::app::App::begin_text_property_field,
+                            cx,
                         )),
                 )
                 .into_any_element(),

@@ -5,10 +5,11 @@ const BOX_MODE_AREA: &str = "Fixed Box"; // i18n-exempt: not in catalog
 
 // ── Text ───────────────────────────────────────────────────────────────────────
 
-/// The text bar's font-family trigger.
-pub(in super::super) fn font_family_button() -> Stateful<Div> {
+/// The text bar's font-family trigger; the stack is fixed, so it is read-only.
+pub(in super::super) fn font_family_button() -> impl IntoElement {
     div()
         .id("opt-font-family")
+        .test_support()
         .h(px(CTRL_H))
         .flex_shrink_0()
         .h_flex()
@@ -21,6 +22,7 @@ pub(in super::super) fn font_family_button() -> Stateful<Div> {
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(500.))
+        .opacity(0.55)
         .child(
             div()
                 .text_size(px(TEXT_13))
@@ -35,7 +37,6 @@ pub(in super::super) fn font_family_button() -> Stateful<Div> {
                 .text_color(color::WHITE)
                 .child("Arial"), // i18n-exempt: technical token
         )
-        .child(ml_label(chevron_175()))
 }
 
 /// The text bar's font-size field. Clicking starts an inline edit; valid
@@ -78,8 +79,7 @@ pub(in super::super) fn font_size_field(
                 .text_color(color::WHITE)
                 .child(text),
         )
-        .child(dim_span("px")) // i18n-exempt: technical token (unit)
-        .child(ml_label(chevron_175()));
+        .child(dim_span("px")); // i18n-exempt: technical token (unit)
     if let Some(handle) = focus {
         field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(
             |app, event: &gpui_kit::KeyDownEvent, window, cx| {
@@ -166,11 +166,13 @@ pub(in super::super) fn box_mode_control(
     use photrez_core::document::layer_params::TextBoxMode;
     let (open, area_active) = {
         let s = state.read(cx);
+        let session_area = s
+            .text_edit
+            .as_ref()
+            .map(|session| session.data.box_mode == TextBoxMode::Area);
         (
             s.open_select == Some("opt-box-mode"),
-            s.text_edit
-                .as_ref()
-                .is_some_and(|session| session.data.box_mode == TextBoxMode::Area),
+            session_area.unwrap_or(s.selected_text_box_mode == TextBoxMode::Area),
         )
     };
     let label = if area_active { BOX_MODE_AREA } else { BOX_MODE };
@@ -200,7 +202,7 @@ pub(in super::super) fn box_mode_control(
     let mut wrapper = div().relative().flex_shrink_0().child(trigger);
     if open {
         wrapper = wrapper.child(gpui_kit::deferred(SelectPanelSurface::new(
-            box_mode_list(area_active, state, cx),
+            box_mode_list(area_active, cx),
             state.read(cx).bounds.select_panel.clone(),
         )));
     }
@@ -209,11 +211,7 @@ pub(in super::super) fn box_mode_control(
 
 /// The list itself: a popover on the `#1D2026` panel fill, with Auto Width and
 /// Fixed Box; the current mode carries the accent tint and check.
-fn box_mode_list(
-    area_active: bool,
-    state: &gpui_kit::Entity<AppState>,
-    cx: &gpui_kit::Context<crate::app::App>,
-) -> impl IntoElement {
+fn box_mode_list(area_active: bool, cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
     gpui_kit::base::v_flex()
         .id("opt-box-mode-panel")
         .test_support()
@@ -235,7 +233,6 @@ fn box_mode_list(
             BOX_MODE,
             !area_active,
             false,
-            state,
             cx,
         ))
         .child(box_mode_row(
@@ -243,23 +240,18 @@ fn box_mode_list(
             BOX_MODE_AREA,
             area_active,
             true,
-            state,
             cx,
         ))
 }
 
-/// One box-mode row. On click the selected text
-/// layer and the live edit session both take the mode, then the list closes.
-/// With neither present this writes nothing.
+/// One box-mode row: the click patches the layer and session, then closes the list.
 fn box_mode_row(
     id: &'static str,
     label: &'static str,
     active: bool,
     area: bool,
-    state: &gpui_kit::Entity<AppState>,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
-    let state = state.clone();
     div()
         .id(id)
         .test_support()
@@ -280,14 +272,7 @@ fn box_mode_row(
         .hover(|s| s.bg(color::WHITE_10))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                // A selected text layer rewrites through core history.
-                let _ = app.edit_selected_text(cx, |data| apply_box_mode(data, area));
-                // The live editor takes the same patch while an edit is open.
-                state.update(cx, |state, _| {
-                    if let Some(session) = state.text_edit.as_mut() {
-                        apply_box_mode(&mut session.data, area);
-                    }
-                });
+                app.set_text_box_mode(area, cx);
                 app.close_select(cx);
             }),
         )
@@ -300,23 +285,6 @@ fn box_mode_row(
                     .text_color(color::ACCENT),
             )
         })
-}
-
-/// The box-mode value patch: point mode clears the box
-/// dimensions; area mode keeps a positive width and seeds the 200 px this
-/// build uses for a layer that never had one.
-fn apply_box_mode(data: &mut photrez_core::document::layer_params::TextData, area: bool) {
-    use photrez_core::document::layer_params::TextBoxMode;
-    if area {
-        data.box_mode = TextBoxMode::Area;
-        if data.box_width <= 0.0 {
-            data.box_width = 200.0;
-        }
-    } else {
-        data.box_mode = TextBoxMode::Point;
-        data.box_width = 0.0;
-        data.box_height = 0.0;
-    }
 }
 
 /// The text bar's colour swatch: the selected text layer's colour in edit

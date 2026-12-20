@@ -11,6 +11,19 @@ use crate::state::{BrushSettings, ToolId};
 
 pub(crate) const TEXT_WEIGHTS: [f64; 7] = [100.0, 300.0, 400.0, 500.0, 600.0, 700.0, 900.0];
 
+/// Display labels for [`TEXT_WEIGHTS`], in the same order.
+pub(crate) const TEXT_WEIGHT_LABELS: [&str; 7] = [
+    "Thin", "Light", "Regular", "Medium", "SemiBold", "Bold", "Black",
+]; // i18n-exempt: not in catalog
+
+/// The [`TEXT_WEIGHTS`] slot of a weight value; Regular when it names none.
+pub(crate) fn text_weight_index(weight: f64) -> usize {
+    TEXT_WEIGHTS
+        .iter()
+        .position(|candidate| (candidate - weight).abs() < 1.0)
+        .unwrap_or(2)
+}
+
 /// View → Snap (`Shift+Ctrl+;`), the shortcut the View menu advertises.
 #[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
 #[action(namespace = photrez, no_json)]
@@ -310,6 +323,7 @@ impl App {
                 id: layer.id,
                 shape_params: Some(params),
                 text_data: None,
+                name: None,
             },
             true,
             cx,
@@ -725,6 +739,7 @@ impl App {
                 id: layer.id,
                 shape_params: None,
                 text_data: Some(data),
+                name: None,
             },
             true,
             cx,
@@ -824,6 +839,56 @@ impl App {
             return Ok(());
         }
         self.edit_selected_text(cx, |data| data.font_weight = value)
+    }
+
+    pub(crate) fn set_text_line_height(
+        &mut self,
+        value: f64,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.is_text_layer_selected(cx) {
+            return Ok(());
+        }
+        let value = value.clamp(0.1, 10.0);
+        self.edit_selected_text(cx, |data| data.line_height = value)
+    }
+
+    pub(crate) fn set_text_letter_spacing(
+        &mut self,
+        value: f64,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.is_text_layer_selected(cx) {
+            return Ok(());
+        }
+        let value = value.clamp(-200.0, 200.0);
+        self.edit_selected_text(cx, |data| data.letter_spacing = value)
+    }
+
+    /// Box Mode from the bar or inspector: layer and live session take it, preview repaints.
+    pub(crate) fn set_text_box_mode(&mut self, area: bool, cx: &mut Context<Self>) {
+        use photrez_core::document::layer_params::TextBoxMode;
+        self.state.update(cx, |state, _| {
+            state.selected_text_box_mode = if area {
+                TextBoxMode::Area
+            } else {
+                TextBoxMode::Point
+            };
+        });
+        if self.is_text_layer_selected(cx)
+            && let Err(error) = self.edit_selected_text(cx, |data| {
+                crate::app::text::apply_text_box_mode(data, area);
+            })
+        {
+            self.set_status_error(Some(format!("Text: {error}")), cx);
+        }
+        self.state.update(cx, |state, _| {
+            if let Some(session) = state.text_edit.as_mut() {
+                crate::app::text::apply_text_box_mode(&mut session.data, area);
+            }
+        });
+        self.refresh_text_preview(cx);
+        cx.notify();
     }
 
     pub(crate) fn toggle_text_italic(&mut self, cx: &mut Context<Self>) -> Result<(), String> {

@@ -712,6 +712,15 @@ pub(crate) fn layer_thumb(
     thumb: Option<&std::sync::Arc<gpui_kit::RenderImage>>,
     is_text: bool,
 ) -> Div {
+    layer_thumb_with_badge(thumb, is_text, "layer-text-badge")
+}
+
+/// The same frame with a caller-chosen badge id, so panels do not collide.
+pub(crate) fn layer_thumb_with_badge(
+    thumb: Option<&std::sync::Arc<gpui_kit::RenderImage>>,
+    is_text: bool,
+    badge_id: &'static str,
+) -> Div {
     // A row without a core layer is the seeded display-only Background, whose
     // document image is the white 800x600 canvas; that is the swatch the
     // capture paints. Anything with pixels keeps the checkerboard frame.
@@ -722,7 +731,7 @@ pub(crate) fn layer_thumb(
         .rounded(px(R3))
         .border(px(1.0))
         .border_color(color::DIVIDER)
-        .bg(if thumb.is_some() {
+        .bg(if thumb.is_some() || is_text {
             CHECKER_MEAN
         } else {
             color::WHITE
@@ -751,7 +760,7 @@ pub(crate) fn layer_thumb(
         // A text layer's thumbnail carries a 14px accent "T".
         frame = frame.child(
             div()
-                .id("layer-text-badge")
+                .id(badge_id)
                 .test_support()
                 .absolute()
                 .bottom(px(-3.0))

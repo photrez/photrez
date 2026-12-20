@@ -69,6 +69,24 @@ impl App {
         }
     }
 
+    /// The editable text layer with this core id, if the hit layer is text.
+    pub(crate) fn text_layer_for_edit(&self, core_id: &str) -> Option<PtzLayer> {
+        let doc_id = self.active_document.as_ref()?.doc_id.clone();
+        let content = self
+            .sessions
+            .get(&doc_id)?
+            .loaded_document()
+            .content_snapshot();
+        content
+            .layers
+            .iter()
+            .find(|layer| layer.id == core_id)
+            .filter(|layer| {
+                matches!(layer.layer_type, LayerType::Text) && layer.text_data.is_some()
+            })
+            .map(|layer| layer.as_ref().clone())
+    }
+
     /// Open an edit session on a layer that already exists. Cancel drops the
     /// buffer without deleting the layer.
     pub(crate) fn begin_text_edit_existing(
@@ -92,6 +110,16 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let content = data.content.clone();
+        let caret = content.len();
+        // An Area session's overlay box is the requested box, not the ink.
+        let preview = if data.box_mode == photrez_core::document::layer_params::TextBoxMode::Area {
+            (
+                data.box_width.max(1.0).ceil() as u32,
+                data.box_height.max(1.0).ceil() as u32,
+            )
+        } else {
+            (0, 0)
+        };
         self.state.update(cx, |state, _| {
             state.text_edit = Some(TextEditSession {
                 layer_id,
@@ -99,7 +127,9 @@ impl App {
                 doc_y,
                 content,
                 data,
-                preview: (0, 0),
+                caret,
+                selection_anchor: None,
+                preview,
                 delete_on_cancel,
                 undo_stack: Vec::new(),
                 redo_stack: Vec::new(),
@@ -108,15 +138,23 @@ impl App {
         cx.notify();
     }
 
-    /// Append/delete text. Returns true when the key was consumed by the
-    /// editor. The session contract matches the text overlay: Ctrl+Enter
-    /// commits, Escape cancels, and a bare Enter inserts a newline.
+    /// Keys for the in-place editor; true when the editor consumed the key.
     pub(crate) fn text_edit_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let key = event.keystroke.key.as_str();
-        let control = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        let modifiers = &event.keystroke.modifiers;
+        let control = modifiers.control || modifiers.platform;
+        let shift = modifiers.shift;
         if control && matches!(key, "z" | "y") {
-            let redo = key == "y" || event.keystroke.modifiers.shift;
+            let redo = key == "y" || shift;
             self.text_edit_undo(redo, cx);
+            return true;
+        }
+        if control && key == "a" {
+            self.text_edit_select_all(cx);
+            return true;
+        }
+        if control && key == "v" {
+            self.text_edit_paste(cx);
             return true;
         }
         if key == "escape" {
@@ -127,49 +165,83 @@ impl App {
             let _ = self.commit_text_edit(cx);
             return true;
         }
+        match key {
+            "left" | "right" | "home" | "end" => self.text_edit_move_caret(key, shift, cx),
+            "backspace" => self.text_edit_delete(false, cx),
+            "delete" => self.text_edit_delete(true, cx),
+            "enter" => self.text_edit_insert("\n", cx),
+            "space" => self.text_edit_insert(" ", cx),
+            _ => {
+                let typed = event
+                    .keystroke
+                    .key_char
+                    .clone()
+                    .unwrap_or_else(|| event.keystroke.key.clone());
+                if typed.chars().count() == 1 && !typed.chars().any(char::is_control) {
+                    self.text_edit_insert(&typed, cx);
+                }
+            }
+        }
+        self.state.read(cx).text_edit.is_some()
+    }
+
+    /// Apply one edit, recording undo only when the content changed.
+    fn text_edit_update(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut TextEditSession),
+    ) {
         let mut changed = false;
         self.state.update(cx, |state, _| {
             let Some(session) = state.text_edit.as_mut() else {
                 return;
             };
-            let previous = session.content.clone();
-            match key {
-                "backspace" => {
-                    session.content.pop();
-                    changed = true;
-                }
-                "enter" => {
-                    session.content.push('\n');
-                    changed = true;
-                }
-                "space" => {
-                    session.content.push(' ');
-                    changed = true;
-                }
-                _ => {
-                    let text = event
-                        .keystroke
-                        .key_char
-                        .clone()
-                        .unwrap_or_else(|| event.keystroke.key.clone());
-                    if text.chars().count() == 1 && !text.chars().any(char::is_control) {
-                        session.content.push_str(&text);
-                        changed = true;
-                    }
-                }
-            }
+            let before = session.content.clone();
+            edit(session);
+            changed = session.content != before;
             if changed {
                 if session.undo_stack.len() >= TEXT_UNDO_LIMIT {
                     session.undo_stack.remove(0);
                 }
-                session.undo_stack.push(previous);
+                session.undo_stack.push(before);
                 session.redo_stack.clear();
             }
         });
         if changed {
             self.refresh_text_preview(cx);
         }
-        self.state.read(cx).text_edit.is_some()
+        cx.notify();
+    }
+
+    fn text_edit_insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.text_edit_update(cx, |session| insert_text(session, text));
+    }
+
+    fn text_edit_delete(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.text_edit_update(cx, |session| delete_text(session, forward));
+    }
+
+    fn text_edit_move_caret(&mut self, key: &str, extend: bool, cx: &mut Context<Self>) {
+        self.text_edit_update(cx, |session| move_caret(session, key, extend));
+    }
+
+    fn text_edit_select_all(&mut self, cx: &mut Context<Self>) {
+        self.text_edit_update(cx, |session| {
+            session.selection_anchor = Some(0);
+            session.caret = session.content.len();
+        });
+    }
+
+    fn text_edit_paste(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        // The OS clipboard carries CRLF on Windows; the buffer is LF-only.
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if text.is_empty() {
+            return;
+        }
+        self.text_edit_insert(&text, cx);
     }
 
     /// Undo (or redo) inside the live text session; true when the buffer changed.
@@ -179,15 +251,23 @@ impl App {
             let Some(session) = state.text_edit.as_mut() else {
                 return;
             };
-            if redo {
-                if let Some(next) = session.redo_stack.pop() {
+            let restored = if redo {
+                let next = session.redo_stack.pop();
+                if next.is_some() {
                     session.undo_stack.push(session.content.clone());
-                    session.content = next;
-                    changed = true;
                 }
-            } else if let Some(previous) = session.undo_stack.pop() {
-                session.redo_stack.push(session.content.clone());
-                session.content = previous;
+                next
+            } else {
+                let previous = session.undo_stack.pop();
+                if previous.is_some() {
+                    session.redo_stack.push(session.content.clone());
+                }
+                previous
+            };
+            if let Some(restored) = restored {
+                session.content = restored;
+                session.caret = session.content.len();
+                session.selection_anchor = None;
                 changed = true;
             }
         });
@@ -214,21 +294,7 @@ impl App {
             self.state.update(cx, |state, _| state.text_edit = None);
             return Ok(());
         }
-        // Keep the draft (and its preview) until core accepts the commit:
-        // a refused SetLayerParams must leave the typed text available
-        // instead of discarding it with the editor already closed.
-        self.apply_core_command(
-            &doc_id,
-            Command::SetLayerParams {
-                id: session.layer_id.clone(),
-                shape_params: None,
-                text_data: Some(data),
-            },
-            true,
-            cx,
-        )?;
-        self.discard_text_preview();
-        self.state.update(cx, |state, _| state.text_edit = None);
+        // Keep the draft until core accepts; the name rides along for one undo.
         let name: String = session
             .content
             .trim()
@@ -238,13 +304,17 @@ impl App {
             .to_string();
         self.apply_core_command(
             &doc_id,
-            Command::Rename {
+            Command::SetLayerParams {
                 id: session.layer_id,
-                name,
+                shape_params: None,
+                text_data: Some(data),
+                name: Some(name),
             },
             true,
             cx,
         )?;
+        self.discard_text_preview();
+        self.state.update(cx, |state, _| state.text_edit = None);
         Ok(())
     }
 
@@ -276,6 +346,18 @@ impl App {
             .text_edit
             .as_ref()
             .map(|session| session.content.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text_edit_caret_for_test(
+        &self,
+        cx: &gpui_kit::App,
+    ) -> Option<(usize, Option<usize>)> {
+        self.state
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .map(|session| (session.caret, session.selection_anchor))
     }
 
     #[cfg(test)]
@@ -341,7 +423,15 @@ impl App {
         } else {
             photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER))
         };
-        let size = shot.as_ref().map(|(w, h, _)| (*w, *h)).unwrap_or((0, 0));
+        let size = match (session.data.box_mode.clone(), shot.as_ref()) {
+            // An Area session shows the box it was drawn in.
+            (photrez_core::document::layer_params::TextBoxMode::Area, _) => (
+                session.data.box_width.max(1.0).ceil() as u32,
+                session.data.box_height.max(1.0).ceil() as u32,
+            ),
+            (_, Some((width, height, _))) => (*width, *height),
+            (_, None) => (0, 0),
+        };
         if self.gpu_viewport.healthy() {
             // The GPU frame substitutes this draft, so a CPU patch would only shadow it.
             self.discard_text_preview();
@@ -456,6 +546,122 @@ impl App {
     }
 }
 
+/// The box-mode patch shared by the bar, the inspector and a live session.
+pub(crate) fn apply_text_box_mode(
+    data: &mut photrez_core::document::layer_params::TextData,
+    area: bool,
+) {
+    use photrez_core::document::layer_params::TextBoxMode;
+    if area {
+        data.box_mode = TextBoxMode::Area;
+        if data.box_width <= 0.0 {
+            data.box_width = 200.0;
+        }
+        if data.box_height <= 0.0 {
+            data.box_height = (data.font_size * data.line_height).max(1.0);
+        }
+    } else {
+        data.box_mode = TextBoxMode::Point;
+        data.box_width = 0.0;
+        data.box_height = 0.0;
+    }
+}
+
+/// The selected byte span, `None` when the caret alone is active.
+fn selection_range(session: &TextEditSession) -> Option<(usize, usize)> {
+    let anchor = session.selection_anchor?;
+    (anchor != session.caret).then(|| (anchor.min(session.caret), anchor.max(session.caret)))
+}
+
+fn previous_boundary(content: &str, caret: usize) -> usize {
+    content[..caret]
+        .char_indices()
+        .next_back()
+        .map(|(index, _)| index)
+        .unwrap_or(0)
+}
+
+fn next_boundary(content: &str, caret: usize) -> usize {
+    content[caret..]
+        .chars()
+        .next()
+        .map(|character| caret + character.len_utf8())
+        .unwrap_or(content.len())
+}
+
+fn line_start(content: &str, caret: usize) -> usize {
+    content[..caret].rfind('\n').map_or(0, |index| index + 1)
+}
+
+fn line_end(content: &str, caret: usize) -> usize {
+    content[caret..]
+        .find('\n')
+        .map_or(content.len(), |index| caret + index)
+}
+
+/// Replace the selection (or insert at the caret); the caret lands after it.
+fn insert_text(session: &mut TextEditSession, text: &str) {
+    let (start, end) = selection_range(session).unwrap_or((session.caret, session.caret));
+    let mut content = String::with_capacity(session.content.len() + text.len());
+    content.push_str(&session.content[..start]);
+    content.push_str(text);
+    content.push_str(&session.content[end..]);
+    session.content = content;
+    session.caret = start + text.len();
+    session.selection_anchor = None;
+}
+
+fn delete_text(session: &mut TextEditSession, forward: bool) {
+    let range = selection_range(session).or_else(|| {
+        if forward {
+            (session.caret < session.content.len()).then(|| {
+                (
+                    session.caret,
+                    next_boundary(&session.content, session.caret),
+                )
+            })
+        } else {
+            (session.caret > 0).then(|| {
+                (
+                    previous_boundary(&session.content, session.caret),
+                    session.caret,
+                )
+            })
+        }
+    });
+    let Some((start, end)) = range else {
+        return;
+    };
+    let mut content = String::with_capacity(session.content.len());
+    content.push_str(&session.content[..start]);
+    content.push_str(&session.content[end..]);
+    session.content = content;
+    session.caret = start;
+    session.selection_anchor = None;
+}
+
+fn move_caret(session: &mut TextEditSession, key: &str, extend: bool) {
+    let target = match key {
+        "left" => match selection_range(session) {
+            Some((start, _)) if !extend => start,
+            _ => previous_boundary(&session.content, session.caret),
+        },
+        "right" => match selection_range(session) {
+            Some((_, end)) if !extend => end,
+            _ => next_boundary(&session.content, session.caret),
+        },
+        "home" => line_start(&session.content, session.caret),
+        "end" => line_end(&session.content, session.caret),
+        _ => session.caret,
+    };
+    if extend {
+        session.selection_anchor.get_or_insert(session.caret);
+    } else {
+        session.selection_anchor = None;
+    }
+    session.caret = target;
+}
+
 /// The draft's text box unioned with the committed one, transformed, clipped and tile-aligned.
 fn text_preview_region(
     transform: &Transform2D,
@@ -532,6 +738,78 @@ mod tests {
             flip_h: false,
             flip_v: false,
         }
+    }
+
+    fn edit_session(content: &str) -> TextEditSession {
+        TextEditSession {
+            layer_id: "layer".to_string(),
+            doc_x: 0.0,
+            doc_y: 0.0,
+            content: content.to_string(),
+            data: TextData::default(),
+            caret: content.len(),
+            selection_anchor: None,
+            preview: (0, 0),
+            delete_on_cancel: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn caret_steps_over_whole_characters() {
+        let mut session = edit_session("aé");
+        move_caret(&mut session, "left", false);
+        assert_eq!(session.caret, 1, "é is two bytes and is not split");
+        move_caret(&mut session, "right", false);
+        assert_eq!(session.caret, 3);
+    }
+
+    #[test]
+    fn a_selection_is_replaced_by_typing_and_deleted_by_delete() {
+        let mut session = edit_session("hello");
+        session.selection_anchor = Some(0);
+        session.caret = 5;
+        insert_text(&mut session, "hi");
+        assert_eq!(session.content, "hi");
+        assert_eq!(session.caret, 2);
+        assert_eq!(session.selection_anchor, None);
+
+        session.selection_anchor = Some(0);
+        session.caret = 2;
+        delete_text(&mut session, true);
+        assert_eq!(session.content, "");
+    }
+
+    #[test]
+    fn delete_removes_the_character_after_the_caret() {
+        let mut session = edit_session("abc");
+        session.caret = 1;
+        delete_text(&mut session, true);
+        assert_eq!(session.content, "ac");
+        assert_eq!(session.caret, 1);
+    }
+
+    #[test]
+    fn home_and_end_stay_on_the_current_line() {
+        let mut session = edit_session("one\ntwo");
+        session.caret = 6;
+        move_caret(&mut session, "home", false);
+        assert_eq!(session.caret, 4);
+        move_caret(&mut session, "end", false);
+        assert_eq!(session.caret, 7);
+    }
+
+    #[test]
+    fn shift_extends_the_selection_from_the_caret() {
+        let mut session = edit_session("abc");
+        session.caret = 2;
+        move_caret(&mut session, "left", true);
+        assert_eq!(session.caret, 1);
+        assert_eq!(session.selection_anchor, Some(2));
+        move_caret(&mut session, "left", false);
+        assert_eq!(session.caret, 1);
+        assert_eq!(session.selection_anchor, None);
     }
 
     #[test]

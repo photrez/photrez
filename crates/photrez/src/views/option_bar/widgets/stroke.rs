@@ -4,15 +4,24 @@ use rust_i18n::t;
 /// The stroke popover's 224px width.
 const STROKE_POPOVER_W: f32 = 224.0;
 
-/// The stroke pill's off-state dot.
-pub(super) fn stroke_dot() -> Div {
+/// The stroke pill's dot: the active outline colour when on, neutral otherwise.
+pub(super) fn stroke_dot(enabled: bool, color_value: [u8; 4]) -> Div {
     div()
         .size(px(DOT))
         .flex_shrink_0()
         .rounded_full()
         .border_1()
         .border_color(color::BORDER)
-        .bg(STROKE_DOT)
+        .bg(stroke_dot_color(enabled, color_value))
+}
+
+/// The dot's fill, split out so the on/off mapping is assertable without a window.
+fn stroke_dot_color(enabled: bool, color_value: [u8; 4]) -> gpui_kit::Hsla {
+    if enabled {
+        crate::palette::hsla(color_value)
+    } else {
+        STROKE_DOT
+    }
 }
 
 /// The shape bar's stroke pill; clicking toggles the stroke popover, not the
@@ -21,6 +30,7 @@ pub(super) fn stroke_dot() -> Div {
 pub(super) fn shape_stroke_pill(
     enabled: bool,
     width: f64,
+    color_value: [u8; 4],
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let active = enabled && width > 0.0;
@@ -52,7 +62,7 @@ pub(super) fn shape_stroke_pill(
             h_flex()
                 .items_center()
                 .gap(px(GAP))
-                .child(stroke_dot())
+                .child(stroke_dot(enabled, color_value))
                 .child(div().text_color(ZINC).child("Stroke:")) // i18n-exempt: not in catalog (catalog has "Stroke" without colon)
                 .child(
                     div()
@@ -78,7 +88,6 @@ pub(super) fn shape_stroke_pill(
 // Explicit stroke state and hit-test bounds keep popover construction readable.
 #[allow(clippy::too_many_arguments)]
 pub(in super::super) fn stroke_control(
-    state: &gpui_kit::Entity<AppState>,
     enabled: bool,
     width: f64,
     color_value: [u8; 4],
@@ -88,14 +97,15 @@ pub(in super::super) fn stroke_control(
     panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let mut wrapper = div()
-        .relative()
-        .flex_shrink_0()
-        .child(shape_stroke_pill(enabled, width, cx));
+    let mut wrapper =
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(shape_stroke_pill(enabled, width, color_value, cx));
     if open {
         wrapper = wrapper.child(gpui_kit::deferred(
             super::select_surface::SelectPanelSurface::new(
-                stroke_popover(state, enabled, width, color_value, editing, focus, cx),
+                stroke_popover(enabled, width, color_value, editing, focus, cx),
                 panel_bounds,
             ),
         ));
@@ -104,7 +114,6 @@ pub(in super::super) fn stroke_control(
 }
 
 fn stroke_popover(
-    state: &gpui_kit::Entity<AppState>,
     enabled: bool,
     width: f64,
     color_value: [u8; 4],
@@ -128,7 +137,7 @@ fn stroke_popover(
                 .justify_between()
                 .gap(px(GAP))
                 .child(dim_span(&String::from(t!("common.color"))))
-                .child(stroke_color_button(state, color_value, enabled, cx)),
+                .child(stroke_color_button(color_value, enabled, cx)),
         )
         .child(
             h_flex()
@@ -136,7 +145,7 @@ fn stroke_popover(
                 .justify_between()
                 .gap(px(GAP))
                 .child(dim_span(&String::from(t!("common.width"))))
-                .child(stroke_width_field(state, width, editing, focus, cx)),
+                .child(stroke_width_field(width, editing, focus, cx)),
         );
     div()
         .id("opt-stroke-popover")
@@ -189,12 +198,10 @@ fn stroke_popover(
 /// on [`crate::state::ColorTarget::ShapeStroke`]. While the outline is off a
 /// click enables it, since the dimmed body wrapper ignores pointer events.
 fn stroke_color_button(
-    state: &gpui_kit::Entity<AppState>,
     color_value: [u8; 4],
     enabled: bool,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let state = state.clone();
     let swatch = if enabled {
         crate::palette::hsla(color_value)
     } else {
@@ -214,7 +221,7 @@ fn stroke_color_button(
         .px(px(FIELD_PX))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
-                if state.read(cx).shape_stroke {
+                if enabled {
                     app.open_color_picker(crate::state::ColorTarget::ShapeStroke, window, cx);
                 } else {
                     app.toggle_shape_stroke(cx);
@@ -243,12 +250,11 @@ fn stroke_color_button(
 /// Opens the outline-width edit, or turns the outline on when the shape has
 /// none. The click and a keystroke on the focused row take this same path.
 fn begin_stroke_width(
-    state: &gpui_kit::Entity<AppState>,
     app: &mut crate::app::App,
     window: &mut gpui_kit::Window,
     cx: &mut Context<crate::app::App>,
 ) {
-    if state.read(cx).shape_stroke {
+    if app.state.read(cx).effective_shape_stroke() {
         app.begin_stroke_width_field(window, cx);
     } else {
         app.toggle_shape_stroke(cx);
@@ -257,14 +263,11 @@ fn begin_stroke_width(
 
 /// The popover's outline width, edited inline like the corner-radius field.
 fn stroke_width_field(
-    state: &gpui_kit::Entity<AppState>,
     width: f64,
     editing: Option<String>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let state = state.clone();
-    let key_state = state.clone();
     let active = editing.is_some();
     let text = match editing {
         Some(buffer) if buffer.is_empty() => "|".to_string(),
@@ -286,7 +289,7 @@ fn stroke_width_field(
         .px(px(FIELD_PX))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
-                begin_stroke_width(&state, app, window, cx);
+                begin_stroke_width(app, window, cx);
             }),
         )
         .child(
@@ -309,7 +312,7 @@ fn stroke_width_field(
                     event,
                     window,
                     |app, window, cx| {
-                        begin_stroke_width(&key_state, app, window, cx);
+                        begin_stroke_width(app, window, cx);
                     },
                     cx,
                 );
@@ -317,4 +320,20 @@ fn stroke_width_field(
         ));
     }
     field
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stroke_dot_follows_the_active_outline_colour() {
+        let red = [255, 0, 0, 255];
+        assert_eq!(stroke_dot_color(true, red), crate::palette::hsla(red));
+        assert_eq!(
+            stroke_dot_color(false, red),
+            STROKE_DOT,
+            "an off outline keeps the neutral dot"
+        );
+    }
 }

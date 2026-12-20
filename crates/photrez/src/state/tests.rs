@@ -23,6 +23,29 @@ fn default_state_has_document_and_dock_open() {
     assert_eq!(s.layer_tab, LayerTab::Layers);
 }
 
+/// The stroke controls act on the selected shape's outline, not the next-shape default.
+#[test]
+fn effective_shape_stroke_prefers_the_selected_shape() {
+    use photrez_core::document::layer_params::{ShapeParams, ShapeStroke};
+
+    let s = AppState::default();
+    assert!(!s.effective_shape_stroke(), "no layer reads the default");
+    let s = AppState {
+        selected_shape: Some(ShapeParams {
+            stroke: ShapeStroke {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..s
+    };
+    assert!(
+        s.effective_shape_stroke(),
+        "the selected shape's enabled outline wins over the default"
+    );
+}
+
 /// Every floating surface that can cover the canvas releases its hover.
 #[test]
 fn overlay_owns_canvas_covers_every_floating_surface() {

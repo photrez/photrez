@@ -48,10 +48,10 @@ impl App {
             if !layer_answers_edit(layer, LockAxis::Position) {
                 continue;
             }
-            // Align keeps the document-sized layer box; shape-rect alignment is
-            // not implemented.
-            let layer_w = (layer.width * layer.transform.scale_x).round();
-            let layer_h = (layer.height * layer.transform.scale_y).round();
+            // Frame size covers shape rectangles and text ink, not the bitmap size.
+            let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(layer);
+            let layer_w = (frame_w * layer.transform.scale_x).round();
+            let layer_h = (frame_h * layer.transform.scale_y).round();
             let (mut x, mut y) = (layer.transform.x, layer.transform.y);
             match mode {
                 0 => x = 0.0,
@@ -84,11 +84,9 @@ impl App {
             if !layer_answers_edit(layer, LockAxis::Position) {
                 continue;
             }
-            let aabb = crate::app::transform_geometry::layer_aabb(
-                &layer.transform,
-                layer.width,
-                layer.height,
-            );
+            let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(layer);
+            let aabb =
+                crate::app::transform_geometry::layer_aabb(&layer.transform, frame_w, frame_h);
             members.push((layer.id.clone(), layer.transform.clone(), aabb));
         }
         if members.len() < 3 {
@@ -191,10 +189,11 @@ impl App {
             if !layer_answers_edit(layer, LockAxis::Position) {
                 continue;
             }
-            if layer.width <= 0.0 || layer.height <= 0.0 {
+            let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(layer);
+            if frame_w <= 0.0 || frame_h <= 0.0 {
                 continue;
             }
-            let ratio = (doc_w / layer.width).min(doc_h / layer.height);
+            let ratio = (doc_w / frame_w).min(doc_h / frame_h);
             let sign_x = if layer.transform.scale_x < 0.0 {
                 -1.0
             } else {
@@ -205,8 +204,8 @@ impl App {
             } else {
                 1.0
             };
-            let eff_w = layer.width * ratio;
-            let eff_h = layer.height * ratio;
+            let eff_w = frame_w * ratio;
+            let eff_h = frame_h * ratio;
             let x = ((doc_w - eff_w) / 2.0).round();
             let y = ((doc_h - eff_h) / 2.0).round();
             let mut next = layer.transform.clone();

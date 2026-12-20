@@ -261,6 +261,19 @@ pub(crate) struct CanvasOverlay {
     pub tool_cursor: Option<ToolCursorOverlay>,
     /// Live gradient drag line while the Gradient tool is drawing.
     pub gradient_line: Option<GradientLine>,
+    /// Live Shape drag preview: the rasterized shape and where it paints.
+    pub shape_preview: Option<ShapePreview>,
+    /// Live Area Text drag box `(x, y, width, height)` in document space.
+    pub text_box_preview: Option<(f64, f64, f64, f64)>,
+}
+
+/// The in-progress Shape drag: its document rect plus the rasterized RGBA bitmap.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ShapePreview {
+    pub rect: (f64, f64, f64, f64),
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// The gradient line and endpoint handles shown while a

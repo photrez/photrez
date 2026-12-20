@@ -271,6 +271,43 @@ impl App {
                 radial: state.gradient_radial,
             });
         }
+        if let Some(pending) = self
+            .pending_gesture
+            .as_ref()
+            .filter(|gesture| gesture.tool == crate::state::ToolId::Shape)
+        {
+            let rect = crate::app::canvas_input::drag_rect(
+                pending.start,
+                pending.last,
+                pending.shift,
+                pending.alt,
+            );
+            let params = self.shape_params_for_rect(rect, cx);
+            if let Some((width, height, rgba)) =
+                photrez_core::render::rasterize_shape_preview(&params)
+            {
+                overlay.shape_preview = Some(crate::display::canvas_bridge::ShapePreview {
+                    rect: (rect.0, rect.1, f64::from(width), f64::from(height)),
+                    width,
+                    height,
+                    rgba,
+                });
+            }
+        }
+        if let Some(pending) = self
+            .pending_gesture
+            .as_ref()
+            .filter(|gesture| gesture.tool == crate::state::ToolId::Text)
+        {
+            let dx = pending.last_screen.0 - pending.start_screen.0;
+            let dy = pending.last_screen.1 - pending.start_screen.1;
+            if (dx * dx + dy * dy).sqrt() > 3.0 {
+                overlay.text_box_preview = Some(crate::app::canvas_input::normalized_rect(
+                    pending.start,
+                    pending.last,
+                ));
+            }
+        }
         overlay.move_marquee = self
             .move_marquee
             .as_ref()
@@ -507,5 +544,21 @@ impl App {
     #[cfg(test)]
     pub(crate) fn transform_frame_for_test(&self, cx: &Context<Self>) -> Option<TransformFrame> {
         self.canvas_overlay(cx).transform
+    }
+    #[cfg(test)]
+    pub(crate) fn shape_preview_for_test(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<(f64, f64, f64, f64)> {
+        self.canvas_overlay(cx)
+            .shape_preview
+            .map(|preview| preview.rect)
+    }
+    #[cfg(test)]
+    pub(crate) fn text_box_preview_for_test(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<(f64, f64, f64, f64)> {
+        self.canvas_overlay(cx).text_box_preview
     }
 }

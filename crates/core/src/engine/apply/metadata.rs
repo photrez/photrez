@@ -131,13 +131,14 @@ impl DocumentCore {
                 id,
                 shape_params,
                 text_data,
+                name,
             } => {
-                // Both None is an invalid no-op: reject before mutation so a
+                // All None is an invalid no-op: reject before mutation so a
                 // meaningless command produces no history entry or DV bump.
-                if shape_params.is_none() && text_data.is_none() {
+                if shape_params.is_none() && text_data.is_none() && name.is_none() {
                     return Err(ProtocolError {
                         code: "E_INVALID".to_string(),
-                        message: "setting layer parameters requires shapeParams or textData"
+                        message: "setting layer parameters requires shapeParams, textData or name"
                             .to_string(),
                     });
                 }
@@ -161,6 +162,15 @@ impl DocumentCore {
                     }
                     if let Some(t) = text_data {
                         layer.text_data = Some(t);
+                    }
+                    if let Some(name) = name {
+                        layer.name = name;
+                        // Same rule as Rename: a renamed Background is no longer pinned.
+                        if layer.is_background == Some(true) {
+                            layer.is_background = Some(false);
+                            layer.lock_position = Some(false);
+                            layer.lock_rotation = Some(false);
+                        }
                     }
                     self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);

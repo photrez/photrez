@@ -277,10 +277,21 @@ impl App {
                     Ok(())
                 }
             }
-            ToolId::Shape => self.apply_shape(pending.start, pending.last, cx),
+            ToolId::Shape => {
+                // The same Shift/Alt rectangle the drag preview showed.
+                let (x, y, width, height) = gesture_rect(&pending);
+                self.apply_shape((x, y), (x + width, y + height), cx)
+            }
             ToolId::Gradient => self.apply_gradient(pending.start, pending.last, cx),
             ToolId::Move => self.apply_move(pending.start, pending.last, cx),
-            ToolId::Text => self.apply_text(pending.start, cx),
+            ToolId::Text => {
+                // A drag past the click threshold creates an Area box; a click stays point text.
+                let dx = pending.last_screen.0 - pending.start_screen.0;
+                let dy = pending.last_screen.1 - pending.start_screen.1;
+                let box_rect = ((dx * dx + dy * dy).sqrt() > 3.0)
+                    .then(|| normalized_rect(pending.start, pending.last));
+                self.apply_text(pending.start, box_rect, cx)
+            }
             _ => Ok(()),
         };
         if let Err(error) = result {
@@ -977,7 +988,7 @@ pub(crate) fn canvas_doc_position(
     Some((x as f64, y as f64))
 }
 
-fn normalized_rect(start: (f64, f64), end: (f64, f64)) -> (f64, f64, f64, f64) {
+pub(crate) fn normalized_rect(start: (f64, f64), end: (f64, f64)) -> (f64, f64, f64, f64) {
     let x = start.0.min(end.0);
     let y = start.1.min(end.1);
     let width = (start.0 - end.0).abs().max(1.0);
@@ -985,25 +996,33 @@ fn normalized_rect(start: (f64, f64), end: (f64, f64)) -> (f64, f64, f64, f64) {
     (x, y, width, height)
 }
 
-/// The drag rectangle for the pending tool: pixel selections honour Shift
-/// (square) and Alt (grow from the centre); every other tool keeps the plain
-/// normalized drag rectangle.
+/// The pending tool's drag rectangle; selections and shapes honour Shift/Alt.
 fn gesture_rect(pending: &PendingGesture) -> (f64, f64, f64, f64) {
-    if pending.tool != ToolId::Selection {
-        return normalized_rect(pending.start, pending.last);
+    if matches!(pending.tool, ToolId::Selection | ToolId::Shape) {
+        return drag_rect(pending.start, pending.last, pending.shift, pending.alt);
     }
-    let (start_x, start_y) = pending.start;
-    let (end_x, end_y) = pending.last;
+    normalized_rect(pending.start, pending.last)
+}
+
+/// The Shift/Alt-aware drag rectangle: Shift squares it, Alt grows from the press point.
+pub(crate) fn drag_rect(
+    start: (f64, f64),
+    end: (f64, f64),
+    shift: bool,
+    alt: bool,
+) -> (f64, f64, f64, f64) {
+    let (start_x, start_y) = start;
+    let (end_x, end_y) = end;
     let dx = end_x - start_x;
     let dy = end_y - start_y;
     let mut width = dx.abs();
     let mut height = dy.abs();
-    if pending.shift {
+    if shift {
         let side = width.max(height);
         width = side;
         height = side;
     }
-    let (x, y) = if pending.alt {
+    let (x, y) = if alt {
         (start_x - width / 2.0, start_y - height / 2.0)
     } else {
         (

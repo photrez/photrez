@@ -1,14 +1,12 @@
 use gpui_kit::base::h_flex;
-use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, FontWeight, TestSupportExt, div, px};
 
-use crate::icons;
 use crate::tokens::color;
 
 use super::{
-    FIELD_H, FONT_UI, ICON_SM, INNER_GAP, LABEL_W, PAD_X, RADIUS, ROW_GAP, SELECT_PAD_X, SLOT_GAP,
-    TEXT_SM, caption, value_mono, value_sans,
+    FIELD_H, FONT_UI, INNER_GAP, LABEL_W, PAD_X, RADIUS, ROW_GAP, SLOT_GAP, TEXT_SM, caption,
+    value_mono,
 };
 
 /// The `NumField` / `EditableNumField` box: 24px tall, vertically centred, a
@@ -160,41 +158,6 @@ pub fn live_num_field(
         )),
         None => row,
     }
-}
-
-// ── SelectField ──────────────────────────────────────────────────────────────
-
-/// A value with a chevron, justified to both edges.
-///
-/// ```text
-/// | Move                  v |
-/// ```
-///
-/// The hover border (#4B515D) is a real difference from `NumField`, which
-/// has no hover at all, so it is recorded here rather than applied: hover
-/// colours are omitted from a resting render.
-///
-/// The chevron is drawn at stroke width 1.75; [`icons::CHEVRON_DOWN`] already
-/// carries 1.75 in its own SVG, because the icon's primary consumer pins that
-/// stroke width at generation time. Nothing to override.
-pub fn select_field(value: &str, width: Option<f32>) -> Div {
-    // `None` fills the slot, for the same reason as `num_field`: a full-width
-    // fill stretches, it does not collapse.
-    let row = match width {
-        Some(w) => h_flex().w(px(w)).flex_none(),
-        None => h_flex().flex_1().min_w(px(0.0)),
-    };
-
-    let mut inner = h_flex().justify_between();
-    inner = field_chrome(SELECT_PAD_X)(inner);
-    inner = inner.child(value_sans(value)).child(
-        Icon::default()
-            .data(icons::CHEVRON_DOWN)
-            .size(px(ICON_SM))
-            .text_color(color::FIELD_CAPTION),
-    );
-
-    row.child(inner)
 }
 
 // ── PropRow ──────────────────────────────────────────────────────────────────

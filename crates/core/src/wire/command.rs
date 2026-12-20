@@ -170,15 +170,12 @@ pub enum Command {
         ids: Vec<String>,
         mode: BlendMode,
     },
-    // Set the parametric source-of-truth for an existing layer (shape/text):
-    // whichever of `shape_params` / `text_data` is Some is written; the other
-    // is left untouched. Both None is an invalid no-op (rejected with E_INVALID
-    // before any mutation). An unknown id is a silent no-op, like the DeleteLayer
-    // arm.
+    // Set whichever of shape/text params or the name is Some; all None is E_INVALID.
     SetLayerParams {
         id: String,
         shape_params: Option<ShapeParams>,
         text_data: Option<TextData>,
+        name: Option<String>,
     },
     // Set or clear the non-destructive basic adjustment for an existing layer.
     // `adjustment: Some(...)` sets it and derives has_adjustments from the values

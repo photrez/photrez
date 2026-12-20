@@ -149,14 +149,13 @@ impl App {
         self.apply_core_command(&doc_id, Command::GroupTransformLayers { patches }, true, cx)
     }
 
-    pub(super) fn apply_shape(
-        &mut self,
-        start: (f64, f64),
-        end: (f64, f64),
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let (x, y, width, height) = normalized_rect(start, end);
-        let (doc_w, doc_h) = self.active_document_size()?;
+    /// The shape the Shape tool would commit for `rect`; shared by preview and commit.
+    pub(crate) fn shape_params_for_rect(
+        &self,
+        rect: (f64, f64, f64, f64),
+        cx: &Context<Self>,
+    ) -> ShapeParams {
+        let (_, _, width, height) = rect;
         let (
             kind,
             fill_mode,
@@ -192,7 +191,7 @@ impl App {
             None
         };
         let fill = shape_fill_for_kind(&kind, fill_mode, fill_enabled, gradient, color);
-        let params = ShapeParams {
+        ShapeParams {
             kind,
             width,
             height,
@@ -204,7 +203,19 @@ impl App {
                 width: stroke_width.max(1.0),
             },
             arrow_head,
-        };
+        }
+    }
+
+    pub(super) fn apply_shape(
+        &mut self,
+        start: (f64, f64),
+        end: (f64, f64),
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let rect = normalized_rect(start, end);
+        let (x, y, _, _) = rect;
+        let (doc_w, doc_h) = self.active_document_size()?;
+        let params = self.shape_params_for_rect(rect, cx);
         let doc_id = self.active_doc_id()?;
         let id = self.next_unused_layer_id(&doc_id)?;
         let result = self.apply_core_command(
@@ -234,9 +245,9 @@ impl App {
     pub(super) fn apply_text(
         &mut self,
         at: (f64, f64),
+        box_rect: Option<(f64, f64, f64, f64)>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let (doc_w, doc_h) = self.active_document_size()?;
         let (color, font_size, font_weight, italic, align, stroke) = {
             let state = self.state.read(cx);
             (
@@ -252,7 +263,7 @@ impl App {
                 },
             )
         };
-        let data = TextData {
+        let mut data = TextData {
             content: String::new(),
             font_family: "Arial".to_string(), // i18n-exempt: technical token
             font_size,
@@ -267,6 +278,22 @@ impl App {
             stroke,
             ..Default::default()
         };
+        let (origin, layer_width, layer_height) = match box_rect {
+            Some((x, y, width, height)) => {
+                data.box_mode = photrez_core::document::layer_params::TextBoxMode::Area;
+                data.box_width = width.max(1.0);
+                data.box_height = height.max(1.0);
+                ((x, y), data.box_width, data.box_height)
+            }
+            None => {
+                // The metadata box is the ink, so Move frames the word; an empty draft is 1x1.
+                let (width, height) =
+                    photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER))
+                        .map(|(width, height, _)| (f64::from(width), f64::from(height)))
+                        .unwrap_or((1.0, 1.0));
+                (at, width, height)
+            }
+        };
         let doc_id = self.active_doc_id()?;
         let id = self.next_unused_layer_id(&doc_id)?;
         let edit_id = id.clone();
@@ -274,12 +301,12 @@ impl App {
             &doc_id,
             Command::AddLayer {
                 id,
-                name: format!("Text at {:.0},{:.0}", at.0, at.1),
-                width: doc_w,
-                height: doc_h,
+                name: format!("Text at {:.0},{:.0}", origin.0, origin.1),
+                width: layer_width,
+                height: layer_height,
                 index: 0,
-                x: Some(at.0),
-                y: Some(at.1),
+                x: Some(origin.0),
+                y: Some(origin.1),
                 layer_type: Some(LayerType::Text),
                 shape_params: None,
                 text_data: Some(data.clone()),
@@ -287,7 +314,7 @@ impl App {
             true,
             cx,
         )?;
-        self.begin_text_edit(edit_id, at.0, at.1, data, cx);
+        self.begin_text_edit(edit_id, origin.0, origin.1, data, cx);
         Ok(())
     }
 

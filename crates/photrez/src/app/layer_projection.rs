@@ -186,8 +186,9 @@ impl App {
                 state.adjustment_contrast = adjustment.contrast;
                 state.adjustment_saturation = adjustment.saturation;
                 state.active_layer_name = layer.name.clone();
-                state.active_layer_width = layer.width.round() as u32;
-                state.active_layer_height = layer.height.round() as u32;
+                let (frame_w, frame_h) = self::transform_geometry::layer_frame_size(layer);
+                state.active_layer_width = frame_w.round() as u32;
+                state.active_layer_height = frame_h.round() as u32;
                 state.active_layer_has_pixels = pixel_layers.contains(&layer.id);
                 state.selected_layer_type = Some(
                     match layer.layer_type {
@@ -203,6 +204,11 @@ impl App {
                     .as_ref()
                     .and_then(|data| crate::palette::parse_hex(&data.color));
                 state.selected_shape = layer.shape_params.clone();
+                state.selected_text_box_mode = layer
+                    .text_data
+                    .as_ref()
+                    .map(|data| data.box_mode.clone())
+                    .unwrap_or(photrez_core::document::layer_params::TextBoxMode::Point);
                 if let Some(data) = layer.text_data.as_ref() {
                     state.selected_text_font_size = data.font_size;
                     state.selected_text_line_height = data.line_height;
@@ -329,25 +335,34 @@ impl App {
         })
     }
 
-    /// Rebuild the 34x34 row thumbnails (raster layers only; shape/text rows
-    /// keep the checker tile). Sampling is O(layers x 34x34).
+    /// Rebuild 34x34 row thumbnails: raster grids and shape params; others stay checker.
     pub(super) fn refresh_layer_thumbs(&mut self, doc_id: &str) {
         let mut thumbs = Vec::new();
         if let Some(session) = self.sessions.get(doc_id) {
             let loaded = session.loaded_document();
             let content = loaded.content_snapshot();
             for layer in content.layers {
-                let image = if matches!(layer.layer_type, LayerType::Raster) {
-                    loaded.document.get_layer(&layer.id).and_then(|canonical| {
-                        thumbnail_image_from_grid(
-                            canonical.width,
-                            canonical.height,
-                            canonical.grid(),
-                            34,
-                        )
-                    })
-                } else {
-                    None
+                let image = match layer.layer_type {
+                    LayerType::Raster => {
+                        loaded.document.get_layer(&layer.id).and_then(|canonical| {
+                            thumbnail_image_from_grid(
+                                canonical.width,
+                                canonical.height,
+                                canonical.grid(),
+                                34,
+                            )
+                        })
+                    }
+                    LayerType::Shape => layer
+                        .shape_params
+                        .as_ref()
+                        .and_then(photrez_core::render::rasterize_shape_preview)
+                        .and_then(|(width, height, pixels)| {
+                            crate::display::canvas_bridge::thumbnail_image_from_rgba(
+                                width, height, &pixels, 34,
+                            )
+                        }),
+                    _ => None,
                 };
                 thumbs.push(image);
             }

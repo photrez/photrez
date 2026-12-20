@@ -106,6 +106,10 @@ pub struct TextEditSession {
     pub doc_y: f64,
     pub content: String,
     pub data: photrez_core::document::layer_params::TextData,
+    /// Caret byte offset into `content`, always on a char boundary.
+    pub caret: usize,
+    /// Selection anchor byte offset; `None` when nothing is selected.
+    pub selection_anchor: Option<usize>,
     /// Rasterized preview size in document pixels, refreshed per keystroke.
     pub preview: (u32, u32),
     /// A session that created its layer discards that draft on cancel. A

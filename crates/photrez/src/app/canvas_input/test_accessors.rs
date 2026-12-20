@@ -251,6 +251,20 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn active_core_layer_names_for_test(&self) -> Option<Vec<String>> {
+        let doc_id = self.active_document.as_ref()?.doc_id.clone();
+        let loaded = self.sessions.get(&doc_id)?.loaded_document();
+        Some(
+            loaded
+                .content_snapshot()
+                .layers
+                .iter()
+                .map(|layer| layer.name.clone())
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn active_core_selection_for_test(&self) -> Option<SelectionState> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let loaded = self.sessions.get(&doc_id)?.loaded_document();

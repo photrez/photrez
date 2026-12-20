@@ -15,6 +15,7 @@ mod gesture_cancellation;
 mod history_and_undo;
 mod history_panel;
 mod pointer_capture;
+mod shape_and_text_tools;
 mod tool_and_layer_coverage;
 
 pub(super) fn set_tool(content: &Entity<App>, cx: &mut gpui_kit::App, tool: ToolId, size: f64) {

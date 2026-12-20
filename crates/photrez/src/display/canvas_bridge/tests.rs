@@ -1060,3 +1060,15 @@ fn grid_thumbnail_matches_row_major_nearest_sampling() {
     }
     assert_eq!(got, expected);
 }
+
+/// Shape thumbnails come from RGBA: transparency kept and swizzled to BGRA.
+#[test]
+fn rgba_thumbnails_keep_transparency_and_swizzle_to_bgra() {
+    let rgba = [255, 0, 0, 255, 0, 0, 0, 0];
+    let bgra = thumbnail_bgra_from_rgba(2, 1, &rgba, 2).expect("thumbnail");
+    assert_eq!(
+        bgra,
+        vec![0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0]
+    );
+    assert!(thumbnail_bgra_from_rgba(2, 1, &rgba[..4], 2).is_none());
+}
