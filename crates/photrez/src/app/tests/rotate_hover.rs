@@ -210,6 +210,11 @@ fn shape_rotate_hover_uses_the_selected_shape_frame(cx: &mut gpui_kit::TestAppCo
                 .is_some(),
             "the rotate sprite paints where no native cursor exists"
         );
+        #[cfg(not(windows))]
+        assert!(
+            content.read(cx).system_pointer_hidden_for_gpui(),
+            "the painted Shape rotate sprite hides the system pointer"
+        );
         #[cfg(windows)]
         assert!(
             content

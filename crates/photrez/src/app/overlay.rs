@@ -279,8 +279,15 @@ impl App {
             });
         }
         overlay.shape_preview = self.shape_preview_cache.as_ref().map(|(key, image)| {
+            // Place the padded raster at its own size, not the gesture rect.
+            let size = image.size(0);
             crate::display::canvas_bridge::ShapePreview {
-                rect: key.rect,
+                rect: (
+                    key.rect.0,
+                    key.rect.1,
+                    f64::from(size.width.0),
+                    f64::from(size.height.0),
+                ),
                 image: image.clone(),
             }
         });
@@ -599,6 +606,16 @@ impl App {
         self.shape_preview_cache
             .as_ref()
             .map(|(_, image)| std::sync::Arc::as_ptr(image) as usize)
+    }
+    #[cfg(test)]
+    pub(crate) fn shape_preview_paint_rect_for_test(
+        &mut self,
+        cx: &Context<Self>,
+    ) -> Option<(f64, f64, f64, f64)> {
+        self.refresh_shape_preview(cx);
+        self.canvas_overlay(cx)
+            .shape_preview
+            .map(|preview| preview.rect)
     }
     #[cfg(test)]
     pub(crate) fn text_box_preview_for_test(

@@ -345,12 +345,7 @@ impl App {
     }
 
     pub(crate) fn canvas_space_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if self.state.read(cx).text_edit.is_some() && self.text_edit_key(event, cx) {
-            return;
-        }
-        if self.state.read(cx).crop.edit.is_some() && self.crop_edit_key(event, cx) {
-            return;
-        }
+        // An open menu owns navigation keys before the live text editor does.
         if self.state.read(cx).open_select.is_some() {
             match event.keystroke.key.as_str() {
                 "down" => {
@@ -371,6 +366,12 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if self.state.read(cx).text_edit.is_some() && self.text_edit_key(event, cx) {
+            return;
+        }
+        if self.state.read(cx).crop.edit.is_some() && self.crop_edit_key(event, cx) {
+            return;
         }
         if event.keystroke.key == "space" && !self.space_pressed {
             self.space_pressed = true;

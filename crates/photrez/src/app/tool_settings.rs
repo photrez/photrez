@@ -899,8 +899,11 @@ impl App {
         {
             self.set_status_error(Some(format!("Text: {error}")), cx);
         }
+        let selected_core = self.selected_layer(cx).ok().map(|(_, layer)| layer.id);
         self.state.update(cx, |state, _| {
-            if let Some(session) = state.text_edit.as_mut() {
+            if let Some(session) = state.text_edit.as_mut()
+                && Some(&session.layer_id) == selected_core.as_ref()
+            {
                 crate::app::text::apply_text_box_mode(&mut session.data, area);
             }
         });

@@ -106,7 +106,14 @@ fn a_shape_drag_previews_live_with_shift_and_alt_before_committing(
             "the preview commits no layer"
         );
 
-        drag_to(window, (w, h), (60.0, 40.0), modifiers(true, false), cx);
+        // Pressing Shift without moving still squares the live preview.
+        let _ = window.dispatch_event(
+            PlatformInput::ModifiersChanged(gpui_kit::ModifiersChangedEvent {
+                modifiers: modifiers(true, false),
+                capslock: Default::default(),
+            }),
+            cx,
+        );
         assert_rect(
             content
                 .update(cx, |app, cx| app.shape_preview_for_test(cx))
@@ -741,6 +748,114 @@ fn a_locked_text_layer_is_not_an_edit_target(cx: &mut gpui_kit::TestAppContext) 
         assert!(
             content.read(cx).text_layer_for_edit(&layer_id).is_some(),
             "unlocking restores the edit target"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn the_shape_preview_paints_at_the_rasterized_size(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.shape_stroke = true;
+                state.shape_stroke_width = 4.0;
+            });
+        });
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        press(window, (w, h), (10.0, 10.0), modifiers(false, false), cx);
+        drag_to(window, (w, h), (60.0, 40.0), modifiers(false, false), cx);
+        let gesture = content
+            .update(cx, |app, cx| app.shape_preview_for_test(cx))
+            .expect("the drag previews");
+        let painted = content
+            .update(cx, |app, cx| app.shape_preview_paint_rect_for_test(cx))
+            .expect("the preview paints");
+        assert!(
+            painted.2 > gesture.2 + 2.0 && painted.3 > gesture.3 + 2.0,
+            "the painted image keeps the stroke padding: gesture {gesture:?}, painted {painted:?}"
+        );
+        release(window, (w, h), (60.0, 40.0), cx);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn the_stroke_picker_seeds_the_selected_shape_colour(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (10.0, 10.0), (60.0, 40.0), cx);
+        content.update(cx, |app, cx| {
+            // The tool default must not win over the selected shape's outline.
+            app.state_for_test().update(cx, |state, _| {
+                state.shape_stroke_color = [0, 0, 0, 255];
+            });
+        });
+        let (seed, expected) = content.update(cx, |app, cx| {
+            let expected = app
+                .state_for_test()
+                .read(cx)
+                .selected_shape
+                .as_ref()
+                .and_then(|params| crate::palette::parse_hex(&params.stroke.color))
+                .expect("the shape has an outline colour");
+            (
+                app.current_color(crate::state::ColorTarget::ShapeStroke, cx),
+                expected,
+            )
+        });
+        assert_eq!(seed, expected, "the picker starts from the shape outline");
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn menu_navigation_wins_over_live_text_editing(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        open_committed_text(window, &content, cx, "a");
+        window.click("opt-box-mode", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).open_select,
+            Some("opt-box-mode"),
+            "the box-mode menu opens over the live session"
+        );
+        window.press("down", cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).select_cursor,
+            1,
+            "Down moves the menu cursor"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let session = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .text_edit
+            .clone()
+            .expect("the session stays open");
+        assert_eq!(
+            session.data.box_mode,
+            photrez_core::document::layer_params::TextBoxMode::Area,
+            "Down/Enter navigate the open menu instead of editing text"
+        );
+        assert_eq!(
+            session.content, "a",
+            "Enter chose the menu row instead of inserting a newline"
         );
     })
     .expect("test window remains open");

@@ -211,7 +211,7 @@ impl App {
                 self.set_status_error(Some(format!("Text: {error}")), cx);
             }
         }
-        if id == "prop-text-box-mode" {
+        if matches!(id, "opt-box-mode" | "prop-text-box-mode") {
             self.set_text_box_mode(index == 1, cx);
         }
         if id == "opt-shape-kind" && self.state.read(cx).selected_shape.is_some() {

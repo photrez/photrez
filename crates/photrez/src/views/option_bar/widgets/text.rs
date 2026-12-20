@@ -170,9 +170,12 @@ pub(in super::super) fn box_mode_control(
             .text_edit
             .as_ref()
             .map(|session| session.data.box_mode == TextBoxMode::Area);
+        // The stored mode belongs to a text target; with none, show Point.
+        let text_target =
+            session_area.is_some() || s.selected_layer_type.as_deref() == Some("text");
         (
             s.open_select == Some("opt-box-mode"),
-            session_area.unwrap_or(s.selected_text_box_mode == TextBoxMode::Area),
+            session_area.unwrap_or(text_target && s.selected_text_box_mode == TextBoxMode::Area),
         )
     };
     let label = if area_active { BOX_MODE_AREA } else { BOX_MODE };

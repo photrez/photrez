@@ -858,15 +858,26 @@ impl App {
         self.sync_photrez_system_pointer(cx, tool, policy);
     }
 
-    /// Shift/Control changed without a pointer move: refresh the hover gate.
+    /// Shift/Alt changed without a move: refresh the hover gate and Shape preview.
     pub(crate) fn canvas_modifiers_changed(
         &mut self,
         modifiers: gpui_kit::Modifiers,
         cx: &mut Context<Self>,
     ) {
         let modify = modifiers.shift || modifiers.control;
-        if self.pointer_modify != modify {
-            self.pointer_modify = modify;
+        let modify_changed = self.pointer_modify != modify;
+        let shape_pending = self
+            .pending_gesture
+            .as_mut()
+            .filter(|pending| pending.tool == ToolId::Shape);
+        let shape_changed = shape_pending.is_some_and(|pending| {
+            let changed = pending.shift != modifiers.shift || pending.alt != modifiers.alt;
+            pending.shift = modifiers.shift;
+            pending.alt = modifiers.alt;
+            changed
+        });
+        self.pointer_modify = modify;
+        if shape_changed || modify_changed {
             cx.notify();
         }
     }
@@ -962,7 +973,7 @@ impl App {
         {
             return !cfg!(windows);
         }
-        if matches!(tool, ToolId::Crop | ToolId::Move)
+        if matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
             && policy == CursorPolicy::Rotate
             && !crate::app::cursor::native_rotate_available()
         {

@@ -252,8 +252,7 @@ impl App {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        // The OS clipboard carries CRLF on Windows; the buffer is LF-only.
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text = sanitized_paste(&text);
         if text.is_empty() {
             return;
         }
@@ -336,6 +335,10 @@ impl App {
             self.discard_text_preview();
             self.state.update(cx, |state, _| state.text_edit = None);
             return Ok(());
+        }
+        // A recorded edit must be drawable: keep the draft when it produces no ink.
+        if photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER)).is_none() {
+            return Err("Text: the text has no drawable ink".to_string());
         }
         // Keep the draft until core accepts; the name rides along for one undo.
         let name: String = session
@@ -610,6 +613,15 @@ pub(crate) fn apply_text_box_mode(
     }
 }
 
+/// Clipboard text as the buffer accepts it: LF newlines and no other controls.
+fn sanitized_paste(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|character| !character.is_control() || *character == '\n')
+        .collect()
+}
+
 /// The selected byte span, `None` when the caret alone is active.
 fn selection_range(session: &TextEditSession) -> Option<(usize, usize)> {
     let anchor = session.selection_anchor?;
@@ -797,6 +809,11 @@ mod tests {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
+    }
+
+    #[test]
+    fn pasted_text_is_normalized_and_stripped_of_controls() {
+        assert_eq!(sanitized_paste("a\r\nb\rc\u{0}d"), "a\nb\ncd");
     }
 
     #[test]

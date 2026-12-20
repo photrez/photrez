@@ -356,7 +356,8 @@ impl App {
                     LayerType::Shape => layer
                         .shape_params
                         .as_ref()
-                        .and_then(photrez_core::render::rasterize_shape_preview)
+                        .map(|params| thumbnail_shape_params(params, 34))
+                        .and_then(|params| photrez_core::render::rasterize_shape_preview(&params))
                         .and_then(|(width, height, pixels)| {
                             crate::display::canvas_bridge::thumbnail_image_from_rgba(
                                 width, height, &pixels, 34,
@@ -368,5 +369,61 @@ impl App {
             }
         }
         self.layer_thumbs = thumbs;
+    }
+}
+
+/// Scale a shape to a thumbnail-sized raster so a huge shape allocates little.
+fn thumbnail_shape_params(
+    params: &photrez_core::document::layer_params::ShapeParams,
+    edge: u32,
+) -> photrez_core::document::layer_params::ShapeParams {
+    let longest = params.width.max(params.height);
+    if longest <= f64::from(edge) || longest <= 0.0 {
+        return params.clone();
+    }
+    let scale = f64::from(edge) / longest;
+    let mut scaled = params.clone();
+    scaled.width = (params.width * scale).max(1.0);
+    scaled.height = (params.height * scale).max(1.0);
+    scaled.radius = params.radius * scale;
+    scaled.stroke.width = (params.stroke.width * scale).max(1.0);
+    scaled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thumbnail_shape_params;
+    use photrez_core::document::layer_params::{ShapeParams, ShapeStroke};
+
+    #[test]
+    fn a_huge_shape_is_rasterized_at_thumbnail_scale() {
+        let params = ShapeParams {
+            width: 4000.0,
+            height: 2000.0,
+            radius: 100.0,
+            stroke: ShapeStroke {
+                width: 80.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let scaled = thumbnail_shape_params(&params, 34);
+        assert!(
+            scaled.width.max(scaled.height) <= 34.0,
+            "the raster is bounded: {scaled:?}"
+        );
+        assert!(scaled.radius <= 1.0);
+        assert!(scaled.stroke.width < 2.0);
+
+        let small = ShapeParams {
+            width: 20.0,
+            height: 10.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            thumbnail_shape_params(&small, 34),
+            small,
+            "small shapes keep their geometry"
+        );
     }
 }
