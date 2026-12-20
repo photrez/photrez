@@ -100,7 +100,7 @@ fn move_items(
     };
     let editing = |id: &'static str| editing_value(state.read(cx).num_field.as_ref(), id);
     let num_focus = |id: &'static str| state.read(cx).num_field_focus_for(id);
-    let gates = MoveGates::read(readout);
+    let gates = MoveGates::read(state.read(cx), readout);
     let row = row
         .child(tool_pill(
             icons::with_stroke(icons::CURSOR, STROKE_PILL),
@@ -169,8 +169,8 @@ fn move_items(
         ))
         .when(show_main_controls(), |el| {
             el.child(main_controls(
-                gates.x,
-                gates.y,
+                gates.align,
+                gates.align,
                 gates.rotation,
                 gates.flip,
                 cx,
@@ -189,29 +189,53 @@ struct MoveGates {
     y: bool,
     rotation: bool,
     flip: bool,
+    align: bool,
+    reset: bool,
 }
 
 impl MoveGates {
-    fn read(readout: Option<crate::state::LayerTransformReadout>) -> Self {
+    fn read(state: &AppState, readout: Option<crate::state::LayerTransformReadout>) -> Self {
+        let align = selection_can_align(state);
         let Some(readout) = readout else {
             return Self {
                 x: false,
                 y: false,
                 rotation: false,
                 flip: false,
+                align,
+                reset: false,
             };
         };
+        let blocked = readout.locked
+            || (readout.lock_position && (readout.x != 0.0 || readout.y != 0.0))
+            || (readout.lock_rotation && readout.rotation != 0.0);
+        let changed = readout.x != 0.0
+            || readout.y != 0.0
+            || readout.rotation != 0.0
+            || readout.scale_x != 1.0
+            || readout.scale_y != 1.0
+            || readout.flipped;
         Self {
             x: readout.editable('x'),
             y: readout.editable('y'),
             rotation: readout.editable('r'),
             flip: !readout.locked && !readout.background,
+            align,
+            reset: !blocked && changed,
         }
     }
+}
 
-    fn any(self) -> bool {
-        self.x || self.y || self.rotation
-    }
+/// Whether any selected layer may take an align edit (locked members are skipped).
+fn selection_can_align(state: &AppState) -> bool {
+    state.selected_layers.iter().any(|id| {
+        state
+            .layers
+            .iter()
+            .position(|row| row.id == *id)
+            .and_then(|index| state.layer_flags.get(index))
+            .is_some_and(|flags| !flags.locked && !flags.is_background && !flags.lock_position)
+    })
 }
 
 /// Move overflow body: Align, Flip and Reset Transform, folded below 880 px; a locked selection dims to inert.
@@ -294,7 +318,7 @@ fn move_more_dropdown(
             "opt-move-reset",
             String::from(t!("properties.resetTransform")),
             None,
-            gates.any(),
+            gates.reset,
             true,
             cx,
             reset_transform_clicked,

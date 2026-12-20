@@ -697,9 +697,18 @@ pub(super) fn crop_fill_swatch_group(
                 .child("Use BG"), // i18n-exempt: not in catalog
         );
     if fill_checked {
-        group = group.on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
-            app.open_color_picker(crate::state::ColorTarget::Background, window, cx);
-        }));
+        group = group
+            .tab_index(0)
+            .on_key_down(
+                cx.listener(|app, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        app.open_color_picker(crate::state::ColorTarget::Background, window, cx);
+                    }
+                }),
+            )
+            .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
+                app.open_color_picker(crate::state::ColorTarget::Background, window, cx);
+            }));
     } else {
         group = group.opacity(0.3);
     }

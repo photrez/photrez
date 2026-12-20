@@ -172,8 +172,18 @@ fn selection_flyout_routes_through_select_canvas_tool(cx: &mut gpui_kit::TestApp
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
-        set_tool(&content, cx, ToolId::Crop, 1.0);
+        content.update(cx, |app, cx| app.select_canvas_tool(ToolId::Crop, cx));
         window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .crop
+                .rect
+                .is_some(),
+            "entering Crop seeds a frame the flyout must clear"
+        );
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
                 state.selection_flyout_open = true;

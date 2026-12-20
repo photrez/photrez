@@ -160,14 +160,23 @@ impl App {
                 .then_some(anchor.point)
         });
         let stroke = match anchor {
-            Some(anchor) => brush::begin_continuation(
-                target,
-                anchor,
-                size,
-                eraser && !paint_background,
-                alpha,
-                tip,
-            ),
+            Some(anchor) => {
+                let local_anchor = document_to_layer_local(
+                    anchor.0,
+                    anchor.1,
+                    &target.transform,
+                    f64::from(target.width),
+                    f64::from(target.height),
+                );
+                brush::begin_continuation(
+                    target,
+                    (local_anchor.x, local_anchor.y),
+                    size,
+                    eraser && !paint_background,
+                    alpha,
+                    tip,
+                )
+            }
             None => brush::begin_stroke(
                 target,
                 local.x,

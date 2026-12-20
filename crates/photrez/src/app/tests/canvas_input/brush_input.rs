@@ -495,6 +495,12 @@ fn shift_click_continues_the_previous_brush_stroke(cx: &mut gpui_kit::TestAppCon
         content.update(cx, |app, cx| {
             app.create_document(400, 200, cx).expect("blank document");
         });
+        // A translated layer proves the anchor is converted into layer space.
+        unlock_background_transform(&content, cx);
+        content.update(cx, |app, cx| {
+            app.set_transform_field("num-x", 100.0, cx)
+                .expect("the layer moves");
+        });
         set_tool(&content, cx, ToolId::Brush, 8.0);
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {

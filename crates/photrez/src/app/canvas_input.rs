@@ -658,7 +658,7 @@ impl App {
                 .map(|camera| f64::from(camera.zoom))
                 .unwrap_or(1.0);
             if let Some(handle) = selection_handle_at(&selection, (x, y), zoom) {
-                return cursor_for_handle(handle);
+                return cursor_for_rotated_handle(handle, selection.angle);
             }
         }
         let handle_tool = self.state.read(cx).active_tool;
@@ -849,6 +849,33 @@ fn cursor_for_handle(handle: crate::app::transform_geometry::Handle) -> CursorPo
         Handle::Ne | Handle::Sw => CursorPolicy::ResizeNesw,
         Handle::W | Handle::E => CursorPolicy::ResizeEw,
         Handle::N | Handle::S => CursorPolicy::ResizeNs,
+    }
+}
+
+/// The handle cursor turned with the frame: a 90-degree rotation swaps EW and NS.
+fn cursor_for_rotated_handle(
+    handle: crate::app::transform_geometry::Handle,
+    rotation: f64,
+) -> CursorPolicy {
+    use crate::app::transform_geometry::Handle;
+    let base = match handle {
+        Handle::Rotate => return CursorPolicy::Rotate,
+        Handle::Move => return CursorPolicy::SystemDefault,
+        Handle::E => 0.0,
+        Handle::Se => 45.0,
+        Handle::S => 90.0,
+        Handle::Sw => 135.0,
+        Handle::W => 180.0,
+        Handle::Nw => 225.0,
+        Handle::N => 270.0,
+        Handle::Ne => 315.0,
+    };
+    let index = ((((base + rotation).rem_euclid(360.0) / 45.0) + 0.5).floor() as u8) % 8;
+    match index % 4 {
+        0 => CursorPolicy::ResizeEw,
+        1 => CursorPolicy::ResizeNwse,
+        2 => CursorPolicy::ResizeNs,
+        _ => CursorPolicy::ResizeNesw,
     }
 }
 
@@ -1129,12 +1156,39 @@ pub(crate) struct SelectionRotationDrag {
 pub(crate) struct SelectionResizeDrag {
     selection: SelectionState,
     handle: crate::app::transform_geometry::Handle,
+    /// The press position, so an off-centre grab resizes from the pointer delta.
+    start_point: (f64, f64),
     pub(crate) preview: SelectionState,
 }
 
 #[cfg(test)]
 mod tests {
+    use super::cursor_for_rotated_handle;
     use super::snap_angle_45;
+    use crate::app::transform_geometry::Handle;
+    use crate::input_policy::CursorPolicy;
+
+    #[test]
+    fn a_rotated_selection_turns_its_handle_cursors() {
+        assert_eq!(
+            cursor_for_rotated_handle(Handle::E, 0.0),
+            CursorPolicy::ResizeEw
+        );
+        assert_eq!(
+            cursor_for_rotated_handle(Handle::E, 90.0),
+            CursorPolicy::ResizeNs,
+            "a quarter turn swaps the east handle onto the vertical edge"
+        );
+        assert_eq!(
+            cursor_for_rotated_handle(Handle::Se, 90.0),
+            CursorPolicy::ResizeNesw
+        );
+        assert_eq!(
+            cursor_for_rotated_handle(Handle::Rotate, 33.0),
+            CursorPolicy::Rotate,
+            "the pin keeps the rotate cursor at every angle"
+        );
+    }
 
     #[test]
     fn snap_angle_keeps_the_length_and_rounds_to_45() {

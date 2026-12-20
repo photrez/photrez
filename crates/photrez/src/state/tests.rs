@@ -85,6 +85,7 @@ fn transform_readout_editability_splits_background_from_position_lock() {
         lock_position: true,
         lock_rotation: false,
         background: true,
+        flipped: false,
     };
     assert!(!readout.editable('x'), "a locked Background refuses X");
     assert!(!readout.editable('w'), "a locked Background refuses width");

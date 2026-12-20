@@ -122,7 +122,6 @@ impl App {
     }
 
     fn history_action(&mut self, undo: bool, cx: &mut Context<Self>) {
-        self.clear_brush_anchor();
         match self.step_history(undo, cx) {
             Ok(true) => self.set_status_error(None, cx),
             Ok(false) => {}
@@ -223,6 +222,7 @@ impl App {
     ) -> Result<bool, String> {
         // A shortcut mid-gesture drops the in-flight stroke; it never commits it.
         self.cancel_canvas_gesture(cx);
+        self.clear_brush_anchor();
         self.ensure_canvas_current(cx)?;
         let doc_id = self.active_doc_id()?;
         let command = if undo { Command::Undo } else { Command::Redo };

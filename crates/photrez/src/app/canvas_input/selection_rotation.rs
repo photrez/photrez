@@ -189,10 +189,11 @@ pub(crate) fn selection_handle_at(
     None
 }
 
-/// Resizes in the selection's rotated frame, anchoring the opposite edges and clamping to 1 px.
+/// Resizes from the pointer delta in the selection's rotated frame, clamped to 1 px.
 fn resized_selection(
     selection: &SelectionState,
     handle: crate::app::transform_geometry::Handle,
+    start_point: (f64, f64),
     point: (f64, f64),
 ) -> SelectionState {
     use crate::app::transform_geometry::{Point, rotate_point};
@@ -200,6 +201,14 @@ fn resized_selection(
         x: selection.x + selection.width / 2.0,
         y: selection.y + selection.height / 2.0,
     };
+    let start_local = rotate_point(
+        Point {
+            x: start_point.0,
+            y: start_point.1,
+        },
+        center,
+        -selection.angle,
+    );
     let local = rotate_point(
         Point {
             x: point.0,
@@ -208,19 +217,20 @@ fn resized_selection(
         center,
         -selection.angle,
     );
+    let (dx, dy) = (local.x - start_local.x, local.y - start_local.y);
     let (mut left, mut top) = (selection.x, selection.y);
     let (mut right, mut bottom) = (left + selection.width, top + selection.height);
     if handle.contains_west() {
-        left = local.x.min(right - 1.0);
+        left = (left + dx).min(right - 1.0);
     }
     if handle.contains_east() {
-        right = local.x.max(left + 1.0);
+        right = (right + dx).max(left + 1.0);
     }
     if handle.contains_north() {
-        top = local.y.min(bottom - 1.0);
+        top = (top + dy).min(bottom - 1.0);
     }
     if handle.contains_south() {
-        bottom = local.y.max(top + 1.0);
+        bottom = (bottom + dy).max(top + 1.0);
     }
     let (width, height) = (right - left, bottom - top);
     let local_center = Point {
@@ -268,6 +278,7 @@ impl App {
             preview: selection.clone(),
             selection,
             handle,
+            start_point: point,
         });
         cx.notify();
         true
@@ -277,7 +288,7 @@ impl App {
         let Some(mut drag) = self.selection_resize_drag.clone() else {
             return;
         };
-        drag.preview = resized_selection(&drag.selection, drag.handle, point);
+        drag.preview = resized_selection(&drag.selection, drag.handle, drag.start_point, point);
         self.selection_resize_drag = Some(drag);
         cx.notify();
     }
@@ -347,9 +358,15 @@ mod tests {
             y: selection.y + selection.height / 2.0,
         };
         let anchor = rotate_point(Point { x: 10.0, y: 20.0 }, center, 30.0);
+        let grab = rotate_point(Point { x: 40.0, y: 60.0 }, center, 30.0);
         let pointer = rotate_point(Point { x: 60.0, y: 80.0 }, center, 30.0);
 
-        let resized = resized_selection(&selection, Handle::Se, (pointer.x, pointer.y));
+        let resized = resized_selection(
+            &selection,
+            Handle::Se,
+            (grab.x, grab.y),
+            (pointer.x, pointer.y),
+        );
         let new_center = Point {
             x: resized.x + resized.width / 2.0,
             y: resized.y + resized.height / 2.0,
@@ -372,9 +389,17 @@ mod tests {
 
     #[test]
     fn resize_clamps_both_dimensions_to_one_pixel() {
-        let resized = resized_selection(&rect(0.0), Handle::Se, (0.0, 0.0));
+        let resized = resized_selection(&rect(0.0), Handle::Se, (40.0, 60.0), (0.0, 0.0));
         assert_eq!(resized.width, 1.0);
         assert_eq!(resized.height, 1.0);
+    }
+
+    #[test]
+    fn an_off_center_grab_without_movement_keeps_the_selection() {
+        let selection = rect(0.0);
+        let resized = resized_selection(&selection, Handle::Se, (43.0, 60.0), (43.0, 60.0));
+        assert_eq!(resized.width, selection.width);
+        assert_eq!(resized.height, selection.height);
     }
 
     #[test]

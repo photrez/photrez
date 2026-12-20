@@ -178,6 +178,8 @@ pub struct LayerTransformReadout {
     pub lock_rotation: bool,
     /// A Background refuses size edits even when an axis lock is cleared.
     pub background: bool,
+    /// Either flip flag is set; Reset clears them.
+    pub flipped: bool,
 }
 
 impl LayerTransformReadout {

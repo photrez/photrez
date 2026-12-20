@@ -177,6 +177,7 @@ impl App {
             lock_position: effective_lock_position(&layer),
             lock_rotation: effective_lock_rotation(&layer),
             background: layer.is_background.unwrap_or(false),
+            flipped: layer.transform.flip_h || layer.transform.flip_v,
         })
     }
 
@@ -686,6 +687,13 @@ impl App {
                 next.x += dx;
                 next.y += dy;
                 self.snap_guides = guides;
+            }
+            // Snapping may pull the locked axis: project back onto the Shift axis.
+            if shift {
+                let (dx, dy) =
+                    constrained_move_delta(next.x - drag.start.x, next.y - drag.start.y, true);
+                next.x = drag.start.x + dx;
+                next.y = drag.start.y + dy;
             }
         }
         if let Some(state) = self.transform_drag.as_mut() {
