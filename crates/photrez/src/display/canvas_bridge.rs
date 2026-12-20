@@ -974,14 +974,12 @@ fn canvas_element_inner(
             if let Some(preview) = &overlay.shape_preview
                 && let Some(destination) =
                     doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, preview.rect)
-                && let Some(image) =
-                    render_image_from_rgba(preview.width, preview.height, &preview.rgba)
             {
                 let _ = window.paint_image(
                     destination,
                     destination,
                     Corners::default(),
-                    image,
+                    preview.image.clone(),
                     0,
                     false,
                 );

@@ -156,6 +156,7 @@ impl App {
     pub(crate) fn cancel_canvas_gesture(&mut self, cx: &mut Context<Self>) {
         self.stop_edge_scroll();
         self.clear_brush_axis();
+        self.clear_shape_preview();
         self.alt_sampling = false;
         self.brush_adjust = None;
         self.cancel_move_marquee(cx);
@@ -193,6 +194,7 @@ impl App {
     }
 
     fn finish_pointer_gesture(&mut self, pending: PendingGesture, cx: &mut Context<Self>) {
+        self.clear_shape_preview();
         if pending.crop_modern_create {
             self.snap_guides.clear();
         }
@@ -633,7 +635,8 @@ impl App {
                 }
             }
         }
-        if self.state.read(cx).active_tool == ToolId::Move
+        let handle_tool = self.state.read(cx).active_tool;
+        if matches!(handle_tool, ToolId::Move | ToolId::Shape)
             && self.state.read(cx).show_transform_controls
             && let (Some(position), Some((doc_w, doc_h))) = (
                 self.hover_pos,
@@ -648,6 +651,7 @@ impl App {
                 self.active_camera(),
             )
             && let Ok((_, layer)) = self.selected_layer_for_cursor(cx)
+            && (handle_tool == ToolId::Move || matches!(layer.layer_type, LayerType::Shape))
             && crate::app::transform_geometry::layer_can_transform(&layer)
         {
             let zoom = self

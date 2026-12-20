@@ -1,6 +1,6 @@
 //! The Move rotate hover and the cursor it requests.
 
-use super::canvas_input::{page, unlock_background_transform};
+use super::canvas_input::{drag_doc, page, unlock_background_transform};
 use super::*;
 use crate::state::ToolId;
 use gpui_kit::test::TestWindowExt as _;
@@ -162,6 +162,85 @@ fn a_menu_over_the_canvas_releases_the_rotate_cursor(cx: &mut gpui_kit::TestAppC
             crate::app::cursor::take_last_request_for_test(),
             Some((false, 0)),
             "the menu releases the canvas rotate cursor"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn shape_rotate_hover_uses_the_selected_shape_frame(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        new_doc(&content, cx, 400, 300);
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.active_tool = ToolId::Shape);
+        });
+        window.render_frame(cx);
+        drag_doc(window, (400, 300), (5.0, 100.0), (100.0, 200.0), cx);
+
+        let (bounds, placement) = page(window, (400, 300));
+        let outside = super::canvas_input::window_point(bounds, placement, (400, 300), -5.0, 150.0);
+        let _ = crate::app::cursor::take_last_request_for_test();
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: outside,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
+            crate::input_policy::CursorPolicy::Rotate,
+            "the Shape tool reports the rotate handle on its selected shape"
+        );
+        let direction = content
+            .update(cx, |app, cx| app.rotate_cursor_direction(cx))
+            .expect("the rotate hover has a direction");
+        assert_eq!(
+            crate::app::cursor::take_last_request_for_test(),
+            Some((true, direction)),
+            "the Shape rotate hover asks for the native cursor"
+        );
+        #[cfg(not(windows))]
+        assert!(
+            content
+                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
+                .is_some(),
+            "the rotate sprite paints where no native cursor exists"
+        );
+        #[cfg(windows)]
+        assert!(
+            content
+                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
+                .is_none(),
+            "the native cursor replaces the sprite"
+        );
+
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: outside,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let drag = content
+            .read(cx)
+            .transform_drag_for_test()
+            .expect("a handle hit outside the page starts a transform");
+        assert!(
+            matches!(drag.mode, crate::app::transform_move::TransformMode::Rotate),
+            "the outside press rotates"
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: outside,
+                ..Default::default()
+            }),
+            cx,
         );
     })
     .expect("test window remains open");

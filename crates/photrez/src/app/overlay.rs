@@ -131,8 +131,10 @@ impl App {
         // The Move tool paints the same rotate sprite on a rotate hover, so
         // the pointer reads as a rotation rather than a crosshair. Windows
         // uses the native cursor instead, so the sprite would double it.
-        if state.active_tool == crate::state::ToolId::Move
-            && state.show_transform_controls
+        if matches!(
+            state.active_tool,
+            crate::state::ToolId::Move | crate::state::ToolId::Shape
+        ) && state.show_transform_controls
             && self.pan.is_none()
             && !self.space_pressed
             && !crate::app::cursor::native_rotate_available()
@@ -144,6 +146,11 @@ impl App {
                     .map(|document| document.canvas.dimensions()),
             )
             && let Ok((_, layer)) = self.selected_layer_for_cursor(cx)
+            && (state.active_tool == crate::state::ToolId::Move
+                || matches!(
+                    layer.layer_type,
+                    photrez_core::document::content::LayerType::Shape
+                ))
             && crate::app::transform_geometry::layer_can_transform(&layer)
         {
             let zoom = self
@@ -271,29 +278,12 @@ impl App {
                 radial: state.gradient_radial,
             });
         }
-        if let Some(pending) = self
-            .pending_gesture
-            .as_ref()
-            .filter(|gesture| gesture.tool == crate::state::ToolId::Shape)
-        {
-            let rect = crate::app::canvas_input::drag_rect(
-                pending.start,
-                pending.last,
-                pending.shift,
-                pending.alt,
-            );
-            let params = self.shape_params_for_rect(rect, cx);
-            if let Some((width, height, rgba)) =
-                photrez_core::render::rasterize_shape_preview(&params)
-            {
-                overlay.shape_preview = Some(crate::display::canvas_bridge::ShapePreview {
-                    rect: (rect.0, rect.1, f64::from(width), f64::from(height)),
-                    width,
-                    height,
-                    rgba,
-                });
+        overlay.shape_preview = self.shape_preview_cache.as_ref().map(|(key, image)| {
+            crate::display::canvas_bridge::ShapePreview {
+                rect: key.rect,
+                image: image.clone(),
             }
-        }
+        });
         if let Some(pending) = self
             .pending_gesture
             .as_ref()
@@ -522,6 +512,56 @@ impl App {
             crosshair: cursor.crosshair,
         })
     }
+    /// Rasterize the pending Shape drag once per rect/params change; replaced images retire.
+    pub(crate) fn refresh_shape_preview(&mut self, cx: &Context<Self>) {
+        let Some(pending) = self
+            .pending_gesture
+            .as_ref()
+            .filter(|gesture| gesture.tool == crate::state::ToolId::Shape)
+        else {
+            self.clear_shape_preview();
+            return;
+        };
+        let rect = crate::app::canvas_input::drag_rect(
+            pending.start,
+            pending.last,
+            pending.shift,
+            pending.alt,
+        );
+        let key = crate::display::canvas_bridge::ShapePreviewKey {
+            document_id: self
+                .active_document
+                .as_ref()
+                .map(|document| document.doc_id.clone())
+                .unwrap_or_default(),
+            rect,
+            params: self.shape_params_for_rect(rect, cx),
+        };
+        if self
+            .shape_preview_cache
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == key)
+        {
+            return;
+        }
+        let image = photrez_core::render::rasterize_shape_preview(&key.params).and_then(
+            |(width, height, rgba)| {
+                crate::display::canvas_bridge::render_image_from_rgba(width, height, &rgba)
+            },
+        );
+        if let Some((_, replaced)) = self.shape_preview_cache.take() {
+            self.retired_textures.push(replaced);
+        }
+        self.shape_preview_cache = image.map(|image| (key, image));
+    }
+
+    /// Drop the cached Shape drag preview and retire its texture.
+    pub(crate) fn clear_shape_preview(&mut self) {
+        if let Some((_, image)) = self.shape_preview_cache.take() {
+            self.retired_textures.push(image);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn hover_highlight_for_test(&self, cx: &Context<Self>) -> Option<[[f64; 2]; 4]> {
         self.canvas_overlay(cx).hover_highlight
@@ -547,12 +587,18 @@ impl App {
     }
     #[cfg(test)]
     pub(crate) fn shape_preview_for_test(
-        &self,
+        &mut self,
         cx: &Context<Self>,
     ) -> Option<(f64, f64, f64, f64)> {
-        self.canvas_overlay(cx)
-            .shape_preview
-            .map(|preview| preview.rect)
+        self.refresh_shape_preview(cx);
+        self.shape_preview_cache.as_ref().map(|(key, _)| key.rect)
+    }
+    #[cfg(test)]
+    pub(crate) fn shape_preview_image_ptr_for_test(&mut self, cx: &Context<Self>) -> Option<usize> {
+        self.refresh_shape_preview(cx);
+        self.shape_preview_cache
+            .as_ref()
+            .map(|(_, image)| std::sync::Arc::as_ptr(image) as usize)
     }
     #[cfg(test)]
     pub(crate) fn text_box_preview_for_test(

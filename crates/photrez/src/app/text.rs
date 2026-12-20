@@ -82,7 +82,10 @@ impl App {
             .iter()
             .find(|layer| layer.id == core_id)
             .filter(|layer| {
-                matches!(layer.layer_type, LayerType::Text) && layer.text_data.is_some()
+                matches!(layer.layer_type, LayerType::Text)
+                    && layer.text_data.is_some()
+                    && !layer.locked
+                    && layer.is_background != Some(true)
             })
             .map(|layer| layer.as_ref().clone())
     }
@@ -157,6 +160,14 @@ impl App {
             self.text_edit_paste(cx);
             return true;
         }
+        if control && key == "c" {
+            self.text_edit_copy(cx);
+            return true;
+        }
+        if control && key == "x" {
+            self.text_edit_cut(cx);
+            return true;
+        }
         if key == "escape" {
             let _ = self.cancel_text_edit(cx);
             return true;
@@ -177,7 +188,12 @@ impl App {
                     .key_char
                     .clone()
                     .unwrap_or_else(|| event.keystroke.key.clone());
-                if typed.chars().count() == 1 && !typed.chars().any(char::is_control) {
+                // A chord key must never reach the buffer as text.
+                if !control
+                    && !modifiers.alt
+                    && typed.chars().count() == 1
+                    && !typed.chars().any(char::is_control)
+                {
                     self.text_edit_insert(&typed, cx);
                 }
             }
@@ -242,6 +258,33 @@ impl App {
             return;
         }
         self.text_edit_insert(&text, cx);
+    }
+
+    /// The selected text, or nothing when the caret alone is active.
+    fn selected_text(&self, cx: &Context<Self>) -> Option<String> {
+        let session = self.state.read(cx).text_edit.as_ref()?;
+        let (start, end) = selection_range(session)?;
+        Some(session.content[start..end].to_string())
+    }
+
+    fn text_edit_copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text(cx) {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+        }
+    }
+
+    fn text_edit_cut(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.selected_text(cx) else {
+            return;
+        };
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+        self.text_edit_update(cx, |session| {
+            if let Some((start, end)) = selection_range(session) {
+                session.content.replace_range(start..end, "");
+                session.caret = start;
+                session.selection_anchor = None;
+            }
+        });
     }
 
     /// Undo (or redo) inside the live text session; true when the buffer changed.

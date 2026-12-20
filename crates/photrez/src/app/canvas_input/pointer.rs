@@ -23,6 +23,24 @@ impl App {
         }
     }
 
+    /// Start a Shape-tool transform on the selected shape's handles or frame.
+    fn begin_shape_transform_at(&mut self, point: (f64, f64), cx: &mut Context<Self>) -> bool {
+        let shape_selected = self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
+            matches!(
+                layer.layer_type,
+                photrez_core::document::content::LayerType::Shape
+            )
+        });
+        if !shape_selected {
+            return false;
+        }
+        let zoom = self
+            .effective_camera()
+            .map(|camera| f64::from(camera.zoom))
+            .unwrap_or(1.0);
+        self.begin_transform_drag(point, zoom, cx)
+    }
+
     pub(crate) fn canvas_pointer_down(
         &mut self,
         event: &MouseDownEvent,
@@ -245,6 +263,16 @@ impl App {
             }
             return;
         }
+        if tool == ToolId::Shape
+            && mapped.is_none()
+            && !event.modifiers.shift
+            && !event.modifiers.control
+            && !event.modifiers.alt
+            && let Some(point) = free_mapped
+            && self.begin_shape_transform_at(point, cx)
+        {
+            return;
+        }
         let Some((x, y)) = mapped else {
             return;
         };
@@ -267,38 +295,19 @@ impl App {
         if event.click_count >= 2
             && matches!(tool, ToolId::Move | ToolId::Selection)
             && let Some(core_id) = self.layer_hit_at(x, y)
+            && let Some(layer) = self.text_layer_for_edit(&core_id)
+            && let Some(text_data) = layer.text_data.clone()
         {
-            let text_layer = self.active_document.as_ref().and_then(|document| {
-                self.sessions
-                    .get(&document.doc_id)
-                    .map(|session| session.loaded_document().content_snapshot())
-                    .and_then(|content| {
-                        content
-                            .layers
-                            .iter()
-                            .find(|layer| layer.id == core_id)
-                            .filter(|layer| {
-                                matches!(layer.layer_type, LayerType::Text)
-                                    && layer.text_data.is_some()
-                            })
-                            .cloned()
-                    })
-            });
-            if let Some(layer) = text_layer {
-                let Some(text_data) = layer.text_data.clone() else {
-                    return;
-                };
-                self.move_auto_select_click(x, y, false, cx);
-                self.select_canvas_tool(ToolId::Text, cx);
-                self.begin_text_edit_existing(
-                    layer.id.clone(),
-                    layer.transform.x,
-                    layer.transform.y,
-                    text_data,
-                    cx,
-                );
-                return;
-            }
+            self.move_auto_select_click(x, y, false, cx);
+            self.select_canvas_tool(ToolId::Text, cx);
+            self.begin_text_edit_existing(
+                layer.id.clone(),
+                layer.transform.x,
+                layer.transform.y,
+                text_data,
+                cx,
+            );
+            return;
         }
         if tool == ToolId::Crop
             && let Some(rect) = self.state.read(cx).crop.rect
@@ -437,36 +446,13 @@ impl App {
                 } else {
                     None
                 };
-                // Shape direct manipulation: a press on the selected shape's frame drags it.
                 if tool == ToolId::Shape
                     && !event.modifiers.shift
                     && !event.modifiers.control
                     && !event.modifiers.alt
-                    && self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
-                        matches!(
-                            layer.layer_type,
-                            photrez_core::document::content::LayerType::Shape
-                        )
-                    })
+                    && self.begin_shape_transform_at((x, y), cx)
                 {
-                    let zoom = self
-                        .effective_camera()
-                        .map(|camera| f64::from(camera.zoom))
-                        .unwrap_or(1.0);
-                    let handle = if self.state.read(cx).show_transform_controls {
-                        self.active_frame_handle_at((x, y), zoom, cx)
-                    } else {
-                        None
-                    };
-                    if handle.is_some_and(|handle| {
-                        handle != crate::app::transform_geometry::Handle::Move
-                    }) && self.begin_transform_drag((x, y), zoom, cx)
-                    {
-                        return;
-                    }
-                    if self.begin_transform_drag((x, y), zoom, cx) {
-                        return;
-                    }
+                    return;
                 }
                 self.pending_gesture = Some(PendingGesture {
                     tool,
@@ -843,10 +829,19 @@ impl App {
                 self.native_ring_active = false;
             }
         }
-        if (tool == ToolId::Crop && self.state.read(cx).crop.rect.is_some()) || tool == ToolId::Move
+        let shape_rotates = tool == ToolId::Shape
+            && self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
+                matches!(
+                    layer.layer_type,
+                    photrez_core::document::content::LayerType::Shape
+                )
+            });
+        if (tool == ToolId::Crop && self.state.read(cx).crop.rect.is_some())
+            || tool == ToolId::Move
+            || shape_rotates
         {
-            let rotate =
-                matches!(tool, ToolId::Crop | ToolId::Move) && policy == CursorPolicy::Rotate;
+            let rotate = matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
+                && policy == CursorPolicy::Rotate;
             let direction = if rotate {
                 self.rotate_cursor_direction(cx).unwrap_or(0)
             } else {
@@ -1143,6 +1138,8 @@ impl App {
             // inside the surface but off the page keeps its last page point.
             if inside_surface {
                 self.finish_pointer_gesture(pending, cx);
+            } else {
+                self.clear_shape_preview();
             }
             return;
         }

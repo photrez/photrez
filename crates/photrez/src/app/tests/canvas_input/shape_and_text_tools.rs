@@ -552,3 +552,196 @@ fn typography_controls_are_wired_and_font_is_honest(cx: &mut gpui_kit::TestAppCo
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn text_chords_copy_cut_and_never_insert(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        open_committed_text(window, &content, cx, "ab");
+        window.press("ctrl-a", cx);
+        window.press("ctrl-c", cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("ab"),
+            "Ctrl+C copies the selection"
+        );
+        window.press("ctrl-x", cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some(""),
+            "Ctrl+X removes the selection"
+        );
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("ab"),
+            "Ctrl+X also copies"
+        );
+        window.press("ctrl-v", cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some("ab")
+        );
+        window.press("ctrl-b", cx);
+        window.press("alt-q", cx);
+        assert_eq!(
+            content.read(cx).text_edit_content_for_test(cx).as_deref(),
+            Some("ab"),
+            "a chord or an Alt key never inserts its letter"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn text_transform_fields_read_and_scale_the_ink_frame(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        open_committed_text(window, &content, cx, "W");
+        let layer = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("the text layer is selected")
+            .1;
+        let (ink_w, ink_h) = crate::app::transform_geometry::layer_frame_size(&layer);
+        let readout = content
+            .read(cx)
+            .transform_readout(cx)
+            .expect("the text layer has a readout");
+        assert_eq!(readout.width, ink_w * layer.transform.scale_x);
+        assert_eq!(readout.height, ink_h * layer.transform.scale_y);
+        assert!(
+            readout.width < 200.0,
+            "the frame is the ink, not the canvas"
+        );
+
+        content.update(cx, |app, cx| {
+            app.set_transform_field("prop-w", ink_w * 2.0, cx)
+                .expect("width edit applies");
+        });
+        let scaled = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("the text layer stays selected")
+            .1;
+        assert!(
+            (scaled.transform.scale_x - 2.0).abs() < 1e-6,
+            "a width edit scales against the ink frame: {}",
+            scaled.transform.scale_x
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_text_style_edit_reaches_the_live_session(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        open_committed_text(window, &content, cx, "a");
+        content.update(cx, |app, cx| {
+            app.set_text_font_weight(700.0, cx)
+                .expect("the weight edit applies");
+        });
+        let session = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .text_edit
+            .clone()
+            .expect("the session is open");
+        assert_eq!(
+            session.data.font_weight, 700.0,
+            "the live session takes the same style mutation"
+        );
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_data_for_test()
+                .map(|data| data.font_weight),
+            Some(700.0),
+            "the layer keeps it too"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn the_shape_preview_texture_is_reused_and_retired(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        let retired_before = content.read(cx).retired_texture_count_for_test();
+        press(window, (w, h), (10.0, 10.0), modifiers(false, false), cx);
+        drag_to(window, (w, h), (60.0, 40.0), modifiers(false, false), cx);
+        let first = content
+            .update(cx, |app, cx| app.shape_preview_image_ptr_for_test(cx))
+            .expect("the drag has a preview image");
+        drag_to(window, (w, h), (60.0, 40.0), modifiers(false, false), cx);
+        let second = content
+            .update(cx, |app, cx| app.shape_preview_image_ptr_for_test(cx))
+            .expect("the drag keeps its preview image");
+        assert_eq!(first, second, "an unchanged preview reuses its texture");
+        drag_to(window, (w, h), (70.0, 50.0), modifiers(false, false), cx);
+        let third = content
+            .update(cx, |app, cx| app.shape_preview_image_ptr_for_test(cx))
+            .expect("the changed drag has a preview image");
+        assert_ne!(first, third, "a changed rect rebuilds the image");
+        assert!(
+            content.read(cx).retired_texture_count_for_test() > retired_before,
+            "the replaced image is retired"
+        );
+        release(window, (w, h), (70.0, 50.0), cx);
+        assert!(
+            content
+                .update(cx, |app, cx| app.shape_preview_image_ptr_for_test(cx))
+                .is_none(),
+            "pointer-up clears the cached preview"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_locked_text_layer_is_not_an_edit_target(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        open_committed_text(window, &content, cx, "a");
+        content.update(cx, |app, cx| {
+            app.commit_text_edit(cx).expect("the text commits");
+        });
+        let layer_id = content
+            .read(cx)
+            .text_layer_id_for_test()
+            .expect("the text layer exists");
+        assert!(
+            content.read(cx).text_layer_for_edit(&layer_id).is_some(),
+            "an unlocked text layer is editable"
+        );
+        content.update(cx, |app, cx| app.toggle_layer_locked(layer_id.clone(), cx));
+        assert!(
+            content.read(cx).text_layer_for_edit(&layer_id).is_none(),
+            "a locked text layer keeps rename, not text edit"
+        );
+        content.update(cx, |app, cx| app.toggle_layer_locked(layer_id.clone(), cx));
+        assert!(
+            content.read(cx).text_layer_for_edit(&layer_id).is_some(),
+            "unlocking restores the edit target"
+        );
+    })
+    .expect("test window remains open");
+}

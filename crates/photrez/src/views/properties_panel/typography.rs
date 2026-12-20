@@ -252,7 +252,7 @@ pub(super) fn typography_section(
                             "Auto Width".to_string() // i18n-exempt: not in catalog
                         },
                         &["Auto Width", "Fixed Box"], // i18n-exempt: not in catalog
-                        usize::from(area_active),
+                        box_mode_active(open, cursor, area_active),
                         open == Some("prop-text-box-mode"),
                         panel_bounds.clone(),
                         cx,
@@ -349,4 +349,30 @@ pub(super) fn typography_section(
                 .into_any_element(),
             ]),
         )
+}
+
+/// The highlighted box-mode row: the keyboard cursor while the list is open.
+fn box_mode_active(open: Option<&str>, cursor: usize, area_active: bool) -> usize {
+    if open == Some("prop-text-box-mode") {
+        cursor
+    } else {
+        usize::from(area_active)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::box_mode_active;
+
+    #[test]
+    fn the_open_box_mode_list_highlights_the_keyboard_cursor() {
+        assert_eq!(box_mode_active(None, 0, true), 1);
+        assert_eq!(box_mode_active(None, 0, false), 0);
+        assert_eq!(
+            box_mode_active(Some("prop-text-box-mode"), 0, true),
+            0,
+            "the arrow cursor wins while the list is open"
+        );
+        assert_eq!(box_mode_active(Some("prop-text-box-mode"), 1, false), 1);
+    }
 }

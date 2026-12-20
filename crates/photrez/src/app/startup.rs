@@ -428,6 +428,7 @@ impl App {
             pending_bridge_consent: false,
             file_io,
             retired_textures: Vec::new(),
+            shape_preview_cache: None,
             canvas_refresh_active: false,
             canvas_refresh_generation: 0,
             projection_cache: None,

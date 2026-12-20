@@ -733,6 +733,14 @@ impl App {
         if data == before {
             return Ok(());
         }
+        let committed = data.clone();
+        // Keep the live editor on the same style snapshot as the layer.
+        let session_targets_layer = self
+            .state
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .is_some_and(|session| session.layer_id == layer.id);
         self.apply_core_command(
             &doc_id,
             Command::SetLayerParams {
@@ -743,7 +751,16 @@ impl App {
             },
             true,
             cx,
-        )
+        )?;
+        if session_targets_layer {
+            self.state.update(cx, |state, _| {
+                if let Some(session) = state.text_edit.as_mut() {
+                    session.data = committed.clone();
+                }
+            });
+            self.refresh_text_preview(cx);
+        }
+        Ok(())
     }
 
     fn sync_text_defaults(
