@@ -682,7 +682,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
-        if layer.locked {
+        if layer.locked || layer.is_background == Some(true) {
             return Ok(());
         }
         let mut transform = layer.transform.clone();

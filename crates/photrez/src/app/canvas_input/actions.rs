@@ -204,6 +204,7 @@ impl App {
             }
         }
         self.cancel_canvas_gesture(cx);
+        self.clear_brush_anchor();
         self.crop_straighten_document_id = None;
         self.selection_edit_mode = false;
         // Entering Crop with no pending frame opens the default frame

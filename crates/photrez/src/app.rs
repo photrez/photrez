@@ -425,6 +425,8 @@ pub struct App {
     /// The stroke start in document and screen space, for the Shift axis lock.
     brush_stroke_start: Option<(f64, f64)>,
     brush_stroke_start_screen: Option<(f32, f32)>,
+    /// Where the last committed brush stroke ended, for Shift-click continuity.
+    brush_anchor: Option<canvas_input::BrushAnchor>,
     /// A brush preview waiting for the next frame. The first move of a frame
     /// pushes now; moves that arrive before that render coalesce into one
     /// flush through the frame callback.

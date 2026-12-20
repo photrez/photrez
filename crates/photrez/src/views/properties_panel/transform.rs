@@ -233,7 +233,16 @@ pub(super) fn section(
                             .iter()
                             .zip(ACTION_HANDLERS)
                             .map(|(&(svg, key), (id, action))| {
-                                wired_action_button(svg, id, String::from(t!(key)), cx, *action)
+                                let enabled = readout
+                                    .is_some_and(|readout| !readout.locked && !readout.background);
+                                wired_action_button(
+                                    svg,
+                                    id,
+                                    String::from(t!(key)),
+                                    enabled,
+                                    cx,
+                                    *action,
+                                )
                             }),
                     ),
                 )

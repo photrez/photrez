@@ -140,8 +140,6 @@ pub(super) fn gradient_items(
             s.select_cursor,
         )
     };
-    let fg = crate::palette::hsla(fg_color);
-    let bg = crate::palette::hsla(bg_color);
     let (from, to) = gradient_preview(fg_color, bg_color, fg_transparent, reverse);
     let type_active = if open == Some("opt-gradient-type") {
         cursor
@@ -204,13 +202,9 @@ pub(super) fn gradient_items(
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(GAP))
-                    .child(round_swatch(fg))
+                    .child(round_swatch(from))
                     .child(gradient_strip(from, to))
-                    .child(round_swatch(if fg_transparent {
-                        Hsla { a: 0.0, ..bg }
-                    } else {
-                        bg
-                    })),
+                    .child(round_swatch(to)),
             )
             .child(reverse_button(reverse, cx)),
     )

@@ -168,7 +168,13 @@ fn move_items(
             cx,
         ))
         .when(show_main_controls(), |el| {
-            el.child(main_controls(gates.x, gates.y, gates.rotation, cx))
+            el.child(main_controls(
+                gates.x,
+                gates.y,
+                gates.rotation,
+                gates.flip,
+                cx,
+            ))
         });
     if show_more_dropdown() {
         *more = Some(move_more_dropdown(state, more_open, gates, cx));
@@ -182,6 +188,7 @@ struct MoveGates {
     x: bool,
     y: bool,
     rotation: bool,
+    flip: bool,
 }
 
 impl MoveGates {
@@ -191,12 +198,14 @@ impl MoveGates {
                 x: false,
                 y: false,
                 rotation: false,
+                flip: false,
             };
         };
         Self {
             x: readout.editable('x'),
             y: readout.editable('y'),
             rotation: readout.editable('r'),
+            flip: !readout.locked && !readout.background,
         }
     }
 
@@ -257,7 +266,6 @@ fn move_more_dropdown(
                 cx,
                 align_clicked(5),
             )),
-        !gates.x && !gates.y,
     );
     let flip_section = overflow_section(
         overflow_caption(&String::from(t!("properties.flip"))),
@@ -265,18 +273,17 @@ fn move_more_dropdown(
             .child(overflow_icon_button(
                 "opt-move-flip-h",
                 icons::FLIP_H,
-                gates.x,
+                gates.flip,
                 cx,
                 flip_clicked(true),
             ))
             .child(overflow_icon_button(
                 "opt-move-flip-v",
                 icons::FLIP_V,
-                gates.y,
+                gates.flip,
                 cx,
                 flip_clicked(false),
             )),
-        !gates.x && !gates.y,
     );
     let body = gpui_kit::base::v_flex()
         .gap(px(ITEM_GAP))
@@ -295,16 +302,11 @@ fn move_more_dropdown(
     more_dropdown_overflow(open, state, cx, body)
 }
 
-fn overflow_section(caption: Div, body: impl IntoElement, locked: bool) -> Div {
-    let section = gpui_kit::base::v_flex()
+fn overflow_section(caption: Div, body: impl IntoElement) -> Div {
+    gpui_kit::base::v_flex()
         .gap(px(ITEM_GAP))
         .child(caption)
-        .child(body);
-    if locked {
-        section.opacity(0.3)
-    } else {
-        section
-    }
+        .child(body)
 }
 
 pub(super) fn selection_field_value(value: f64) -> String {
@@ -449,6 +451,7 @@ fn selection_items(
         })
         .when(show_main_controls(), |el| {
             el.child(divider()).child(selection_inline_actions(
+                state,
                 has_copyable_selection,
                 has_selection_clipboard,
                 committed.is_some(),
@@ -470,6 +473,7 @@ fn selection_items(
 
 /// The inline clipboard row at >=880 px, gated like the overflow rows.
 fn selection_inline_actions(
+    state: &gpui_kit::Entity<AppState>,
     has_copyable_selection: bool,
     has_selection_clipboard: bool,
     has_selection: bool,
@@ -483,47 +487,89 @@ fn selection_inline_actions(
         .flex_shrink_0()
         .items_center()
         .gap(px(ITEM_GAP))
-        .child(overflow_icon_button(
+        .child(tooltip(
+            state,
             "opt-sel-cut",
-            icons::SLICE,
-            has_copyable_selection,
+            String::from(t!("menus.items.cut")),
+            Some("Ctrl+X"),
             cx,
-            |app, cx| app.cut_selection_action(&CutSelectionAction, cx),
+            overflow_icon_button(
+                "opt-sel-cut",
+                icons::SLICE,
+                has_copyable_selection,
+                cx,
+                |app, cx| app.cut_selection_action(&CutSelectionAction, cx),
+            ),
         ))
-        .child(overflow_icon_button(
+        .child(tooltip(
+            state,
             "opt-sel-copy",
-            icons::COPY,
-            has_copyable_selection,
+            String::from(t!("menus.items.copy")),
+            Some("Ctrl+C"),
             cx,
-            |app, cx| app.copy_selection_action(&CopySelectionAction, cx),
+            overflow_icon_button(
+                "opt-sel-copy",
+                icons::COPY,
+                has_copyable_selection,
+                cx,
+                |app, cx| app.copy_selection_action(&CopySelectionAction, cx),
+            ),
         ))
-        .child(overflow_icon_button(
+        .child(tooltip(
+            state,
             "opt-sel-paste",
-            icons::SQUARE_DASHED,
-            has_selection_clipboard,
+            String::from(t!("menus.items.paste")),
+            Some("Ctrl+V"),
             cx,
-            |app, cx| app.paste_selection_action(&PasteSelectionAction, cx),
+            overflow_icon_button(
+                "opt-sel-paste",
+                icons::SQUARE_DASHED,
+                has_selection_clipboard,
+                cx,
+                |app, cx| app.paste_selection_action(&PasteSelectionAction, cx),
+            ),
         ))
-        .child(overflow_icon_button(
+        .child(tooltip(
+            state,
             "opt-sel-invert",
-            icons::FLIP_H,
-            has_selection,
+            String::from(t!("menus.items.invertSelection")),
+            Some("Ctrl+Shift+I"),
             cx,
-            |app, cx| app.invert_selection_action(&InvertSelectionAction, cx),
+            overflow_icon_button(
+                "opt-sel-invert",
+                icons::FLIP_H,
+                has_selection,
+                cx,
+                |app, cx| app.invert_selection_action(&InvertSelectionAction, cx),
+            ),
         ))
-        .child(overflow_icon_button(
+        .child(tooltip(
+            state,
             "opt-sel-delete",
-            icons::TRASH,
-            has_selection,
+            String::from(t!("tools.options.deleteSelection")),
+            Some("Delete"),
             cx,
-            delete_selection_clicked,
+            overflow_icon_button(
+                "opt-sel-delete",
+                icons::TRASH,
+                has_selection,
+                cx,
+                delete_selection_clicked,
+            ),
         ))
-        .child(overflow_icon_button(
+        .child(tooltip(
+            state,
             "opt-sel-deselect",
-            icons::X,
-            has_selection,
+            String::from(t!("menus.items.deselect")),
+            Some("Ctrl+D"),
             cx,
-            |app, cx| app.deselect_action(&DeselectAction, cx),
+            overflow_icon_button(
+                "opt-sel-deselect",
+                icons::X,
+                has_selection,
+                cx,
+                |app, cx| app.deselect_action(&DeselectAction, cx),
+            ),
         ))
 }
 

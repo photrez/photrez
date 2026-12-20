@@ -122,6 +122,7 @@ impl App {
     }
 
     fn history_action(&mut self, undo: bool, cx: &mut Context<Self>) {
+        self.clear_brush_anchor();
         match self.step_history(undo, cx) {
             Ok(true) => self.set_status_error(None, cx),
             Ok(false) => {}

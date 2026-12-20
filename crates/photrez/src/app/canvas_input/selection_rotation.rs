@@ -30,26 +30,16 @@ impl App {
         if selection.inverted.unwrap_or(false) {
             return false;
         }
-        let scale = self
+        let zoom = self
             .effective_camera()
             .map(|camera| f64::from(camera.zoom))
             .unwrap_or(1.0);
-        if !scale.is_finite() || scale <= 0.0 {
+        if !zoom.is_finite() || zoom <= 0.0 {
             return false;
         }
-        let (top_mid, normal) = crate::app::transform_geometry::selection_pin(
-            selection.x,
-            selection.y,
-            selection.width,
-            selection.height,
-            selection.angle,
-        );
-        let pin = (
-            top_mid.x + normal.x * 24.0 / scale,
-            top_mid.y + normal.y * 24.0 / scale,
-        );
-        let (dx, dy) = (point.0 - pin.0, point.1 - pin.1);
-        if (dx * dx + dy * dy).sqrt() > 12.0 / scale {
+        if selection_handle_at(&selection, point, zoom)
+            != Some(crate::app::transform_geometry::Handle::Rotate)
+        {
             return false;
         }
         let center = crate::app::transform_geometry::Point {
@@ -138,13 +128,28 @@ impl App {
     }
 }
 
-/// The Ctrl+T handle under a document point, at the painted square sizes.
-fn selection_handle_at(
+/// The Ctrl+T handle under a document point: pin, corner and edge hit radii.
+pub(crate) fn selection_handle_at(
     selection: &SelectionState,
     point: (f64, f64),
     zoom: f64,
 ) -> Option<crate::app::transform_geometry::Handle> {
-    use crate::app::transform_geometry::{Handle, Point, rotate_point};
+    use crate::app::transform_geometry::{Handle, Point, rotate_point, selection_pin};
+    let zoom = zoom.max(f64::EPSILON);
+    let (top_mid, normal) = selection_pin(
+        selection.x,
+        selection.y,
+        selection.width,
+        selection.height,
+        selection.angle,
+    );
+    let pin = (
+        top_mid.x + normal.x * 24.0 / zoom,
+        top_mid.y + normal.y * 24.0 / zoom,
+    );
+    if (point.0 - pin.0).hypot(point.1 - pin.1) <= 12.0 / zoom {
+        return Some(Handle::Rotate);
+    }
     let center = Point {
         x: selection.x + selection.width / 2.0,
         y: selection.y + selection.height / 2.0,
@@ -159,7 +164,6 @@ fn selection_handle_at(
     );
     let (left, top) = (selection.x, selection.y);
     let (right, bottom) = (left + selection.width, top + selection.height);
-    let zoom = zoom.max(f64::EPSILON);
     let corners = [
         (Handle::Nw, left, top),
         (Handle::Ne, right, top),
@@ -255,7 +259,9 @@ impl App {
             .effective_camera()
             .map(|camera| f64::from(camera.zoom))
             .unwrap_or(1.0);
-        let Some(handle) = selection_handle_at(&selection, point, zoom) else {
+        let Some(handle) = selection_handle_at(&selection, point, zoom)
+            .filter(|handle| *handle != crate::app::transform_geometry::Handle::Rotate)
+        else {
             return false;
         };
         self.selection_resize_drag = Some(SelectionResizeDrag {

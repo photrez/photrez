@@ -707,15 +707,14 @@ fn canvas_element_inner(
                         [top_mid.x, top_mid.y],
                     );
                     if let Some(top) = mapped_top {
-                        let scale = (w / doc_w).max(1e-6);
                         let unit = (normal.x as f32, normal.y as f32);
                         let anchor = (
                             f32::from(top.x) + unit.0 * 4.0,
                             f32::from(top.y) + unit.1 * 4.0,
                         );
                         let pin = (
-                            f32::from(top.x) + unit.0 * 24.0 * scale,
-                            f32::from(top.y) + unit.1 * 24.0 * scale,
+                            f32::from(top.x) + unit.0 * 24.0,
+                            f32::from(top.y) + unit.1 * 24.0,
                         );
                         let rim = (pin.0 - unit.0 * 5.0, pin.1 - unit.1 * 5.0);
                         painted_dashed_line(window, anchor, rim, 1.0, 2.0, 2.0, color::ACCENT);

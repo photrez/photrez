@@ -83,6 +83,8 @@ mod pointer;
 mod selection_rotation;
 mod test_accessors;
 mod tool_applies;
+pub(crate) use brush_stroke::BrushAnchor;
+pub(crate) use selection_rotation::selection_handle_at;
 pub(crate) use tool_applies::{FillBackgroundAction, FillForegroundAction};
 
 impl App {
@@ -633,6 +635,30 @@ impl App {
                         Some(crate::app::crop::CropPointerTarget::Rotate) => CursorPolicy::Rotate,
                     };
                 }
+            }
+        }
+        if self.state.read(cx).active_tool == ToolId::Selection
+            && self.selection_edit_mode
+            && let (Some(position), Some(selection), Some((doc_w, doc_h))) = (
+                self.hover_pos,
+                self.committed_selection(),
+                self.active_document
+                    .as_ref()
+                    .map(|document| document.canvas.dimensions()),
+            )
+            && let Some((x, y)) = canvas_doc_coords_free(
+                position,
+                &self.canvas_bounds,
+                (doc_w, doc_h),
+                self.active_camera(),
+            )
+        {
+            let zoom = self
+                .effective_camera()
+                .map(|camera| f64::from(camera.zoom))
+                .unwrap_or(1.0);
+            if let Some(handle) = selection_handle_at(&selection, (x, y), zoom) {
+                return cursor_for_handle(handle);
             }
         }
         let handle_tool = self.state.read(cx).active_tool;

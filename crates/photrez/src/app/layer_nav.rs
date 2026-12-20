@@ -157,6 +157,7 @@ impl App {
         if open_other {
             let _ = self.commit_text_edit(cx);
         }
+        self.clear_brush_anchor();
         self.state.update(cx, |state, _| {
             if extend {
                 if !state.selected_layers.contains(&target) {

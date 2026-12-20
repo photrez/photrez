@@ -1238,3 +1238,50 @@ fn scale_factor_change_keeps_the_bar_in_logical_pixels(cx: &mut gpui_kit::TestAp
     })
     .expect("scaled window remains open");
 }
+
+/// The six inline selection actions are icon-only, so each carries a tooltip.
+#[gpui_kit::test]
+fn selection_inline_actions_carry_tooltips(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1800.0);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        super::selection::set_selection(&content, cx, 10.0, 10.0, 100.0, 100.0);
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+    for id in [
+        "opt-sel-cut",
+        "opt-sel-copy",
+        "opt-sel-paste",
+        "opt-sel-invert",
+        "opt-sel-delete",
+        "opt-sel-deselect",
+    ] {
+        cx.update_window(window.into(), |_, window, _cx| {
+            assert!(
+                window.try_find(id).is_some(),
+                "{id} is inline at the wide layout"
+            );
+            assert!(
+                window.try_find(format!("{id}-hover")).is_some(),
+                "{id} is wrapped in its tooltip host"
+            );
+        })
+        .expect("test window remains open");
+    }
+    cx.update_window(window.into(), |_, window, cx| {
+        window.hover("opt-sel-cut", cx);
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+    settle_tooltip(cx, window, |window, _cx| {
+        assert!(
+            window.try_find("opt-sel-cut-tooltip").is_some(),
+            "hovering an inline action shows its tooltip"
+        );
+    });
+}

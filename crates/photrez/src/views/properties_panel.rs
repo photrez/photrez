@@ -669,19 +669,14 @@ fn wired_action_button(
     icon: &'static [u8],
     id: &'static str,
     label: String,
+    enabled: bool,
     cx: &Context<crate::app::App>,
     action: ActionHandler,
 ) -> impl IntoElement {
-    panel_button_shell(id)
+    let mut button = panel_button_shell(id)
         .test_support()
         .gap(px(4.0))
         .px(px(6.0))
-        .on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                let result = action(app, cx);
-                report_action(app, "Properties", result, cx);
-            }),
-        )
         .child(
             Icon::default()
                 .data(icon)
@@ -697,7 +692,18 @@ fn wired_action_button(
                 .font_family(ui::FONT_UI)
                 .text_color(color::TEXT)
                 .child(label.to_string()),
-        )
+        );
+    if enabled {
+        button = button.on_click(
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                let result = action(app, cx);
+                report_action(app, "Properties", result, cx);
+            }),
+        );
+    } else {
+        button = button.opacity(0.3);
+    }
+    button
 }
 
 /// The Quick-row button: a 14px glyph, icon only. Hover publishes the tooltip

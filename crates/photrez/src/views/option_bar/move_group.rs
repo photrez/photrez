@@ -6,6 +6,7 @@ pub(super) fn main_controls(
     x_enabled: bool,
     y_enabled: bool,
     rotation_enabled: bool,
+    flip_enabled: bool,
     cx: &Context<crate::app::App>,
 ) -> Div {
     h_flex()
@@ -15,7 +16,7 @@ pub(super) fn main_controls(
         .child(divider())
         .child(align_group(x_enabled, y_enabled, cx))
         .child(divider())
-        .child(flip_group(x_enabled, y_enabled, cx))
+        .child(flip_group(flip_enabled, cx))
         .child(divider())
         .child(reset_button(x_enabled || y_enabled || rotation_enabled, cx))
 }
@@ -25,7 +26,7 @@ pub(super) fn align_group(
     y_enabled: bool,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let mut group = h_flex()
+    h_flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(ICON_GAP))
@@ -73,19 +74,11 @@ pub(super) fn align_group(
             y_enabled,
             cx,
             align_clicked(5),
-        ));
-    if !x_enabled && !y_enabled {
-        group = group.opacity(0.3);
-    }
-    group
+        ))
 }
 
-pub(super) fn flip_group(
-    x_enabled: bool,
-    y_enabled: bool,
-    cx: &Context<crate::app::App>,
-) -> impl IntoElement {
-    let mut group = h_flex()
+pub(super) fn flip_group(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
+    h_flex()
         .flex_shrink_0()
         .items_center()
         .gap(px(ICON_GAP))
@@ -95,21 +88,17 @@ pub(super) fn flip_group(
         .child(square_icon_button(
             "Flip horizontal",
             icons::FLIP_H,
-            x_enabled,
+            enabled,
             cx,
             flip_clicked(true),
         ))
         .child(square_icon_button(
             "Flip vertical",
             icons::FLIP_V,
-            y_enabled,
+            enabled,
             cx,
             flip_clicked(false),
-        ));
-    if !x_enabled && !y_enabled {
-        group = group.opacity(0.3);
-    }
-    group
+        ))
 }
 
 /// A 24px icon button; a disabled one keeps the chrome but takes no clicks.

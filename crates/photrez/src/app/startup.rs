@@ -452,6 +452,7 @@ impl App {
             brush_axis_lock: None,
             brush_stroke_start: None,
             brush_stroke_start_screen: None,
+            brush_anchor: None,
             pending_brush_preview: false,
             brush_preview_frame_pending: false,
             brush_preview_frame_generation: 0,

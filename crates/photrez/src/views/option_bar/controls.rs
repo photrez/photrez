@@ -284,6 +284,7 @@ pub(crate) fn tooltip(
     let hover_id = id.clone();
     let mut wrapper = h_flex()
         .id(format!("{id}-hover"))
+        .test_support()
         .relative()
         .flex_shrink_0()
         .items_center()

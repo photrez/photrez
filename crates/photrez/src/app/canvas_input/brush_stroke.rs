@@ -7,7 +7,20 @@ use crate::app::transform_geometry::{
 };
 use photrez_core::document::content::Transform2D;
 
+/// Where the previous brush stroke ended, so a Shift-click can continue it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BrushAnchor {
+    pub doc_id: String,
+    pub layer_id: String,
+    pub tool: ToolId,
+    pub point: (f64, f64),
+}
+
 impl App {
+    pub(crate) fn clear_brush_anchor(&mut self) {
+        self.brush_anchor = None;
+    }
+
     /// Shift rule for the brush: once the pointer has moved 5 screen px,
     /// lock the stroke to the dominant document axis from the start point.
     pub(super) fn brush_axis_point(
@@ -84,7 +97,8 @@ impl App {
         &mut self,
         x: f64,
         y: f64,
-        eraser: bool,
+        tool: ToolId,
+        shift: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         if let Err(error) = self.ensure_canvas_current(cx) {
@@ -108,6 +122,7 @@ impl App {
                     .get_layer(&target.layer_id)
             })
             .map(|layer| layer.epoch());
+        let eraser = tool == ToolId::Eraser;
         let paint_background = eraser && target.is_background;
         let (size, hardness, color, opacity, flow, smoothing) = {
             let state = self.state.read(cx);
@@ -137,15 +152,32 @@ impl App {
             f64::from(target.width),
             f64::from(target.height),
         );
-        let stroke = brush::begin_stroke(
-            target,
-            local.x,
-            local.y,
-            size,
-            eraser && !paint_background,
-            alpha,
-            tip,
-        );
+        let anchor = self.brush_anchor.as_ref().and_then(|anchor| {
+            (shift
+                && anchor.doc_id == target.doc_id
+                && anchor.layer_id == target.layer_id
+                && anchor.tool == tool)
+                .then_some(anchor.point)
+        });
+        let stroke = match anchor {
+            Some(anchor) => brush::begin_continuation(
+                target,
+                anchor,
+                size,
+                eraser && !paint_background,
+                alpha,
+                tip,
+            ),
+            None => brush::begin_stroke(
+                target,
+                local.x,
+                local.y,
+                size,
+                eraser && !paint_background,
+                alpha,
+                tip,
+            ),
+        };
         if !self.input.begin_brush(stroke) {
             self.set_status_error(Some("Brush: a gesture is already active".into()), cx);
             false
@@ -153,7 +185,17 @@ impl App {
             // Only a started stroke owns the epoch: a refused press must not
             // overwrite the live stroke's record.
             self.brush_target_epoch = target_epoch;
-            self.stamp_active_brush(1);
+            match anchor {
+                Some(anchor) => {
+                    self.brush_stroke_start = Some(anchor);
+                    let produced = self.input.update_brush(local.x, local.y);
+                    self.stamp_active_brush(produced);
+                }
+                None => {
+                    self.brush_stroke_start = Some((x, y));
+                    self.stamp_active_brush(1);
+                }
+            }
             true
         }
     }
@@ -266,6 +308,16 @@ impl App {
         self.stamp_active_brush(pending);
         let Some(stroke) = self.input.finish_brush() else {
             return;
+        };
+        let anchor_point = {
+            let point = layer_local_to_document(
+                stroke.last.0,
+                stroke.last.1,
+                &stroke.target.transform,
+                f64::from(stroke.target.width),
+                f64::from(stroke.target.height),
+            );
+            (point.x, point.y)
         };
         let crate::input_policy::BrushStroke {
             target,
@@ -419,6 +471,18 @@ impl App {
         }
         if committed_ok {
             // The commit added history, whichever display arm ran above.
+            let tool = match self.state.read(cx).active_tool {
+                ToolId::Eraser => ToolId::Eraser,
+                ToolId::Brush => ToolId::Brush,
+                _ if eraser => ToolId::Eraser,
+                _ => ToolId::Brush,
+            };
+            self.brush_anchor = Some(BrushAnchor {
+                doc_id: doc_id.clone(),
+                layer_id: layer_id.clone(),
+                tool,
+                point: anchor_point,
+            });
             self.refresh_layer_thumbs(&doc_id);
             self.enforce_memory_policy();
         }
