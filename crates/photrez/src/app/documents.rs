@@ -76,7 +76,8 @@ impl App {
         self.clear_navigator_preview();
         self.cancel_canvas_gesture(cx);
         if self.state.read(cx).text_edit.is_some() {
-            let _ = self.commit_text_edit(cx);
+            // A refused commit keeps the draft open; do not switch away from it.
+            self.commit_text_edit(cx)?;
         }
         self.cancel_color_picker_for_document_change(cx);
         let camera = self.tab_cameras.remove(doc_id).flatten();

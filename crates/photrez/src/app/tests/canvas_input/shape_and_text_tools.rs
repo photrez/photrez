@@ -860,3 +860,53 @@ fn menu_navigation_wins_over_live_text_editing(cx: &mut gpui_kit::TestAppContext
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn a_rejected_text_draft_blocks_document_activation(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        let first = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("the first document");
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("second document");
+        });
+        let second = content
+            .read(cx)
+            .active_document_id_for_test()
+            .expect("the second document");
+        content.update(cx, |app, cx| {
+            app.activate_document(&first, cx)
+                .expect("back to the first");
+        });
+        open_committed_text(window, &content, cx, "a");
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                if let Some(session) = state.text_edit.as_mut() {
+                    session.data.font_size = 9000.0;
+                    session.content = "x".to_string();
+                }
+            });
+        });
+        let result = content.update(cx, |app, cx| app.activate_document(&second, cx));
+        assert!(result.is_err(), "a refused commit stops activation");
+        assert_eq!(
+            content.read(cx).active_document_id_for_test(),
+            Some(first),
+            "the editor stays on the document that owns the draft"
+        );
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .text_edit
+                .is_some(),
+            "the rejected draft survives"
+        );
+    })
+    .expect("test window remains open");
+}

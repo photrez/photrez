@@ -387,6 +387,11 @@ fn thumbnail_shape_params(
     scaled.height = (params.height * scale).max(1.0);
     scaled.radius = params.radius * scale;
     scaled.stroke.width = (params.stroke.width * scale).max(1.0);
+    if let Some(gradient) = scaled.fill.gradient.as_mut() {
+        gradient.start = [gradient.start[0] * scale, gradient.start[1] * scale];
+        gradient.end = [gradient.end[0] * scale, gradient.end[1] * scale];
+        gradient.radius *= scale;
+    }
     scaled
 }
 
@@ -397,10 +402,22 @@ mod tests {
 
     #[test]
     fn a_huge_shape_is_rasterized_at_thumbnail_scale() {
+        use photrez_core::document::layer_params::{ShapeFill, ShapeFillKind, ShapeGradient};
+
         let params = ShapeParams {
             width: 4000.0,
             height: 2000.0,
             radius: 100.0,
+            fill: ShapeFill {
+                kind: ShapeFillKind::Gradient,
+                gradient: Some(ShapeGradient {
+                    start: [0.0, 0.0],
+                    end: [4000.0, 2000.0],
+                    radius: 1000.0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
             stroke: ShapeStroke {
                 width: 80.0,
                 ..Default::default()
@@ -414,6 +431,12 @@ mod tests {
         );
         assert!(scaled.radius <= 1.0);
         assert!(scaled.stroke.width < 2.0);
+        let gradient = scaled.fill.gradient.expect("the gradient survives");
+        assert!(
+            gradient.end[0] <= 34.0 && gradient.end[1] <= 17.0,
+            "the gradient geometry scales with the shape: {gradient:?}"
+        );
+        assert!(gradient.radius <= 8.5);
 
         let small = ShapeParams {
             width: 20.0,

@@ -164,7 +164,7 @@ pub(in super::super) fn box_mode_control(
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
     use photrez_core::document::layer_params::TextBoxMode;
-    let (open, area_active) = {
+    let (open, area_active, cursor) = {
         let s = state.read(cx);
         let session_area = s
             .text_edit
@@ -176,8 +176,10 @@ pub(in super::super) fn box_mode_control(
         (
             s.open_select == Some("opt-box-mode"),
             session_area.unwrap_or(text_target && s.selected_text_box_mode == TextBoxMode::Area),
+            s.select_cursor,
         )
     };
+    let highlight = box_mode_highlight(open, cursor, area_active);
     let label = if area_active { BOX_MODE_AREA } else { BOX_MODE };
     let trigger = div()
         .id("opt-box-mode")
@@ -205,16 +207,25 @@ pub(in super::super) fn box_mode_control(
     let mut wrapper = div().relative().flex_shrink_0().child(trigger);
     if open {
         wrapper = wrapper.child(gpui_kit::deferred(SelectPanelSurface::new(
-            box_mode_list(area_active, cx),
+            box_mode_list(highlight, cx),
             state.read(cx).bounds.select_panel.clone(),
         )));
     }
     wrapper
 }
 
+/// The highlighted row: the keyboard cursor while the list is open.
+fn box_mode_highlight(open: bool, cursor: usize, area_active: bool) -> usize {
+    if open {
+        cursor
+    } else {
+        usize::from(area_active)
+    }
+}
+
 /// The list itself: a popover on the `#1D2026` panel fill, with Auto Width and
 /// Fixed Box; the current mode carries the accent tint and check.
-fn box_mode_list(area_active: bool, cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
+fn box_mode_list(highlighted: usize, cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
     gpui_kit::base::v_flex()
         .id("opt-box-mode-panel")
         .test_support()
@@ -234,14 +245,14 @@ fn box_mode_list(area_active: bool, cx: &gpui_kit::Context<crate::app::App>) -> 
         .child(box_mode_row(
             "opt-box-mode-point",
             BOX_MODE,
-            !area_active,
+            highlighted == 0,
             false,
             cx,
         ))
         .child(box_mode_row(
             "opt-box-mode-area",
             BOX_MODE_AREA,
-            area_active,
+            highlighted == 1,
             true,
             cx,
         ))
@@ -314,4 +325,21 @@ pub(in super::super) fn text_color_swatch(
         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
             app.open_color_picker(crate::state::ColorTarget::Text, window, cx);
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::box_mode_highlight;
+
+    #[test]
+    fn the_open_box_mode_list_follows_the_keyboard_cursor() {
+        assert_eq!(box_mode_highlight(false, 0, true), 1);
+        assert_eq!(box_mode_highlight(false, 0, false), 0);
+        assert_eq!(
+            box_mode_highlight(true, 0, true),
+            0,
+            "the keyboard cursor wins while the list is open"
+        );
+        assert_eq!(box_mode_highlight(true, 1, false), 1);
+    }
 }
