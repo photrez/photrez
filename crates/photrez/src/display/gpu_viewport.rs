@@ -19,6 +19,7 @@ use photrez_core::document::content::{
 use photrez_core::document::layer_params::TextData;
 use photrez_core::pixel::Document;
 use photrez_core::raster::state_node::{StateNode, TileGrid};
+use photrez_gpu::frame::CropPreview;
 use photrez_gpu::{
     BasicAdjustment, BlendMode, FrameSource, LayerDesc, LayerTransform, TileData, Viewport,
     ViewportMode,
@@ -211,6 +212,7 @@ impl GpuViewport {
         frame: Option<&GpuDocumentFrame>,
         viewport: Viewport,
         active_layer: Option<usize>,
+        crop: CropPreview,
     ) -> Option<GpuPresent> {
         self.last_frame_ok = false;
         self.uploads_deferred = false;
@@ -237,6 +239,7 @@ impl GpuViewport {
             }
         }
         let backend = self.backend.as_mut()?;
+        backend.set_crop_preview(crop);
         match backend.compose(frame, viewport, active_layer) {
             Ok(presented) => {
                 self.last_frame_ok = true;
@@ -266,6 +269,7 @@ impl GpuViewport {
         _frame: Option<&GpuDocumentFrame>,
         _viewport: Viewport,
         _active_layer: Option<usize>,
+        _crop: CropPreview,
     ) -> Option<GpuPresent> {
         self.last_frame_ok = false;
         self.uploads_deferred = false;
@@ -623,16 +627,22 @@ pub(crate) fn viewport(
     document: (u32, u32),
     page: (f32, f32, f32, f32),
 ) -> Viewport {
-    let (page_x, page_y, page_w, page_h) = page;
+    let (page_x, page_y, page_w, page_h) = crate::display::canvas_bridge::snapped_page_rect(
+        page.0,
+        page.1,
+        page.2,
+        page.3,
+        scale_factor,
+    );
     Viewport {
         texture_width: device_edge(bounds.size.width, scale_factor),
         texture_height: device_edge(bounds.size.height, scale_factor),
         document_width: document.0,
         document_height: document.1,
-        page_x: page_x * scale_factor,
-        page_y: page_y * scale_factor,
-        page_width: page_w * scale_factor,
-        page_height: page_h * scale_factor,
+        page_x: (page_x * scale_factor).round(),
+        page_y: (page_y * scale_factor).round(),
+        page_width: (page_w * scale_factor).round(),
+        page_height: (page_h * scale_factor).round(),
     }
 }
 
@@ -866,6 +876,23 @@ mod tests {
         assert_eq!((viewport.page_x, viewport.page_y), (20.0, 40.0));
         assert_eq!((viewport.page_width, viewport.page_height), (100.0, 80.0));
         assert_eq!(viewport.scale(), 100.0 / 300.0);
+    }
+
+    #[test]
+    fn the_viewport_page_snaps_to_device_pixels() {
+        let bounds = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: gpui_kit::size(px(200.), px(100.)),
+        };
+        let viewport = viewport(bounds, 1.25, (4000, 3000), (13.3, 71.125, 123.45, 67.89));
+        for edge in [
+            viewport.page_x,
+            viewport.page_y,
+            viewport.page_x + viewport.page_width,
+            viewport.page_y + viewport.page_height,
+        ] {
+            assert_eq!(edge, edge.round(), "{edge} is a whole device pixel");
+        }
     }
 
     fn shape_params() -> photrez_core::document::layer_params::ShapeParams {

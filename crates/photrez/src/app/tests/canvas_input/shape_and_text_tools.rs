@@ -177,6 +177,14 @@ fn shape_tool_handles_directly_transform_the_selected_shape(cx: &mut gpui_kit::T
             resized.transform.x + frame_w * resized.transform.scale_x / 2.0,
             resized.transform.y + frame_h * resized.transform.scale_y / 2.0,
         );
+        for held in [modifiers(true, false), modifiers(false, true)] {
+            press(window, (w, h), (center.0 as f32, center.1 as f32), held, cx);
+            assert!(
+                content.read(cx).transform_drag_for_test().is_some(),
+                "Shift/Alt on the selected frame transforms instead of drawing a new shape"
+            );
+            release(window, (w, h), (center.0 as f32, center.1 as f32), cx);
+        }
         press(
             window,
             (w, h),

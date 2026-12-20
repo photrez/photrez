@@ -662,15 +662,16 @@ impl App {
                 }
             }
         }
+        let crop_preview = self.gpu_crop_preview(cx);
         let viewport = crate::display::gpu_viewport::viewport(
             bounds,
             window.scale_factor(),
             (doc_w, doc_h),
             (page_x, page_y, page_w, page_h),
         );
-        let presented = self
-            .gpu_viewport
-            .present(window, Some(&frame), viewport, active_layer);
+        let presented =
+            self.gpu_viewport
+                .present(window, Some(&frame), viewport, active_layer, crop_preview);
         if self.gpu_viewport.uploads_deferred() {
             window.request_animation_frame();
         }

@@ -326,6 +326,21 @@ fn snap_edge(value: f32, scale: f32) -> f32 {
     (value * scale).round() / scale
 }
 
+/// The page rectangle snapped to the device-pixel grid shared by CPU and GPU paint.
+pub(crate) fn snapped_page_rect(
+    page_x: f32,
+    page_y: f32,
+    page_w: f32,
+    page_h: f32,
+    scale: f32,
+) -> (f32, f32, f32, f32) {
+    let left = snap_edge(page_x, scale);
+    let top = snap_edge(page_y, scale);
+    let right = snap_edge(page_x + page_w, scale);
+    let bottom = snap_edge(page_y + page_h, scale);
+    (left, top, (right - left).max(0.), (bottom - top).max(0.))
+}
+
 /// Destination rectangle for one tile. The page placement stays continuous, but
 /// both sides of every shared boundary are snapped from the same expression, so
 /// adjacent tiles land on the same device pixel instead of leaving a seam.
@@ -517,6 +532,7 @@ fn canvas_element_inner(
             let (page_x, page_y) =
                 page_origin(bounds.origin.x.into(), bounds.origin.y.into(), x, y);
             let scale = window.scale_factor();
+            let (page_x, page_y, w, h) = snapped_page_rect(page_x, page_y, w, h, scale);
             let page_bounds = Bounds {
                 origin: point(px(page_x), px(page_y)),
                 size: size(px(w), px(h)),
@@ -615,698 +631,720 @@ fn canvas_element_inner(
                     }
                 }
             }
-            if crop_preview.is_none() {
-                painted_artboard_chrome(window, page_bounds);
-            }
-            if let Some(selection) = overlay.selection {
-                // Selection marching ants: black and white complementary
-                // 4/4 dashes, animated on the shared 500 ms clock. One phase
-                // read per paint keeps both layers aligned.
-                let phase = paint_phase.get() * 8.0;
-                let ants = |window: &mut gpui_kit::Window, ring: &[(f32, f32)]| {
-                    painted_ants(window, ring, 1.0, phase);
-                };
-                if selection.angle.abs() < 1e-6 {
-                    let rect = (selection.x, selection.y, selection.w, selection.h);
-                    if let Some(bounds) =
-                        doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, rect)
-                    {
-                        if selection.ellipse {
-                            let center = (
-                                f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0,
-                                f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0,
-                            );
-                            painted_ants_ellipse(
-                                window,
-                                center,
-                                f32::from(bounds.size.width) / 2.0,
-                                f32::from(bounds.size.height) / 2.0,
-                                1.0,
-                                phase,
-                            );
-                        } else {
-                            let left = f32::from(bounds.origin.x);
-                            let top = f32::from(bounds.origin.y);
-                            let right = left + f32::from(bounds.size.width);
-                            let bottom = top + f32::from(bounds.size.height);
-                            let ring = [
-                                (left, top),
-                                (right, top),
-                                (right, bottom),
-                                (left, bottom),
-                                (left, top),
-                            ];
-                            ants(window, &ring);
-                        }
-                    }
-                } else {
-                    let corners = crate::app::transform_geometry::rotated_rect_corners(
-                        selection.x,
-                        selection.y,
-                        selection.w,
-                        selection.h,
-                        selection.angle,
-                    );
-                    let mut screen: Vec<(f32, f32)> = corners
-                        .iter()
-                        .filter_map(|corner| {
-                            doc_point_to_window(
-                                page_x,
-                                page_y,
-                                w,
-                                h,
-                                doc_w,
-                                doc_h,
-                                [corner.x, corner.y],
-                            )
-                            .map(|p| (f32::from(p.x), f32::from(p.y)))
-                        })
-                        .collect();
-                    if screen.len() == 4 {
-                        if let Some(&first_corner) = screen.first() {
-                            screen.push(first_corner);
-                        }
-                        ants(window, &screen);
-                    }
+            let mut overlay_mask = window.content_mask();
+            overlay_mask.bounds = bounds;
+            window.with_content_mask(Some(overlay_mask), |window| {
+                #[cfg(test)]
+                overlay_mask_probe::record(window.content_mask().bounds);
+                if crop_preview.is_none() {
+                    painted_artboard_chrome(window, page_bounds);
                 }
-                if selection.edit_mode {
-                    let (top_mid, normal) = crate::app::transform_geometry::selection_pin(
-                        selection.x,
-                        selection.y,
-                        selection.w,
-                        selection.h,
-                        selection.angle,
-                    );
-                    let mapped_top = doc_point_to_window(
-                        page_x,
-                        page_y,
-                        w,
-                        h,
-                        doc_w,
-                        doc_h,
-                        [top_mid.x, top_mid.y],
-                    );
-                    if let Some(top) = mapped_top {
-                        let unit = (normal.x as f32, normal.y as f32);
-                        let anchor = (
-                            f32::from(top.x) + unit.0 * 4.0,
-                            f32::from(top.y) + unit.1 * 4.0,
+                if let Some(selection) = overlay.selection {
+                    // Marching ants: black/white 4/4 dashes on the shared 500 ms clock.
+                    let phase = paint_phase.get() * 8.0;
+                    let ants = |window: &mut gpui_kit::Window, ring: &[(f32, f32)]| {
+                        painted_ants(window, ring, 1.0, phase);
+                    };
+                    if selection.angle.abs() < 1e-6 {
+                        let rect = (selection.x, selection.y, selection.w, selection.h);
+                        if let Some(bounds) =
+                            doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, rect)
+                        {
+                            if selection.ellipse {
+                                let center = (
+                                    f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0,
+                                    f32::from(bounds.origin.y)
+                                        + f32::from(bounds.size.height) / 2.0,
+                                );
+                                painted_ants_ellipse(
+                                    window,
+                                    center,
+                                    f32::from(bounds.size.width) / 2.0,
+                                    f32::from(bounds.size.height) / 2.0,
+                                    1.0,
+                                    phase,
+                                );
+                            } else {
+                                let left = f32::from(bounds.origin.x);
+                                let top = f32::from(bounds.origin.y);
+                                let right = left + f32::from(bounds.size.width);
+                                let bottom = top + f32::from(bounds.size.height);
+                                let ring = [
+                                    (left, top),
+                                    (right, top),
+                                    (right, bottom),
+                                    (left, bottom),
+                                    (left, top),
+                                ];
+                                ants(window, &ring);
+                            }
+                        }
+                    } else {
+                        let corners = crate::app::transform_geometry::rotated_rect_corners(
+                            selection.x,
+                            selection.y,
+                            selection.w,
+                            selection.h,
+                            selection.angle,
                         );
-                        let pin = (
-                            f32::from(top.x) + unit.0 * 24.0,
-                            f32::from(top.y) + unit.1 * 24.0,
-                        );
-                        let rim = (pin.0 - unit.0 * 5.0, pin.1 - unit.1 * 5.0);
-                        painted_dashed_line(window, anchor, rim, 1.0, 2.0, 2.0, color::ACCENT);
-                        painted_circle(window, pin, 5.0, None, hsla(0., 0., 1., 1.));
-                        painted_circle(window, pin, 5.0, Some(1.5), color::ACCENT);
-                    }
-                    // Selection edit mode: 8 px corner squares
-                    // and 6 px edge squares on the rotated frame.
-                    let corners = crate::app::transform_geometry::rotated_rect_corners(
-                        selection.x,
-                        selection.y,
-                        selection.w,
-                        selection.h,
-                        selection.angle,
-                    );
-                    let mapped: Vec<(f32, f32)> = corners
-                        .iter()
-                        .filter_map(|corner| {
-                            doc_point_to_window(
-                                page_x,
-                                page_y,
-                                w,
-                                h,
-                                doc_w,
-                                doc_h,
-                                [corner.x, corner.y],
-                            )
-                            .map(|p| (f32::from(p.x), f32::from(p.y)))
-                        })
-                        .collect();
-                    if mapped.len() == 4 {
-                        for index in 0..4 {
-                            painted_handle(window, mapped[index], 8.0);
-                            let next = mapped[(index + 1) % 4];
-                            painted_handle(
-                                window,
-                                (
-                                    (mapped[index].0 + next.0) / 2.0,
-                                    (mapped[index].1 + next.1) / 2.0,
-                                ),
-                                6.0,
-                            );
+                        let mut screen: Vec<(f32, f32)> = corners
+                            .iter()
+                            .filter_map(|corner| {
+                                doc_point_to_window(
+                                    page_x,
+                                    page_y,
+                                    w,
+                                    h,
+                                    doc_w,
+                                    doc_h,
+                                    [corner.x, corner.y],
+                                )
+                                .map(|p| (f32::from(p.x), f32::from(p.y)))
+                            })
+                            .collect();
+                        if screen.len() == 4 {
+                            if let Some(&first_corner) = screen.first() {
+                                screen.push(first_corner);
+                            }
+                            ants(window, &screen);
                         }
                     }
-                }
-            }
-            if let Some(sprite) = overlay.rotate_cursor {
-                painted_rotate_cursor(
-                    window,
-                    (sprite.position[0], sprite.position[1]),
-                    sprite.angle,
-                );
-            }
-            if overlay.crop_create_preview.is_some() {
-                let mut guide_mask = window.content_mask();
-                guide_mask.bounds = bounds;
-                window.with_content_mask(Some(guide_mask), |window| {
-                    let guide_color = hsla(color::BRAND.h, color::BRAND.s, color::BRAND.l, 0.9);
-                    for (vertical, position) in &overlay.guides {
-                        let points = if *vertical {
-                            [
-                                doc_point_to_window(
-                                    page_x,
-                                    page_y,
-                                    w,
-                                    h,
-                                    doc_w,
-                                    doc_h,
-                                    [*position, -10_000.0],
-                                ),
-                                doc_point_to_window(
-                                    page_x,
-                                    page_y,
-                                    w,
-                                    h,
-                                    doc_w,
-                                    doc_h,
-                                    [*position, 10_000.0],
-                                ),
-                            ]
-                        } else {
-                            [
-                                doc_point_to_window(
-                                    page_x,
-                                    page_y,
-                                    w,
-                                    h,
-                                    doc_w,
-                                    doc_h,
-                                    [-10_000.0, *position],
-                                ),
-                                doc_point_to_window(
-                                    page_x,
-                                    page_y,
-                                    w,
-                                    h,
-                                    doc_w,
-                                    doc_h,
-                                    [10_000.0, *position],
-                                ),
-                            ]
-                        };
-                        let [Some(from), Some(to)] = points else {
-                            continue;
-                        };
-                        painted_dashed_line(
-                            window,
-                            (f32::from(from.x), f32::from(from.y)),
-                            (f32::from(to.x), f32::from(to.y)),
-                            1.5,
-                            4.0,
-                            2.0,
-                            guide_color,
+                    if selection.edit_mode {
+                        let (top_mid, normal) = crate::app::transform_geometry::selection_pin(
+                            selection.x,
+                            selection.y,
+                            selection.w,
+                            selection.h,
+                            selection.angle,
                         );
-                    }
-                });
-            } else {
-                for (vertical, position) in &overlay.guides {
-                    let guide_color = hsla(0.09, 0.9, 0.55, 0.9);
-                    if *vertical {
-                        if let Some(origin) = doc_point_to_window(
+                        let mapped_top = doc_point_to_window(
                             page_x,
                             page_y,
                             w,
                             h,
                             doc_w,
                             doc_h,
-                            [*position, 0.0],
+                            [top_mid.x, top_mid.y],
+                        );
+                        if let Some(top) = mapped_top {
+                            let unit = (normal.x as f32, normal.y as f32);
+                            let anchor = (
+                                f32::from(top.x) + unit.0 * 4.0,
+                                f32::from(top.y) + unit.1 * 4.0,
+                            );
+                            let pin = (
+                                f32::from(top.x) + unit.0 * 24.0,
+                                f32::from(top.y) + unit.1 * 24.0,
+                            );
+                            let rim = (pin.0 - unit.0 * 5.0, pin.1 - unit.1 * 5.0);
+                            painted_dashed_line(window, anchor, rim, 1.0, 2.0, 2.0, color::ACCENT);
+                            painted_circle(window, pin, 5.0, None, hsla(0., 0., 1., 1.));
+                            painted_circle(window, pin, 5.0, Some(1.5), color::ACCENT);
+                        }
+                        // Selection edit mode: 8 px corner and 6 px edge squares.
+                        let corners = crate::app::transform_geometry::rotated_rect_corners(
+                            selection.x,
+                            selection.y,
+                            selection.w,
+                            selection.h,
+                            selection.angle,
+                        );
+                        let mapped: Vec<(f32, f32)> = corners
+                            .iter()
+                            .filter_map(|corner| {
+                                doc_point_to_window(
+                                    page_x,
+                                    page_y,
+                                    w,
+                                    h,
+                                    doc_w,
+                                    doc_h,
+                                    [corner.x, corner.y],
+                                )
+                                .map(|p| (f32::from(p.x), f32::from(p.y)))
+                            })
+                            .collect();
+                        if mapped.len() == 4 {
+                            for index in 0..4 {
+                                painted_handle(window, mapped[index], 8.0);
+                                let next = mapped[(index + 1) % 4];
+                                painted_handle(
+                                    window,
+                                    (
+                                        (mapped[index].0 + next.0) / 2.0,
+                                        (mapped[index].1 + next.1) / 2.0,
+                                    ),
+                                    6.0,
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(sprite) = overlay.rotate_cursor {
+                    painted_rotate_cursor(
+                        window,
+                        (sprite.position[0], sprite.position[1]),
+                        sprite.angle,
+                    );
+                }
+                if overlay.crop_create_preview.is_some() {
+                    let mut guide_mask = window.content_mask();
+                    guide_mask.bounds = bounds;
+                    window.with_content_mask(Some(guide_mask), |window| {
+                        let guide_color = hsla(color::BRAND.h, color::BRAND.s, color::BRAND.l, 0.9);
+                        for (vertical, position) in &overlay.guides {
+                            let points = if *vertical {
+                                [
+                                    doc_point_to_window(
+                                        page_x,
+                                        page_y,
+                                        w,
+                                        h,
+                                        doc_w,
+                                        doc_h,
+                                        [*position, -10_000.0],
+                                    ),
+                                    doc_point_to_window(
+                                        page_x,
+                                        page_y,
+                                        w,
+                                        h,
+                                        doc_w,
+                                        doc_h,
+                                        [*position, 10_000.0],
+                                    ),
+                                ]
+                            } else {
+                                [
+                                    doc_point_to_window(
+                                        page_x,
+                                        page_y,
+                                        w,
+                                        h,
+                                        doc_w,
+                                        doc_h,
+                                        [-10_000.0, *position],
+                                    ),
+                                    doc_point_to_window(
+                                        page_x,
+                                        page_y,
+                                        w,
+                                        h,
+                                        doc_w,
+                                        doc_h,
+                                        [10_000.0, *position],
+                                    ),
+                                ]
+                            };
+                            let [Some(from), Some(to)] = points else {
+                                continue;
+                            };
+                            painted_dashed_line(
+                                window,
+                                (f32::from(from.x), f32::from(from.y)),
+                                (f32::from(to.x), f32::from(to.y)),
+                                1.5,
+                                4.0,
+                                2.0,
+                                guide_color,
+                            );
+                        }
+                    });
+                } else {
+                    for (vertical, position) in &overlay.guides {
+                        let guide_color = hsla(0.09, 0.9, 0.55, 0.9);
+                        if *vertical {
+                            if let Some(origin) = doc_point_to_window(
+                                page_x,
+                                page_y,
+                                w,
+                                h,
+                                doc_w,
+                                doc_h,
+                                [*position, 0.0],
+                            ) {
+                                window.paint_quad(fill(
+                                    Bounds {
+                                        origin,
+                                        size: size(px(1.), px(h)),
+                                    },
+                                    guide_color,
+                                ));
+                            }
+                        } else if let Some(origin) = doc_point_to_window(
+                            page_x,
+                            page_y,
+                            w,
+                            h,
+                            doc_w,
+                            doc_h,
+                            [0.0, *position],
                         ) {
                             window.paint_quad(fill(
                                 Bounds {
                                     origin,
-                                    size: size(px(1.), px(h)),
+                                    size: size(px(w), px(1.)),
                                 },
                                 guide_color,
                             ));
                         }
-                    } else if let Some(origin) =
-                        doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, [0.0, *position])
-                    {
-                        window.paint_quad(fill(
-                            Bounds {
-                                origin,
-                                size: size(px(w), px(1.)),
-                            },
-                            guide_color,
-                        ));
                     }
                 }
-            }
-            if let Some(corners) = overlay.hover_highlight {
-                let points: Vec<Option<Point<Pixels>>> = corners
-                    .iter()
-                    .map(|corner| doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, *corner))
-                    .collect();
-                if points.iter().all(Option::is_some) {
-                    let mut path = PathBuilder::stroke(px(1.0));
-                    for (index, point) in points.into_iter().flatten().enumerate() {
-                        if index == 0 {
-                            path.move_to(point);
-                        } else {
-                            path.line_to(point);
-                        }
-                    }
-                    path.close();
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, color::ACCENT.opacity(0.8));
-                    }
-                }
-            }
-            if let Some(cursor) = overlay.brush_cursor
-                && doc_w > 0.
-                && doc_h > 0.
-                && let Some(center) =
-                    doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, cursor.center)
-            {
-                let cx: f32 = center.x.into();
-                let cy: f32 = center.y.into();
-                let rx = (cursor.radii[0] * (w / doc_w) as f64) as f32;
-                let ry = (cursor.radii[1] * (h / doc_h) as f64) as f32;
-                let (sin, cos) = cursor.rotation.sin_cos();
-                let (sin, cos) = (sin as f32, cos as f32);
-                let ring = |width: f32| {
-                    let mut path = PathBuilder::stroke(px(width));
-                    for step in 0..=48 {
-                        let t = step as f32 / 48.0 * std::f32::consts::TAU;
-                        let (st, ct) = t.sin_cos();
-                        let local_x = rx * ct;
-                        let local_y = ry * st;
-                        let x = cx + local_x * cos - local_y * sin;
-                        let y = cy + local_x * sin + local_y * cos;
-                        if step == 0 {
-                            path.move_to(point(px(x), px(y)));
-                        } else {
-                            path.line_to(point(px(x), px(y)));
-                        }
-                    }
-                    path.close();
-                    path.build().ok()
-                };
-                if let Some(path) = ring(1.5) {
-                    window.paint_path(path, hsla(0., 0., 0., 0.5));
-                }
-                if let Some(path) = ring(1.0) {
-                    window.paint_path(path, hsla(0., 0., 1., 1.));
-                }
-                if cursor.crosshair {
-                    let mut cross = PathBuilder::stroke(px(1.0));
-                    cross.move_to(point(px(cx - 4.0), px(cy)));
-                    cross.line_to(point(px(cx + 4.0), px(cy)));
-                    cross.move_to(point(px(cx), px(cy - 4.0)));
-                    cross.line_to(point(px(cx), px(cy + 4.0)));
-                    if let Ok(path) = cross.build() {
-                        window.paint_path(path, hsla(0., 0., 1., 1.));
-                    }
-                }
-            }
-            if let Some(cursor) = overlay.tool_cursor {
-                tool_cursor_paint::painted_tool_cursor(
-                    window,
-                    (cursor.position[0], cursor.position[1]),
-                    cursor.index,
-                );
-            }
-            if let Some(line) = overlay.gradient_line
-                && let (Some(start), Some(end)) = (
-                    doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, line.start),
-                    doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, line.end),
-                )
-            {
-                let s = (f32::from(start.x), f32::from(start.y));
-                let e = (f32::from(end.x), f32::from(end.y));
-                let white = hsla(0., 0., 1., 1.);
-                if line.radial && doc_w > 0. {
-                    let dx = line.end[0] - line.start[0];
-                    let dy = line.end[1] - line.start[1];
-                    let radius = ((dx * dx + dy * dy).sqrt() * (w / doc_w) as f64) as f32;
-                    painted_circle(window, s, radius, Some(3.0), hsla(0., 0., 0., 0.4));
-                    painted_dashed_circle(
-                        window,
-                        s,
-                        radius,
-                        1.5,
-                        4.0,
-                        4.0,
-                        color::ACCENT.opacity(0.9),
-                    );
-                }
-                painted_dashed_line(window, s, e, 3.0, 1.0e6, 0.0, hsla(0., 0., 0., 0.5));
-                painted_dashed_line(window, s, e, 2.0, 6.0, 3.0, color::ACCENT);
-                painted_circle(window, s, 6.0, None, color::ACCENT);
-                painted_circle(window, s, 6.0, Some(2.0), white);
-                painted_circle(window, e, 5.0, None, white);
-                painted_circle(window, e, 5.0, Some(2.5), color::ACCENT);
-            }
-            if let Some(preview) = &overlay.shape_preview
-                && let Some(destination) =
-                    doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, preview.rect)
-            {
-                let _ = window.paint_image(
-                    destination,
-                    destination,
-                    Corners::default(),
-                    preview.image.clone(),
-                    0,
-                    false,
-                );
-            }
-            if let Some(text_box) = overlay.text_box_preview
-                && let Some(rect) = doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, text_box)
-            {
-                window.paint_quad(outline(rect, color::ACCENT, BorderStyle::Dashed));
-            }
-            if let Some(marquee) = overlay.move_marquee
-                && let Some(rect) = doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, marquee)
-            {
-                window.paint_quad(fill(rect, color::ACCENT.opacity(0.15)));
-                window.paint_quad(outline(rect, color::ACCENT, BorderStyle::Dashed));
-            }
-            if let Some(frame) = overlay.transform {
-                let mut path = PathBuilder::stroke(px(if overlay.transform_controls {
-                    1.5
-                } else {
-                    1.25
-                }));
-                if let Some(first) =
-                    doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, frame.corners[0])
-                {
-                    path.move_to(first);
-                    let mut closed = true;
-                    for corner in frame.corners.iter().skip(1) {
-                        let Some(point) =
+                if let Some(corners) = overlay.hover_highlight {
+                    let points: Vec<Option<Point<Pixels>>> = corners
+                        .iter()
+                        .map(|corner| {
                             doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, *corner)
-                        else {
-                            closed = false;
-                            break;
-                        };
-                        path.line_to(point);
-                    }
-                    if closed {
+                        })
+                        .collect();
+                    if points.iter().all(Option::is_some) {
+                        let mut path = PathBuilder::stroke(px(1.0));
+                        for (index, point) in points.into_iter().flatten().enumerate() {
+                            if index == 0 {
+                                path.move_to(point);
+                            } else {
+                                path.line_to(point);
+                            }
+                        }
                         path.close();
                         if let Ok(path) = path.build() {
+                            window.paint_path(path, color::ACCENT.opacity(0.8));
+                        }
+                    }
+                }
+                if let Some(cursor) = overlay.brush_cursor
+                    && doc_w > 0.
+                    && doc_h > 0.
+                    && let Some(center) =
+                        doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, cursor.center)
+                {
+                    let cx: f32 = center.x.into();
+                    let cy: f32 = center.y.into();
+                    let rx = (cursor.radii[0] * (w / doc_w) as f64) as f32;
+                    let ry = (cursor.radii[1] * (h / doc_h) as f64) as f32;
+                    let (sin, cos) = cursor.rotation.sin_cos();
+                    let (sin, cos) = (sin as f32, cos as f32);
+                    let ring = |width: f32| {
+                        let mut path = PathBuilder::stroke(px(width));
+                        for step in 0..=48 {
+                            let t = step as f32 / 48.0 * std::f32::consts::TAU;
+                            let (st, ct) = t.sin_cos();
+                            let local_x = rx * ct;
+                            let local_y = ry * st;
+                            let x = cx + local_x * cos - local_y * sin;
+                            let y = cy + local_x * sin + local_y * cos;
+                            if step == 0 {
+                                path.move_to(point(px(x), px(y)));
+                            } else {
+                                path.line_to(point(px(x), px(y)));
+                            }
+                        }
+                        path.close();
+                        path.build().ok()
+                    };
+                    if let Some(path) = ring(1.5) {
+                        window.paint_path(path, hsla(0., 0., 0., 0.5));
+                    }
+                    if let Some(path) = ring(1.0) {
+                        window.paint_path(path, hsla(0., 0., 1., 1.));
+                    }
+                    if cursor.crosshair {
+                        let mut cross = PathBuilder::stroke(px(1.0));
+                        cross.move_to(point(px(cx - 4.0), px(cy)));
+                        cross.line_to(point(px(cx + 4.0), px(cy)));
+                        cross.move_to(point(px(cx), px(cy - 4.0)));
+                        cross.line_to(point(px(cx), px(cy + 4.0)));
+                        if let Ok(path) = cross.build() {
+                            window.paint_path(path, hsla(0., 0., 1., 1.));
+                        }
+                    }
+                }
+                if let Some(cursor) = overlay.tool_cursor {
+                    tool_cursor_paint::painted_tool_cursor(
+                        window,
+                        (cursor.position[0], cursor.position[1]),
+                        cursor.index,
+                    );
+                }
+                if let Some(line) = overlay.gradient_line
+                    && let (Some(start), Some(end)) = (
+                        doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, line.start),
+                        doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, line.end),
+                    )
+                {
+                    let s = (f32::from(start.x), f32::from(start.y));
+                    let e = (f32::from(end.x), f32::from(end.y));
+                    let white = hsla(0., 0., 1., 1.);
+                    if line.radial && doc_w > 0. {
+                        let dx = line.end[0] - line.start[0];
+                        let dy = line.end[1] - line.start[1];
+                        let radius = ((dx * dx + dy * dy).sqrt() * (w / doc_w) as f64) as f32;
+                        painted_circle(window, s, radius, Some(3.0), hsla(0., 0., 0., 0.4));
+                        painted_dashed_circle(
+                            window,
+                            s,
+                            radius,
+                            1.5,
+                            4.0,
+                            4.0,
+                            color::ACCENT.opacity(0.9),
+                        );
+                    }
+                    painted_dashed_line(window, s, e, 3.0, 1.0e6, 0.0, hsla(0., 0., 0., 0.5));
+                    painted_dashed_line(window, s, e, 2.0, 6.0, 3.0, color::ACCENT);
+                    painted_circle(window, s, 6.0, None, color::ACCENT);
+                    painted_circle(window, s, 6.0, Some(2.0), white);
+                    painted_circle(window, e, 5.0, None, white);
+                    painted_circle(window, e, 5.0, Some(2.5), color::ACCENT);
+                }
+                if let Some(preview) = &overlay.shape_preview
+                    && let Some(destination) =
+                        doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, preview.rect)
+                {
+                    let _ = window.paint_image(
+                        destination,
+                        destination,
+                        Corners::default(),
+                        preview.image.clone(),
+                        0,
+                        false,
+                    );
+                }
+                if let Some(text_box) = overlay.text_box_preview
+                    && let Some(rect) =
+                        doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, text_box)
+                {
+                    window.paint_quad(outline(rect, color::ACCENT, BorderStyle::Dashed));
+                }
+                if let Some(marquee) = overlay.move_marquee
+                    && let Some(rect) =
+                        doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, marquee)
+                {
+                    window.paint_quad(fill(rect, color::ACCENT.opacity(0.15)));
+                    window.paint_quad(outline(rect, color::ACCENT, BorderStyle::Dashed));
+                }
+                if let Some(frame) = overlay.transform {
+                    let mut path = PathBuilder::stroke(px(if overlay.transform_controls {
+                        1.5
+                    } else {
+                        1.25
+                    }));
+                    if let Some(first) =
+                        doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, frame.corners[0])
+                    {
+                        path.move_to(first);
+                        let mut closed = true;
+                        for corner in frame.corners.iter().skip(1) {
+                            let Some(point) =
+                                doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, *corner)
+                            else {
+                                closed = false;
+                                break;
+                            };
+                            path.line_to(point);
+                        }
+                        if closed {
+                            path.close();
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, color::ACCENT);
+                            }
+                        }
+                    }
+                    if !overlay.transform_controls {
+                        let doc_per_screen = f64::from(doc_w) / f64::from(w).max(1.0);
+                        let leg = (8.0 * doc_per_screen).max(1.0);
+                        let mut brackets = PathBuilder::stroke(px(1.25));
+                        let mut drew = false;
+                        for index in 0..4 {
+                            let corner = frame.corners[index];
+                            let next = frame.corners[(index + 1) % 4];
+                            let previous = frame.corners[(index + 3) % 4];
+                            let leg_point = |towards: [f64; 2]| step_towards(corner, towards, leg);
+                            if let (Some(origin), Some(a), Some(b)) = (
+                                doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, corner),
+                                doc_point_to_window(
+                                    page_x,
+                                    page_y,
+                                    w,
+                                    h,
+                                    doc_w,
+                                    doc_h,
+                                    leg_point(next),
+                                ),
+                                doc_point_to_window(
+                                    page_x,
+                                    page_y,
+                                    w,
+                                    h,
+                                    doc_w,
+                                    doc_h,
+                                    leg_point(previous),
+                                ),
+                            ) {
+                                brackets.move_to(origin);
+                                brackets.line_to(a);
+                                brackets.move_to(origin);
+                                brackets.line_to(b);
+                                drew = true;
+                            }
+                        }
+                        if drew && let Ok(path) = brackets.build() {
                             window.paint_path(path, color::ACCENT);
                         }
                     }
-                }
-                if !overlay.transform_controls {
-                    let doc_per_screen = f64::from(doc_w) / f64::from(w).max(1.0);
-                    let leg = (8.0 * doc_per_screen).max(1.0);
-                    let mut brackets = PathBuilder::stroke(px(1.25));
-                    let mut drew = false;
-                    for index in 0..4 {
-                        let corner = frame.corners[index];
-                        let next = frame.corners[(index + 1) % 4];
-                        let previous = frame.corners[(index + 3) % 4];
-                        let leg_point = |towards: [f64; 2]| step_towards(corner, towards, leg);
-                        if let (Some(origin), Some(a), Some(b)) = (
-                            doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, corner),
-                            doc_point_to_window(
-                                page_x,
-                                page_y,
-                                w,
-                                h,
-                                doc_w,
-                                doc_h,
-                                leg_point(next),
-                            ),
-                            doc_point_to_window(
-                                page_x,
-                                page_y,
-                                w,
-                                h,
-                                doc_w,
-                                doc_h,
-                                leg_point(previous),
-                            ),
-                        ) {
-                            brackets.move_to(origin);
-                            brackets.line_to(a);
-                            brackets.move_to(origin);
-                            brackets.line_to(b);
-                            drew = true;
+                    let handle_edge = 8.0f32;
+                    let visible_handles: &[[f64; 2]] = if overlay.transform_controls {
+                        &frame.handles
+                    } else {
+                        &[]
+                    };
+                    // The transform overlay draws a rotate pin 20 px above the top edge.
+                    if overlay.transform_controls {
+                        let window_corners: Vec<(f32, f32)> = frame
+                            .corners
+                            .iter()
+                            .filter_map(|corner| {
+                                doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, *corner)
+                                    .map(|p| (f32::from(p.x), f32::from(p.y)))
+                            })
+                            .collect();
+                        if window_corners.len() == 4 {
+                            let top_mid = (
+                                (window_corners[0].0 + window_corners[1].0) / 2.0,
+                                (window_corners[0].1 + window_corners[1].1) / 2.0,
+                            );
+                            let center = (
+                                window_corners.iter().map(|p| p.0).sum::<f32>() / 4.0,
+                                window_corners.iter().map(|p| p.1).sum::<f32>() / 4.0,
+                            );
+                            let edge = (
+                                window_corners[1].0 - window_corners[0].0,
+                                window_corners[1].1 - window_corners[0].1,
+                            );
+                            let mut normal = (-edge.1, edge.0);
+                            let length = (normal.0 * normal.0 + normal.1 * normal.1).sqrt();
+                            if length > f32::EPSILON {
+                                normal = (normal.0 / length, normal.1 / length);
+                                if normal.0 * (top_mid.0 - center.0)
+                                    + normal.1 * (top_mid.1 - center.1)
+                                    < 0.0
+                                {
+                                    normal = (-normal.0, -normal.1);
+                                }
+                                let pin =
+                                    (top_mid.0 + normal.0 * 20.0, top_mid.1 + normal.1 * 20.0);
+                                let mut stem = PathBuilder::stroke(px(1.25));
+                                stem.move_to(point(px(top_mid.0), px(top_mid.1)));
+                                stem.line_to(point(px(pin.0), px(pin.1)));
+                                if let Ok(path) = stem.build() {
+                                    window.paint_path(path, color::ACCENT);
+                                }
+                                painted_circle(window, pin, 4.5, None, hsla(0., 0., 1., 1.));
+                                painted_circle(window, pin, 4.5, Some(1.5), color::ACCENT);
+                            }
                         }
                     }
-                    if drew && let Ok(path) = brackets.build() {
-                        window.paint_path(path, color::ACCENT);
+                    for handle in visible_handles {
+                        let Some(center) =
+                            doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, *handle)
+                        else {
+                            continue;
+                        };
+                        painted_handle(
+                            window,
+                            (f32::from(center.x), f32::from(center.y)),
+                            handle_edge,
+                        );
                     }
                 }
-                let handle_edge = 8.0f32;
-                let visible_handles: &[[f64; 2]] = if overlay.transform_controls {
-                    &frame.handles
-                } else {
-                    &[]
-                };
-                // The transform overlay draws a rotate pin 20 px above
-                // the rotated top edge: a 1.25 px accent stem and a 4.5 px white
-                // circle with an accent rim.
-                if overlay.transform_controls {
-                    let window_corners: Vec<(f32, f32)> = frame
-                        .corners
+                if let Some(crop) = overlay.crop
+                    && let Some(rect) = doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, crop)
+                {
+                    let mask = if overlay.crop_delete_pixels {
+                        gpui_kit::rgb(0x161618).alpha(0.98)
+                    } else {
+                        gpui_kit::rgb(0x000000).alpha(0.5)
+                    };
+                    let rotation = overlay.crop_rotation;
+                    let corners_doc = crate::app::transform_geometry::rotated_rect_corners(
+                        crop.0, crop.1, crop.2, crop.3, rotation,
+                    );
+                    let corners_screen: Vec<_> = corners_doc
                         .iter()
                         .filter_map(|corner| {
-                            doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, *corner)
-                                .map(|p| (f32::from(p.x), f32::from(p.y)))
+                            doc_point_to_window(
+                                page_x,
+                                page_y,
+                                w,
+                                h,
+                                doc_w,
+                                doc_h,
+                                [corner.x, corner.y],
+                            )
                         })
                         .collect();
-                    if window_corners.len() == 4 {
-                        let top_mid = (
-                            (window_corners[0].0 + window_corners[1].0) / 2.0,
-                            (window_corners[0].1 + window_corners[1].1) / 2.0,
-                        );
-                        let center = (
-                            window_corners.iter().map(|p| p.0).sum::<f32>() / 4.0,
-                            window_corners.iter().map(|p| p.1).sum::<f32>() / 4.0,
-                        );
-                        let edge = (
-                            window_corners[1].0 - window_corners[0].0,
-                            window_corners[1].1 - window_corners[0].1,
-                        );
-                        let mut normal = (-edge.1, edge.0);
-                        let length = (normal.0 * normal.0 + normal.1 * normal.1).sqrt();
-                        if length > f32::EPSILON {
-                            normal = (normal.0 / length, normal.1 / length);
-                            if normal.0 * (top_mid.0 - center.0) + normal.1 * (top_mid.1 - center.1)
-                                < 0.0
-                            {
-                                normal = (-normal.0, -normal.1);
+                    if corners_screen.len() == 4 {
+                        let viewport = [
+                            bounds.origin,
+                            point(bounds.origin.x + bounds.size.width, bounds.origin.y),
+                            bounds.bottom_right(),
+                            point(bounds.origin.x, bounds.origin.y + bounds.size.height),
+                        ];
+                        let hole = [
+                            corners_screen[0],
+                            corners_screen[3],
+                            corners_screen[2],
+                            corners_screen[1],
+                        ];
+                        let mut shield = PathBuilder::fill();
+                        shield.add_polygon(&viewport, true);
+                        shield.add_polygon(&hole, true);
+                        if let Ok(path) = shield.build() {
+                            let mut shield_mask = window.content_mask();
+                            shield_mask.bounds = bounds;
+                            window.with_content_mask(Some(shield_mask), |window| {
+                                window.paint_layer(bounds, |window| window.paint_path(path, mask));
+                            });
+                        }
+                    }
+                    if rotation == 0.0 {
+                        window.paint_quad(outline(
+                            rect,
+                            hsla(0., 0., 0., 0.55),
+                            BorderStyle::Solid,
+                        ));
+                        let inner = Bounds {
+                            origin: point(rect.origin.x + px(1.), rect.origin.y + px(1.)),
+                            size: size(rect.size.width - px(2.), rect.size.height - px(2.)),
+                        };
+                        window.paint_quad(outline(
+                            inner,
+                            hsla(0., 0., 1., 0.9),
+                            BorderStyle::Solid,
+                        ));
+                    } else if corners_screen.len() == 4 {
+                        for (width, color) in
+                            [(2.0, hsla(0., 0., 0., 0.55)), (1.0, hsla(0., 0., 1., 0.9))]
+                        {
+                            let mut frame = PathBuilder::stroke(px(width));
+                            frame.add_polygon(&corners_screen, true);
+                            if let Ok(path) = frame.build() {
+                                window.paint_path(path, color);
                             }
-                            let pin = (top_mid.0 + normal.0 * 20.0, top_mid.1 + normal.1 * 20.0);
-                            let mut stem = PathBuilder::stroke(px(1.25));
-                            stem.move_to(point(px(top_mid.0), px(top_mid.1)));
-                            stem.line_to(point(px(pin.0), px(pin.1)));
-                            if let Ok(path) = stem.build() {
-                                window.paint_path(path, color::ACCENT);
+                        }
+                    }
+                    let screen_center = point(
+                        rect.origin.x + rect.size.width / 2.0,
+                        rect.origin.y + rect.size.height / 2.0,
+                    );
+                    let rotate_screen = |position: Point<Pixels>| {
+                        if rotation == 0.0 {
+                            return position;
+                        }
+                        let rotated = crate::app::transform_geometry::rotate_point(
+                            crate::app::transform_geometry::Point {
+                                x: f64::from(position.x),
+                                y: f64::from(position.y),
+                            },
+                            crate::app::transform_geometry::Point {
+                                x: f64::from(screen_center.x),
+                                y: f64::from(screen_center.y),
+                            },
+                            rotation,
+                        );
+                        point(px(rotated.x as f32), px(rotated.y as f32))
+                    };
+                    let segments = crate::crop_geometry::crop_guide_segments(
+                        f64::from(f32::from(rect.size.width)),
+                        f64::from(f32::from(rect.size.height)),
+                        overlay.crop_guides,
+                    );
+                    if !segments.is_empty() {
+                        let mut path = PathBuilder::stroke(px(1.0));
+                        for (start, end) in segments {
+                            path.move_to(rotate_screen(point(
+                                rect.origin.x + px(start[0] as f32),
+                                rect.origin.y + px(start[1] as f32),
+                            )));
+                            path.line_to(rotate_screen(point(
+                                rect.origin.x + px(end[0] as f32),
+                                rect.origin.y + px(end[1] as f32),
+                            )));
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, color::WHITE_30);
+                        }
+                    }
+                    let handle_edge = 8.0f32;
+                    let center_x = rect.origin.x + rect.size.width / 2.;
+                    let center_y = rect.origin.y + rect.size.height / 2.;
+                    let xs = [rect.origin.x, center_x, rect.origin.x + rect.size.width];
+                    let ys = [rect.origin.y, center_y, rect.origin.y + rect.size.height];
+                    for (column, x) in xs.iter().enumerate() {
+                        for (row, y) in ys.iter().enumerate() {
+                            if column == 1 && row == 1 {
+                                continue;
                             }
-                            painted_circle(window, pin, 4.5, None, hsla(0., 0., 1., 1.));
-                            painted_circle(window, pin, 4.5, Some(1.5), color::ACCENT);
+                            let center = point(*x, *y);
+                            if rotation == 0.0 {
+                                let bounds = Bounds {
+                                    origin: point(
+                                        center.x - px(handle_edge / 2.),
+                                        center.y - px(handle_edge / 2.),
+                                    ),
+                                    size: size(px(handle_edge), px(handle_edge)),
+                                };
+                                window.paint_quad(fill(bounds, hsla(0., 0., 1., 0.9)));
+                                window.paint_quad(outline(
+                                    bounds,
+                                    hsla(0., 0., 0., 0.35),
+                                    BorderStyle::Solid,
+                                ));
+                            } else {
+                                let half = px(handle_edge / 2.);
+                                let square = [
+                                    point(center.x - half, center.y - half),
+                                    point(center.x + half, center.y - half),
+                                    point(center.x + half, center.y + half),
+                                    point(center.x - half, center.y + half),
+                                ]
+                                .map(rotate_screen);
+                                let mut fill_path = PathBuilder::fill();
+                                fill_path.add_polygon(&square, true);
+                                if let Ok(path) = fill_path.build() {
+                                    window.paint_path(path, hsla(0., 0., 1., 0.9));
+                                }
+                                let mut stroke = PathBuilder::stroke(px(1.0));
+                                stroke.add_polygon(&square, true);
+                                if let Ok(path) = stroke.build() {
+                                    window.paint_path(path, hsla(0., 0., 0., 0.35));
+                                }
+                            }
                         }
                     }
                 }
-                for handle in visible_handles {
-                    let Some(center) =
-                        doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, *handle)
-                    else {
-                        continue;
-                    };
-                    painted_handle(
-                        window,
-                        (f32::from(center.x), f32::from(center.y)),
-                        handle_edge,
-                    );
-                }
-            }
-            if let Some(crop) = overlay.crop
-                && let Some(rect) = doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, crop)
-            {
-                let mask = if overlay.crop_delete_pixels {
-                    gpui_kit::rgb(0x161618).alpha(0.98)
-                } else {
-                    gpui_kit::rgb(0x000000).alpha(0.5)
-                };
-                let rotation = overlay.crop_rotation;
-                let corners_doc = crate::app::transform_geometry::rotated_rect_corners(
-                    crop.0, crop.1, crop.2, crop.3, rotation,
-                );
-                let corners_screen: Vec<_> = corners_doc
-                    .iter()
-                    .filter_map(|corner| {
-                        doc_point_to_window(
-                            page_x,
-                            page_y,
-                            w,
-                            h,
-                            doc_w,
-                            doc_h,
-                            [corner.x, corner.y],
-                        )
-                    })
-                    .collect();
-                if corners_screen.len() == 4 {
-                    let viewport = [
-                        bounds.origin,
-                        point(bounds.origin.x + bounds.size.width, bounds.origin.y),
-                        bounds.bottom_right(),
-                        point(bounds.origin.x, bounds.origin.y + bounds.size.height),
-                    ];
-                    let hole = [
-                        corners_screen[0],
-                        corners_screen[3],
-                        corners_screen[2],
-                        corners_screen[1],
-                    ];
-                    let mut shield = PathBuilder::fill();
-                    shield.add_polygon(&viewport, true);
-                    shield.add_polygon(&hole, true);
-                    if let Ok(path) = shield.build() {
-                        let mut shield_mask = window.content_mask();
-                        shield_mask.bounds = bounds;
-                        window.with_content_mask(Some(shield_mask), |window| {
-                            window.paint_layer(bounds, |window| window.paint_path(path, mask));
+                if let Some((x, y, width, height)) = overlay.crop_create_preview {
+                    let [left, top, right, bottom] =
+                        [x, y, x + width, y + height].map(|coordinate| coordinate as f32);
+                    if [left, top, right, bottom]
+                        .iter()
+                        .all(|coordinate| coordinate.is_finite())
+                    {
+                        let mut preview_mask = window.content_mask();
+                        preview_mask.bounds = bounds;
+                        window.with_content_mask(Some(preview_mask), |window| {
+                            for (from, to) in [
+                                ((left, top), (right, top)),
+                                ((right, top), (right, bottom)),
+                                ((right, bottom), (left, bottom)),
+                                ((left, bottom), (left, top)),
+                            ] {
+                                painted_dashed_line(window, from, to, 1.5, 4.0, 2.0, color::ACCENT);
+                            }
                         });
                     }
                 }
-                if rotation == 0.0 {
-                    window.paint_quad(outline(rect, hsla(0., 0., 0., 0.55), BorderStyle::Solid));
-                    let inner = Bounds {
-                        origin: point(rect.origin.x + px(1.), rect.origin.y + px(1.)),
-                        size: size(rect.size.width - px(2.), rect.size.height - px(2.)),
-                    };
-                    window.paint_quad(outline(inner, hsla(0., 0., 1., 0.9), BorderStyle::Solid));
-                } else if corners_screen.len() == 4 {
-                    for (width, color) in
-                        [(2.0, hsla(0., 0., 0., 0.55)), (1.0, hsla(0., 0., 1., 0.9))]
-                    {
-                        let mut frame = PathBuilder::stroke(px(width));
-                        frame.add_polygon(&corners_screen, true);
-                        if let Ok(path) = frame.build() {
-                            window.paint_path(path, color);
-                        }
-                    }
-                }
-                let screen_center = point(
-                    rect.origin.x + rect.size.width / 2.0,
-                    rect.origin.y + rect.size.height / 2.0,
-                );
-                let rotate_screen = |position: Point<Pixels>| {
-                    if rotation == 0.0 {
-                        return position;
-                    }
-                    let rotated = crate::app::transform_geometry::rotate_point(
-                        crate::app::transform_geometry::Point {
-                            x: f64::from(position.x),
-                            y: f64::from(position.y),
-                        },
-                        crate::app::transform_geometry::Point {
-                            x: f64::from(screen_center.x),
-                            y: f64::from(screen_center.y),
-                        },
-                        rotation,
-                    );
-                    point(px(rotated.x as f32), px(rotated.y as f32))
-                };
-                let segments = crate::crop_geometry::crop_guide_segments(
-                    f64::from(f32::from(rect.size.width)),
-                    f64::from(f32::from(rect.size.height)),
-                    overlay.crop_guides,
-                );
-                if !segments.is_empty() {
-                    let mut path = PathBuilder::stroke(px(1.0));
-                    for (start, end) in segments {
-                        path.move_to(rotate_screen(point(
-                            rect.origin.x + px(start[0] as f32),
-                            rect.origin.y + px(start[1] as f32),
-                        )));
-                        path.line_to(rotate_screen(point(
-                            rect.origin.x + px(end[0] as f32),
-                            rect.origin.y + px(end[1] as f32),
-                        )));
-                    }
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, color::WHITE_30);
-                    }
-                }
-                let handle_edge = 8.0f32;
-                let center_x = rect.origin.x + rect.size.width / 2.;
-                let center_y = rect.origin.y + rect.size.height / 2.;
-                let xs = [rect.origin.x, center_x, rect.origin.x + rect.size.width];
-                let ys = [rect.origin.y, center_y, rect.origin.y + rect.size.height];
-                for (column, x) in xs.iter().enumerate() {
-                    for (row, y) in ys.iter().enumerate() {
-                        if column == 1 && row == 1 {
-                            continue;
-                        }
-                        let center = point(*x, *y);
-                        if rotation == 0.0 {
-                            let bounds = Bounds {
-                                origin: point(
-                                    center.x - px(handle_edge / 2.),
-                                    center.y - px(handle_edge / 2.),
-                                ),
-                                size: size(px(handle_edge), px(handle_edge)),
-                            };
-                            window.paint_quad(fill(bounds, hsla(0., 0., 1., 0.9)));
-                            window.paint_quad(outline(
-                                bounds,
-                                hsla(0., 0., 0., 0.35),
-                                BorderStyle::Solid,
-                            ));
-                        } else {
-                            let half = px(handle_edge / 2.);
-                            let square = [
-                                point(center.x - half, center.y - half),
-                                point(center.x + half, center.y - half),
-                                point(center.x + half, center.y + half),
-                                point(center.x - half, center.y + half),
-                            ]
-                            .map(rotate_screen);
-                            let mut fill_path = PathBuilder::fill();
-                            fill_path.add_polygon(&square, true);
-                            if let Ok(path) = fill_path.build() {
-                                window.paint_path(path, hsla(0., 0., 1., 0.9));
-                            }
-                            let mut stroke = PathBuilder::stroke(px(1.0));
-                            stroke.add_polygon(&square, true);
-                            if let Ok(path) = stroke.build() {
-                                window.paint_path(path, hsla(0., 0., 0., 0.35));
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some((x, y, width, height)) = overlay.crop_create_preview {
-                let [left, top, right, bottom] =
-                    [x, y, x + width, y + height].map(|coordinate| coordinate as f32);
-                if [left, top, right, bottom]
-                    .iter()
-                    .all(|coordinate| coordinate.is_finite())
-                {
-                    let mut preview_mask = window.content_mask();
-                    preview_mask.bounds = bounds;
-                    window.with_content_mask(Some(preview_mask), |window| {
-                        for (from, to) in [
-                            ((left, top), (right, top)),
-                            ((right, top), (right, bottom)),
-                            ((right, bottom), (left, bottom)),
-                            ((left, bottom), (left, top)),
-                        ] {
-                            painted_dashed_line(window, from, to, 1.5, 4.0, 2.0, color::ACCENT);
-                        }
-                    });
-                }
-            }
+            });
         },
     )
     .flex_1()
@@ -1314,6 +1352,30 @@ fn canvas_element_inner(
     .w_full()
     .bg(color::CANVAS);
     animated_canvas(element, ants_phase, animate_ants)
+}
+
+/// Test-only observation of the mask the canvas overlays paint under.
+#[cfg(test)]
+pub(crate) mod overlay_mask_probe {
+    use std::cell::Cell;
+
+    use gpui_kit::{Bounds, Pixels};
+
+    thread_local! {
+        #[allow(
+            clippy::missing_const_for_thread_local,
+            reason = "the initializer already uses a const block"
+        )]
+        static LAST_MASK: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn record(bounds: Bounds<Pixels>) {
+        LAST_MASK.with(|last| last.set(Some(bounds)));
+    }
+
+    pub(crate) fn take() -> Option<Bounds<Pixels>> {
+        LAST_MASK.with(Cell::take)
+    }
 }
 
 #[cfg(test)]

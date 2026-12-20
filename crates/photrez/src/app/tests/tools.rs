@@ -322,6 +322,82 @@ fn gradient_drag_paints_the_overlay_line(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+/// Every canvas overlay paints under one content mask equal to the canvas slot.
+#[gpui_kit::test]
+fn canvas_overlays_are_clipped_to_the_canvas_bounds(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let canvas = content
+            .read(cx)
+            .canvas_bounds
+            .get()
+            .expect("the canvas publishes its bounds");
+        let mask = crate::display::canvas_bridge::overlay_mask_probe::take()
+            .expect("the overlays painted");
+        assert_eq!(mask, canvas, "overlays clip to the canvas, not the window");
+    })
+    .expect("test window remains open");
+}
+
+/// A gradient drag asks for a repaint on every pointer move.
+#[gpui_kit::test]
+fn a_gradient_drag_repaints_the_overlay(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let any: gpui_kit::AnyWindowHandle = window.into();
+    let repaints = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let counter = std::rc::Rc::clone(&repaints);
+    let _subscription = cx.update(|cx| {
+        cx.observe(&content, move |_, _| {
+            counter.set(counter.get() + 1);
+        })
+    });
+    let (from, to) = cx
+        .update_window(any, |_, window, cx| {
+            content.update(cx, |app, cx| {
+                app.create_document(400, 200, cx).expect("blank document");
+            });
+            set_tool(&content, cx, ToolId::Gradient, 1.0);
+            window.render_frame(cx);
+            let (bounds, placement) = page(window, (400, 200));
+            (
+                window_point(bounds, placement, (400, 200), 50.0, 50.0),
+                window_point(bounds, placement, (400, 200), 250.0, 150.0),
+            )
+        })
+        .expect("test window remains open");
+    cx.update_window(any, |_, window, cx| {
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .expect("test window remains open");
+    // The down press only starts the gesture; each update flushes its effects.
+    repaints.set(0);
+    cx.update_window(any, |_, window, cx| {
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .expect("test window remains open");
+    assert!(
+        repaints.get() > 0,
+        "the gradient move must notify the view to repaint the guide"
+    );
+}
+
 /// Shift snaps the live gradient vector and badge to 45° at the same length.
 #[gpui_kit::test]
 fn shift_snaps_the_gradient_guide_to_45_degrees(cx: &mut gpui_kit::TestAppContext) {
@@ -1565,6 +1641,21 @@ fn fill_foreground_and_background_respect_the_mask_and_locks(cx: &mut gpui_kit::
             "the mask fills with BG"
         );
 
+        window.press("alt-delete", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            &pixels(&content, cx).2[0..4],
+            &[255, 0, 0, 255],
+            "alt-delete fills with FG"
+        );
+        window.press("ctrl-delete", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            &pixels(&content, cx).2[0..4],
+            &[0, 0, 255, 255],
+            "ctrl-delete fills with BG"
+        );
+
         let core_id = content
             .read(cx)
             .active_core_layer_ids_for_test()
@@ -1811,7 +1902,7 @@ fn move_overflow_reset_keeps_its_full_width(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
-/// A rotated selection fills the box of its rotated corners.
+/// A rotated selection fills its exact rotated quad, not just the box.
 #[gpui_kit::test]
 fn fill_accounts_for_a_rotated_selection(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -1862,6 +1953,57 @@ fn fill_accounts_for_a_rotated_selection(cx: &mut gpui_kit::TestAppContext) {
             "unrotated corner stays"
         );
         assert_eq!(at(&filled, 7, 4), at(&before, 7, 4), "unrotated edge stays");
+    })
+    .expect("test window remains open");
+}
+
+/// A rotated selection on a rotated, scaled layer fills only its exact quad.
+#[gpui_kit::test]
+fn fill_trims_the_selection_box_on_a_rotated_scaled_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(40, 40, cx).expect("blank document");
+            app.new_layer_action(&crate::app::layers::NewLayerAction, cx);
+            app.state_for_test().update(cx, |state, _| {
+                state.fg_color = [255, 0, 0, 255];
+            });
+            app.set_core_selection_for_test(
+                photrez_core::document::content::SelectionState {
+                    x: 10.0,
+                    y: 10.0,
+                    width: 20.0,
+                    height: 10.0,
+                    angle: 30.0,
+                    shape: Some(SelectionShape::Rect),
+                    inverted: None,
+                },
+                cx,
+            )
+            .expect("core accepts the rotated selection");
+            app.set_transform_field("num-r", 8.0, cx).expect("rotate");
+            app.set_transform_field("num-w", 29.6, cx).expect("scale x");
+            app.set_transform_field("num-h", 29.6, cx).expect("scale y");
+        });
+        tab_to_canvas(window, cx);
+        let (_, _, before) = pixels(&content, cx);
+        window.press("alt-backspace", cx);
+        window.render_frame(cx);
+        let (_, _, filled) = pixels(&content, cx);
+        let painted = filled
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(before.as_chunks::<4>().0)
+            .filter(|(after, before)| after != before)
+            .count() as f64;
+        // 20x10 document pixels cover 200 / 0.74^2 layer pixels; the corner box counts ~2x.
+        let expected = 200.0 / (0.74 * 0.74);
+        assert!(
+            (painted - expected).abs() / expected < 0.15,
+            "painted {painted}, expected about {expected}"
+        );
     })
     .expect("test window remains open");
 }

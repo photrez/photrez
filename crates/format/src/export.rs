@@ -88,27 +88,56 @@ pub fn decode_png_into(png_bytes: &[u8], dst: &mut [u8]) -> Result<DecodedImageM
     Ok(DecodedImageMeta { width, height })
 }
 
-/// Header-only dimensions for every supported import format. This allocates no
-/// pixel memory; callers size their destination from the result and enforce
-/// their own product limits before decoding.
+/// Header-only, post-EXIF dimensions: no pixel memory; callers size from this.
 pub fn image_dimensions(
     image_bytes: &[u8],
     format: image::ImageFormat,
 ) -> Result<DecodedImageMeta, String> {
+    let ((width, height), orientation) = probe_dimensions(image_bytes, format)?;
+    let (width, height) = oriented_dimensions(width, height, orientation);
+    Ok(DecodedImageMeta { width, height })
+}
+
+/// The stored (pre-EXIF) dimensions plus the EXIF orientation of one image.
+fn probe_dimensions(
+    image_bytes: &[u8],
+    format: image::ImageFormat,
+) -> Result<((u32, u32), image::metadata::Orientation), String> {
+    use image::ImageDecoder as _;
+    use image::metadata::Orientation;
+
     if !is_supported_image_format(format) {
         return Err(format!("Unsupported image format: {format:?}"));
     }
     if format == image::ImageFormat::Png {
-        let (width, height) = png_ihdr_dimensions(image_bytes)
+        let dimensions = png_ihdr_dimensions(image_bytes)
             .ok_or_else(|| "Image dimensions probe failed: invalid PNG header".to_string())?;
-        return Ok(DecodedImageMeta { width, height });
+        return Ok((dimensions, Orientation::NoTransforms));
     }
     let mut probe = image::ImageReader::with_format(Cursor::new(image_bytes), format);
     probe.no_limits();
-    let (width, height) = probe
-        .into_dimensions()
+    let mut decoder = probe
+        .into_decoder()
         .map_err(|e| format!("Image dimensions probe failed: {e}"))?;
-    Ok(DecodedImageMeta { width, height })
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    Ok((decoder.dimensions(), orientation))
+}
+
+/// EXIF orientation turns the stored raster: 90 and 270 degrees swap the axes.
+fn oriented_dimensions(
+    width: u32,
+    height: u32,
+    orientation: image::metadata::Orientation,
+) -> (u32, u32) {
+    use image::metadata::Orientation;
+
+    match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (height, width),
+        _ => (width, height),
+    }
 }
 
 fn is_supported_image_format(format: image::ImageFormat) -> bool {
@@ -129,10 +158,8 @@ pub fn decode_image_into(
     format: image::ImageFormat,
     dst: &mut [u8],
 ) -> Result<DecodedImageMeta, String> {
-    let (width, height) = {
-        let meta = image_dimensions(image_bytes, format)?;
-        (meta.width(), meta.height())
-    };
+    let ((raw_width, raw_height), orientation) = probe_dimensions(image_bytes, format)?;
+    let (width, height) = oriented_dimensions(raw_width, raw_height, orientation);
     let needed = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
@@ -150,8 +177,9 @@ pub fn decode_image_into(
     let max_alloc = u64::try_from(allocation_budget)
         .map_err(|_| "decode allocation limit too large".to_string())?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(width);
-    limits.max_image_height = Some(height);
+    // The decoder sees the stored raster; post-EXIF limits would reject a rotated portrait.
+    limits.max_image_width = Some(raw_width);
+    limits.max_image_height = Some(raw_height);
     limits.max_alloc = Some(max_alloc);
 
     let mut reader = image::ImageReader::with_format(Cursor::new(image_bytes), format);
@@ -166,9 +194,10 @@ pub fn decode_image_into(
         ));
     }
 
-    let rgba = image::DynamicImage::from_decoder(decoder)
-        .map_err(|e| format!("Image decode failed: {e}"))?
-        .to_rgba8();
+    let mut decoded = image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| format!("Image decode failed: {e}"))?;
+    decoded.apply_orientation(orientation);
+    let rgba = decoded.to_rgba8();
     let pixels = rgba.as_raw();
     if dst.len() < pixels.len() {
         return Err(format!(

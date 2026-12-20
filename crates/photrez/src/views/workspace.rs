@@ -337,6 +337,7 @@ pub(crate) fn render(
                                                 .flex_1()
                                                 .min_h(px(0.0))
                                                 .w_full()
+                                                .overflow_hidden()
                                                 .child(canvas_bridge::canvas_element_with_bounds(
                                                     canvas_image,
                                                     Rc::clone(&canvas_bounds),

@@ -35,7 +35,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::core::{Interface, PCSTR};
 
-use crate::frame::{FrameSource, LayerDesc, Viewport};
+use crate::frame::{CropPreview, FrameSource, LayerDesc, Viewport};
 use crate::lod::{PRELOAD_LOD, mip_dim, select_lod};
 use crate::shader_asm::{Kernel, ShaderProfile, VERTEX_TARGET};
 use crate::shader_cache::ShaderCache;
@@ -200,6 +200,10 @@ pub struct GpuBackend {
     indirection_view: ID3D11ShaderResourceView,
     indirection_hashes: HashMap<u32, u64>,
     pool: TilePool,
+    /// Last slice proven resident for one tile address; a deferred upload reuses it.
+    last_resident: HashMap<(u64, u32, u32, u32), TileKey>,
+    /// The live Crop preview's inverse transform applied to every fragment.
+    crop_preview: CropPreview,
 
     composite_buffer: ID3D11Buffer,
     color_buffer: ID3D11Buffer,
@@ -257,7 +261,7 @@ impl GpuBackend {
             })?;
         let rasterizer = create_rasterizer(device)?;
         let blend_state = create_blend_state(device)?;
-        let composite_buffer = create_constant_buffer(device, 112)?;
+        let composite_buffer = create_constant_buffer(device, 144)?;
         let color_buffer = create_constant_buffer(device, 16)?;
         let (tiles, tiles_view) = create_tile_array(device, capacity)?;
         let (indirection, indirection_view) = create_indirection(device)?;
@@ -274,6 +278,8 @@ impl GpuBackend {
             indirection_view,
             indirection_hashes: HashMap::new(),
             pool: TilePool::new(capacity),
+            last_resident: HashMap::new(),
+            crop_preview: CropPreview::default(),
             composite_buffer,
             color_buffer,
             vertex_shader,
@@ -316,6 +322,11 @@ impl GpuBackend {
     /// Test and benchmark knob for the per-frame upload cap.
     pub fn set_upload_budget(&mut self, budget: Duration) {
         self.upload_budget = budget;
+    }
+
+    /// The live Crop preview applied to the next composed frames.
+    pub fn set_crop_preview(&mut self, crop: CropPreview) {
+        self.crop_preview = crop;
     }
 
     /// Composite one frame. `active_layer` enables the below-layer cache: the
@@ -536,7 +547,9 @@ impl GpuBackend {
             if !layer.adjustment.is_zero() {
                 continue;
             }
-            let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, &layer, PRELOAD_LOD) else {
+            let Some((tx0, ty0, tx1, ty1)) =
+                visible_tiles(&viewport, &layer, PRELOAD_LOD, self.crop_preview)
+            else {
                 continue;
             };
             for ty in ty0..ty1 {
@@ -572,16 +585,19 @@ impl GpuBackend {
             tx,
             ty,
         };
+        let address = (layer.uid, lod, tx, ty);
         if let Some(slice) = self.pool.get(&key) {
+            self.last_resident.insert(address, key);
             return Some(slice);
         }
         // A blank coarse tile needs no upload, so it is not deferred work.
         if !crate::mips::coarse_has_blocks(source, index, layer, lod, tx, ty) {
+            self.last_resident.remove(&address);
             return None;
         }
         if start.elapsed() >= self.upload_budget {
             self.stats.uploads_deferred = true;
-            return None;
+            return self.last_resident_slice(address);
         }
         let deadline = start.checked_add(self.upload_budget);
         let tile = crate::mips::assemble(source, index, layer, lod, tx, ty, deadline)?;
@@ -589,11 +605,12 @@ impl GpuBackend {
             // The gather stopped at the frame deadline; its built mips stay
             // cached and the next frame resumes from them.
             self.stats.uploads_deferred = true;
-            return None;
+            return self.last_resident_slice(address);
         }
         // A blank tile takes no slice: an entry with no bytes would alias
         // whatever the slice held before.
         if !tile.has_content {
+            self.last_resident.remove(&address);
             return None;
         }
         let slice = match self.pool.acquire(key)? {
@@ -626,7 +643,20 @@ impl GpuBackend {
                 slice
             }
         };
+        self.last_resident.insert(address, key);
         Some(slice)
+    }
+
+    /// The last resident slice for one tile address, revalidated against the pool.
+    fn last_resident_slice(&mut self, address: (u64, u32, u32, u32)) -> Option<u32> {
+        let key = *self.last_resident.get(&address)?;
+        match self.pool.get(&key) {
+            Some(slice) => Some(slice),
+            None => {
+                self.last_resident.remove(&address);
+                None
+            }
+        }
     }
 
     /// Draw one layer, returning whether the pass wrote its target.
@@ -645,7 +675,8 @@ impl GpuBackend {
         let lod = effective_layer_lod(layer, lod);
         let coarse_x = mip_dim(layer.width, lod).div_ceil(256);
         let coarse_y = mip_dim(layer.height, lod).div_ceil(256);
-        let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, layer, lod) else {
+        let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, layer, lod, self.crop_preview)
+        else {
             self.upload_indirection(
                 index as u32,
                 &indirection_map(coarse_x, coarse_y, |_, _| None),
@@ -675,7 +706,7 @@ impl GpuBackend {
         });
         self.upload_indirection(index as u32, &map, coarse_x, coarse_y)?;
 
-        let mut packer = Packer::with_capacity(112);
+        let mut packer = Packer::with_capacity(144);
         packer.f32x4([
             viewport.texture_width as f32,
             viewport.texture_height as f32,
@@ -713,6 +744,22 @@ impl GpuBackend {
             0.0,
         ]);
         packer.u32x4([layer.blend.index(), index as u32, 0, 0]);
+        packer.f32x4([
+            self.crop_preview.offset_x,
+            self.crop_preview.offset_y,
+            self.crop_preview.cos,
+            self.crop_preview.sin,
+        ]);
+        packer.f32x4([
+            self.crop_preview.pivot_x,
+            self.crop_preview.pivot_y,
+            if self.crop_preview.has_pivot {
+                1.0
+            } else {
+                0.0
+            },
+            0.0,
+        ]);
         self.write_constant(&self.composite_buffer, &packer.bytes)?;
 
         let targets = self.targets.as_ref().ok_or(GpuError::DeviceUnavailable)?;
@@ -800,6 +847,17 @@ impl GpuBackend {
         bytes.extend_from_slice(&viewport.page_y.to_bits().to_le_bytes());
         bytes.extend_from_slice(&viewport.page_width.to_bits().to_le_bytes());
         bytes.extend_from_slice(&viewport.page_height.to_bits().to_le_bytes());
+        for value in [
+            self.crop_preview.offset_x,
+            self.crop_preview.offset_y,
+            self.crop_preview.cos,
+            self.crop_preview.sin,
+            self.crop_preview.pivot_x,
+            self.crop_preview.pivot_y,
+        ] {
+            bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        bytes.push(u8::from(self.crop_preview.has_pivot));
         for index in 0..active {
             let layer = source.layer(index);
             let layer_lod = effective_layer_lod(&layer, lod);
@@ -819,7 +877,9 @@ impl GpuBackend {
             bytes.extend_from_slice(&layer.transform.rotation_degrees.to_bits().to_le_bytes());
             bytes.push(u8::from(layer.transform.flip_h));
             bytes.push(u8::from(layer.transform.flip_v));
-            if let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, &layer, layer_lod) {
+            if let Some((tx0, ty0, tx1, ty1)) =
+                visible_tiles(&viewport, &layer, layer_lod, self.crop_preview)
+            {
                 for ty in ty0..ty1 {
                     for tx in tx0..tx1 {
                         bytes.extend_from_slice(
@@ -994,7 +1054,12 @@ fn effective_layer_lod(layer: &LayerDesc, viewport_lod: u32) -> u32 {
 ///
 /// Tile coordinates are shared by every mip level, so one range serves the
 /// upload pass, the preload pass and the below-layer cache key.
-fn visible_tiles(viewport: &Viewport, layer: &LayerDesc, lod: u32) -> Option<(u32, u32, u32, u32)> {
+fn visible_tiles(
+    viewport: &Viewport,
+    layer: &LayerDesc,
+    lod: u32,
+    crop: CropPreview,
+) -> Option<(u32, u32, u32, u32)> {
     if !viewport.page_visible() || layer.width == 0 || layer.height == 0 {
         return None;
     }
@@ -1002,15 +1067,30 @@ fn visible_tiles(viewport: &Viewport, layer: &LayerDesc, lod: u32) -> Option<(u3
     if sx == 0.0 || sy == 0.0 {
         return None;
     }
-    let (doc_x0, doc_y0) = viewport.texture_to_document(0.0, 0.0);
-    let (doc_x1, doc_y1) = viewport.texture_to_document(
-        viewport.texture_width as f32,
-        viewport.texture_height as f32,
-    );
-    let left = doc_x0.min(doc_x1).max(0.0);
-    let top = doc_y0.min(doc_y1).max(0.0);
-    let right = doc_x0.max(doc_x1).min(viewport.document_width as f32);
-    let bottom = doc_y0.max(doc_y1).min(viewport.document_height as f32);
+    let mut doc_left = f32::INFINITY;
+    let mut doc_top = f32::INFINITY;
+    let mut doc_right = f32::NEG_INFINITY;
+    let mut doc_bottom = f32::NEG_INFINITY;
+    for (px, py) in [
+        (0.0, 0.0),
+        (viewport.texture_width as f32, 0.0),
+        (0.0, viewport.texture_height as f32),
+        (
+            viewport.texture_width as f32,
+            viewport.texture_height as f32,
+        ),
+    ] {
+        let (x, y) = viewport.texture_to_document(px, py);
+        let (x, y) = crop.inverse(x, y);
+        doc_left = doc_left.min(x);
+        doc_top = doc_top.min(y);
+        doc_right = doc_right.max(x);
+        doc_bottom = doc_bottom.max(y);
+    }
+    let left = doc_left.max(0.0);
+    let top = doc_top.max(0.0);
+    let right = doc_right.min(viewport.document_width as f32);
+    let bottom = doc_bottom.min(viewport.document_height as f32);
     if right <= left || bottom <= top {
         return None;
     }

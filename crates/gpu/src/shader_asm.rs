@@ -126,6 +126,8 @@ cbuffer CompositeParams : register(b0)
     float4 rotation;    // cos(theta), sin(theta), flip h, flip v
     float4 adjust;      // brightness, contrast, saturation, unused
     uint4 misc;         // blend mode, indirection slice, unused, unused
+    float4 crop;        // document offset x, y, cos(theta), sin(theta)
+    float4 crop_pivot;  // frame centre x, y, has pivot, unused
 };
 
 uint div255(uint value)
@@ -177,7 +179,20 @@ float2 document_to_layer(float2 document)
 
 float2 texture_to_document(float2 pixel)
 {
-    return (pixel - page.xy) * viewport.zw / page.zw;
+    float2 document = (pixel - page.xy) * viewport.zw / page.zw;
+    // The live Crop preview pans/rotates the image under a fixed frame; match it exactly.
+    if (crop_pivot.z > 0.5)
+    {
+        float2 relative = document - crop_pivot.xy - crop.xy;
+        document = crop_pivot.xy + float2(
+            relative.x * crop.z + relative.y * crop.w,
+            -relative.x * crop.w + relative.y * crop.z);
+    }
+    else
+    {
+        document -= crop.xy;
+    }
+    return document;
 }
 
 float4 load_texel(int2 position)

@@ -159,7 +159,7 @@ fn paste_selection_undo_and_redo_round_trip(cx: &mut gpui_kit::TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_rotated_selection_copies_and_deletes_its_bounding_box(cx: &mut gpui_kit::TestAppContext) {
+fn a_rotated_selection_copies_and_deletes_its_exact_members(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
@@ -182,20 +182,25 @@ fn a_rotated_selection_copies_and_deletes_its_bounding_box(cx: &mut gpui_kit::Te
         });
         content.update(cx, |app, cx| {
             app.copy_selection(cx)
-                .expect("a rotated selection copies its bounding box");
+                .expect("a rotated selection copies its members");
         });
         assert_eq!(
             content.read(cx).clipboard_for_test(),
-            Some((2, 1, before.clone())),
-            "the 45-degree box spans both fixture pixels"
+            Some((1, 1, before[..4].to_vec())),
+            "the 45-degree quad addresses only the pixel whose centre it holds"
         );
 
         content.update(cx, |app, cx| {
             app.delete_selection(cx)
-                .expect("a rotated selection clears its bounding box");
+                .expect("a rotated selection clears its members");
         });
         let (_, _, deleted) = pixels(&content, cx);
-        assert_eq!(deleted, vec![0u8; before.len()]);
+        assert_eq!(&deleted[..4], &[0, 0, 0, 0], "the addressed pixel clears");
+        assert_eq!(
+            &deleted[4..],
+            &before[4..],
+            "the pixel outside the rotated quad stays"
+        );
         let (labels, _) = history_rows(&content, cx);
         assert_eq!(labels.last().map(String::as_str), Some("Delete Selection"));
 
@@ -205,7 +210,7 @@ fn a_rotated_selection_copies_and_deletes_its_bounding_box(cx: &mut gpui_kit::Te
         assert_eq!(
             pixels(&content, cx).2,
             before,
-            "undo restores the pixels the rotated box cleared"
+            "undo restores the pixels the rotated quad cleared"
         );
     })
     .expect("test window remains open");

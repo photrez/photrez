@@ -264,6 +264,8 @@ impl App {
             ),
             KeyBinding::new("alt-backspace", FillForegroundAction, None),
             KeyBinding::new("ctrl-backspace", FillBackgroundAction, None),
+            KeyBinding::new("alt-delete", FillForegroundAction, None),
+            KeyBinding::new("ctrl-delete", FillBackgroundAction, None),
             KeyBinding::new("[", canvas_input::DecreaseBrushSize, Some("Canvas")),
             KeyBinding::new("]", canvas_input::IncreaseBrushSize, Some("Canvas")),
             KeyBinding::new(

@@ -748,6 +748,67 @@ impl App {
         .detach();
     }
 
+    /// The live Crop preview inverse for the GPU path, matching `crop_preview_key`.
+    pub(crate) fn gpu_crop_preview(&self, cx: &Context<Self>) -> photrez_gpu::frame::CropPreview {
+        use photrez_gpu::frame::CropPreview;
+
+        let state = self.state.read(cx);
+        if state.active_tool != crate::state::ToolId::Crop
+            || state.crop.interaction != crate::crop_geometry::CropInteraction::Modern
+        {
+            return CropPreview::default();
+        }
+        let creating_frame = self
+            .pending_gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.crop_modern_create && gesture.crop_modern_drag_started);
+        let frame = if creating_frame {
+            None
+        } else {
+            state.crop.rect
+        };
+        let rotation = if frame.is_some() {
+            state.crop.rotation
+        } else {
+            0.0
+        };
+        if state.crop.offset == (0.0, 0.0) && rotation == 0.0 {
+            return CropPreview::default();
+        }
+        let Some(camera) = self.effective_camera() else {
+            return CropPreview::default();
+        };
+        let zoom = f64::from(camera.zoom);
+        if !zoom.is_finite() || zoom <= 0.0 {
+            return CropPreview::default();
+        }
+        let offset = state.crop.offset;
+        let (sin, cos) = rotation.to_radians().sin_cos();
+        let pivot = frame.map(|[frame_x, frame_y, frame_w, frame_h]| {
+            let round_screen = |coordinate: f64| (coordinate + 0.5).floor();
+            let screen = (
+                round_screen(frame_x * zoom + f64::from(camera.x)),
+                round_screen(frame_y * zoom + f64::from(camera.y)),
+                round_screen(frame_w * zoom),
+                round_screen(frame_h * zoom),
+            );
+            let centre = (screen.0 + screen.2 / 2.0, screen.1 + screen.3 / 2.0);
+            (
+                (centre.0 - f64::from(camera.x) - offset.0) / zoom,
+                (centre.1 - f64::from(camera.y) - offset.1) / zoom,
+            )
+        });
+        CropPreview {
+            offset_x: (offset.0 / zoom) as f32,
+            offset_y: (offset.1 / zoom) as f32,
+            cos: cos as f32,
+            sin: sin as f32,
+            pivot_x: pivot.map(|point| point.0 as f32).unwrap_or(0.0),
+            pivot_y: pivot.map(|point| point.1 as f32).unwrap_or(0.0),
+            has_pivot: pivot.is_some(),
+        }
+    }
+
     fn crop_preview_key(&self, cx: &Context<Self>) -> Option<CropPreviewKey> {
         let state = self.state.read(cx);
         if state.active_tool != crate::state::ToolId::Crop
@@ -807,6 +868,10 @@ impl App {
 
     /// Keep showing the newest preview while a drag tick's frame is still rendering.
     pub(super) fn crop_preview_active_for_overlay(&self, cx: &Context<Self>) -> bool {
+        // The GPU path applies the live crop itself; a CPU preview would hide it.
+        if self.gpu_viewport.healthy() {
+            return false;
+        }
         let Some(key) = self.crop_preview_key(cx) else {
             return false;
         };
@@ -823,6 +888,10 @@ impl App {
     }
 
     pub(crate) fn maybe_schedule_crop_preview(&mut self, cx: &mut Context<Self>) {
+        // The GPU viewport previews the live crop in-shader, in real time.
+        if self.gpu_viewport.healthy() {
+            return;
+        }
         let Some(key) = self.crop_preview_key(cx) else {
             self.crop_preview_displayed_key = None;
             self.crop_preview_failed = None;

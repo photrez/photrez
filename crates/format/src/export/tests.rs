@@ -169,6 +169,66 @@ mod png_decode_tests {
         png[29..33].copy_from_slice(&(!crc).to_be_bytes());
     }
 
+    /// A JPEG of `width` x `height` carrying one EXIF orientation tag.
+    fn jpeg_with_orientation(width: u32, height: u32, orientation: u16) -> Vec<u8> {
+        let image = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([(x * 40) as u8, (y * 40) as u8, 128])
+        });
+        let mut encoded = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut encoded, image::ImageFormat::Jpeg)
+            .expect("encode JPEG");
+        let jpeg = encoded.into_inner();
+
+        let mut exif = Vec::new();
+        exif.extend_from_slice(b"Exif\0\0");
+        exif.extend_from_slice(b"II");
+        exif.extend_from_slice(&42u16.to_le_bytes());
+        exif.extend_from_slice(&8u32.to_le_bytes());
+        exif.extend_from_slice(&1u16.to_le_bytes());
+        exif.extend_from_slice(&0x0112u16.to_le_bytes());
+        exif.extend_from_slice(&3u16.to_le_bytes());
+        exif.extend_from_slice(&1u32.to_le_bytes());
+        exif.extend_from_slice(&orientation.to_le_bytes());
+        exif.extend_from_slice(&0u16.to_le_bytes());
+        exif.extend_from_slice(&0u32.to_le_bytes());
+
+        let mut tagged = Vec::with_capacity(jpeg.len() + exif.len() + 4);
+        tagged.extend_from_slice(&jpeg[..2]);
+        tagged.push(0xFF);
+        tagged.push(0xE1);
+        tagged.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        tagged.extend_from_slice(&exif);
+        tagged.extend_from_slice(&jpeg[2..]);
+        tagged
+    }
+
+    #[test]
+    fn exif_orientation_reports_and_decodes_the_upright_image() {
+        use image::ImageDecoder as _;
+
+        let jpeg = jpeg_with_orientation(3, 2, 6);
+        let mut reader =
+            image::ImageReader::with_format(Cursor::new(&jpeg), image::ImageFormat::Jpeg);
+        reader.no_limits();
+        let mut decoder = reader.into_decoder().expect("decoder");
+        assert_eq!(
+            decoder.orientation().expect("orientation reads"),
+            image::metadata::Orientation::Rotate90,
+            "the fixture carries EXIF orientation 6"
+        );
+        let meta = image_dimensions(&jpeg, image::ImageFormat::Jpeg).expect("dimensions");
+        assert_eq!(
+            (meta.width(), meta.height()),
+            (2, 3),
+            "orientation 6 turns the stored 3x2 into an upright 2x3"
+        );
+        let mut destination = vec![0; 2 * 3 * 4];
+        let decoded = decode_image_into(&jpeg, image::ImageFormat::Jpeg, &mut destination)
+            .expect("decode the rotated portrait past its limits");
+        assert_eq!((decoded.width(), decoded.height()), (2, 3));
+    }
+
     #[test]
     fn dimensions_probe_matches() {
         let meta = png_dimensions(&tiny_png()).expect("dims");
