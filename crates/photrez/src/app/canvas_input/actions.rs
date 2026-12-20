@@ -204,6 +204,7 @@ impl App {
             }
         }
         self.cancel_canvas_gesture(cx);
+        self.clear_brush_anchor();
         self.crop_straighten_document_id = None;
         self.selection_edit_mode = false;
         // Entering Crop with no pending frame opens the default frame
@@ -221,9 +222,6 @@ impl App {
             state.text_stroke_popover_open = false;
             state.crop.ratio_open = false;
             state.crop.unit_open = false;
-            if tool == ToolId::Selection {
-                state.selection_shape = SelectionShape::Rect;
-            }
             if tool != ToolId::Crop {
                 state.crop.rect = None;
                 state.crop.hidden_preview = None;

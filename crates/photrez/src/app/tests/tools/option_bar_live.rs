@@ -902,6 +902,110 @@ fn eyedropper_hex_badge_shows_copy_tooltip(cx: &mut gpui_kit::TestAppContext) {
     });
 }
 
+/// The HEX badge copies the live foreground and confirms with a toast.
+#[gpui_kit::test]
+fn eyedropper_hex_badge_copies_the_live_foreground(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Eyedropper, 1.0);
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.fg_color = [0x11, 0x22, 0x33, 255]);
+        });
+        window.render_frame(cx);
+        window.click("opt-copy-hex", cx);
+        assert_eq!(
+            cx.read_from_clipboard(),
+            Some(gpui_kit::ClipboardItem::new_string("#112233".to_string())),
+            "the badge copies the uppercase live HEX"
+        );
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains("#112233")),
+            "the copy confirms with a toast"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The wide brush Size slider writes the paint size at a 50% click.
+#[gpui_kit::test]
+fn wide_brush_size_slider_drives_the_live_paint_size(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1600.0);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 1.0);
+        window.render_frame(cx);
+        let bounds = window.find("opt-brush-size-slider").bounds();
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        assert!(width > 0.0 && height > 0.0, "the track is laid out");
+        window.click_at(
+            "opt-brush-size-slider",
+            gpui_kit::point(gpui_kit::px(width * 0.5), gpui_kit::px(height * 0.5)),
+            cx,
+        );
+        window.render_frame(cx);
+        let size = content.read(cx).state_for_test().read(cx).brush.size;
+        let expected = crate::app::brush_menu::slider_to_paint_size(50.0);
+        assert!(
+            (size - expected).abs() < 1.0,
+            "50% maps to {expected}px, got {size}"
+        );
+    })
+    .expect("wide test window remains open");
+}
+
+/// The Use BG swatch opens the Background picker only while Fill BG is on.
+#[gpui_kit::test]
+fn crop_use_bg_swatch_opens_the_background_picker(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        window.click("opt-crop-use-bg", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .color_picker
+                .as_ref()
+                .map(|picker| picker.target),
+            Some(crate::state::ColorTarget::Background),
+            "the swatch opens the Background picker"
+        );
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.crop.fill_background = false);
+        });
+        window.render_frame(cx);
+        window.click("opt-crop-use-bg", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .color_picker
+                .is_none(),
+            "the swatch is inert while Fill BG is off"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn text_size_num_field_commits_live_and_escape_reverts(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

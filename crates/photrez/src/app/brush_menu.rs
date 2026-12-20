@@ -61,9 +61,14 @@ impl App {
         let fraction = fraction.clamp(0.0, 1.0);
         self.state.update(cx, |state, _| {
             let eraser = state.active_tool == ToolId::Eraser;
-            state.brush_preset_index = usize::MAX;
+            if eraser {
+                state.eraser_preset_index = usize::MAX;
+            } else {
+                state.brush_preset_index = usize::MAX;
+            }
             match slot {
-                crate::state::SliderTarget::BrushMenuSize => {
+                crate::state::SliderTarget::BrushMenuSize
+                | crate::state::SliderTarget::BrushBarSize => {
                     let size = slider_to_paint_size(fraction * 100.0);
                     if eraser {
                         state.eraser.size = size;
@@ -111,7 +116,11 @@ impl App {
     /// preset, then close.
     pub(crate) fn brush_menu_reset(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
-            state.brush_preset_index = usize::MAX;
+            if state.active_tool == ToolId::Eraser {
+                state.eraser_preset_index = usize::MAX;
+            } else {
+                state.brush_preset_index = usize::MAX;
+            }
             if state.active_tool == ToolId::Eraser {
                 state.eraser.size = 32.0;
                 state.eraser.hardness = 1.0;

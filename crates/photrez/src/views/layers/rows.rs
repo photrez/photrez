@@ -257,6 +257,7 @@ fn layer_row(
                     let _ = app.commit_text_edit(cx);
                 }
             }
+            app.clear_brush_anchor();
             state_for_click.update(cx, |s, _| {
                 if toggle {
                     if let Some(index) = s.selected_layers.iter().position(|row| *row == id) {

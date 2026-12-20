@@ -441,3 +441,147 @@ fn hovering_a_popover_over_the_canvas_ends_the_hover(cx: &mut gpui_kit::TestAppC
     })
     .expect("test window remains open");
 }
+
+/// Draws one left-button stroke through document points.
+fn stroke_doc(
+    window: &mut gpui_kit::Window,
+    doc: (u32, u32),
+    from: (f32, f32),
+    to: (f32, f32),
+    modifiers: gpui_kit::Modifiers,
+    cx: &mut gpui_kit::App,
+) {
+    let (bounds, placement) = page(window, doc);
+    let start = window_point(bounds, placement, doc, from.0, from.1);
+    let end = window_point(bounds, placement, doc, to.0, to.1);
+    dispatch_pointer_event(
+        window,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: start,
+            modifiers,
+            ..Default::default()
+        }),
+        cx,
+    );
+    dispatch_pointer_event(
+        window,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: end,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        }),
+        cx,
+    );
+    dispatch_pointer_event(
+        window,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: end,
+            modifiers,
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+/// Shift-click continues the previous stroke from its end instead of jumping.
+#[gpui_kit::test]
+fn shift_click_continues_the_previous_brush_stroke(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        // A translated layer proves the anchor is converted into layer space.
+        unlock_background_transform(&content, cx);
+        content.update(cx, |app, cx| {
+            app.set_transform_field("num-x", 100.0, cx)
+                .expect("the layer moves");
+        });
+        set_tool(&content, cx, ToolId::Brush, 8.0);
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.brush.opacity = 1.0;
+                state.brush.flow = 1.0;
+            });
+        });
+        window.render_frame(cx);
+        let midpoint = content.read(cx).active_composite_pixel_for_test(225, 100);
+        stroke_doc(
+            window,
+            (400, 200),
+            (100.0, 100.0),
+            (150.0, 100.0),
+            gpui_kit::Modifiers::default(),
+            cx,
+        );
+        assert_eq!(
+            content.read(cx).active_composite_pixel_for_test(225, 100),
+            midpoint,
+            "the first stroke stops at its end point"
+        );
+        stroke_doc(
+            window,
+            (400, 200),
+            (300.0, 100.0),
+            (300.0, 100.0),
+            gpui_kit::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            cx,
+        );
+        assert_ne!(
+            content.read(cx).active_composite_pixel_for_test(225, 100),
+            midpoint,
+            "the shift click interpolates from the last stroke's end"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Undo retires the anchor: a later shift-click starts a fresh stroke.
+#[gpui_kit::test]
+fn undo_breaks_the_shift_click_anchor(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Brush, 8.0);
+        window.render_frame(cx);
+        stroke_doc(
+            window,
+            (400, 200),
+            (100.0, 100.0),
+            (150.0, 100.0),
+            gpui_kit::Modifiers::default(),
+            cx,
+        );
+        tab_to_canvas(window, cx);
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        let midpoint = content.read(cx).active_composite_pixel_for_test(225, 100);
+        stroke_doc(
+            window,
+            (400, 200),
+            (300.0, 100.0),
+            (300.0, 100.0),
+            gpui_kit::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            cx,
+        );
+        assert_eq!(
+            content.read(cx).active_composite_pixel_for_test(225, 100),
+            midpoint,
+            "the undone stroke leaves no anchor to continue from"
+        );
+    })
+    .expect("test window remains open");
+}

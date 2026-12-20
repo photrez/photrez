@@ -32,15 +32,49 @@ pub fn begin_stroke(
 ) -> BrushStroke {
     let mut engine = BrushStrokeEngine::new(size);
     engine.begin(x, y);
-    let (target_width, target_height) = (target.width, target.height);
-    BrushStroke {
+    assemble(
         target,
         engine,
-        dabs: vec![RasterDab {
+        vec![RasterDab {
             x,
             y,
             alpha: dab_alpha,
         }],
+        (x, y),
+        tip,
+        eraser,
+        dab_alpha,
+    )
+}
+
+/// Continue from `anchor` without re-stamping it, then interpolate on update.
+pub fn begin_continuation(
+    target: BrushTarget,
+    anchor: (f64, f64),
+    size: f64,
+    eraser: bool,
+    dab_alpha: f64,
+    tip: Rc<BrushTip>,
+) -> BrushStroke {
+    let mut engine = BrushStrokeEngine::new(size);
+    engine.begin(anchor.0, anchor.1);
+    assemble(target, engine, Vec::new(), anchor, tip, eraser, dab_alpha)
+}
+
+fn assemble(
+    target: BrushTarget,
+    engine: BrushStrokeEngine,
+    dabs: Vec<RasterDab>,
+    last: (f64, f64),
+    tip: Rc<BrushTip>,
+    eraser: bool,
+    dab_alpha: f64,
+) -> BrushStroke {
+    let (target_width, target_height) = (target.width, target.height);
+    BrushStroke {
+        target,
+        engine,
+        dabs,
         buffer: photrez_core::raster::brush::stroke_buffer::ActiveStrokeBuffer::new(
             target_width,
             target_height,
@@ -49,6 +83,6 @@ pub fn begin_stroke(
         tip,
         eraser,
         dab_alpha,
-        last: (x, y),
+        last,
     }
 }

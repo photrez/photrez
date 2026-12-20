@@ -674,6 +674,7 @@ impl App {
     }
 
     fn select_row_by_core_id(&mut self, core_id: &str, multi: bool, cx: &mut Context<Self>) {
+        self.clear_brush_anchor();
         self.state.update(cx, |state, _| {
             if let Some(row) = state
                 .layers

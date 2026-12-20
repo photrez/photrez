@@ -45,6 +45,7 @@ pub(super) fn crop_items(
     let (
         delete_checked,
         fill_checked,
+        bg_color,
         guides,
         interaction,
         more_open,
@@ -64,6 +65,7 @@ pub(super) fn crop_items(
         (
             s.crop.delete_pixels,
             s.crop.fill_background,
+            s.bg_color,
             s.crop.guides,
             s.crop.interaction,
             s.more_open,
@@ -145,7 +147,7 @@ pub(super) fn crop_items(
             cx,
             |app, cx| app.toggle_crop_fill(cx),
         ))
-        .child(crop_fill_swatch_group())
+        .child(crop_fill_swatch_group(fill_checked, bg_color, cx))
         .child(divider())
         .when(show_main_controls(), |row| {
             row.child(crop_straighten_control(state, false, cx))

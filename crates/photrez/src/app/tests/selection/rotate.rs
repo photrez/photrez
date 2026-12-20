@@ -282,3 +282,88 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// Ctrl+T handles ask for their own cursors: corners and edges resize, the pin rotates.
+#[gpui_kit::test]
+fn ctrl_t_handles_map_to_resize_and_rotate_cursors(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        set_selection(&content, cx, 100.0, 80.0, 200.0, 80.0);
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        window.press("ctrl-t", cx);
+        window.render_frame(cx);
+
+        let (bounds, page) = page(window, (400, 200));
+        let scale = f64::from(page.2) / 400.0;
+        let policy_at = |window: &mut gpui_kit::Window,
+                         content: &Entity<App>,
+                         cx: &mut gpui_kit::App,
+                         point: (f32, f32)| {
+            let at = window_point(bounds, page, (400, 200), point.0, point.1);
+            let _ = window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position: at,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx))
+        };
+
+        assert_eq!(
+            policy_at(window, &content, cx, (300.0, 160.0)),
+            crate::input_policy::CursorPolicy::ResizeNwse,
+            "the SE corner asks for its diagonal resize cursor"
+        );
+        let pin = (200.0, (80.0 - 24.0 / scale) as f32);
+        assert_eq!(
+            policy_at(window, &content, cx, pin),
+            crate::input_policy::CursorPolicy::Rotate,
+            "the rotate pin asks for the rotate cursor"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The pin sprite follows the pointer over the pasteboard, not only the page.
+#[gpui_kit::test]
+fn the_selection_pin_sprite_uses_free_document_coordinates(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        // A selection at the page top puts its pin above the page.
+        set_selection(&content, cx, 100.0, 0.0, 200.0, 50.0);
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        window.press("ctrl-t", cx);
+        window.render_frame(cx);
+
+        let (bounds, page) = page(window, (400, 200));
+        let scale = f64::from(page.2) / 400.0;
+        let pin = window_point(bounds, page, (400, 200), 200.0, (-24.0 / scale) as f32);
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: pin,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(
+            content
+                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
+                .is_some(),
+            "hovering the pin above the page paints the rotate sprite"
+        );
+    })
+    .expect("test window remains open");
+}

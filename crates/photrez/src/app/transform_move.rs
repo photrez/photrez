@@ -177,6 +177,7 @@ impl App {
             lock_position: effective_lock_position(&layer),
             lock_rotation: effective_lock_rotation(&layer),
             background: layer.is_background.unwrap_or(false),
+            flipped: layer.transform.flip_h || layer.transform.flip_v,
         })
     }
 
@@ -626,10 +627,18 @@ impl App {
             x: point.0,
             y: point.1,
         };
+        let mut constrained_axis = None;
         let mut next = match drag.mode {
             TransformMode::Move => {
-                let dx = doc.x - drag.start_doc.x;
-                let dy = doc.y - drag.start_doc.y;
+                let (dx, dy) = constrained_move_delta(
+                    doc.x - drag.start_doc.x,
+                    doc.y - drag.start_doc.y,
+                    shift,
+                );
+                let length = dx.hypot(dy);
+                if shift && length > 0.0 {
+                    constrained_axis = Some((dx / length, dy / length));
+                }
                 Transform2D {
                     x: drag.start.x + dx,
                     y: drag.start.y + dy,
@@ -680,9 +689,30 @@ impl App {
             if let Some((dx, dy, guides)) =
                 self.snap_offsets(&drag.layer_id, &next, camera_zoom, snap_targets)
             {
-                next.x += dx;
-                next.y += dy;
                 self.snap_guides = guides;
+                if let Some((axis_x, axis_y)) = constrained_axis {
+                    // Align one guide exactly along the axis instead of pulling off it.
+                    let mut best: Option<(f64, bool)> = None;
+                    for (delta, component, vertical) in [(dx, axis_x, true), (dy, axis_y, false)] {
+                        if delta != 0.0 && component.abs() > 1e-9 {
+                            let step = delta / component;
+                            if best.is_none_or(|(best_step, _)| step.abs() < best_step.abs()) {
+                                best = Some((step, vertical));
+                            }
+                        }
+                    }
+                    if let Some((step, vertical)) = best {
+                        next.x += axis_x * step;
+                        next.y += axis_y * step;
+                        self.snap_guides
+                            .retain(|(is_vertical, _)| *is_vertical == vertical);
+                    } else {
+                        self.snap_guides.clear();
+                    }
+                } else {
+                    next.x += dx;
+                    next.y += dy;
+                }
             }
         }
         if let Some(state) = self.transform_drag.as_mut() {
@@ -745,10 +775,11 @@ impl App {
             x: gx + gw / 2.0,
             y: gy + gh / 2.0,
         };
+        let (move_dx, move_dy) =
+            constrained_move_delta(doc.x - drag.start_doc.x, doc.y - drag.start_doc.y, shift);
         let mut previews: Vec<(String, Transform2D)> = match drag.mode {
             TransformMode::Move => {
-                let dx = doc.x - drag.start_doc.x;
-                let dy = doc.y - drag.start_doc.y;
+                let (dx, dy) = (move_dx, move_dy);
                 drag.members
                     .iter()
                     .map(|member| {
@@ -832,10 +863,10 @@ impl App {
                 mode: crate::state::HudMode::Move,
                 x: screen.0,
                 y: screen.1,
-                a: doc.x - drag.start_doc.x,
-                b: doc.y - drag.start_doc.y,
+                a: move_dx,
+                b: move_dy,
                 scale_percent: 0.0,
-                snap: false,
+                snap: shift,
             }),
             TransformMode::Rotate => Some(crate::state::HudInfo {
                 mode: crate::state::HudMode::Rotate,
@@ -1108,6 +1139,18 @@ impl App {
     }
 }
 
+/// Project a Move delta onto the nearest horizontal, vertical or 45° axis.
+fn constrained_move_delta(dx: f64, dy: f64, shift: bool) -> (f64, f64) {
+    if !shift {
+        return (dx, dy);
+    }
+    let step = std::f64::consts::FRAC_PI_4;
+    let angle = (dy.atan2(dx) / step).round() * step;
+    let (axis_x, axis_y) = (angle.cos(), angle.sin());
+    let along = dx * axis_x + dy * axis_y;
+    (axis_x * along, axis_y * along)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1130,6 +1173,20 @@ mod tests {
             lock_rotation: false,
             background: false,
         }
+    }
+
+    #[test]
+    fn constrained_move_projects_onto_the_nearest_axis() {
+        assert_eq!(constrained_move_delta(10.0, 2.0, false), (10.0, 2.0));
+        let (dx, dy) = constrained_move_delta(10.0, 2.0, true);
+        assert!((dx - 10.0).abs() < 1e-6 && dy.abs() < 1e-6, "{dx} {dy}");
+        let (dx, dy) = constrained_move_delta(4.0, 10.0, true);
+        assert!(dx.abs() < 1e-6 && (dy - 10.0).abs() < 1e-6, "{dx} {dy}");
+        let (dx, dy) = constrained_move_delta(10.0, 8.0, true);
+        assert!(
+            (dx - 9.0).abs() < 1e-6 && (dy - 9.0).abs() < 1e-6,
+            "{dx} {dy}"
+        );
     }
 
     /// A quarter turn orbits the member centre, not its top-left corner.

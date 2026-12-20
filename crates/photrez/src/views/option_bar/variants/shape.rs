@@ -437,7 +437,9 @@ pub(super) fn shape_items(
                         .child(gradient_strip(gradient_from, gradient_to))
                         .child(round_swatch(gradient_to)),
                 )
-                .when(show_main_controls(), |el| el.child(reverse_button(cx)))
+                .when(show_main_controls(), |el| {
+                    el.child(reverse_button(reverse, cx))
+                })
         })
         .child(divider())
         .child(tooltip(
@@ -475,7 +477,7 @@ pub(super) fn shape_items(
             state.read(cx).more_open,
             state,
             cx,
-            gpui_kit::base::v_flex().child(reverse_button(cx)),
+            gpui_kit::base::v_flex().child(reverse_button(reverse, cx)),
         ));
     }
     row

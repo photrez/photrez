@@ -83,6 +83,8 @@ mod pointer;
 mod selection_rotation;
 mod test_accessors;
 mod tool_applies;
+pub(crate) use brush_stroke::BrushAnchor;
+pub(crate) use selection_rotation::selection_handle_at;
 pub(crate) use tool_applies::{FillBackgroundAction, FillForegroundAction};
 
 impl App {
@@ -284,7 +286,7 @@ impl App {
                 let (x, y, width, height) = gesture_rect(&pending);
                 self.apply_shape((x, y), (x + width, y + height), cx)
             }
-            ToolId::Gradient => self.apply_gradient(pending.start, pending.last, cx),
+            ToolId::Gradient => self.apply_gradient(pending.start, pending.last, pending.shift, cx),
             ToolId::Move => self.apply_move(pending.start, pending.last, cx),
             ToolId::Text => {
                 // A drag past the click threshold creates an Area box; a click stays point text.
@@ -635,6 +637,30 @@ impl App {
                 }
             }
         }
+        if self.state.read(cx).active_tool == ToolId::Selection
+            && self.selection_edit_mode
+            && let (Some(position), Some(selection), Some((doc_w, doc_h))) = (
+                self.hover_pos,
+                self.committed_selection(),
+                self.active_document
+                    .as_ref()
+                    .map(|document| document.canvas.dimensions()),
+            )
+            && let Some((x, y)) = canvas_doc_coords_free(
+                position,
+                &self.canvas_bounds,
+                (doc_w, doc_h),
+                self.active_camera(),
+            )
+        {
+            let zoom = self
+                .effective_camera()
+                .map(|camera| f64::from(camera.zoom))
+                .unwrap_or(1.0);
+            if let Some(handle) = selection_handle_at(&selection, (x, y), zoom) {
+                return cursor_for_rotated_handle(handle, selection.angle);
+            }
+        }
         let handle_tool = self.state.read(cx).active_tool;
         if matches!(handle_tool, ToolId::Move | ToolId::Shape)
             && self.state.read(cx).show_transform_controls
@@ -826,6 +852,33 @@ fn cursor_for_handle(handle: crate::app::transform_geometry::Handle) -> CursorPo
     }
 }
 
+/// The handle cursor turned with the frame: a 90-degree rotation swaps EW and NS.
+fn cursor_for_rotated_handle(
+    handle: crate::app::transform_geometry::Handle,
+    rotation: f64,
+) -> CursorPolicy {
+    use crate::app::transform_geometry::Handle;
+    let base = match handle {
+        Handle::Rotate => return CursorPolicy::Rotate,
+        Handle::Move => return CursorPolicy::SystemDefault,
+        Handle::E => 0.0,
+        Handle::Se => 45.0,
+        Handle::S => 90.0,
+        Handle::Sw => 135.0,
+        Handle::W => 180.0,
+        Handle::Nw => 225.0,
+        Handle::N => 270.0,
+        Handle::Ne => 315.0,
+    };
+    let index = ((((base + rotation).rem_euclid(360.0) / 45.0) + 0.5).floor() as u8) % 8;
+    match index % 4 {
+        0 => CursorPolicy::ResizeEw,
+        1 => CursorPolicy::ResizeNwse,
+        2 => CursorPolicy::ResizeNs,
+        _ => CursorPolicy::ResizeNesw,
+    }
+}
+
 pub(crate) struct PaintSmoother {
     xs: [f64; 10],
     ys: [f64; 10],
@@ -992,6 +1045,22 @@ pub(crate) fn canvas_doc_position(
     Some((x as f64, y as f64))
 }
 
+/// Snap a drag vector to the nearest 45° while keeping its length.
+pub(crate) fn snap_angle_45(start: (f64, f64), end: (f64, f64)) -> (f64, f64) {
+    let dx = end.0 - start.0;
+    let dy = end.1 - start.1;
+    let length = dx.hypot(dy);
+    if length == 0.0 {
+        return end;
+    }
+    let step = std::f64::consts::FRAC_PI_4;
+    let angle = (dy.atan2(dx) / step).round() * step;
+    (
+        start.0 + length * angle.cos(),
+        start.1 + length * angle.sin(),
+    )
+}
+
 pub(crate) fn normalized_rect(start: (f64, f64), end: (f64, f64)) -> (f64, f64, f64, f64) {
     let x = start.0.min(end.0);
     let y = start.1.min(end.1);
@@ -1080,4 +1149,64 @@ pub(crate) struct SelectionRotationDrag {
     start_angle: f64,
     reference_angle: f64,
     pub(crate) preview_angle: f64,
+}
+
+/// One in-flight resize of the committed pixel selection by a Ctrl+T handle.
+#[derive(Clone, Debug)]
+pub(crate) struct SelectionResizeDrag {
+    selection: SelectionState,
+    handle: crate::app::transform_geometry::Handle,
+    /// The press position, so an off-centre grab resizes from the pointer delta.
+    start_point: (f64, f64),
+    pub(crate) preview: SelectionState,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cursor_for_rotated_handle;
+    use super::snap_angle_45;
+    use crate::app::transform_geometry::Handle;
+    use crate::input_policy::CursorPolicy;
+
+    #[test]
+    fn a_rotated_selection_turns_its_handle_cursors() {
+        assert_eq!(
+            cursor_for_rotated_handle(Handle::E, 0.0),
+            CursorPolicy::ResizeEw
+        );
+        assert_eq!(
+            cursor_for_rotated_handle(Handle::E, 90.0),
+            CursorPolicy::ResizeNs,
+            "a quarter turn swaps the east handle onto the vertical edge"
+        );
+        assert_eq!(
+            cursor_for_rotated_handle(Handle::Se, 90.0),
+            CursorPolicy::ResizeNesw
+        );
+        assert_eq!(
+            cursor_for_rotated_handle(Handle::Rotate, 33.0),
+            CursorPolicy::Rotate,
+            "the pin keeps the rotate cursor at every angle"
+        );
+    }
+
+    #[test]
+    fn snap_angle_keeps_the_length_and_rounds_to_45() {
+        let start = (10.0, 20.0);
+        let end = snap_angle_45(start, (110.0, 60.0));
+        let length = (end.0 - start.0).hypot(end.1 - start.1);
+        assert!((length - (100.0_f64.hypot(40.0))).abs() < 1e-6, "{end:?}");
+        assert!(
+            (end.1 - start.1).abs() < 1e-6,
+            "a shallow vector snaps flat: {end:?}"
+        );
+
+        let diagonal = snap_angle_45(start, (110.0, 110.0));
+        assert!((diagonal.0 - start.0 - diagonal.1 + start.1).abs() < 1e-6);
+        assert_eq!(
+            snap_angle_45(start, start),
+            start,
+            "a zero vector is unchanged"
+        );
+    }
 }

@@ -783,6 +783,7 @@ impl App {
                 self.report_slider_write("Text", result, cx);
             }
             SliderTarget::BrushMenuSize
+            | SliderTarget::BrushBarSize
             | SliderTarget::BrushMenuHardness
             | SliderTarget::BrushMenuStrength => {
                 // The menu's three tracks are 0..=100 positions; Size converts
@@ -793,7 +794,9 @@ impl App {
                     let state = self.state.read(cx);
                     let settings = if eraser { state.eraser } else { state.brush };
                     match target {
-                        SliderTarget::BrushMenuSize => paint_size_to_slider(settings.size),
+                        SliderTarget::BrushMenuSize | SliderTarget::BrushBarSize => {
+                            paint_size_to_slider(settings.size)
+                        }
                         SliderTarget::BrushMenuHardness => 100.0 * settings.hardness,
                         _ => 100.0 * settings.opacity,
                     }
@@ -911,6 +914,7 @@ impl App {
                 SliderTarget::Tolerance => state.bounds.tolerance_slider.get(),
                 SliderTarget::TextStrokeWidth => state.bounds.text_stroke_slider.get(),
                 SliderTarget::BrushMenuSize => state.bounds.brush_menu_size.get(),
+                SliderTarget::BrushBarSize => state.bounds.brush_bar_size.get(),
                 SliderTarget::BrushMenuHardness => state.bounds.brush_menu_hardness.get(),
                 SliderTarget::BrushMenuStrength => state.bounds.brush_menu_strength.get(),
                 SliderTarget::ExportQuality => state.bounds.export_quality_slider.get(),
@@ -937,6 +941,7 @@ impl App {
                 self.report_slider_write("Text", result, cx);
             }
             SliderTarget::BrushMenuSize
+            | SliderTarget::BrushBarSize
             | SliderTarget::BrushMenuHardness
             | SliderTarget::BrushMenuStrength => {
                 self.brush_menu_set_from_fraction(target, fraction, cx);

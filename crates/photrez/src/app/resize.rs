@@ -236,6 +236,7 @@ impl App {
             );
         }
         let doc_id = self.active_doc_id()?;
+        self.clear_brush_anchor();
         self.state.update(cx, |state, _| {
             state.resize_canvas = None;
             state.active_dialog = None;

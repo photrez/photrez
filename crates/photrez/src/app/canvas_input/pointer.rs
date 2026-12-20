@@ -4,6 +4,30 @@ fn crop_pointer_screen_point(screen: (f64, f64)) -> Point<Pixels> {
     gpui_kit::point(gpui_kit::px(screen.0 as f32), gpui_kit::px(screen.1 as f32))
 }
 
+/// The live gradient badge, snapped only while Shift is held; the gesture keeps the raw end.
+fn gradient_badge_for(
+    start: (f64, f64),
+    last: (f64, f64),
+    shift: bool,
+    screen: (f64, f64),
+) -> crate::state::GradientBadge {
+    let end = if shift {
+        snap_angle_45(start, last)
+    } else {
+        last
+    };
+    let dx = end.0 - start.0;
+    let dy = end.1 - start.1;
+    let distance = (dx * dx + dy * dy).sqrt().round();
+    let degrees = (dy.atan2(dx).to_degrees() + 360.0) % 360.0;
+    crate::state::GradientBadge {
+        x: screen.0 as f32,
+        y: screen.1 as f32,
+        distance,
+        angle: (degrees * 10.0).round() / 10.0,
+    }
+}
+
 impl App {
     fn pointer_doc_coords(
         &self,
@@ -107,10 +131,11 @@ impl App {
         if self.begin_pan(event, cx) {
             return;
         }
-        {
+        if event.button == gpui_kit::MouseButton::Left {
             let camera = self.active_camera();
             if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera)
-                && self.selection_rotate_start(bounds, doc_size, point, cx)
+                && (self.selection_resize_start(point, cx)
+                    || self.selection_rotate_start(point, cx))
             {
                 return;
             }
@@ -378,8 +403,7 @@ impl App {
                     return;
                 }
                 self.alt_sampling = false;
-                if self.begin_brush(x, y, tool == ToolId::Eraser, cx) {
-                    self.brush_stroke_start = Some((x, y));
+                if self.begin_brush(x, y, tool, event.modifiers.shift, cx) {
                     self.brush_stroke_start_screen =
                         Some((f32::from(event.position.x), f32::from(event.position.y)));
                     self.brush_axis_lock = None;
@@ -485,6 +509,13 @@ impl App {
         self.pointer_alt = event.modifiers.alt;
         self.pointer_modify = event.modifiers.shift || event.modifiers.control;
         if self.update_pan(event, cx) {
+            return;
+        }
+        if self.selection_resize_drag.is_some() {
+            let camera = self.active_camera();
+            if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
+                self.selection_resize_update(point, cx);
+            }
             return;
         }
         if self.selection_rotation_drag.is_some() {
@@ -656,6 +687,9 @@ impl App {
                 pending.shift = event.modifiers.shift;
                 pending.alt = event.modifiers.alt;
             }
+            if pending.tool == ToolId::Gradient {
+                pending.shift = event.modifiers.shift;
+            }
             if pending.crop_modern_create {
                 if let Some(start) = canvas_doc_coords_free(
                     crop_pointer_screen_point(pending.start_screen),
@@ -684,16 +718,12 @@ impl App {
                 pending.crop_replacement_started = true;
             }
             if pending.tool == ToolId::Gradient {
-                let dx = x - pending.start.0;
-                let dy = y - pending.start.1;
-                let distance = (dx * dx + dy * dy).sqrt().round();
-                let degrees = (dy.atan2(dx).to_degrees() + 360.0) % 360.0;
-                gradient_badge = Some(crate::state::GradientBadge {
-                    x: f32::from(event.position.x),
-                    y: f32::from(event.position.y),
-                    distance,
-                    angle: (degrees * 10.0).round() / 10.0,
-                });
+                gradient_badge = Some(gradient_badge_for(
+                    pending.start,
+                    pending.last,
+                    pending.shift,
+                    pending.last_screen,
+                ));
             }
             let preview = if pending.crop_modern_create {
                 let mut preview = [
@@ -858,7 +888,7 @@ impl App {
         self.sync_photrez_system_pointer(cx, tool, policy);
     }
 
-    /// Shift/Alt changed without a move: refresh the hover gate and Shape preview.
+    /// Shift/Alt changed without a move: refresh the hover gate and live previews.
     pub(crate) fn canvas_modifiers_changed(
         &mut self,
         modifiers: gpui_kit::Modifiers,
@@ -866,18 +896,39 @@ impl App {
     ) {
         let modify = modifiers.shift || modifiers.control;
         let modify_changed = self.pointer_modify != modify;
-        let shape_pending = self
+        let shape_changed = self
             .pending_gesture
             .as_mut()
-            .filter(|pending| pending.tool == ToolId::Shape);
-        let shape_changed = shape_pending.is_some_and(|pending| {
-            let changed = pending.shift != modifiers.shift || pending.alt != modifiers.alt;
-            pending.shift = modifiers.shift;
-            pending.alt = modifiers.alt;
-            changed
-        });
+            .filter(|pending| pending.tool == ToolId::Shape)
+            .is_some_and(|pending| {
+                let changed = pending.shift != modifiers.shift || pending.alt != modifiers.alt;
+                pending.shift = modifiers.shift;
+                pending.alt = modifiers.alt;
+                changed
+            });
+        let gradient_badge = self
+            .pending_gesture
+            .as_mut()
+            .filter(|pending| pending.tool == ToolId::Gradient)
+            .and_then(|pending| {
+                let changed = pending.shift != modifiers.shift;
+                pending.shift = modifiers.shift;
+                changed.then(|| {
+                    gradient_badge_for(
+                        pending.start,
+                        pending.last,
+                        pending.shift,
+                        pending.last_screen,
+                    )
+                })
+            });
         self.pointer_modify = modify;
-        if shape_changed || modify_changed {
+        let gradient_changed = gradient_badge.is_some();
+        if let Some(badge) = gradient_badge {
+            self.state
+                .update(cx, |state, _| state.gradient_badge = Some(badge));
+        }
+        if shape_changed || gradient_changed || modify_changed {
             cx.notify();
         }
     }
@@ -1026,6 +1077,14 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.stop_edge_scroll();
+        if self.selection_resize_drag.is_some() {
+            let camera = self.active_camera();
+            if let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
+                self.selection_resize_update((x, y), cx);
+            }
+            self.selection_resize_finish(cx);
+            return;
+        }
         if self.selection_rotation_drag.is_some() {
             // Apply the mouse-up coordinate before the commit, like the transform
             // drag: a fast rotation released between two move samples must not
@@ -1121,6 +1180,9 @@ impl App {
                 if pending.tool == ToolId::Shape {
                     pending.shift = event.modifiers.shift;
                     pending.alt = event.modifiers.alt;
+                }
+                if pending.tool == ToolId::Gradient {
+                    pending.shift = event.modifiers.shift;
                 }
                 if let Some((x, y)) = mapped {
                     pending.last = (x, y);

@@ -74,6 +74,7 @@ impl Default for AppState {
             // A fresh session has no preset id: the defaults are
             // 20 / 0.8 / 1 / 1 / 0, which are not the Hard Round preset.
             brush_preset_index: usize::MAX,
+            eraser_preset_index: usize::MAX,
             fill_tolerance: 32,
             fill_contiguous: true,
             gradient_radial: false,

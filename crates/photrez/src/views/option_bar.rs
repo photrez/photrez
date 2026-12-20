@@ -126,14 +126,6 @@ const DIVIDER_LINE: Hsla = Hsla {
     a: 1.0,
 };
 
-/// The shared foreground swatch is oklch(0.74 0.15 55), or #F28E42.
-const FG: Hsla = Hsla {
-    h: 0.0553,
-    s: 0.8145,
-    l: 0.4863,
-    a: 1.0,
-};
-
 /// Inactive button backgrounds.
 const FIELD_40: Hsla = Hsla {
     h: color::FIELD.h,
@@ -219,11 +211,6 @@ const TOLERANCE_IDS: [&str; 5] = [
     "opt-tol-128",
 ];
 
-/// Resting brush size → `paintSizeToSizeSlider(20)` = `((20-1)/(500-1))*75`.
-const BRUSH_SLIDER_PCT: f32 = 3.0;
-/// Resting eraser size → `paintSizeToSizeSlider(32)` = `((32-1)/(500-1))*75`.
-const ERASER_SLIDER_PCT: f32 = 5.0;
-
 thread_local! {
     /// Baseline option bar width: 781px.
     #[allow(
@@ -278,7 +265,6 @@ pub struct BrushParams {
     pub icon: &'static [u8],
     pub label: &'static str,
     pub size: &'static str,
-    pub slider_pct: f32,
     pub hardness: &'static str,
 }
 
@@ -288,7 +274,6 @@ pub fn brush_params(eraser: bool) -> BrushParams {
             icon: icons::ERASER,
             label: PILL_LABEL_ERASER_KEY,
             size: "32",
-            slider_pct: ERASER_SLIDER_PCT,
             hardness: "100",
         }
     } else {
@@ -296,7 +281,6 @@ pub fn brush_params(eraser: bool) -> BrushParams {
             icon: icons::BRUSH,
             label: PILL_LABEL_BRUSH_KEY,
             size: "20",
-            slider_pct: BRUSH_SLIDER_PCT,
             hardness: "80",
         }
     }
@@ -371,7 +355,6 @@ mod tests {
         assert_eq!(t(p.label), "Brush Tool");
         assert_eq!(p.size, "20");
         assert_eq!(p.hardness, "80");
-        assert_eq!(p.slider_pct, BRUSH_SLIDER_PCT);
     }
 
     #[test]
@@ -382,13 +365,30 @@ mod tests {
         assert_eq!(t(p.label), "Eraser Tool");
         assert_eq!(p.size, "32");
         assert_eq!(p.hardness, "100");
-        assert_eq!(p.slider_pct, ERASER_SLIDER_PCT);
         let b = brush_params(false);
         assert_ne!(p.icon, b.icon);
         assert_ne!(p.label, b.label);
         assert_ne!(p.size, b.size);
         assert_ne!(p.hardness, b.hardness);
-        assert_ne!(p.slider_pct, b.slider_pct);
+    }
+
+    #[test]
+    fn hex_badge_text_is_uppercase_rgb() {
+        assert_eq!(hex_upper([0x11, 0x22, 0x33, 0x80]), "#112233");
+        assert_eq!(hex_upper([0xab, 0xcd, 0xef, 255]), "#ABCDEF");
+    }
+
+    #[test]
+    fn selection_pill_names_the_marquee_shape() {
+        assert_eq!(
+            super::variants::selection_pill_key(false),
+            "tools.rectSelect"
+        );
+        assert_eq!(
+            super::variants::selection_pill_key(true),
+            "tools.ellipseSelect"
+        );
+        assert_eq!(t("tools.ellipseSelect"), "Elliptical Select");
     }
 
     #[test]
@@ -429,14 +429,20 @@ mod gradient_preview_tests {
         let (from, to) = gradient_preview(fg, bg, false, false);
         assert!(close(from, crate::palette::hsla(fg)), "start = live FG");
         assert!(close(to, crate::palette::hsla(bg)), "end = live BG");
-        assert!(!close(from, FG), "a picked FG must replace the constant");
+        assert!(
+            !close(from, crate::palette::hsla([225, 90, 23, 255])),
+            "a picked FG must replace the default"
+        );
         assert!(!close(to, color::WHITE), "a picked BG must replace white");
     }
 
     #[test]
-    fn the_default_swatches_agree_with_the_retired_constant() {
+    fn the_default_swatches_match_the_brand_colors() {
         let (from, to) = gradient_preview([225, 90, 23, 255], [255, 255, 255, 255], false, false);
-        assert!(close(from, FG), "the FG constant is the default swatch");
+        assert!(
+            close(from, crate::palette::hsla([225, 90, 23, 255])),
+            "the default FG swatch is the brand amber"
+        );
         assert!(close(to, color::WHITE), "white is the default BG");
     }
 
@@ -455,19 +461,19 @@ mod gradient_preview_tests {
     }
 
     #[test]
-    fn reverse_swaps_and_the_preset_wins() {
+    fn reverse_swaps_after_the_transparent_preset() {
         let fg = [225, 90, 23, 255];
         let bg = [10, 20, 200, 255];
         let (from, to) = gradient_preview(fg, bg, false, true);
         assert!(close(from, crate::palette::hsla(bg)), "reversed start = BG");
         assert!(close(to, crate::palette::hsla(fg)), "reversed end = FG");
-        // Same precedence as the fill path: the preset outranks the swap.
+        // The preset fades FG first and Reverse then swaps, matching Shape.
         let (from, to) = gradient_preview(fg, bg, true, true);
+        assert_eq!(from.a, 0.0, "reversed preset starts transparent");
         assert!(
-            close(from, crate::palette::hsla(fg)),
-            "preset keeps FG first"
+            close(to, crate::palette::hsla(fg)),
+            "reversed preset ends at FG"
         );
-        assert_eq!(to.a, 0.0, "preset still ends transparent");
     }
 }
 

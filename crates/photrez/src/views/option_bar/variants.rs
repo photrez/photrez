@@ -100,7 +100,7 @@ fn move_items(
     };
     let editing = |id: &'static str| editing_value(state.read(cx).num_field.as_ref(), id);
     let num_focus = |id: &'static str| state.read(cx).num_field_focus_for(id);
-    let locked = readout.is_some_and(|readout| readout.locked);
+    let gates = MoveGates::read(state.read(cx), readout);
     let row = row
         .child(tool_pill(
             icons::with_stroke(icons::CURSOR, STROKE_PILL),
@@ -161,26 +161,83 @@ fn move_items(
             "R", // i18n-exempt: technical token (field label glyph)
             FIELD_W_R,
             readout.map(|readout| readout.rotation),
-            locked,
+            !gates.rotation,
             "\u{b0}", // i18n-exempt: technical token (field label glyph)
             editing("num-r"),
             num_focus("num-r"),
             cx,
         ))
         .when(show_main_controls(), |el| {
-            el.child(main_controls(locked, cx))
+            el.child(main_controls(
+                gates.align,
+                gates.align,
+                gates.flip,
+                gates.reset,
+                cx,
+            ))
         });
     if show_more_dropdown() {
-        *more = Some(move_more_dropdown(state, more_open, locked, cx));
+        *more = Some(move_more_dropdown(state, more_open, gates, cx));
     }
     row
+}
+
+/// Which Move-bar groups answer an edit for the selected layer.
+#[derive(Clone, Copy)]
+struct MoveGates {
+    rotation: bool,
+    flip: bool,
+    align: bool,
+    reset: bool,
+}
+
+impl MoveGates {
+    fn read(state: &AppState, readout: Option<crate::state::LayerTransformReadout>) -> Self {
+        let align = selection_can_align(state);
+        let Some(readout) = readout else {
+            return Self {
+                rotation: false,
+                flip: false,
+                align,
+                reset: false,
+            };
+        };
+        let blocked = readout.locked
+            || readout.background
+            || (readout.lock_position && (readout.x != 0.0 || readout.y != 0.0))
+            || (readout.lock_rotation && readout.rotation != 0.0);
+        let changed = readout.x != 0.0
+            || readout.y != 0.0
+            || readout.rotation != 0.0
+            || readout.scale_x != 1.0
+            || readout.scale_y != 1.0
+            || readout.flipped;
+        Self {
+            rotation: readout.editable('r'),
+            flip: !readout.locked && !readout.background,
+            align,
+            reset: !blocked && changed,
+        }
+    }
+}
+
+/// Whether any selected layer may take an align edit (locked members are skipped).
+fn selection_can_align(state: &AppState) -> bool {
+    state.selected_layers.iter().any(|id| {
+        state
+            .layers
+            .iter()
+            .position(|row| row.id == *id)
+            .and_then(|index| state.layer_flags.get(index))
+            .is_some_and(|flags| !flags.locked && !flags.is_background && !flags.lock_position)
+    })
 }
 
 /// Move overflow body: Align, Flip and Reset Transform, folded below 880 px; a locked selection dims to inert.
 fn move_more_dropdown(
     state: &gpui_kit::Entity<AppState>,
     open: bool,
-    locked: bool,
+    gates: MoveGates,
     cx: &Context<crate::app::App>,
 ) -> Div {
     let align_section = overflow_section(
@@ -189,46 +246,45 @@ fn move_more_dropdown(
             .child(overflow_icon_button(
                 "opt-move-align-left",
                 icons::ALIGN_LEFT,
-                !locked,
+                gates.align,
                 cx,
                 align_clicked(0),
             ))
             .child(overflow_icon_button(
                 "opt-move-align-center-h",
                 icons::ALIGN_H,
-                !locked,
+                gates.align,
                 cx,
                 align_clicked(1),
             ))
             .child(overflow_icon_button(
                 "opt-move-align-right",
                 icons::ALIGN_RIGHT,
-                !locked,
+                gates.align,
                 cx,
                 align_clicked(2),
             ))
             .child(overflow_icon_button(
                 "opt-move-align-top",
                 icons::ALIGN_TOP,
-                !locked,
+                gates.align,
                 cx,
                 align_clicked(3),
             ))
             .child(overflow_icon_button(
                 "opt-move-align-center-v",
                 icons::ALIGN_V,
-                !locked,
+                gates.align,
                 cx,
                 align_clicked(4),
             ))
             .child(overflow_icon_button(
                 "opt-move-align-bottom",
                 icons::ALIGN_BOTTOM,
-                !locked,
+                gates.align,
                 cx,
                 align_clicked(5),
             )),
-        locked,
     );
     let flip_section = overflow_section(
         overflow_caption(&String::from(t!("properties.flip"))),
@@ -236,18 +292,17 @@ fn move_more_dropdown(
             .child(overflow_icon_button(
                 "opt-move-flip-h",
                 icons::FLIP_H,
-                !locked,
+                gates.flip,
                 cx,
                 flip_clicked(true),
             ))
             .child(overflow_icon_button(
                 "opt-move-flip-v",
                 icons::FLIP_V,
-                !locked,
+                gates.flip,
                 cx,
                 flip_clicked(false),
             )),
-        locked,
     );
     let body = gpui_kit::base::v_flex()
         .gap(px(ITEM_GAP))
@@ -258,7 +313,7 @@ fn move_more_dropdown(
             "opt-move-reset",
             String::from(t!("properties.resetTransform")),
             None,
-            !locked,
+            gates.reset,
             true,
             cx,
             reset_transform_clicked,
@@ -266,22 +321,26 @@ fn move_more_dropdown(
     more_dropdown_overflow(open, state, cx, body)
 }
 
-fn overflow_section(caption: Div, body: impl IntoElement, locked: bool) -> Div {
-    let section = gpui_kit::base::v_flex()
+fn overflow_section(caption: Div, body: impl IntoElement) -> Div {
+    gpui_kit::base::v_flex()
         .gap(px(ITEM_GAP))
         .child(caption)
-        .child(body);
-    if locked {
-        section.opacity(0.3)
-    } else {
-        section
-    }
+        .child(body)
 }
 
 pub(super) fn selection_field_value(value: f64) -> String {
     let rounded = format!("{value:.2}");
     let trimmed = rounded.trim_end_matches('0').trim_end_matches('.');
     trimmed.to_string()
+}
+
+/// The pill names the marquee shape the next drag draws.
+pub(super) fn selection_pill_key(elliptical: bool) -> &'static str {
+    if elliptical {
+        "tools.ellipseSelect"
+    } else {
+        "tools.rectSelect"
+    }
 }
 
 /// Without a committed selection every field is disabled (40% opacity, inert, "0").
@@ -319,6 +378,7 @@ fn selection_items(
                 cx,
             )
         };
+    let pill_label = selection_pill_key(elliptical);
     let row = row
         .child(tool_pill(
             icons::with_stroke(
@@ -329,7 +389,7 @@ fn selection_items(
                 },
                 STROKE_PILL,
             ),
-            String::from(t!("tools.rectSelect")),
+            String::from(t!(pill_label)),
         ))
         .child(divider())
         .child(live_select(
@@ -407,6 +467,15 @@ fn selection_items(
             el.child(dimmed(editable_field(
                 "sel-r", "R", FIELD_W_R, "0", "\u{b0}",
             ))) // i18n-exempt: technical token (field label glyph)
+        })
+        .when(show_main_controls(), |el| {
+            el.child(divider()).child(selection_inline_actions(
+                state,
+                has_copyable_selection,
+                has_selection_clipboard,
+                committed.is_some(),
+                cx,
+            ))
         });
     if show_more_dropdown() {
         *more = Some(selection_more_dropdown(
@@ -419,6 +488,115 @@ fn selection_items(
         ));
     }
     row
+}
+
+/// The inline clipboard row at >=880 px, gated like the overflow rows.
+fn selection_inline_actions(
+    state: &gpui_kit::Entity<AppState>,
+    has_copyable_selection: bool,
+    has_selection_clipboard: bool,
+    has_selection: bool,
+    cx: &Context<crate::app::App>,
+) -> Div {
+    use crate::app::{
+        CopySelectionAction, CutSelectionAction, DeselectAction, InvertSelectionAction,
+        PasteSelectionAction,
+    };
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(ITEM_GAP))
+        .child(tooltip(
+            state,
+            "opt-sel-cut",
+            String::from(t!("menus.items.cut")),
+            Some("Ctrl+X"),
+            cx,
+            overflow_icon_button(
+                "opt-sel-cut",
+                icons::SLICE,
+                has_copyable_selection,
+                cx,
+                |app, cx| app.cut_selection_action(&CutSelectionAction, cx),
+            ),
+        ))
+        .child(tooltip(
+            state,
+            "opt-sel-copy",
+            String::from(t!("menus.items.copy")),
+            Some("Ctrl+C"),
+            cx,
+            overflow_icon_button(
+                "opt-sel-copy",
+                icons::COPY,
+                has_copyable_selection,
+                cx,
+                |app, cx| app.copy_selection_action(&CopySelectionAction, cx),
+            ),
+        ))
+        .child(tooltip(
+            state,
+            "opt-sel-paste",
+            String::from(t!("menus.items.paste")),
+            Some("Ctrl+V"),
+            cx,
+            overflow_icon_button(
+                "opt-sel-paste",
+                icons::SQUARE_DASHED,
+                has_selection_clipboard,
+                cx,
+                |app, cx| app.paste_selection_action(&PasteSelectionAction, cx),
+            ),
+        ))
+        .child(tooltip(
+            state,
+            "opt-sel-invert",
+            String::from(t!("menus.items.invertSelection")),
+            Some("Ctrl+Shift+I"),
+            cx,
+            overflow_icon_button(
+                "opt-sel-invert",
+                icons::FLIP_H,
+                has_selection,
+                cx,
+                |app, cx| app.invert_selection_action(&InvertSelectionAction, cx),
+            ),
+        ))
+        .child(tooltip(
+            state,
+            "opt-sel-delete",
+            String::from(t!("tools.options.deleteSelection")),
+            Some("Delete"),
+            cx,
+            overflow_icon_button(
+                "opt-sel-delete",
+                icons::TRASH,
+                has_selection,
+                cx,
+                delete_selection_clicked,
+            ),
+        ))
+        .child(tooltip(
+            state,
+            "opt-sel-deselect",
+            String::from(t!("menus.items.deselect")),
+            Some("Ctrl+D"),
+            cx,
+            overflow_icon_button(
+                "opt-sel-deselect",
+                icons::X,
+                has_selection,
+                cx,
+                |app, cx| app.deselect_action(&DeselectAction, cx),
+            ),
+        ))
+}
+
+fn delete_selection_clicked(app: &mut crate::app::App, cx: &mut Context<crate::app::App>) {
+    match app.delete_selection(cx) {
+        Ok(()) => app.set_status_error(None, cx),
+        Err(error) => app.set_status_error(Some(error), cx),
+    }
 }
 
 /// Clipboard grid, folded at narrow widths, inert without a selection.
@@ -496,13 +674,7 @@ fn selection_more_dropdown(
                     has_selection,
                     true,
                     cx,
-                    |app, cx| {
-                        // Same as `App::delete_selection_action`, whose action type the views tree cannot reach.
-                        match app.delete_selection(cx) {
-                            Ok(()) => app.set_status_error(None, cx),
-                            Err(error) => app.set_status_error(Some(error), cx),
-                        }
-                    },
+                    delete_selection_clicked,
                 )))
                 .child(cell(overflow_action_button(
                     "opt-sel-deselect",

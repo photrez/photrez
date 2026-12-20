@@ -50,6 +50,14 @@ impl App {
         {
             selection.angle = rotation.preview_angle;
         }
+        if let Some(resize) = self.selection_resize_drag.as_ref()
+            && let Some(selection) = overlay.selection.as_mut()
+        {
+            selection.x = resize.preview.x;
+            selection.y = resize.preview.y;
+            selection.w = resize.preview.width;
+            selection.h = resize.preview.height;
+        }
         if let Some(selection) = overlay.selection.as_mut() {
             selection.edit_mode = self.selection_edit_mode
                 && state.active_tool == crate::state::ToolId::Selection
@@ -90,7 +98,7 @@ impl App {
                     top_mid.x + normal.x * 24.0 / zoom,
                     top_mid.y + normal.y * 24.0 / zoom,
                 );
-                if let Some((x, y)) = crate::app::canvas_input::canvas_doc_coords(
+                if let Some((x, y)) = crate::app::canvas_input::canvas_doc_coords_free(
                     position,
                     &self.canvas_bounds,
                     doc_size,
@@ -107,7 +115,7 @@ impl App {
                     .active_document
                     .as_ref()
                     .map(|document| document.canvas.dimensions())
-                && let Some((x, y)) = crate::app::canvas_input::canvas_doc_coords(
+                && let Some((x, y)) = crate::app::canvas_input::canvas_doc_coords_free(
                     position,
                     &self.canvas_bounds,
                     doc_size,
@@ -272,9 +280,14 @@ impl App {
             .as_ref()
             .filter(|gesture| gesture.tool == crate::state::ToolId::Gradient)
         {
+            let end = if pending.shift {
+                crate::app::canvas_input::snap_angle_45(pending.start, pending.last)
+            } else {
+                pending.last
+            };
             overlay.gradient_line = Some(GradientLine {
                 start: [pending.start.0, pending.start.1],
-                end: [pending.last.0, pending.last.1],
+                end: [end.0, end.1],
                 radial: state.gradient_radial,
             });
         }

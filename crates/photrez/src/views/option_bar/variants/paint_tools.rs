@@ -10,7 +10,10 @@ pub(super) fn eyedropper_items(
     cx: &Context<crate::app::App>,
     _more: &mut Option<Div>,
 ) -> Div {
-    let auto_copy = state.read(cx).auto_copy_hex;
+    let (auto_copy, fg_color) = {
+        let s = state.read(cx);
+        (s.auto_copy_hex, s.fg_color)
+    };
     row.child(tool_pill(
         icons::with_stroke(icons::PIPETTE, STROKE_PILL),
         String::from(t!(PILL_LABEL_EYEDROPPER_KEY)),
@@ -21,14 +24,14 @@ pub(super) fn eyedropper_items(
             .flex_shrink_0()
             .items_center()
             .gap(px(8.0))
-            .child(fg_swatch_square())
+            .child(fg_swatch_square(fg_color))
             .child(tooltip(
                 state,
                 "opt-copy-hex",
                 String::from(t!("tools.options.clickToCopyHex")),
                 None,
                 cx,
-                hex_badge(),
+                hex_badge(fg_color, cx),
             )),
     )
     .child(divider())
@@ -68,7 +71,6 @@ pub(super) fn paint_bucket_items(
             .flex_shrink_0()
             .items_center()
             .gap(px(10.0))
-            .px(px(8.0))
             .child(tool_pill(
                 icons::with_stroke(icons::PAINT_BUCKET, STROKE_PILL),
                 String::from(t!("tools.paintBucket")),
@@ -138,8 +140,6 @@ pub(super) fn gradient_items(
             s.select_cursor,
         )
     };
-    let fg = crate::palette::hsla(fg_color);
-    let bg = crate::palette::hsla(bg_color);
     let (from, to) = gradient_preview(fg_color, bg_color, fg_transparent, reverse);
     let type_active = if open == Some("opt-gradient-type") {
         cursor
@@ -160,7 +160,6 @@ pub(super) fn gradient_items(
             .flex_shrink_0()
             .items_center()
             .gap(px(10.0))
-            .px(px(8.0))
             .child(tool_pill(
                 icons::with_stroke(icons::SWATCH, STROKE_PILL),
                 String::from(t!(PILL_LABEL_GRADIENT_KEY)),
@@ -203,14 +202,10 @@ pub(super) fn gradient_items(
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(GAP))
-                    .child(round_swatch(fg))
+                    .child(round_swatch(from))
                     .child(gradient_strip(from, to))
-                    .child(round_swatch(if fg_transparent {
-                        Hsla { a: 0.0, ..bg }
-                    } else {
-                        bg
-                    })),
+                    .child(round_swatch(to)),
             )
-            .child(reverse_button(cx)),
+            .child(reverse_button(reverse, cx)),
     )
 }

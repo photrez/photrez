@@ -634,6 +634,7 @@ impl App {
         // A pending Move gesture holds pre-crop absolute transforms; releasing it
         // now must not restore them over the crop offset.
         self.cancel_transform_drag(cx);
+        self.clear_brush_anchor();
         self.crop_straighten_document_id = None;
         self.state.update(cx, |state, _| {
             let paint_target = state
@@ -674,6 +675,7 @@ impl App {
         self.brush_axis_lock = None;
         self.brush_stroke_start = None;
         self.brush_stroke_start_screen = None;
+        self.clear_brush_anchor();
         self.crop_drag = None;
         // Discard pending gestures by tool, not snapshot presence: a Crop gesture
         // may have no crop_start yet but a preview in old coordinates, and

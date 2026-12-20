@@ -124,7 +124,7 @@ fn brush_overflow_folds_into_the_more_dropdown_below_880(cx: &mut gpui_kit::Test
             state.eraser.hardness = 0.2;
             state.eraser.opacity = 0.3;
             state.eraser.flow = 0.4;
-            state.brush_preset_index = 2;
+            state.eraser_preset_index = 2;
         });
         window.render_frame(cx);
         window.click("opt-more-hard100", cx);
@@ -134,13 +134,127 @@ fn brush_overflow_folds_into_the_more_dropdown_below_880(cx: &mut gpui_kit::Test
         assert_eq!(state.eraser.opacity, 1.0, "Hard 100 sets full strength");
         assert_eq!(state.eraser.flow, 1.0, "Hard 100 sets full flow");
         assert_eq!(
-            state.brush_preset_index,
+            state.eraser_preset_index,
             usize::MAX,
-            "Hard 100 clears the preset to Custom"
+            "Hard 100 clears the eraser preset to Custom"
         );
     })
     .expect("test window remains open");
 }
+/// The brush overflow publishes its rect, so a click away dismisses it.
+#[gpui_kit::test]
+fn brush_overflow_closes_on_a_click_away(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 1.0);
+        window.render_frame(cx);
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("opt-more-panel").is_some());
+        window.click("canvas-hitbox", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("opt-more-panel").is_none(),
+            "a click away dismisses the brush overflow"
+        );
+        assert!(
+            !content.read(cx).state_for_test().read(cx).more_open,
+            "the overflow state closes with the panel"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The selection flyout routes through `select_canvas_tool` and keeps Ellipse.
+#[gpui_kit::test]
+fn selection_flyout_routes_through_select_canvas_tool(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| app.select_canvas_tool(ToolId::Crop, cx));
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .crop
+                .rect
+                .is_some(),
+            "entering Crop seeds a frame the flyout must clear"
+        );
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selection_flyout_open = true;
+            });
+        });
+        window.render_frame(cx);
+        window.click("variant-ellipse", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(state.active_tool, ToolId::Selection);
+        assert_eq!(state.selection_shape, crate::state::SelectionShape::Ellipse);
+        assert!(state.crop.rect.is_none(), "the tool switch clears the crop");
+        assert!(!state.selection_flyout_open, "the flyout closes");
+    })
+    .expect("test window remains open");
+}
+
+/// A position lock leaves X/Y inert while the rotation cell stays live.
+#[gpui_kit::test]
+fn position_lock_disables_the_move_bar_cells(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        let core_id = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("a layer is selected")
+            .1
+            .id;
+        content.update(cx, |app, cx| {
+            app.toggle_layer_lock(core_id, photrez_core::protocol::LockKind::Position, cx);
+        });
+        window.render_frame(cx);
+        window.click("num-x", cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .num_field
+                .is_none(),
+            "the locked X cell opens no edit"
+        );
+        window.click("num-y", cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .num_field
+                .is_none(),
+            "the locked Y cell opens no edit"
+        );
+        window.click("num-r", cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .num_field
+                .as_ref()
+                .map(|field| field.id),
+            Some("num-r"),
+            "rotation stays editable"
+        );
+        window.press("escape", cx);
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn option_bar_controls_show_hover_tooltips(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -417,7 +531,7 @@ fn inline_full_strength_helper_sets_the_eraser_to_full(cx: &mut gpui_kit::TestAp
             state.eraser.hardness = 0.2;
             state.eraser.opacity = 0.3;
             state.eraser.flow = 0.4;
-            state.brush_preset_index = 2;
+            state.eraser_preset_index = 2;
         });
         window.render_frame(cx);
         window.click("opt-brush-hard100", cx);
@@ -433,9 +547,9 @@ fn inline_full_strength_helper_sets_the_eraser_to_full(cx: &mut gpui_kit::TestAp
         );
         assert_eq!(state.eraser.flow, 1.0, "the inline helper sets full flow");
         assert_eq!(
-            state.brush_preset_index,
+            state.eraser_preset_index,
             usize::MAX,
-            "the inline helper clears the preset to Custom"
+            "the inline helper clears the eraser preset to Custom"
         );
     })
     .expect("test window remains open");
@@ -1004,6 +1118,38 @@ fn a_locked_layer_keeps_the_move_bar_transform_fields_inert(cx: &mut gpui_kit::T
     .expect("test window remains open");
 }
 
+/// The wide Selection bar mounts its clipboard row inline with a live Copy.
+#[gpui_kit::test]
+fn wide_selection_bar_mounts_the_clipboard_actions(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1600.0);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        super::selection::set_selection(&content, cx, 0.0, 0.0, 1.0, 1.0);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("opt-more").is_none(),
+            "the wide bar has no overflow trigger"
+        );
+        for id in [
+            "opt-sel-cut",
+            "opt-sel-copy",
+            "opt-sel-paste",
+            "opt-sel-invert",
+            "opt-sel-delete",
+            "opt-sel-deselect",
+        ] {
+            assert!(window.try_find(id).is_some(), "the inline row carries {id}");
+        }
+        window.click("opt-sel-copy", cx);
+        assert!(
+            content.read(cx).clipboard_for_test().is_some(),
+            "Copy fills the selection clipboard"
+        );
+    })
+    .expect("wide test window remains open");
+}
+
 /// A window resize flips the Move bar between the inline group and the
 /// overflow trigger in the same live view, not just in fresh mounts: the
 /// option bar reads `window.viewport_size()` every render, so the branch must
@@ -1101,4 +1247,51 @@ fn scale_factor_change_keeps_the_bar_in_logical_pixels(cx: &mut gpui_kit::TestAp
         );
     })
     .expect("scaled window remains open");
+}
+
+/// The six inline selection actions are icon-only, so each carries a tooltip.
+#[gpui_kit::test]
+fn selection_inline_actions_carry_tooltips(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1800.0);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        super::selection::set_selection(&content, cx, 10.0, 10.0, 100.0, 100.0);
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+    for id in [
+        "opt-sel-cut",
+        "opt-sel-copy",
+        "opt-sel-paste",
+        "opt-sel-invert",
+        "opt-sel-delete",
+        "opt-sel-deselect",
+    ] {
+        cx.update_window(window.into(), |_, window, _cx| {
+            assert!(
+                window.try_find(id).is_some(),
+                "{id} is inline at the wide layout"
+            );
+            assert!(
+                window.try_find(format!("{id}-hover")).is_some(),
+                "{id} is wrapped in its tooltip host"
+            );
+        })
+        .expect("test window remains open");
+    }
+    cx.update_window(window.into(), |_, window, cx| {
+        window.hover("opt-sel-cut", cx);
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+    settle_tooltip(cx, window, |window, _cx| {
+        assert!(
+            window.try_find("opt-sel-cut-tooltip").is_some(),
+            "hovering an inline action shows its tooltip"
+        );
+    });
 }

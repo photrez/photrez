@@ -17,6 +17,7 @@ impl App {
         at: (f32, f32),
         cx: &mut Context<Self>,
     ) {
+        self.clear_brush_anchor();
         self.state.update(cx, |state, _| {
             let row_id = state
                 .layers

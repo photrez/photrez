@@ -1,6 +1,6 @@
 //! Transformable-state gating for the Move frame.
 
-use super::canvas_input::set_tool;
+use super::canvas_input::{history_cursor, set_tool, unlock_background_transform};
 use super::*;
 use crate::state::ToolId;
 use gpui_kit::test::TestWindowExt as _;
@@ -85,6 +85,102 @@ fn a_loaded_background_with_absent_lock_fields_paints_no_transform_frame(
             );
             assert!(!app.canvas_overlay(cx).transform_controls);
         });
+    })
+    .expect("test window remains open");
+}
+
+/// An unlocked Background still refuses flip and reset.
+#[gpui_kit::test]
+fn a_background_refuses_flip_and_reset_from_the_move_bar_and_properties(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+        });
+        unlock_background_transform(&content, cx);
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+
+        let flipped = |cx: &mut gpui_kit::App| {
+            content
+                .update(cx, |app, cx| {
+                    app.selected_layer_for_cursor(cx)
+                        .map(|(_, layer)| (layer.transform.flip_h, layer.is_background))
+                })
+                .expect("the Background stays selected")
+        };
+        assert_eq!(
+            flipped(cx),
+            (false, Some(true)),
+            "the fixture starts unflipped"
+        );
+        let cursor = history_cursor(&content, cx);
+        window.click("prop-flip-h", cx);
+        window.render_frame(cx);
+        assert!(!flipped(cx).0, "the properties flip refuses the Background");
+        assert_eq!(
+            history_cursor(&content, cx),
+            cursor,
+            "a refused properties flip writes no history"
+        );
+
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        window.click("opt-move-flip-h", cx);
+        window.render_frame(cx);
+        assert!(
+            !flipped(cx).0,
+            "the move overflow flip refuses the Background"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            cursor,
+            "a refused move flip writes no history"
+        );
+
+        content.update(cx, |app, cx| {
+            app.nudge_selected_layer(10.0, 5.0, cx)
+                .expect("nudge applies");
+        });
+        window.render_frame(cx);
+        let moved = content
+            .read(cx)
+            .selected_transform_for_test(cx)
+            .expect("the Background has a transform");
+        let cursor = history_cursor(&content, cx);
+        window.click("prop-reset", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).selected_transform_for_test(cx),
+            Some(moved),
+            "the properties reset refuses the Background"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            cursor,
+            "a refused reset writes no history"
+        );
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        if window.try_find("opt-more-panel").is_none() {
+            window.click("opt-more", cx);
+            window.render_frame(cx);
+        }
+        window.click("opt-move-reset", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).selected_transform_for_test(cx),
+            Some(moved),
+            "the move reset refuses the Background too"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            cursor,
+            "the refused move reset writes no history"
+        );
     })
     .expect("test window remains open");
 }

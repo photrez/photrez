@@ -58,7 +58,7 @@ pub(crate) fn render(
                 s.eraser.size,
                 s.eraser.hardness,
                 s.eraser.opacity,
-                s.brush_preset_index,
+                s.eraser_preset_index,
             )
         } else {
             (

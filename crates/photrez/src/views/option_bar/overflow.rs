@@ -145,6 +145,8 @@ pub(super) fn overflow_icon_button(
         button = button.hover(|s| s.text_color(color::WHITE)).on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
         );
+    } else {
+        button = button.opacity(0.3);
     }
     button
 }

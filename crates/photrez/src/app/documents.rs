@@ -120,6 +120,7 @@ impl App {
         self.crop_drag = None;
         self.crop_straighten_document_id = None;
         self.selection_edit_mode = false;
+        self.clear_brush_anchor();
         // A rotation drag captures the old document's selection. Committing it
         // after a switch could rotate the wrong document.
         self.cancel_selection_rotation(cx);
