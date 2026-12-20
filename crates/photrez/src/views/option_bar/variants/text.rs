@@ -2,18 +2,7 @@
 use rust_i18n::t;
 
 use super::*;
-
-/// The `Text` variant, draw mode.
-pub(super) const TEXT_WEIGHT_LABELS: [&str; 7] = [
-    "Thin", "Light", "Regular", "Medium", "SemiBold", "Bold", "Black",
-]; // i18n-exempt: not in catalog
-
-pub(super) fn text_weight_index(weight: f64) -> usize {
-    crate::app::tool_settings::TEXT_WEIGHTS
-        .iter()
-        .position(|candidate| (candidate - weight).abs() < 1.0)
-        .unwrap_or(2)
-}
+use crate::app::tool_settings::{TEXT_WEIGHT_LABELS, text_weight_index};
 
 pub(super) fn text_items(
     state: &gpui_kit::Entity<AppState>,

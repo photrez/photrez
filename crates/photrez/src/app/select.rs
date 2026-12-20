@@ -202,6 +202,18 @@ impl App {
                 self.set_status_error(Some(format!("Text: {error}")), cx);
             }
         }
+        if id == "prop-text-weight" {
+            let weight = crate::app::tool_settings::TEXT_WEIGHTS
+                .get(index)
+                .copied()
+                .unwrap_or(400.0);
+            if let Err(error) = self.set_text_font_weight(weight, cx) {
+                self.set_status_error(Some(format!("Text: {error}")), cx);
+            }
+        }
+        if matches!(id, "opt-box-mode" | "prop-text-box-mode") {
+            self.set_text_box_mode(index == 1, cx);
+        }
         if id == "opt-shape-kind" && self.state.read(cx).selected_shape.is_some() {
             let kind = self.state.read(cx).shape_kind;
             let line = kind == photrez_core::document::layer_params::ShapeKind::Line;

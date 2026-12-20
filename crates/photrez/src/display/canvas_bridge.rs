@@ -170,6 +170,24 @@ fn render_image(width: u32, height: u32, bgra: Vec<u8>) -> Result<Arc<RenderImag
     )])))
 }
 
+/// RGBA bytes to a displayable image; `RenderImage` stores BGRA.
+pub(crate) fn render_image_from_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Option<Arc<RenderImage>> {
+    if rgba.len() != width as usize * height as usize * 4 {
+        return None;
+    }
+    let bgra = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
+        .collect();
+    render_image(width, height, bgra).ok()
+}
+
 /// A validated, displayable base-tile set plus an optional live patch overlay.
 ///
 /// Each base tile is an immutable GPUI snapshot. [`CanvasImage::update_region`]
@@ -228,6 +246,41 @@ pub(crate) fn thumbnail_image_from_grid(
         thumbnail_bgra_from_grid(width, height, grid, edge)?,
     )
     .ok()
+}
+
+/// Sample an RGBA bitmap into an `edge`x`edge` thumbnail.
+pub(crate) fn thumbnail_image_from_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    edge: u32,
+) -> Option<Arc<RenderImage>> {
+    render_image(
+        edge,
+        edge,
+        thumbnail_bgra_from_rgba(width, height, rgba, edge)?,
+    )
+    .ok()
+}
+
+fn thumbnail_bgra_from_rgba(width: u32, height: u32, rgba: &[u8], edge: u32) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || edge == 0 || rgba.len() < width as usize * height as usize * 4 {
+        return None;
+    }
+    let mut bgra = vec![0u8; edge as usize * edge as usize * 4];
+    for y in 0..edge {
+        let src_y = (y as u64 * height as u64 / edge as u64) as usize;
+        for x in 0..edge {
+            let src_x = (x as u64 * width as u64 / edge as u64) as usize;
+            let source = (src_y * width as usize + src_x) * 4;
+            let destination = (y as usize * edge as usize + x as usize) * 4;
+            bgra[destination] = rgba[source + 2];
+            bgra[destination + 1] = rgba[source + 1];
+            bgra[destination + 2] = rgba[source];
+            bgra[destination + 3] = rgba[source + 3];
+        }
+    }
+    Some(bgra)
 }
 
 fn thumbnail_bgra_from_grid(
@@ -917,6 +970,24 @@ fn canvas_element_inner(
                 painted_circle(window, s, 6.0, Some(2.0), white);
                 painted_circle(window, e, 5.0, None, white);
                 painted_circle(window, e, 5.0, Some(2.5), color::ACCENT);
+            }
+            if let Some(preview) = &overlay.shape_preview
+                && let Some(destination) =
+                    doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, preview.rect)
+            {
+                let _ = window.paint_image(
+                    destination,
+                    destination,
+                    Corners::default(),
+                    preview.image.clone(),
+                    0,
+                    false,
+                );
+            }
+            if let Some(text_box) = overlay.text_box_preview
+                && let Some(rect) = doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, text_box)
+            {
+                window.paint_quad(outline(rect, color::ACCENT, BorderStyle::Dashed));
             }
             if let Some(marquee) = overlay.move_marquee
                 && let Some(rect) = doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, marquee)

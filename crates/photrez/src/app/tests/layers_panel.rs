@@ -777,9 +777,7 @@ fn stamp_visible_action_stamps_exactly_one_layer(cx: &mut gpui_kit::TestAppConte
 }
 
 #[gpui_kit::test]
-fn raster_layers_get_thumbnails_and_shape_layers_keep_the_checker(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn raster_and_shape_layers_get_thumbnails(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_archive_app(
         cx,
@@ -798,8 +796,8 @@ fn raster_layers_get_thumbnails_and_shape_layers_keep_the_checker(
         super::canvas_input::drag_doc(window, (2, 1), (0.1, 0.1), (0.9, 0.9), cx);
         assert_eq!(
             content.read(cx).layer_thumb_stats_for_test(),
-            (3, 2),
-            "the shape row keeps the checker tile"
+            (3, 3),
+            "the shape row rasterizes its own thumbnail"
         );
     })
     .expect("test window remains open");

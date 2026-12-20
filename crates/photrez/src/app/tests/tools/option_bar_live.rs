@@ -992,3 +992,46 @@ fn text_option_controls_reach_the_created_layer(cx: &mut gpui_kit::TestAppContex
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn an_edit_mode_shape_stroke_reads_the_layer_not_the_tool_default(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.shape_stroke = true);
+        });
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.1, 0.1), (0.9, 0.9), cx);
+        content.update(cx, |app, cx| {
+            // The next-shape default lags the selected layer's real outline.
+            app.state_for_test()
+                .update(cx, |state, _| state.shape_stroke = false);
+        });
+        window.render_frame(cx);
+        window.click("opt-shape-stroke", cx);
+        window.render_frame(cx);
+        window.click("opt-stroke-color", cx);
+        window.render_frame(cx);
+        assert!(
+            window.find("color-picker").visible(),
+            "the colour button edits the enabled outline instead of toggling it off"
+        );
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selected_shape
+                .as_ref()
+                .is_some_and(|params| params.stroke.enabled),
+            "the selected shape keeps its outline"
+        );
+    })
+    .expect("test window remains open");
+}

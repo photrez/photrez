@@ -932,13 +932,13 @@ fn properties_panel_multi_selection_distributes_and_aligns(cx: &mut gpui_kit::Te
         });
         set_tool(&content, cx, ToolId::Shape, 1.0);
         window.render_frame(cx);
-        drag_doc(window, (100, 100), (0.0, 10.0), (50.0, 60.0), cx);
-        drag_doc(window, (100, 100), (30.0, 10.0), (80.0, 60.0), cx);
-        drag_doc(window, (100, 100), (70.0, 10.0), (100.0, 60.0), cx);
+        // Each press starts outside the selected shape's frame, so it draws a new shape.
+        drag_doc(window, (100, 100), (5.0, 5.0), (25.0, 20.0), cx);
+        drag_doc(window, (100, 100), (5.0, 40.0), (25.0, 55.0), cx);
+        drag_doc(window, (100, 100), (5.0, 75.0), (25.0, 90.0), cx);
 
         content.update(cx, |app, cx| {
-            // Shape layers carry the document size at creation, so widen the
-            // canvas afterwards to give align/distribute room to move.
+            // The canvas is 100 wide; widen it to 500 so align/distribute have room.
             app.state_for_test().update(cx, |state, _| {
                 state.resize_canvas = Some(crate::state::ResizeSession {
                     width_px: 500,
@@ -953,9 +953,8 @@ fn properties_panel_multi_selection_distributes_and_aligns(cx: &mut gpui_kit::Te
                 });
             });
             app.apply_resize_canvas(cx).expect("canvas resizes");
-            // Layers project newest-first, so the first drag (0,10) is the
-            // third shape row and the last drag (70,10) is the first.
-            for (index, delta) in [(2usize, 0.0), (1, 90.0), (0, 230.0)] {
+            // Layers project newest-first: the first drag is the third row, the last the first.
+            for (index, delta) in [(2usize, -5.0), (1, 85.0), (0, 225.0)] {
                 let row = {
                     let state = app.state_for_test().read(cx);
                     state
@@ -1006,20 +1005,25 @@ fn properties_panel_multi_selection_distributes_and_aligns(cx: &mut gpui_kit::Te
             .map(|origin| origin.0)
             .collect();
         xs.sort_by(f64::total_cmp);
-        for (actual, expected) in xs.iter().zip([0.0, 150.0, 300.0]) {
+        for (actual, expected) in xs.iter().zip([0.0, 115.0, 230.0]) {
             assert!(
                 (actual - expected).abs() < 1e-2,
-                "free space is split evenly: {xs:?}"
+                "free space splits evenly across the shape frames: {xs:?}"
             );
         }
 
         window.click("prop-align-center-h", cx);
-        let xs = content
+        let mut xs: Vec<f64> = content
             .read(cx)
-            .core_layer_origins_for_test(LayerType::Shape);
-        assert!(
-            xs.iter().all(|origin| (origin.0 - 200.0).abs() < 1e-6),
-            "centre alignment lands every shape at (500 - 100) / 2: {xs:?}"
+            .core_layer_origins_for_test(LayerType::Shape)
+            .into_iter()
+            .map(|origin| origin.0)
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        assert_eq!(
+            xs,
+            [240.0, 240.0, 240.0],
+            "each shape centres by its own frame"
         );
     })
     .expect("test window remains open");
@@ -1545,8 +1549,13 @@ fn active_handle_priority_beats_auto_select(cx: &mut gpui_kit::TestAppContext) {
             app.create_document(100, 100, cx).expect("blank document");
         });
         set_tool(&content, cx, ToolId::Shape, 1.0);
-        // A wide shape underneath, then the small active shape on top.
+        // A wide shape, then the small active shape; clear the selection between draws.
         drag_doc(window, (100, 100), (5.0, 5.0), (95.0, 95.0), cx);
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers.clear();
+            });
+        });
         drag_doc(window, (100, 100), (30.0, 30.0), (70.0, 70.0), cx);
         set_tool(&content, cx, ToolId::Move, 1.0);
         window.render_frame(cx);

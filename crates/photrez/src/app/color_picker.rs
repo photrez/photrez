@@ -41,7 +41,11 @@ impl App {
             ColorTarget::TextStroke => state
                 .selected_text_stroke_color
                 .unwrap_or(state.text_stroke_color),
-            ColorTarget::ShapeStroke => state.shape_stroke_color,
+            ColorTarget::ShapeStroke => state
+                .selected_shape
+                .as_ref()
+                .and_then(|shape| parse_hex(&shape.stroke.color))
+                .unwrap_or(state.shape_stroke_color),
             ColorTarget::ShapeFill => state
                 .selected_shape
                 .as_ref()

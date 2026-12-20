@@ -527,7 +527,7 @@ fn selected_layer_section(
     layer_thumbs: &[Option<std::sync::Arc<gpui_kit::RenderImage>>],
     cx: &Context<crate::app::App>,
 ) -> Div {
-    let (name, type_label, width, height, thumb) = {
+    let (name, type_label, width, height, thumb, is_text) = {
         let s = state.read(cx);
         let index = s
             .layers
@@ -545,6 +545,7 @@ fn selected_layer_section(
             s.active_layer_width,
             s.active_layer_height,
             layer_thumbs.get(index).and_then(|thumb| thumb.as_ref()),
+            s.selected_layer_type.as_deref() == Some("text"),
         )
     };
     v_flex()
@@ -569,7 +570,11 @@ fn selected_layer_section(
                 .border_color(color::DIVIDER)
                 .bg(color::FIELD)
                 .p(px(BOX_PAD))
-                .child(crate::views::layers::layer_thumb(thumb, false))
+                .child(crate::views::layers::layer_thumb_with_badge(
+                    thumb,
+                    is_text,
+                    "properties-text-badge",
+                ))
                 .child(
                     v_flex()
                         .flex_1()

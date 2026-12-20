@@ -1,5 +1,5 @@
-//! The shared field controls the panels are built on: `NumField`, `SelectField`,
-//! `PropRow`, `Slider` and `EditableNumField`.
+//! The shared field controls the panels are built on: `NumField`, `PropRow`,
+//! `Slider` and `EditableNumField`.
 
 use gpui_kit::base::h_flex;
 use gpui_kit::prelude::*;
@@ -10,7 +10,7 @@ use crate::tokens::color;
 mod fields;
 mod slider;
 
-pub use fields::{live_num_field, num_field, prop_row, select_field};
+pub use fields::{live_num_field, num_field, prop_row};
 pub use slider::slider;
 
 /// 24px tall: every field control, without exception.
@@ -18,8 +18,6 @@ const FIELD_H: f32 = 24.0;
 const RADIUS: f32 = 4.0;
 const INNER_GAP: f32 = 4.0;
 const PAD_X: f32 = 6.0;
-/// 8px on `SelectField`, which justifies to both edges instead of packing.
-const SELECT_PAD_X: f32 = 8.0;
 const LABEL_W: f32 = 50.0;
 const ROW_GAP: f32 = 8.0;
 const SLOT_GAP: f32 = 6.0;
@@ -282,16 +280,6 @@ pub fn caption(text: &str) -> Div {
 pub fn value_mono(text: &str) -> Div {
     div()
         .font_family(FONT_MONO)
-        .text_size(px(TEXT_SM))
-        .font_weight(FontWeight(600.))
-        .text_color(color::WHITE)
-        .child(text.to_string())
-}
-
-/// `SelectField`'s value run, 11px semibold in Inter, not [`value_mono`].
-pub fn value_sans(text: &str) -> Div {
-    div()
-        .font_family(FONT_UI)
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(600.))
         .text_color(color::WHITE)

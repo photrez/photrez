@@ -595,6 +595,7 @@ fn set_layer_params_sets_shape_params_only() {
         id: "L1".into(),
         shape_params: Some(shape_params()),
         text_data: None,
+        name: None,
     }))
     .unwrap();
     let l = find(&e, "L1");
@@ -609,11 +610,39 @@ fn set_layer_params_sets_text_data_only() {
         id: "L1".into(),
         shape_params: None,
         text_data: Some(text_data()),
+        name: None,
     }))
     .unwrap();
     let l = find(&e, "L1");
     assert_eq!(l.text_data, Some(text_data()));
     assert!(l.shape_params.is_none());
+}
+
+#[test]
+fn set_layer_params_with_a_name_is_one_undoable_entry() {
+    let mut e = engine();
+    let before = find(&e, "L1").clone();
+    let entries = e.history_query().entries.len();
+    e.apply(env(Command::SetLayerParams {
+        id: "L1".into(),
+        shape_params: None,
+        text_data: Some(text_data()),
+        name: Some("Caption".into()),
+    }))
+    .unwrap();
+    assert_eq!(
+        e.history_query().entries.len(),
+        entries + 1,
+        "content and name share one history entry"
+    );
+    let layer = find(&e, "L1");
+    assert_eq!(layer.name, "Caption");
+    assert_eq!(layer.text_data, Some(text_data()));
+
+    e.apply(env(Command::Undo)).unwrap();
+    let layer = find(&e, "L1");
+    assert_eq!(layer.name, before.name, "one undo reverts the name too");
+    assert_eq!(layer.text_data, before.text_data);
 }
 
 #[test]
@@ -624,8 +653,9 @@ fn set_layer_params_both_none_rejects_with_e_invalid() {
         id: "L1".into(),
         shape_params: None,
         text_data: None,
+        name: None,
     }));
-    assert!(res.is_err(), "both-None params must be rejected");
+    assert!(res.is_err(), "all-None params must be rejected");
     assert_eq!(res.unwrap_err().code, "E_INVALID");
     // No mutation, no DV bump, no history entry.
     assert_eq!(e.view().layers, before.as_slice());
@@ -645,6 +675,7 @@ fn set_layer_params_refuses_oversized_nonempty_text() {
         id: "L1".into(),
         shape_params: None,
         text_data: Some(oversized),
+        name: None,
     }));
     assert_eq!(res.unwrap_err().code, "E_INVALID");
     assert_eq!(
@@ -660,6 +691,7 @@ fn set_layer_params_refuses_oversized_nonempty_text() {
         id: "L1".into(),
         shape_params: None,
         text_data: Some(empty),
+        name: None,
     }))
     .expect("oversized empty text stays editable");
 }
@@ -672,6 +704,7 @@ fn set_layer_params_unknown_id_is_noop() {
         id: "ghost".into(),
         shape_params: Some(shape_params()),
         text_data: None,
+        name: None,
     }))
     .expect("unknown id is a silent no-op");
     // The layer set is untouched (mirrors DeleteLayer: unknown id is a no-op).
@@ -801,6 +834,7 @@ fn set_layer_params_is_visible_in_the_document_view() {
         id: "L1".into(),
         shape_params: Some(shape_params()),
         text_data: None,
+        name: None,
     }))
     .unwrap();
     let view = e.view();

@@ -288,7 +288,7 @@ pub(super) fn shape_items(
             s.gradient_fg_transparent,
             selected_gradient_preset(layer, s.gradient_fg_transparent, s.fg_color, s.bg_color),
             s.gradient_reverse,
-            layer.map_or(s.shape_stroke, |params| params.stroke.enabled),
+            s.effective_shape_stroke(),
             layer.map_or(s.shape_stroke_width, |params| params.stroke.width),
             layer
                 .and_then(|params| crate::palette::parse_hex(&params.stroke.color))
@@ -447,7 +447,6 @@ pub(super) fn shape_items(
             None,
             cx,
             stroke_control(
-                state,
                 stroke,
                 stroke_width,
                 stroke_color,

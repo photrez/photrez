@@ -664,6 +664,8 @@ pub struct AppState {
     pub selected_text_font_weight: f64,
     pub selected_text_italic: bool,
     pub selected_text_align: TextAlign,
+    /// The selected text layer's box mode, projected for the option bar.
+    pub selected_text_box_mode: photrez_core::document::layer_params::TextBoxMode,
     pub selected_text_underline: bool,
     pub selected_text_strikethrough: bool,
     pub selected_text_uppercase: bool,
@@ -796,6 +798,13 @@ impl AppState {
             || self.crop.unit_open
             || self.export_format_open
             || self.loading.is_some()
+    }
+
+    /// The outline state the stroke controls act on: selected shape, else default.
+    pub fn effective_shape_stroke(&self) -> bool {
+        self.selected_shape
+            .as_ref()
+            .map_or(self.shape_stroke, |params| params.stroke.enabled)
     }
 
     /// The handle a track takes so it can be tabbed to and stepped with arrows.

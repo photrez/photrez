@@ -186,8 +186,9 @@ impl App {
                 state.adjustment_contrast = adjustment.contrast;
                 state.adjustment_saturation = adjustment.saturation;
                 state.active_layer_name = layer.name.clone();
-                state.active_layer_width = layer.width.round() as u32;
-                state.active_layer_height = layer.height.round() as u32;
+                let (frame_w, frame_h) = self::transform_geometry::layer_frame_size(layer);
+                state.active_layer_width = frame_w.round() as u32;
+                state.active_layer_height = frame_h.round() as u32;
                 state.active_layer_has_pixels = pixel_layers.contains(&layer.id);
                 state.selected_layer_type = Some(
                     match layer.layer_type {
@@ -203,6 +204,11 @@ impl App {
                     .as_ref()
                     .and_then(|data| crate::palette::parse_hex(&data.color));
                 state.selected_shape = layer.shape_params.clone();
+                state.selected_text_box_mode = layer
+                    .text_data
+                    .as_ref()
+                    .map(|data| data.box_mode.clone())
+                    .unwrap_or(photrez_core::document::layer_params::TextBoxMode::Point);
                 if let Some(data) = layer.text_data.as_ref() {
                     state.selected_text_font_size = data.font_size;
                     state.selected_text_line_height = data.line_height;
@@ -329,29 +335,118 @@ impl App {
         })
     }
 
-    /// Rebuild the 34x34 row thumbnails (raster layers only; shape/text rows
-    /// keep the checker tile). Sampling is O(layers x 34x34).
+    /// Rebuild 34x34 row thumbnails: raster grids and shape params; others stay checker.
     pub(super) fn refresh_layer_thumbs(&mut self, doc_id: &str) {
         let mut thumbs = Vec::new();
         if let Some(session) = self.sessions.get(doc_id) {
             let loaded = session.loaded_document();
             let content = loaded.content_snapshot();
             for layer in content.layers {
-                let image = if matches!(layer.layer_type, LayerType::Raster) {
-                    loaded.document.get_layer(&layer.id).and_then(|canonical| {
-                        thumbnail_image_from_grid(
-                            canonical.width,
-                            canonical.height,
-                            canonical.grid(),
-                            34,
-                        )
-                    })
-                } else {
-                    None
+                let image = match layer.layer_type {
+                    LayerType::Raster => {
+                        loaded.document.get_layer(&layer.id).and_then(|canonical| {
+                            thumbnail_image_from_grid(
+                                canonical.width,
+                                canonical.height,
+                                canonical.grid(),
+                                34,
+                            )
+                        })
+                    }
+                    LayerType::Shape => layer
+                        .shape_params
+                        .as_ref()
+                        .map(|params| thumbnail_shape_params(params, 34))
+                        .and_then(|params| photrez_core::render::rasterize_shape_preview(&params))
+                        .and_then(|(width, height, pixels)| {
+                            crate::display::canvas_bridge::thumbnail_image_from_rgba(
+                                width, height, &pixels, 34,
+                            )
+                        }),
+                    _ => None,
                 };
                 thumbs.push(image);
             }
         }
         self.layer_thumbs = thumbs;
+    }
+}
+
+/// Scale a shape to a thumbnail-sized raster so a huge shape allocates little.
+fn thumbnail_shape_params(
+    params: &photrez_core::document::layer_params::ShapeParams,
+    edge: u32,
+) -> photrez_core::document::layer_params::ShapeParams {
+    let longest = params.width.max(params.height);
+    if longest <= f64::from(edge) || longest <= 0.0 {
+        return params.clone();
+    }
+    let scale = f64::from(edge) / longest;
+    let mut scaled = params.clone();
+    scaled.width = (params.width * scale).max(1.0);
+    scaled.height = (params.height * scale).max(1.0);
+    scaled.radius = params.radius * scale;
+    scaled.stroke.width = (params.stroke.width * scale).max(1.0);
+    if let Some(gradient) = scaled.fill.gradient.as_mut() {
+        gradient.start = [gradient.start[0] * scale, gradient.start[1] * scale];
+        gradient.end = [gradient.end[0] * scale, gradient.end[1] * scale];
+        gradient.radius *= scale;
+    }
+    scaled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thumbnail_shape_params;
+    use photrez_core::document::layer_params::{ShapeParams, ShapeStroke};
+
+    #[test]
+    fn a_huge_shape_is_rasterized_at_thumbnail_scale() {
+        use photrez_core::document::layer_params::{ShapeFill, ShapeFillKind, ShapeGradient};
+
+        let params = ShapeParams {
+            width: 4000.0,
+            height: 2000.0,
+            radius: 100.0,
+            fill: ShapeFill {
+                kind: ShapeFillKind::Gradient,
+                gradient: Some(ShapeGradient {
+                    start: [0.0, 0.0],
+                    end: [4000.0, 2000.0],
+                    radius: 1000.0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            stroke: ShapeStroke {
+                width: 80.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let scaled = thumbnail_shape_params(&params, 34);
+        assert!(
+            scaled.width.max(scaled.height) <= 34.0,
+            "the raster is bounded: {scaled:?}"
+        );
+        assert!(scaled.radius <= 1.0);
+        assert!(scaled.stroke.width < 2.0);
+        let gradient = scaled.fill.gradient.expect("the gradient survives");
+        assert!(
+            gradient.end[0] <= 34.0 && gradient.end[1] <= 17.0,
+            "the gradient geometry scales with the shape: {gradient:?}"
+        );
+        assert!(gradient.radius <= 8.5);
+
+        let small = ShapeParams {
+            width: 20.0,
+            height: 10.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            thumbnail_shape_params(&small, 34),
+            small,
+            "small shapes keep their geometry"
+        );
     }
 }

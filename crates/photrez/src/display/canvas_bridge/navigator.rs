@@ -223,7 +223,7 @@ const NAV_H: f32 = 185.;
 const NAV_HEADER_H: f32 = 38.;
 
 /// Crop geometry uses document space; its shield is clipped to the viewport.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub(crate) struct CanvasOverlay {
     /// The committed or live pixel selection, painted as
     /// double-stroke marching ants (the ellipse shape draws a dashed ellipse).
@@ -261,6 +261,25 @@ pub(crate) struct CanvasOverlay {
     pub tool_cursor: Option<ToolCursorOverlay>,
     /// Live gradient drag line while the Gradient tool is drawing.
     pub gradient_line: Option<GradientLine>,
+    /// Live Shape drag preview: the rasterized shape and where it paints.
+    pub shape_preview: Option<ShapePreview>,
+    /// Live Area Text drag box `(x, y, width, height)` in document space.
+    pub text_box_preview: Option<(f64, f64, f64, f64)>,
+}
+
+/// What the cached Shape drag preview was built from.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShapePreviewKey {
+    pub document_id: String,
+    pub rect: (f64, f64, f64, f64),
+    pub params: photrez_core::document::layer_params::ShapeParams,
+}
+
+/// The in-progress Shape drag: its document rect and the rasterized image.
+#[derive(Clone)]
+pub(crate) struct ShapePreview {
+    pub rect: (f64, f64, f64, f64),
+    pub image: Arc<RenderImage>,
 }
 
 /// The gradient line and endpoint handles shown while a

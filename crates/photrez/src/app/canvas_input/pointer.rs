@@ -23,6 +23,24 @@ impl App {
         }
     }
 
+    /// Start a Shape-tool transform on the selected shape's handles or frame.
+    fn begin_shape_transform_at(&mut self, point: (f64, f64), cx: &mut Context<Self>) -> bool {
+        let shape_selected = self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
+            matches!(
+                layer.layer_type,
+                photrez_core::document::content::LayerType::Shape
+            )
+        });
+        if !shape_selected {
+            return false;
+        }
+        let zoom = self
+            .effective_camera()
+            .map(|camera| f64::from(camera.zoom))
+            .unwrap_or(1.0);
+        self.begin_transform_drag(point, zoom, cx)
+    }
+
     pub(crate) fn canvas_pointer_down(
         &mut self,
         event: &MouseDownEvent,
@@ -226,7 +244,12 @@ impl App {
         }
         if let Some(session) = self.state.read(cx).text_edit.clone() {
             let inside_editor = free_mapped.is_some_and(|(x, y)| {
-                let zoom = display_scale(bounds, doc_size, camera).max(f64::EPSILON);
+                // Hit tests use the live camera zoom; `display_scale` clamps to 1.
+                let zoom = self
+                    .effective_camera()
+                    .map(|camera| f64::from(camera.zoom))
+                    .unwrap_or(1.0)
+                    .max(f64::EPSILON);
                 let min_box = 24.0 / zoom;
                 let width = f64::from(session.preview.0).max(min_box);
                 let height = f64::from(session.preview.1).max(min_box);
@@ -240,44 +263,51 @@ impl App {
             }
             return;
         }
+        if tool == ToolId::Shape
+            && mapped.is_none()
+            && !event.modifiers.shift
+            && !event.modifiers.control
+            && !event.modifiers.alt
+            && let Some(point) = free_mapped
+            && self.begin_shape_transform_at(point, cx)
+        {
+            return;
+        }
         let Some((x, y)) = mapped else {
             return;
         };
+        // The Text tool re-edits the text layer under the pointer instead of stacking another.
+        if tool == ToolId::Text
+            && let Some(core_id) = self.layer_hit_at(x, y)
+            && let Some(layer) = self.text_layer_for_edit(&core_id)
+            && let Some(data) = layer.text_data.clone()
+        {
+            self.move_auto_select_click(x, y, false, cx);
+            self.begin_text_edit_existing(
+                layer.id.clone(),
+                layer.transform.x,
+                layer.transform.y,
+                data,
+                cx,
+            );
+            return;
+        }
         if event.click_count >= 2
             && matches!(tool, ToolId::Move | ToolId::Selection)
             && let Some(core_id) = self.layer_hit_at(x, y)
+            && let Some(layer) = self.text_layer_for_edit(&core_id)
+            && let Some(text_data) = layer.text_data.clone()
         {
-            let text_layer = self.active_document.as_ref().and_then(|document| {
-                self.sessions
-                    .get(&document.doc_id)
-                    .map(|session| session.loaded_document().content_snapshot())
-                    .and_then(|content| {
-                        content
-                            .layers
-                            .iter()
-                            .find(|layer| layer.id == core_id)
-                            .filter(|layer| {
-                                matches!(layer.layer_type, LayerType::Text)
-                                    && layer.text_data.is_some()
-                            })
-                            .cloned()
-                    })
-            });
-            if let Some(layer) = text_layer {
-                let Some(text_data) = layer.text_data.clone() else {
-                    return;
-                };
-                self.move_auto_select_click(x, y, false, cx);
-                self.select_canvas_tool(ToolId::Text, cx);
-                self.begin_text_edit_existing(
-                    layer.id.clone(),
-                    layer.transform.x,
-                    layer.transform.y,
-                    text_data,
-                    cx,
-                );
-                return;
-            }
+            self.move_auto_select_click(x, y, false, cx);
+            self.select_canvas_tool(ToolId::Text, cx);
+            self.begin_text_edit_existing(
+                layer.id.clone(),
+                layer.transform.x,
+                layer.transform.y,
+                text_data,
+                cx,
+            );
+            return;
         }
         if tool == ToolId::Crop
             && let Some(rect) = self.state.read(cx).crop.rect
@@ -416,6 +446,14 @@ impl App {
                 } else {
                     None
                 };
+                if tool == ToolId::Shape
+                    && !event.modifiers.shift
+                    && !event.modifiers.control
+                    && !event.modifiers.alt
+                    && self.begin_shape_transform_at((x, y), cx)
+                {
+                    return;
+                }
                 self.pending_gesture = Some(PendingGesture {
                     tool,
                     start: (x, y),
@@ -614,6 +652,10 @@ impl App {
         if let Some(pending) = self.pending_gesture.as_mut() {
             pending.last = (x, y);
             pending.last_screen = (f64::from(event.position.x), f64::from(event.position.y));
+            if pending.tool == ToolId::Shape {
+                pending.shift = event.modifiers.shift;
+                pending.alt = event.modifiers.alt;
+            }
             if pending.crop_modern_create {
                 if let Some(start) = canvas_doc_coords_free(
                     crop_pointer_screen_point(pending.start_screen),
@@ -723,6 +765,7 @@ impl App {
                     }
                     cx.notify();
                 }
+                ToolId::Shape | ToolId::Text => cx.notify(),
                 _ => {}
             }
             if let Some(badge) = gradient_badge {
@@ -786,10 +829,19 @@ impl App {
                 self.native_ring_active = false;
             }
         }
-        if (tool == ToolId::Crop && self.state.read(cx).crop.rect.is_some()) || tool == ToolId::Move
+        let shape_rotates = tool == ToolId::Shape
+            && self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
+                matches!(
+                    layer.layer_type,
+                    photrez_core::document::content::LayerType::Shape
+                )
+            });
+        if (tool == ToolId::Crop && self.state.read(cx).crop.rect.is_some())
+            || tool == ToolId::Move
+            || shape_rotates
         {
-            let rotate =
-                matches!(tool, ToolId::Crop | ToolId::Move) && policy == CursorPolicy::Rotate;
+            let rotate = matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
+                && policy == CursorPolicy::Rotate;
             let direction = if rotate {
                 self.rotate_cursor_direction(cx).unwrap_or(0)
             } else {
@@ -806,15 +858,26 @@ impl App {
         self.sync_photrez_system_pointer(cx, tool, policy);
     }
 
-    /// Shift/Control changed without a pointer move: refresh the hover gate.
+    /// Shift/Alt changed without a move: refresh the hover gate and Shape preview.
     pub(crate) fn canvas_modifiers_changed(
         &mut self,
         modifiers: gpui_kit::Modifiers,
         cx: &mut Context<Self>,
     ) {
         let modify = modifiers.shift || modifiers.control;
-        if self.pointer_modify != modify {
-            self.pointer_modify = modify;
+        let modify_changed = self.pointer_modify != modify;
+        let shape_pending = self
+            .pending_gesture
+            .as_mut()
+            .filter(|pending| pending.tool == ToolId::Shape);
+        let shape_changed = shape_pending.is_some_and(|pending| {
+            let changed = pending.shift != modifiers.shift || pending.alt != modifiers.alt;
+            pending.shift = modifiers.shift;
+            pending.alt = modifiers.alt;
+            changed
+        });
+        self.pointer_modify = modify;
+        if shape_changed || modify_changed {
             cx.notify();
         }
     }
@@ -910,7 +973,7 @@ impl App {
         {
             return !cfg!(windows);
         }
-        if matches!(tool, ToolId::Crop | ToolId::Move)
+        if matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
             && policy == CursorPolicy::Rotate
             && !crate::app::cursor::native_rotate_available()
         {
@@ -1055,6 +1118,10 @@ impl App {
                 }
             } else {
                 pending.last_screen = (f64::from(event.position.x), f64::from(event.position.y));
+                if pending.tool == ToolId::Shape {
+                    pending.shift = event.modifiers.shift;
+                    pending.alt = event.modifiers.alt;
+                }
                 if let Some((x, y)) = mapped {
                     pending.last = (x, y);
                 }
@@ -1082,6 +1149,8 @@ impl App {
             // inside the surface but off the page keeps its last page point.
             if inside_surface {
                 self.finish_pointer_gesture(pending, cx);
+            } else {
+                self.clear_shape_preview();
             }
             return;
         }

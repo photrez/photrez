@@ -383,6 +383,11 @@ pub struct App {
     /// Display textures retired by a document swap. `render` is the next place
     /// a window exists, so it releases them there.
     retired_textures: Vec<Arc<RenderImage>>,
+    /// The live Shape drag preview image, rebuilt only when its rect or params change.
+    shape_preview_cache: Option<(
+        crate::display::canvas_bridge::ShapePreviewKey,
+        Arc<RenderImage>,
+    )>,
     /// One background exact composite at a time; later refresh requests
     /// supersede it and stale completions are ignored by version.
     canvas_refresh_active: bool,
@@ -1114,6 +1119,7 @@ impl Render for App {
             crate::app::ring_overlay::hide();
         }
         self.native_ring_active = native;
+        self.refresh_shape_preview(cx);
         let overlay = self.canvas_overlay(cx);
         // Compose the GPU viewport before the canvas borrow below; a refusal
         // leaves the CPU paint list in charge.

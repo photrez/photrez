@@ -274,12 +274,13 @@ fn random_command(rng: &mut u32, ids: &[String], next_id: &mut u32) -> (Command,
                 0 => (Some(shape_params()), None),
                 1 => (None, Some(text_data())),
                 2 => (Some(shape_params()), Some(text_data())),
-                _ => (None, None), // E_INVALID: both None
+                _ => (None, None), // E_INVALID: all None
             };
             Command::SetLayerParams {
                 id: rand_existing_id(rng, ids),
                 shape_params: shape,
                 text_data: text,
+                name: None,
             }
         }
         11 => Command::SetAdjustment {

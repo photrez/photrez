@@ -330,7 +330,7 @@ pub(crate) fn tooltip(
 
 /// A live dropdown: closed chrome plus a deferred option panel when open.
 #[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
-pub(super) fn live_select(
+pub(crate) fn live_select(
     id: &'static str,
     icon: Option<&'static [u8]>,
     prefix: Option<&str>,
@@ -477,11 +477,6 @@ pub(super) fn chevron_175() -> impl IntoElement {
         .data(icons::with_stroke(icons::CHEVRON_DOWN, STROKE_PILL))
         .size(px(ICON_SM))
         .text_color(ZINC)
-}
-
-/// 4px of left spacing for the text bar's chevrons.
-pub(super) fn ml_label(el: impl IntoElement) -> Div {
-    div().ml(px(MR_LABEL)).child(el)
 }
 
 /// A subtle drop shadow as two layered shadows.

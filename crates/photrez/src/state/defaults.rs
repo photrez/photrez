@@ -105,6 +105,7 @@ impl Default for AppState {
             selected_text_font_weight: 400.0,
             selected_text_italic: false,
             selected_text_align: TextAlign::Left,
+            selected_text_box_mode: photrez_core::document::layer_params::TextBoxMode::Point,
             selected_text_underline: false,
             selected_text_strikethrough: false,
             selected_text_uppercase: false,

@@ -164,11 +164,12 @@ impl App {
         cx: &gpui_kit::App,
     ) -> Option<crate::state::LayerTransformReadout> {
         let (_, layer) = self.selected_layer_for_cursor(cx).ok()?;
+        let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(&layer);
         Some(LayerTransformReadout {
             x: layer.transform.x,
             y: layer.transform.y,
-            width: layer.width * layer.transform.scale_x,
-            height: layer.height * layer.transform.scale_y,
+            width: frame_w * layer.transform.scale_x,
+            height: frame_h * layer.transform.scale_y,
             rotation: layer.transform.rotation,
             scale_x: layer.transform.scale_x,
             scale_y: layer.transform.scale_y,
@@ -203,11 +204,8 @@ impl App {
         let mut scale_x = layer.transform.scale_x;
         let mut scale_y = layer.transform.scale_y;
         if matches!(axis, 'w' | 'h') {
-            let source = if axis == 'w' {
-                layer.width
-            } else {
-                layer.height
-            };
+            let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(&layer);
+            let source = if axis == 'w' { frame_w } else { frame_h };
             if value <= 0. || source <= 0. {
                 return Ok(());
             }

@@ -5,6 +5,7 @@
 //! handles and the rotate pin are measured in.
 
 use photrez_core::document::content::{LayerType, PtzLayer, Transform2D};
+use photrez_core::document::layer_params::TextBoxMode;
 
 pub(crate) const DEG: f64 = std::f64::consts::PI / 180.0;
 pub(crate) const HANDLE_HIT_PX: f64 = 16.0;
@@ -12,18 +13,25 @@ pub(crate) const HANDLE_HIT_PX: f64 = 16.0;
 /// Screen-pixel dead band past a handle, kept under the 24px top rotate pin.
 pub(crate) const HANDLE_DEADZONE_PX: f64 = 4.0;
 
-/// The size the selection frame uses for a layer.
-///
-/// A shape layer's bitmap is document-sized while the drawn rectangle lives in
-/// `shape_params`, so the frame (corners, handles, resize math, rotation
-/// centre) must come from the shape rectangle. Raster, text and group layers
-/// carry their frame size in `width`/`height`.
+/// The selection frame size: shape rect, text ink (or Area box), else width/height.
 pub(crate) fn layer_frame_size(layer: &PtzLayer) -> (f64, f64) {
     match layer.layer_type {
         LayerType::Shape => layer
             .shape_params
             .as_ref()
             .map(|params| (params.width, params.height))
+            .unwrap_or((layer.width, layer.height)),
+        LayerType::Text => layer
+            .text_data
+            .as_ref()
+            .map(|data| match data.box_mode {
+                TextBoxMode::Area => (data.box_width.max(1.0), data.box_height.max(1.0)),
+                TextBoxMode::Point => {
+                    photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
+                        .map(|(width, height, _)| (f64::from(width), f64::from(height)))
+                        .unwrap_or((layer.width, layer.height))
+                }
+            })
             .unwrap_or((layer.width, layer.height)),
         _ => (layer.width, layer.height),
     }
@@ -759,6 +767,38 @@ mod tests {
             shape_params: None,
             text_data: None,
         }
+    }
+
+    #[test]
+    fn a_text_layer_frame_is_its_ink_not_the_canvas() {
+        let mut layer = lock_test_layer(None, None, None);
+        layer.layer_type = LayerType::Text;
+        layer.width = 800.0;
+        layer.height = 600.0;
+        let mut data = photrez_core::document::layer_params::TextData {
+            content: "Hello".to_string(),
+            font_size: 32.0,
+            ..Default::default()
+        };
+        layer.text_data = Some(data.clone());
+        let (ink_w, ink_h, _) =
+            photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER))
+                .expect("the text ink rasterizes");
+        assert_eq!(
+            layer_frame_size(&layer),
+            (f64::from(ink_w), f64::from(ink_h)),
+            "a point text layer frames its ink, not the document-sized bitmap"
+        );
+
+        data.box_mode = TextBoxMode::Area;
+        data.box_width = 120.0;
+        data.box_height = 40.0;
+        layer.text_data = Some(data);
+        assert_eq!(
+            layer_frame_size(&layer),
+            (120.0, 40.0),
+            "an area text layer frames the box it was drawn in"
+        );
     }
 
     #[test]
