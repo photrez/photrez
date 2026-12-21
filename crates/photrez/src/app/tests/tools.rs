@@ -2224,6 +2224,50 @@ fn an_inverted_ellipse_bucket_admits_a_seed_outside_it(cx: &mut gpui_kit::TestAp
     .expect("test window remains open");
 }
 
+/// A non-contiguous bucket seed outside the selection changes nothing.
+#[gpui_kit::test]
+fn a_bucket_seed_outside_the_selection_changes_nothing(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(10, 10, cx).expect("blank document");
+            app.new_layer_action(&crate::app::layers::NewLayerAction, cx);
+        });
+        patch_selected_layer(&content, cx, 10, 10, [255, 0, 0, 255].repeat(100));
+        content.update(cx, |app, cx| {
+            app.set_core_selection_for_test(
+                SelectionState {
+                    x: 4.0,
+                    y: 4.0,
+                    width: 2.0,
+                    height: 2.0,
+                    angle: 0.0,
+                    shape: Some(SelectionShape::Rect),
+                    inverted: None,
+                },
+                cx,
+            )
+            .expect("core accepts the selection");
+        });
+        set_tool(&content, cx, ToolId::PaintBucket, 1.0);
+        set_state(&content, cx, |state| {
+            state.fg_color = [0, 255, 0, 255];
+            state.fill_tolerance = 0;
+            state.fill_contiguous = false;
+        });
+        window.render_frame(cx);
+        click_doc_canvas(window, (10, 10), (0.5, 0.5), cx);
+        let (width, _, data) = pixels(&content, cx);
+        assert_eq!(
+            pixel_at(&data, width, 4, 4),
+            [255, 0, 0, 255],
+            "an excluded seed does not fill the selected pixels"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// Backspace in an open crop size field edits the buffer and deletes nothing.
 #[gpui_kit::test]
 fn backspace_in_a_crop_field_edits_the_buffer(cx: &mut gpui_kit::TestAppContext) {

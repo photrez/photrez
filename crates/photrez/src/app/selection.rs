@@ -50,7 +50,7 @@ impl SelectionCoverage {
         layer_height: f64,
         selection: &SelectionState,
     ) -> Self {
-        let (sin, cos) = (selection.angle * std::f64::consts::PI / 180.0).sin_cos();
+        let (sin, cos) = selection.angle.to_radians().sin_cos();
         Self {
             transform: transform.clone(),
             layer_width,
@@ -834,6 +834,21 @@ mod tests {
             (covered - expected).abs() / expected < 0.15,
             "covered {covered}, expected about {expected}"
         );
+    }
+
+    #[test]
+    fn a_finite_extreme_angle_keeps_finite_coverage() {
+        let mask = App::selection_mask(
+            &identity(),
+            16.0,
+            16.0,
+            16,
+            16,
+            &selection(4.0, 4.0, 8.0, 8.0, 1e308),
+        )
+        .expect("a finite angle is a valid selection");
+        assert!(mask.coverage.cos.is_finite() && mask.coverage.sin.is_finite());
+        assert!(mask.covers(8, 8), "the centre stays covered");
     }
 
     #[test]

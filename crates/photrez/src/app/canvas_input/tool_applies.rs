@@ -580,6 +580,11 @@ impl App {
             }
             let sx = local.x as u32;
             let sy = local.y as u32;
+            if let Some(fill) = &selection_fill
+                && !fill.coverage.covers(sx as i32, sy as i32)
+            {
+                return Ok(());
+            }
             // Exact membership both admits the seed and blocks traversal.
             let allowed = |x: i32, y: i32| {
                 selection_fill
