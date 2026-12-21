@@ -190,6 +190,13 @@ impl DocumentCore {
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
+                    if let Some(reason) = super::batch::transform_lock_violation(&layer, &transform)
+                    {
+                        return Err(ProtocolError {
+                            code: "E_INVALID".to_string(),
+                            message: format!("SetTextGeometry on {id}: {reason}"),
+                        });
+                    }
                     let _e = self.begin_forward("Set Text Geometry", std::slice::from_ref(&id));
                     layer.text_data = Some(text_data);
                     layer.transform.x = transform.x;

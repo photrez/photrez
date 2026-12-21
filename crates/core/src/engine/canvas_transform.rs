@@ -6,7 +6,8 @@ use crate::engine::canvas::{e_invalid, identity_transform, normalize_rotation};
 /// Pixel half of a canvas transform, drained by `Document` after the command.
 #[derive(Debug)]
 pub(crate) struct CanvasTransformPlan {
-    pub(crate) entry_index: usize,
+    /// History seq, not an index: trimming may shift indices before the bake.
+    pub(crate) entry_seq: u64,
     pub(crate) layer_id: String,
     pub(crate) op: CanvasTransform,
 }
@@ -38,7 +39,14 @@ impl DocumentCore {
         let mut background = None;
         for (index, layer) in self.layers.0.iter().enumerate() {
             let mut changed = layer.as_ref().clone();
-            if layer.is_background == Some(true) && layer.layer_type == LayerType::Raster {
+            // Only a Background that still spans the canvas is the canonical
+            // identity buffer; a Resize Canvas may have left it smaller, and
+            // then it orbits like any other layer.
+            if layer.is_background == Some(true)
+                && layer.layer_type == LayerType::Raster
+                && layer.width == width
+                && layer.height == height
+            {
                 changed.transform = identity_transform();
                 changed.width = new_width;
                 changed.height = new_height;
@@ -96,6 +104,7 @@ impl DocumentCore {
             _ => "Rotate Canvas",
         };
         let entry = self.begin_forward(label, &affected);
+        let entry_seq = self.entries[entry].seq;
         for (index, changed) in updates {
             self.layers = self.layers.replaced(index, changed);
         }
@@ -103,7 +112,7 @@ impl DocumentCore {
         self.set_engine_selection(None);
         if let Some((layer_id, op)) = background {
             self.pending_canvas_transform = Some(CanvasTransformPlan {
-                entry_index: entry,
+                entry_seq,
                 layer_id,
                 op,
             });

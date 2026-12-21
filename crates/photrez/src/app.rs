@@ -799,6 +799,7 @@ impl App {
     ) -> Result<(), String> {
         loaded.document.set_max_depth(self.history_states);
         self.cancel_canvas_gesture(cx);
+        self.cancel_zoom_animation();
         if self.state.read(cx).text_edit.is_some() {
             let _ = self.commit_text_edit(cx);
         }

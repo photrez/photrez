@@ -499,13 +499,15 @@ impl App {
             }
         };
         let position = self.hover_pos?;
-        let over_menu = self
-            .state
-            .read(cx)
-            .bounds
-            .brush_menu_panel
-            .get()
-            .is_some_and(|bounds| bounds.contains(&position));
+        let over_menu = {
+            let state = self.state.read(cx);
+            state.brush_menu.is_some()
+                && state
+                    .bounds
+                    .brush_menu_panel
+                    .get()
+                    .is_some_and(|bounds| bounds.contains(&position))
+        };
         if over_menu {
             return None;
         }

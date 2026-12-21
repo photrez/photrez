@@ -2491,9 +2491,11 @@ fn more_options_sits_flush_after_the_row_and_anchors_left(cx: &mut gpui_kit::Tes
         set_tool(&content, cx, ToolId::Eraser, 1.0);
         window.render_frame(cx);
         let more = window.find("opt-more").bounds();
-        assert!(
-            f32::from(more.origin.x) < 900.0,
-            "the trigger hugs the row instead of floating to the bar's right edge: {more:?}"
+        let row = window.find("option-bar-eraser").bounds();
+        assert_eq!(
+            more.origin.x,
+            row.origin.x + row.size.width + gpui_kit::px(6.0),
+            "the trigger follows the row's content with the bar gap: {more:?} vs {row:?}"
         );
         window.click("opt-more", cx);
         window.render_frame(cx);

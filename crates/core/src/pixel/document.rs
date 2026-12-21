@@ -333,6 +333,15 @@ impl Document {
         &mut self,
         plan: crate::engine::canvas_transform::CanvasTransformPlan,
     ) {
+        // The entry is addressed by seq: trimming may have shifted its index.
+        let Some(entry_index) = self
+            .history
+            .entries
+            .iter()
+            .position(|entry| entry.seq == plan.entry_seq)
+        else {
+            return;
+        };
         let Some(px) = self.layers.get(&plan.layer_id) else {
             return;
         };
@@ -352,7 +361,7 @@ impl Document {
             layer.bump_epoch();
         }
         self.history.attach_pixel_deltas(
-            plan.entry_index,
+            entry_index,
             vec![PixelDelta {
                 layer_id: plan.layer_id,
                 before,

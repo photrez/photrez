@@ -947,6 +947,7 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let doc_id = self.active_doc_id()?;
+        self.cancel_zoom_animation();
         self.cancel_transform_drag(cx);
         self.clear_brush_anchor();
         let result = self.apply_core_command(

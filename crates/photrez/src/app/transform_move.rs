@@ -102,7 +102,7 @@ fn best_snap(sources: [f64; 3], targets: &[f64], threshold: f64) -> Option<(f64,
             let delta = target - source;
             if delta.abs() <= threshold
                 && best
-                    .map(|(_, closest)| delta.abs() < closest.abs())
+                    .map(|(closest, _)| delta.abs() < closest.abs())
                     .unwrap_or(true)
             {
                 best = Some((delta, *target));
@@ -719,6 +719,21 @@ impl App {
             next.x = drag.start.x;
             next.y = drag.start.y;
         }
+        // Area side handles resize one box axis; keep the preview box-only too.
+        if let TransformMode::Resize(handle) = drag.mode
+            && !handle.is_corner()
+            && let Ok((_, layer)) = self.selected_layer(cx)
+            && layer.layer_type == LayerType::Text
+            && layer.text_data.as_ref().is_some_and(|data| {
+                data.box_mode == photrez_core::document::layer_params::TextBoxMode::Area
+            })
+        {
+            match handle {
+                Handle::E | Handle::W => next.scale_y = drag.start.scale_y,
+                Handle::N | Handle::S => next.scale_x = drag.start.scale_x,
+                _ => {}
+            }
+        }
         self.snap_guides.clear();
         let mut snapped_x = false;
         let mut snapped_y = false;
@@ -1091,6 +1106,8 @@ impl App {
         if let TransformMode::Resize(handle) = drag.mode
             && let Ok((_, layer)) = self.selected_layer(cx)
             && layer.layer_type == LayerType::Text
+            && (drag.start.scale_x.abs() - 1.0).abs() < 1e-6
+            && (drag.start.scale_y.abs() - 1.0).abs() < 1e-6
             && layer.text_data.as_ref().is_some_and(|data| {
                 handle.is_corner()
                     || data.box_mode == photrez_core::document::layer_params::TextBoxMode::Area

@@ -130,6 +130,10 @@ fn text_stroke_popover(
     let switch = div()
         .id("opt-text-stroke-toggle")
         .test_support()
+        .size(px(24.0))
+        .flex()
+        .items_center()
+        .justify_center()
         .flex_shrink_0()
         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
             app.toggle_text_stroke(cx);

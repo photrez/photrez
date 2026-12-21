@@ -228,6 +228,7 @@ impl App {
     }
 
     pub(crate) fn zoom_to_selection(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.cancel_zoom_animation();
         let (Some((viewport_w, viewport_h)), Some((doc_w, doc_h))) =
             (self.viewport_size(), self.document_size())
         else {

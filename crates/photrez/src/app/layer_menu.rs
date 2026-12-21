@@ -33,6 +33,9 @@ impl App {
             }
             state.layer_context_menu = Some((at.0, at.1, core_id.to_string()));
         });
+        // The menu gates rows on the selected layer's type, so a right-click
+        // selection change must refresh the projection before it renders.
+        self.project_layers(cx);
         cx.notify();
     }
 

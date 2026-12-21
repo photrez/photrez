@@ -1282,3 +1282,62 @@ fn destructive_crop_accepts_a_quarter_turn_after_a_canvas_rotate() {
     }))
     .expect("a grid-aligned quarter turn is a valid destructive crop");
 }
+
+#[test]
+fn transform_canvas_after_resize_keeps_a_smaller_background_orbitable() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(400.0, 300.0));
+    let mut background = mk("bg", 0.0, 0.0, 400.0, 300.0);
+    background.is_background = Some(true);
+    e.seed_test_layers(vec![background], 0);
+    e.apply(env(Command::ResizeCanvas {
+        width: 800.0,
+        height: 600.0,
+    }))
+    .unwrap();
+
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::Rotate90Cw,
+    }))
+    .unwrap();
+
+    assert_eq!(e.doc_size(), Some((600.0, 800.0)));
+    let background = layer_by(&e, "bg");
+    assert_eq!(
+        (background.width, background.height),
+        (400.0, 300.0),
+        "a Background that no longer spans the canvas keeps its buffer"
+    );
+    assert!(close(background.transform.rotation, 90.0));
+    assert!(
+        e.pending_canvas_transform.is_none(),
+        "no pixel remap is planned for a non-canonical Background"
+    );
+}
+
+#[test]
+fn destructive_crop_rejects_a_rotated_layer_that_leaves_the_output() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(400.0, 300.0));
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 400.0, 300.0)], 0);
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::Rotate90Cw,
+    }))
+    .unwrap();
+
+    let res = e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }));
+    assert!(
+        res.is_err(),
+        "a rotated layer mostly outside the output must not be destructively cropped"
+    );
+}
