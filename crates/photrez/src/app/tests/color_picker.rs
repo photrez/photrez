@@ -974,6 +974,29 @@ fn the_color_picker_header_drags_the_panel(cx: &mut gpui_kit::TestAppContext) {
             f32::from(after.origin.y) > f32::from(before.origin.y) + 20.0,
             "the panel moved down"
         );
+
+        // A further move outside the panel's previous bounds keeps dragging.
+        let far = gpui_kit::point(before.origin.x + px(20.0), before.origin.y + px(600.0));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: far,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let outside = window.find("color-picker").bounds();
+        assert!(
+            f32::from(outside.origin.y) > f32::from(after.origin.y) + 100.0,
+            "a move outside the panel keeps the drag: {:?} -> {:?}",
+            after.origin,
+            outside.origin
+        );
+        assert!(
+            f32::from(outside.origin.x) < f32::from(after.origin.x),
+            "the horizontal delta follows too"
+        );
         assert!(
             content
                 .read(cx)

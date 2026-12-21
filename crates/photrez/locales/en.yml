@@ -146,7 +146,7 @@
 "dialogs.print.title": "Print Document"
 "dialogs.print.topOffset": "Top:"
 "dialogs.recovery.alreadyOpen": "This document is already open."
-"dialogs.recovery.decline": "Don't restore"
+"dialogs.recovery.decline": "Don't restore (deletes)"
 "dialogs.recovery.description": "Unsaved documents found in the autosave store:"
 "dialogs.recovery.restore": "Restore"
 "dialogs.recovery.title": "Recover unsaved work"

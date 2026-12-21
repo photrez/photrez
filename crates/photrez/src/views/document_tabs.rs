@@ -72,8 +72,8 @@ pub fn render(
         .bg(color::TOPBAR)
         // Inter is required for the measured 89.86px "Baseline" tab width.
         .font_family(ui::FONT_UI)
-        // Let the tab list yield; keep the trailing controls fixed.
-        .child(ui::clip(tab_list(state, tabs, active_id, cx)));
+        // The scroll goes after the clip wrapper, which would override it.
+        .child(ui::clip(tab_list(state, tabs, active_id, cx)).overflow_x_scroll());
     if tabs.len() >= OVERFLOW_AT {
         strip = strip.child(overflow_button(state, tabs, active_id, cx));
     }
@@ -154,8 +154,6 @@ fn tab_list(
         .items_stretch()
         .flex_1()
         .min_w(px(0.))
-        // Many tabs keep their natural width and scroll instead of clipping.
-        .overflow_x_scroll()
         .children(tabs.iter().map(|tab_row| {
             let active = active_id == Some(tab_row.doc_id.as_str());
             tab(state, tab_row, active, cx)

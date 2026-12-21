@@ -578,7 +578,15 @@ impl App {
         if layer.locked {
             return Err("the layer is locked".to_string());
         }
-        if !self.state.read(cx).active_layer_has_pixels {
+        // The target's own pixel store: the projected flag can lag a selection.
+        let has_pixels = self.sessions.get(&doc_id).is_some_and(|session| {
+            session
+                .loaded_document()
+                .document
+                .get_layer(&layer.id)
+                .is_some()
+        });
+        if !has_pixels {
             return Err("the layer has no pixels to adjust".to_string());
         }
         Ok((doc_id, layer))

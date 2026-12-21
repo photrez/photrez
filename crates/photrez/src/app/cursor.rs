@@ -486,16 +486,20 @@ pub(crate) fn tool_cursor_index(
     policy: crate::input_policy::CursorPolicy,
 ) -> Option<u8> {
     use crate::input_policy::CursorPolicy;
-    // The pointer affordance wins over the tool glyph: pan, refusal, resize.
-    match policy {
-        CursorPolicy::OpenHand => return Some(CURSOR_OPEN_HAND),
-        CursorPolicy::Grabbing => return Some(CURSOR_GRABBING),
-        CursorPolicy::NotAllowed => return Some(CURSOR_NOT_ALLOWED),
-        CursorPolicy::ResizeNs => return Some(CURSOR_RESIZE_NS),
-        CursorPolicy::ResizeEw => return Some(CURSOR_RESIZE_EW),
-        CursorPolicy::ResizeNwse => return Some(CURSOR_RESIZE_NWSE),
-        CursorPolicy::ResizeNesw => return Some(CURSOR_RESIZE_NESW),
-        _ => {}
+    // Non-Windows bitmap fallback has no records for these: Windows-only.
+    #[cfg(windows)]
+    {
+        // The pointer affordance wins over the tool glyph: pan, refusal, resize.
+        match policy {
+            CursorPolicy::OpenHand => return Some(CURSOR_OPEN_HAND),
+            CursorPolicy::Grabbing => return Some(CURSOR_GRABBING),
+            CursorPolicy::NotAllowed => return Some(CURSOR_NOT_ALLOWED),
+            CursorPolicy::ResizeNs => return Some(CURSOR_RESIZE_NS),
+            CursorPolicy::ResizeEw => return Some(CURSOR_RESIZE_EW),
+            CursorPolicy::ResizeNwse => return Some(CURSOR_RESIZE_NWSE),
+            CursorPolicy::ResizeNesw => return Some(CURSOR_RESIZE_NESW),
+            _ => {}
+        }
     }
     match (tool, policy) {
         (crate::state::ToolId::Eyedropper, CursorPolicy::Crosshair) => Some(TOOL_EYEDROPPER),
@@ -655,6 +659,7 @@ mod tests {
     }
 
     /// Pan, refusal and resize take a system cursor over any tool glyph.
+    #[cfg(windows)]
     #[test]
     fn pointer_affordances_request_their_system_cursors() {
         use crate::input_policy::CursorPolicy;

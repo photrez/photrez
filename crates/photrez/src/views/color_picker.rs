@@ -108,20 +108,6 @@ fn panel(
         .left(px(PANEL_LEFT + drag::offset_at(drag::COLOR_PICKER_SLOT).0))
         .top(px(PANEL_TOP + drag::offset_at(drag::COLOR_PICKER_SLOT).1))
         .occlude()
-        .on_mouse_move(cx.listener(|_app, event: &MouseMoveEvent, window, cx| {
-            if event.pressed_button != Some(MouseButton::Left) && drag::end_drag() {
-                cx.notify();
-                return;
-            }
-            if drag::drag_move(event.position, window.viewport_size()) {
-                cx.notify();
-            }
-        }))
-        .capture_any_mouse_up(cx.listener(|_app, _event: &MouseUpEvent, _window, cx| {
-            if drag::end_drag() {
-                cx.notify();
-            }
-        }))
         .child(PickerHitbox::new(
             content,
             cx.entity().downgrade(),
@@ -648,6 +634,32 @@ impl Element for PickerHitbox {
                     app.update(cx, |app, cx| {
                         app.close_color_picker(false, window, cx);
                     });
+                }
+            });
+            // Window-level moves keep a header drag tracking outside the panel.
+            let drag_app = self.app.clone();
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || !drag::dragging() {
+                    return;
+                }
+                let position = window.mouse_position();
+                let viewport = window.viewport_size();
+                if let Some(app) = drag_app.upgrade() {
+                    app.update(cx, |_app, cx| {
+                        if drag::drag_move(position, viewport) {
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+            let up_app = self.app.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Bubble || !drag::dragging() {
+                    return;
+                }
+                let ended = drag::end_drag();
+                if ended && let Some(app) = up_app.upgrade() {
+                    app.update(cx, |_app, cx| cx.notify());
                 }
             });
             self.visual.paint(window, cx);

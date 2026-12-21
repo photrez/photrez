@@ -106,3 +106,8 @@ pub(crate) fn drag_move(
 pub(crate) fn end_drag() -> bool {
     DRAG_SESSION.with(|session| session.borrow_mut().take().is_some())
 }
+
+/// Whether a drag is in flight, so window-level move handlers ignore a hover.
+pub(crate) fn dragging() -> bool {
+    DRAG_SESSION.with(|session| session.borrow().is_some())
+}

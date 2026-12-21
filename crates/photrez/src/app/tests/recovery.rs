@@ -387,6 +387,7 @@ fn escape_defers_the_recovery_prompt_without_deleting_archives(cx: &mut gpui_kit
     let (window, content) = mount_app(cx, None, Some(file_io));
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
+            app.use_autosave_cache_root_for_test(cache.clone());
             app.prepare_recovery_from(&cache, cx);
             assert_eq!(
                 app.state_for_test().read(cx).active_dialog,

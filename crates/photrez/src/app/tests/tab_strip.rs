@@ -80,6 +80,14 @@ fn the_tab_overflow_list_reaches_every_open_tab(cx: &mut gpui_kit::TestAppContex
         });
         assert_eq!(ids.len(), 8, "the fixture plus seven new tabs");
         window.render_frame(cx);
+        // The strip scrolls; the wheel path must not panic and tabs stay mounted.
+        window.scroll(
+            format!("document-tab-{}", ids[0]),
+            gpui_kit::ScrollDelta::Lines(gpui_kit::point(0.0, -3.0)),
+            cx,
+        );
+        window.render_frame(cx);
+        window.find(format!("document-tab-{}", ids[7]));
         window.click("tab-overflow", cx);
         window.render_frame(cx);
         window.click("tab-overflow-option-0", cx);

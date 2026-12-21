@@ -146,7 +146,7 @@
 "dialogs.print.title": "Cetak Dokumen"
 "dialogs.print.topOffset": "Atas:"
 "dialogs.recovery.alreadyOpen": "Dokumen ini sudah terbuka."
-"dialogs.recovery.decline": "Jangan pulihkan"
+"dialogs.recovery.decline": "Jangan pulihkan (hapus)"
 "dialogs.recovery.description": "Dokumen berikut dapat dipulihkan:"
 "dialogs.recovery.restore": "Pulihkan"
 "dialogs.recovery.title": "Pulihkan pekerjaan yang belum disimpan"

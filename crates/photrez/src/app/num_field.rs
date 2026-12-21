@@ -325,6 +325,10 @@ impl App {
     pub(crate) fn num_field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let handled = match event.keystroke.key.as_str() {
             "escape" => {
+                // Only an active edit owns Escape; idle rows leave it to the dialog.
+                if self.state.read(cx).num_field.is_none() {
+                    return false;
+                }
                 self.cancel_num_field(cx);
                 true
             }

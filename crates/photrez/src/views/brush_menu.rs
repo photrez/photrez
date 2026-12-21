@@ -266,10 +266,11 @@ pub(crate) fn render(
         .child(presets)
         .child(reset);
 
-    v_flex().absolute().inset(px(0.0)).child(gpui_kit::deferred(
-        crate::views::option_bar::SelectPanelSurface::new(
+    v_flex()
+        .absolute()
+        .inset(px(0.0))
+        .child(crate::views::option_bar::SelectPanelSurface::new(
             panel,
             state.read(cx).bounds.brush_menu_panel.clone(),
-        ),
-    ))
+        ))
 }
