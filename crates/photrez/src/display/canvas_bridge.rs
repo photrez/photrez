@@ -503,8 +503,9 @@ fn canvas_element_inner(
         .crop_preview_active
         .then(|| canvas_image.crop_preview.clone())
         .flatten();
-    // The live crop replaces the page presentation even when the GPU draws it.
-    let crop_presented = overlay.crop_transform_active || crop_preview.is_some();
+    // Chrome hides only once a crop preview is presented: CPU bitmap or GPU frame.
+    let gpu_crop_presented = overlay.crop_transform_active && gpu_present.is_some();
+    let crop_presented = crop_preview.is_some() || gpu_crop_presented;
     // A crop preview replaces the page, and the GPU texture already includes
     // every visible layer, so only one of the two paths paints.
     let gpu_present = gpu_present.filter(|_| crop_preview.is_none());

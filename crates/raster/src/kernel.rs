@@ -14,6 +14,12 @@ pub(crate) struct FillMaskRust {
     pub(crate) inverted: bool,
 }
 
+/// What limits a fill: a rect/ellipse box or an exact per-pixel predicate.
+pub(crate) enum MaskRegion<'a> {
+    Box(FillMaskRust),
+    Exact(&'a dyn Fn(i32, i32) -> bool),
+}
+
 fn is_inside_ellipse(px: i32, py: i32, cx: i32, cy: i32, cw: i32, ch: i32) -> bool {
     let hw = cw as f64 / 2.0;
     let hh = ch as f64 / 2.0;
@@ -25,10 +31,11 @@ fn is_inside_ellipse(px: i32, py: i32, cx: i32, cy: i32, cw: i32, ch: i32) -> bo
     nx * nx + ny * ny <= 1.0
 }
 
-fn is_inside_mask(px: i32, py: i32, mask: Option<&FillMaskRust>) -> bool {
+fn is_inside_mask(px: i32, py: i32, mask: Option<&MaskRegion<'_>>) -> bool {
     match mask {
         None => true,
-        Some(m) => {
+        Some(MaskRegion::Exact(allowed)) => allowed(px, py),
+        Some(MaskRegion::Box(m)) => {
             if px < m.x || px >= m.x + m.w || py < m.y || py >= m.y + m.h {
                 return m.inverted;
             }
@@ -73,7 +80,7 @@ pub(crate) fn flood_fill_impl(
     fill_b: u8,
     fill_a: u8,
     tolerance: u32,
-    mask: Option<FillMaskRust>,
+    mask: Option<MaskRegion<'_>>,
     contiguous: bool,
 ) -> bool {
     if sx >= width || sy >= height {
@@ -179,14 +186,14 @@ pub fn flood_fill(
     let w = width as usize;
     let h = height as usize;
     let mask = if has_mask {
-        Some(FillMaskRust {
+        Some(MaskRegion::Box(FillMaskRust {
             x: mask_x,
             y: mask_y,
             w: mask_w,
             h: mask_h,
             shape: mask_shape as u8,
             inverted: mask_inverted,
-        })
+        }))
     } else {
         None
     };
@@ -202,6 +209,40 @@ pub fn flood_fill(
         fill_a as u8,
         tolerance,
         mask,
+        contiguous,
+    );
+    data
+}
+
+/// Flood fill limited by an exact per-pixel predicate, e.g. a rotated selection.
+#[allow(clippy::too_many_arguments)]
+pub fn flood_fill_masked(
+    buffer: &[u8],
+    width: u32,
+    height: u32,
+    sx: u32,
+    sy: u32,
+    fill_r: u32,
+    fill_g: u32,
+    fill_b: u32,
+    fill_a: u32,
+    tolerance: u32,
+    allowed: impl Fn(i32, i32) -> bool,
+    contiguous: bool,
+) -> Vec<u8> {
+    let mut data = buffer.to_vec();
+    flood_fill_impl(
+        &mut data,
+        width as usize,
+        height as usize,
+        sx as usize,
+        sy as usize,
+        fill_r as u8,
+        fill_g as u8,
+        fill_b as u8,
+        fill_a as u8,
+        tolerance,
+        Some(MaskRegion::Exact(&allowed)),
         contiguous,
     );
     data
@@ -278,7 +319,7 @@ pub(crate) fn gradient_fill_impl(
     bx: f64,
     by: f64,
     stops: &[(f64, u8, u8, u8, u8)],
-    mask: Option<FillMaskRust>,
+    mask: Option<MaskRegion<'_>>,
 ) -> bool {
     if stops.len() < 2 {
         return false;
@@ -348,14 +389,14 @@ pub fn gradient_fill(
         ));
     }
     let mask = if has_mask {
-        Some(FillMaskRust {
+        Some(MaskRegion::Box(FillMaskRust {
             x: mask_x,
             y: mask_y,
             w: mask_w,
             h: mask_h,
             shape: mask_shape as u8,
             inverted: mask_inverted,
-        })
+        }))
     } else {
         None
     };

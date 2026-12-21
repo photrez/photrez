@@ -10,7 +10,7 @@ use photrez_core::protocol::Command;
 
 use super::App;
 use super::transform_geometry::{
-    Point, document_to_layer_local, layer_local_to_document, rotate_point, rotated_rect_corners,
+    document_to_layer_local, layer_local_to_document, rotated_rect_corners,
 };
 
 #[derive(Clone, Debug)]
@@ -33,11 +33,12 @@ pub(crate) struct SelectionCoverage {
     transform: Transform2D,
     layer_width: f64,
     layer_height: f64,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    angle: f64,
+    centre_x: f64,
+    centre_y: f64,
+    half_width: f64,
+    half_height: f64,
+    cos: f64,
+    sin: f64,
     ellipse: bool,
     inverted: bool,
 }
@@ -49,15 +50,17 @@ impl SelectionCoverage {
         layer_height: f64,
         selection: &SelectionState,
     ) -> Self {
+        let (sin, cos) = (selection.angle * std::f64::consts::PI / 180.0).sin_cos();
         Self {
             transform: transform.clone(),
             layer_width,
             layer_height,
-            x: selection.x,
-            y: selection.y,
-            width: selection.width,
-            height: selection.height,
-            angle: selection.angle,
+            centre_x: selection.x + selection.width / 2.0,
+            centre_y: selection.y + selection.height / 2.0,
+            half_width: selection.width / 2.0,
+            half_height: selection.height / 2.0,
+            cos,
+            sin,
             ellipse: matches!(selection.shape, Some(SelectionShape::Ellipse)),
             inverted: selection.inverted.unwrap_or(false),
         }
@@ -79,30 +82,19 @@ impl SelectionCoverage {
             self.layer_width,
             self.layer_height,
         );
-        let centre = Point {
-            x: self.x + self.width / 2.0,
-            y: self.y + self.height / 2.0,
-        };
-        let local = rotate_point(
-            Point {
-                x: document.x - centre.x,
-                y: document.y - centre.y,
-            },
-            Point { x: 0.0, y: 0.0 },
-            -self.angle,
-        );
-        let u = local.x + self.width / 2.0;
-        let v = local.y + self.height / 2.0;
+        let dx = document.x - self.centre_x;
+        let dy = document.y - self.centre_y;
+        // Undo the selection rotation, then measure from its top-left corner.
+        let u = dx * self.cos + dy * self.sin + self.half_width;
+        let v = -dx * self.sin + dy * self.cos + self.half_height;
         let inside = if self.ellipse {
-            let radius_x = self.width / 2.0;
-            let radius_y = self.height / 2.0;
-            radius_x > 0.0 && radius_y > 0.0 && {
-                let nx = (u - radius_x) / radius_x;
-                let ny = (v - radius_y) / radius_y;
+            self.half_width > 0.0 && self.half_height > 0.0 && {
+                let nx = (u - self.half_width) / self.half_width;
+                let ny = (v - self.half_height) / self.half_height;
                 nx * nx + ny * ny <= 1.0
             }
         } else {
-            u >= 0.0 && u < self.width && v >= 0.0 && v < self.height
+            u >= 0.0 && u < self.half_width * 2.0 && v >= 0.0 && v < self.half_height * 2.0
         };
         inside != self.inverted
     }

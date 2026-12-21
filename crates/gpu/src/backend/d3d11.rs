@@ -607,6 +607,7 @@ impl GpuBackend {
         let last_resident = self.last_resident_slice(address);
         if start.elapsed() >= self.upload_budget && last_resident.is_some() {
             self.stats.uploads_deferred = true;
+            self.touch_last_resident(address);
             return last_resident;
         }
         // A cold tile has no fallback; finishing beats writing a blank marker.
@@ -619,8 +620,9 @@ impl GpuBackend {
         let tile = crate::mips::assemble(source, index, layer, lod, tx, ty, deadline)?;
         if !tile.complete {
             // The gather stopped at the deadline; its built mips resume next frame.
+            self.stats.uploads_deferred = true;
             if last_resident.is_some() {
-                self.stats.uploads_deferred = true;
+                self.touch_last_resident(address);
                 return last_resident;
             }
             return None;
@@ -665,15 +667,22 @@ impl GpuBackend {
         Some(slice)
     }
 
-    /// The last resident slice for one tile address, revalidated against the pool.
+    /// The last resident slice for one tile address, validated without touching recency.
     fn last_resident_slice(&mut self, address: (u64, u32, u32, u32)) -> Option<u32> {
         let key = *self.last_resident.get(&address)?;
-        match self.pool.get(&key) {
+        match self.pool.peek(&key) {
             Some(slice) => Some(slice),
             None => {
                 self.last_resident.remove(&address);
                 None
             }
+        }
+    }
+
+    /// Keep a returned fallback slice recent so a later upload cannot evict it.
+    fn touch_last_resident(&mut self, address: (u64, u32, u32, u32)) {
+        if let Some(key) = self.last_resident.get(&address).copied() {
+            let _ = self.pool.get(&key);
         }
     }
 

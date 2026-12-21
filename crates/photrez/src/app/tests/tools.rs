@@ -2175,6 +2175,55 @@ fn an_inverted_selection_blocks_bucket_traversal(cx: &mut gpui_kit::TestAppConte
     .expect("test window remains open");
 }
 
+/// An inverted ellipse bucket admits a seed that exact coverage selects.
+#[gpui_kit::test]
+fn an_inverted_ellipse_bucket_admits_a_seed_outside_it(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(10, 10, cx).expect("blank document");
+            app.new_layer_action(&crate::app::layers::NewLayerAction, cx);
+        });
+        patch_selected_layer(&content, cx, 10, 10, [255, 0, 0, 255].repeat(100));
+        content.update(cx, |app, cx| {
+            app.set_core_selection_for_test(
+                SelectionState {
+                    x: 1.0,
+                    y: 1.0,
+                    width: 8.0,
+                    height: 8.0,
+                    angle: 0.0,
+                    shape: Some(SelectionShape::Ellipse),
+                    inverted: Some(true),
+                },
+                cx,
+            )
+            .expect("core accepts the inverted ellipse");
+        });
+        set_tool(&content, cx, ToolId::PaintBucket, 1.0);
+        set_state(&content, cx, |state| {
+            state.fg_color = [0, 255, 0, 255];
+            state.fill_tolerance = 0;
+            state.fill_contiguous = true;
+        });
+        window.render_frame(cx);
+        click_doc_canvas(window, (10, 10), (1.5, 1.5), cx);
+        let (width, _, data) = pixels(&content, cx);
+        assert_eq!(
+            pixel_at(&data, width, 1, 1),
+            [0, 255, 0, 255],
+            "the seed outside the ellipse is selected, so it fills"
+        );
+        assert_eq!(
+            pixel_at(&data, width, 5, 5),
+            [255, 0, 0, 255],
+            "traversal does not cross the excluded ellipse"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// Backspace in an open crop size field edits the buffer and deletes nothing.
 #[gpui_kit::test]
 fn backspace_in_a_crop_field_edits_the_buffer(cx: &mut gpui_kit::TestAppContext) {

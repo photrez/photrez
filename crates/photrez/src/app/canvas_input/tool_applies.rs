@@ -68,23 +68,6 @@ impl SelectionFill {
         }
     }
 
-    /// Bucket traversal keeps the inverted box as a barrier; the exact test trims.
-    fn bucket_kernel_mask(&self) -> (bool, i32, i32, i32, i32, u32, bool) {
-        if self.inverted {
-            (
-                true,
-                self.mask.0,
-                self.mask.1,
-                self.mask.2,
-                self.mask.3,
-                0,
-                true,
-            )
-        } else {
-            self.kernel_mask()
-        }
-    }
-
     /// Keep only the pixels the exact document-space selection covers.
     fn apply_exact(&self, base: &[u8], filled: &mut [u8], width: u32, height: u32) {
         let (left, top, right, bottom) = if self.inverted {
@@ -579,10 +562,6 @@ impl App {
                 f64::from(target.width),
                 f64::from(target.height),
             );
-            let (has_mask, mx, my, mw, mh, shape, inverted) = selection_fill.as_ref().map_or(
-                (false, 0, 0, 0, 0, 0, false),
-                SelectionFill::bucket_kernel_mask,
-            );
             let local = crate::app::transform_geometry::document_to_layer_local(
                 x,
                 y,
@@ -601,12 +580,13 @@ impl App {
             }
             let sx = local.x as u32;
             let sy = local.y as u32;
-            if let Some(fill) = &selection_fill
-                && !fill.coverage.covers(sx as i32, sy as i32)
-            {
-                return Ok(());
-            }
-            let mut filled = photrez_core::raster::kernel::flood_fill(
+            // Exact membership both admits the seed and blocks traversal.
+            let allowed = |x: i32, y: i32| {
+                selection_fill
+                    .as_ref()
+                    .is_none_or(|fill| fill.coverage.covers(x, y))
+            };
+            let filled = photrez_core::raster::kernel::flood_fill_masked(
                 &target.base_pixels,
                 target.width,
                 target.height,
@@ -617,23 +597,9 @@ impl App {
                 color[2] as u32,
                 color[3] as u32,
                 tolerance,
-                has_mask,
-                mx,
-                my,
-                mw,
-                mh,
-                shape,
-                inverted,
+                allowed,
                 contiguous,
             );
-            if let Some(fill) = &selection_fill {
-                fill.apply_exact(
-                    &target.base_pixels,
-                    &mut filled,
-                    target.width,
-                    target.height,
-                );
-            }
             self.apply_pixel_region(target, filled, "Fill", cx)
         })();
         if let Err(error) = result {
