@@ -56,6 +56,7 @@ pub(crate) fn render(
     state: &Entity<AppState>,
     focus: &FocusHandle,
     capture: Rc<Cell<Option<(PickerArea, HitboxId)>>>,
+    viewport: gpui_kit::Size<gpui_kit::Pixels>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let Some(session) = state.read(cx).color_picker.clone() else {
@@ -72,13 +73,14 @@ pub(crate) fn render(
                 app.color_picker_key(event, window, cx);
             }),
         )
-        .child(panel(&session, capture, cx))
+        .child(panel(&session, capture, viewport, cx))
         .into_any_element()
 }
 
 fn panel(
     session: &ColorPickerSession,
     capture: Rc<Cell<Option<(PickerArea, HitboxId)>>>,
+    viewport: gpui_kit::Size<gpui_kit::Pixels>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let title = match session.target {
@@ -101,12 +103,14 @@ fn panel(
         .child(header(title, cx))
         .child(body(session, capture, cx));
 
+    let (limit_x, limit_y) = drag::offset_limit(viewport);
+    let (offset_x, offset_y) = drag::offset_at(drag::COLOR_PICKER_SLOT);
     div()
         .id("color-picker")
         .test_support()
         .absolute()
-        .left(px(PANEL_LEFT + drag::offset_at(drag::COLOR_PICKER_SLOT).0))
-        .top(px(PANEL_TOP + drag::offset_at(drag::COLOR_PICKER_SLOT).1))
+        .left(px(PANEL_LEFT + offset_x.clamp(-limit_x, limit_x)))
+        .top(px(PANEL_TOP + offset_y.clamp(-limit_y, limit_y)))
         .occlude()
         .child(PickerHitbox::new(
             content,
@@ -638,8 +642,12 @@ impl Element for PickerHitbox {
             });
             // Window-level moves keep a header drag tracking outside the panel.
             let drag_app = self.app.clone();
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || !drag::dragging() {
+                    return;
+                }
+                if event.pressed_button != Some(MouseButton::Left) {
+                    drag::end_drag();
                     return;
                 }
                 let position = window.mouse_position();

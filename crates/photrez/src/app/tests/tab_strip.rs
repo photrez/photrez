@@ -97,6 +97,25 @@ fn the_tab_overflow_list_reaches_every_open_tab(cx: &mut gpui_kit::TestAppContex
             Some(ids[0].as_str()),
             "the first row activates the first tab"
         );
+
+        // Reopen the list, then close enough tabs that its button disappears.
+        window.click("tab-overflow", cx);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            for id in ids.iter().skip(5) {
+                assert!(app.close_document_tab_unchecked(id, cx));
+            }
+        });
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .open_select
+                .is_none(),
+            "the selector clears when its overflow button disappears"
+        );
     })
     .expect("test window remains open");
 }

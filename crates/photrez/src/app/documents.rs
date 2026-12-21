@@ -31,9 +31,13 @@ impl App {
                 })
             })
             .collect();
+        let overflow_visible = tabs.len() >= crate::views::document_tabs::OVERFLOW_AT;
         self.state.update(cx, |state, _| {
             state.tabs = tabs;
             state.active_tab = active;
+            if !overflow_visible && state.open_select == Some("tab-overflow") {
+                state.open_select = None;
+            }
         });
     }
 

@@ -83,7 +83,7 @@ pub fn render(
 }
 
 /// Tab count at which the strip offers the full tab list; it scrolls below.
-const OVERFLOW_AT: usize = 6;
+pub(crate) const OVERFLOW_AT: usize = 6;
 
 /// The compact tab-list dropdown: every open tab, the active one marked.
 fn overflow_button(

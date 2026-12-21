@@ -546,6 +546,7 @@ pub(crate) fn render(
                     state,
                     picker_focus,
                     Rc::clone(&color_picker_capture),
+                    window.viewport_size(),
                     cx,
                 ))
             },

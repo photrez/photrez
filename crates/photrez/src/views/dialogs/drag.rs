@@ -55,7 +55,7 @@ pub(crate) fn offset_at(slot: usize) -> (f32, f32) {
 /// Per-axis room to shift the centred panel while keeping a grabbable part
 /// of it inside the window. Using the shorter viewport edge for both axes
 /// starved horizontal drag on wide (maximized) windows.
-pub(super) fn offset_limit(viewport: Size<gpui_kit::Pixels>) -> (f32, f32) {
+pub(crate) fn offset_limit(viewport: Size<gpui_kit::Pixels>) -> (f32, f32) {
     (
         (f32::from(viewport.width) / 2.0 - 48.0).max(0.0),
         (f32::from(viewport.height) / 2.0 - 48.0).max(0.0),
