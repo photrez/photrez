@@ -2052,3 +2052,138 @@ fn a_long_layer_stack_scrolls_under_the_wheel(cx: &mut gpui_kit::TestAppContext)
     })
     .expect("test window remains open");
 }
+
+/// The Background is the page itself: delete never removes it, even alone.
+#[gpui_kit::test]
+fn the_background_layer_is_never_deleted(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with_background(),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let (rows, _) = super::canvas_input::layer_rows(&content, cx);
+        let bottom = rows
+            .iter()
+            .find(|row| row.core_id.as_deref() == Some("bottom"))
+            .expect("background row")
+            .id;
+        super::canvas_input::select_layer(&content, cx, bottom);
+        let before = content
+            .read(cx)
+            .active_core_layer_count_for_test()
+            .expect("layers");
+        content.update(cx, |app, cx| app.delete_selected_layer(cx));
+        assert_eq!(
+            content
+                .read(cx)
+                .active_core_layer_count_for_test()
+                .expect("layers"),
+            before,
+            "the Background survives a delete request"
+        );
+        let state = content.read(cx).state_for_test().read(cx);
+        assert!(
+            state
+                .toasts
+                .iter()
+                .any(|toast| toast.message == "Cannot delete Background layer"),
+            "the refusal is shown: {:?}",
+            state
+                .toasts
+                .iter()
+                .map(|toast| &toast.message)
+                .collect::<Vec<_>>()
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Deleting a selection on the Background fills the swatch, not a hole.
+#[gpui_kit::test]
+fn deleting_a_selection_on_the_background_fills_its_swatch(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with_background(),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let (rows, _) = super::canvas_input::layer_rows(&content, cx);
+        let bottom = rows
+            .iter()
+            .find(|row| row.core_id.as_deref() == Some("bottom"))
+            .expect("background row")
+            .id;
+        super::canvas_input::select_layer(&content, cx, bottom);
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.bg_color = [12, 34, 56, 255]);
+        });
+        super::selection::set_selection(&content, cx, 0.0, 0.0, 2.0, 2.0);
+        content.update(cx, |app, cx| {
+            app.delete_selection(cx).expect("delete succeeds");
+        });
+        let (_, _, pixels) = content
+            .read(cx)
+            .core_layer_pixels_for_test("bottom")
+            .expect("background pixels");
+        assert_eq!(
+            &pixels[0..4],
+            &[12, 34, 56, 255],
+            "the Background fills instead of clearing"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A locked layer refuses the adjustment bake from both the menu and the action.
+#[gpui_kit::test]
+fn apply_adjustment_refuses_a_locked_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with_adjusted_top(),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let rows = super::canvas_input::layer_rows(&content, cx).0;
+        let top = rows
+            .iter()
+            .find(|row| row.core_id.as_deref() == Some("top"))
+            .expect("top row")
+            .id;
+        super::canvas_input::select_layer(&content, cx, top);
+        content.update(cx, |app, cx| app.toggle_layer_locked("top".to_string(), cx));
+        let before = content
+            .read(cx)
+            .core_layer_pixels_for_test("top")
+            .expect("pixels")
+            .2;
+        let cursor = history_cursor(&content, cx);
+        right_click_row(window, top, cx);
+        window.click("ctx-layer-apply-adjustment", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .core_layer_pixels_for_test("top")
+                .expect("pixels")
+                .2,
+            before,
+            "the disabled row bakes nothing"
+        );
+        assert_eq!(history_cursor(&content, cx), cursor, "no history entry");
+        content.update(cx, |app, cx| {
+            assert!(
+                app.apply_basic_adjustment(cx).is_err(),
+                "the action refuses too"
+            );
+        });
+    })
+    .expect("test window remains open");
+}

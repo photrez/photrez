@@ -121,7 +121,10 @@ impl App {
                 data.box_height.max(1.0).ceil() as u32,
             )
         } else {
-            (0, 0)
+            // Point text measures its ink now, not a 24x24 hit box.
+            photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER))
+                .map(|(width, height, _)| (width, height))
+                .unwrap_or((0, 0))
         };
         self.state.update(cx, |state, _| {
             state.text_edit = Some(TextEditSession {
@@ -177,6 +180,8 @@ impl App {
             return true;
         }
         match key {
+            "up" | "down" => self.text_edit_move_line(key == "down", shift, cx),
+            "left" | "right" if control => self.text_edit_move_word(key == "right", shift, cx),
             "left" | "right" | "home" | "end" => self.text_edit_move_caret(key, shift, cx),
             "backspace" => self.text_edit_delete(false, cx),
             "delete" => self.text_edit_delete(true, cx),
@@ -239,6 +244,162 @@ impl App {
 
     fn text_edit_move_caret(&mut self, key: &str, extend: bool, cx: &mut Context<Self>) {
         self.text_edit_update(cx, |session| move_caret(session, key, extend));
+    }
+
+    /// The session's lines at the layer's own metrics, for caret math.
+    fn text_edit_lines(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<Vec<photrez_core::render::TextLineMetrics>> {
+        let session = self.state.read(cx).text_edit.as_ref()?;
+        let mut data = session.data.clone();
+        data.content = session.content.clone();
+        photrez_core::render::layout_text(&data, Some(crate::INTER))
+    }
+
+    /// Up/Down keep the caret's x and land on the nearest boundary of the next line.
+    fn text_edit_move_line(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        let Some(lines) = self.text_edit_lines(cx) else {
+            return;
+        };
+        let Some(session) = self.state.read(cx).text_edit.as_ref() else {
+            return;
+        };
+        let Some((line_index, x)) = caret_xy(&lines, session.caret) else {
+            return;
+        };
+        let target = if down {
+            line_index + 1
+        } else {
+            match line_index.checked_sub(1) {
+                Some(index) => index,
+                None => return,
+            }
+        };
+        let Some(line) = lines.get(target) else {
+            return;
+        };
+        let caret = caret_at_x(line, x);
+        self.text_edit_update(cx, |session| {
+            if extend {
+                session.selection_anchor.get_or_insert(session.caret);
+            } else {
+                session.selection_anchor = None;
+            }
+            session.caret = caret;
+        });
+    }
+
+    /// Ctrl+Left/Right jump a whole word.
+    fn text_edit_move_word(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        self.text_edit_update(cx, |session| {
+            let target = if forward {
+                word_right(&session.content, session.caret)
+            } else {
+                word_left(&session.content, session.caret)
+            };
+            if extend {
+                session.selection_anchor.get_or_insert(session.caret);
+            } else {
+                session.selection_anchor = None;
+            }
+            session.caret = target;
+        });
+    }
+
+    /// The text-local point of a window position, in the layer's own metrics.
+    fn text_edit_local_point(
+        &self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        cx: &Context<Self>,
+    ) -> Option<(f32, f32)> {
+        let session = self.state.read(cx).text_edit.as_ref()?;
+        let bounds = self.canvas_bounds.get()?;
+        let (doc_w, doc_h) = self.active_document_size().ok()?;
+        let viewport_w: f32 = bounds.size.width.into();
+        let viewport_h: f32 = bounds.size.height.into();
+        let (page_x, page_y, page_w, _) = crate::display::canvas_bridge::camera_placement(
+            viewport_w,
+            viewport_h,
+            doc_w as f32,
+            doc_h as f32,
+            self.active_camera(),
+        )?;
+        if page_w <= 0.0 {
+            return None;
+        }
+        let zoom = page_w / doc_w as f32;
+        Some((
+            (f32::from(position.x) - f32::from(bounds.origin.x) - page_x) / zoom
+                - session.doc_x as f32,
+            (f32::from(position.y) - f32::from(bounds.origin.y) - page_y) / zoom
+                - session.doc_y as f32,
+        ))
+    }
+
+    /// A press in the editor places the caret; a double-click selects the word.
+    pub(crate) fn text_edit_pointer_down(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        click_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(point) = self.text_edit_local_point(position, cx) else {
+            return;
+        };
+        let Some(lines) = self.text_edit_lines(cx) else {
+            return;
+        };
+        let caret = caret_at_point(&lines, point);
+        if click_count >= 2 {
+            let Some(content) = self
+                .state
+                .read(cx)
+                .text_edit
+                .as_ref()
+                .map(|session| session.content.clone())
+            else {
+                return;
+            };
+            let (start, end) = word_bounds(&content, caret);
+            self.text_edit_drag_anchor = None;
+            self.text_edit_update(cx, |session| {
+                session.selection_anchor = Some(start);
+                session.caret = end;
+            });
+            return;
+        }
+        self.text_edit_drag_anchor = Some(caret);
+        self.text_edit_update(cx, |session| {
+            session.selection_anchor = None;
+            session.caret = caret;
+        });
+    }
+
+    /// A held drag extends the block selection from the press.
+    pub(crate) fn text_edit_pointer_move(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(anchor) = self.text_edit_drag_anchor else {
+            return;
+        };
+        let Some(point) = self.text_edit_local_point(position, cx) else {
+            return;
+        };
+        let Some(lines) = self.text_edit_lines(cx) else {
+            return;
+        };
+        let caret = caret_at_point(&lines, point);
+        self.text_edit_update(cx, |session| {
+            session.selection_anchor = Some(anchor);
+            session.caret = caret;
+        });
+    }
+
+    pub(crate) fn text_edit_pointer_up(&mut self) {
+        self.text_edit_drag_anchor = None;
     }
 
     fn text_edit_select_all(&mut self, cx: &mut Context<Self>) {
@@ -392,6 +553,15 @@ impl App {
             .text_edit
             .as_ref()
             .map(|session| session.content.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text_edit_preview_for_test(&self, cx: &gpui_kit::App) -> Option<(u32, u32)> {
+        self.state
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .map(|session| session.preview)
     }
 
     #[cfg(test)]
@@ -613,6 +783,101 @@ pub(crate) fn apply_text_box_mode(
     }
 }
 
+/// The line index and x of a caret byte offset.
+fn caret_xy(lines: &[photrez_core::render::TextLineMetrics], caret: usize) -> Option<(usize, f32)> {
+    for (index, line) in lines.iter().enumerate() {
+        if caret >= line.start && caret <= line.end {
+            return Some((index, line.caret_x(caret)));
+        }
+    }
+    lines
+        .last()
+        .map(|line| (lines.len() - 1, line.caret_x(caret)))
+}
+
+/// The nearest caret byte offset in one line for an x.
+fn caret_at_x(line: &photrez_core::render::TextLineMetrics, target_x: f32) -> usize {
+    let mut best = line.start;
+    let mut best_distance = f32::INFINITY;
+    for (offset, x) in &line.carets {
+        let distance = (x - target_x).abs();
+        if distance < best_distance {
+            best_distance = distance;
+            best = *offset;
+        }
+    }
+    best
+}
+
+/// The caret nearest a text-local point: the line under y, the boundary under x.
+fn caret_at_point(lines: &[photrez_core::render::TextLineMetrics], point: (f32, f32)) -> usize {
+    let index = lines
+        .iter()
+        .rposition(|line| line.top <= point.1)
+        .unwrap_or(0);
+    lines.get(index).map_or(0, |line| caret_at_x(line, point.0))
+}
+
+fn word_left(content: &str, caret: usize) -> usize {
+    let mut index = caret.min(content.len());
+    while index > 0 {
+        let previous = previous_boundary(content, index);
+        if !content[previous..index].chars().all(char::is_whitespace) {
+            break;
+        }
+        index = previous;
+    }
+    while index > 0 {
+        let previous = previous_boundary(content, index);
+        if content[previous..index].chars().all(char::is_whitespace) {
+            break;
+        }
+        index = previous;
+    }
+    index
+}
+
+fn word_right(content: &str, caret: usize) -> usize {
+    let mut index = caret.min(content.len());
+    while index < content.len() {
+        let next = next_boundary(content, index);
+        if content[index..next].chars().all(char::is_whitespace) {
+            break;
+        }
+        index = next;
+    }
+    while index < content.len() {
+        let next = next_boundary(content, index);
+        if !content[index..next].chars().all(char::is_whitespace) {
+            break;
+        }
+        index = next;
+    }
+    index
+}
+
+/// The word under a caret as a byte span, or an empty span between spaces.
+fn word_bounds(content: &str, caret: usize) -> (usize, usize) {
+    let caret = caret.min(content.len());
+    let mut start = caret;
+    let mut end = caret;
+    while start > 0 {
+        let previous = previous_boundary(content, start);
+        if content[previous..start].chars().all(char::is_whitespace) {
+            break;
+        }
+        start = previous;
+    }
+    while end < content.len() {
+        let next = next_boundary(content, end);
+        if content[end..next].chars().all(char::is_whitespace) {
+            break;
+        }
+        end = next;
+    }
+    (start, end)
+}
+
 /// Clipboard text as the buffer accepts it: LF newlines and no other controls.
 fn sanitized_paste(text: &str) -> String {
     text.replace("\r\n", "\n")
@@ -809,6 +1074,39 @@ mod tests {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
+    }
+
+    #[test]
+    fn line_navigation_keeps_the_nearest_column() {
+        let lines = vec![
+            photrez_core::render::TextLineMetrics {
+                start: 0,
+                end: 3,
+                top: 0.0,
+                baseline: 10.0,
+                carets: vec![(0, 0.0), (1, 10.0), (2, 20.0), (3, 30.0)],
+            },
+            photrez_core::render::TextLineMetrics {
+                start: 4,
+                end: 7,
+                top: 20.0,
+                baseline: 30.0,
+                carets: vec![(4, 0.0), (5, 10.0), (6, 20.0), (7, 30.0)],
+            },
+        ];
+        assert_eq!(caret_xy(&lines, 3), Some((0, 30.0)));
+        assert_eq!(caret_at_x(&lines[1], 30.0), 7);
+        assert_eq!(caret_at_point(&lines, (28.0, 25.0)), 7);
+        assert_eq!(caret_at_point(&lines, (12.0, 25.0)), 5);
+    }
+
+    #[test]
+    fn word_motion_stops_at_boundaries() {
+        let content = "one two";
+        assert_eq!(word_left(content, 7), 4);
+        assert_eq!(word_right(content, 4), 7);
+        assert_eq!(word_right(content, 0), 4, "past the word and its gap");
+        assert_eq!(word_bounds(content, 5), (4, 7));
     }
 
     #[test]

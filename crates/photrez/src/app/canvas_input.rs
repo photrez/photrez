@@ -90,7 +90,15 @@ pub(crate) use tool_applies::{FillBackgroundAction, FillForegroundAction};
 impl App {
     /// Drop the platform pointer capture and the shared slot (lost window).
     pub(crate) fn release_canvas_pointer(&self, window: &mut gpui_kit::Window) {
-        window.release_pointer();
+        let Some(captured) = self.canvas_capture.get() else {
+            return;
+        };
+        match window.captured_hitbox() {
+            // A slider, picker or navigator owns the pointer: leave it alone.
+            Some(current) if current != captured => return,
+            Some(_) => window.release_pointer(),
+            None => {}
+        }
         self.canvas_capture.set(None);
     }
 
@@ -580,6 +588,18 @@ impl App {
             .map(|drag| drag.mode)
             .or_else(|| self.group_transform_drag.as_ref().map(|drag| drag.mode));
         if let Some(mode) = transform_mode {
+            let rotation = match (
+                self.transform_drag.as_ref(),
+                self.group_transform_drag.as_ref(),
+            ) {
+                (Some(drag), _) => drag.start.rotation,
+                (None, Some(drag)) => drag
+                    .members
+                    .first()
+                    .map(|member| member.start.rotation)
+                    .unwrap_or(0.0),
+                (None, None) => 0.0,
+            };
             return match mode {
                 crate::app::transform_move::TransformMode::Move => {
                     if self.pointer_alt {
@@ -590,7 +610,7 @@ impl App {
                 }
                 crate::app::transform_move::TransformMode::Rotate => CursorPolicy::Rotate,
                 crate::app::transform_move::TransformMode::Resize(handle) => {
-                    cursor_for_handle(handle)
+                    cursor_for_rotated_handle(handle, rotation)
                 }
             };
         }
@@ -692,7 +712,7 @@ impl App {
                 frame_h,
                 zoom,
             ) {
-                return cursor_for_handle(handle);
+                return cursor_for_rotated_handle(handle, layer.transform.rotation);
             }
         }
         let selected = self.selected_layer(cx).ok();
@@ -723,6 +743,10 @@ impl App {
         let (doc_id, loaded) = self.active_loaded()?;
         let content = loaded.content_snapshot();
         let state = self.state.read(cx);
+        let has_projected_rows = state.layers.iter().any(|row| row.core_id.is_some());
+        if has_projected_rows && state.selected_layers.is_empty() {
+            return Err("no layer is selected".to_string());
+        }
         let primary_core = state
             .layers
             .iter()
@@ -755,6 +779,25 @@ impl App {
             return Err("the selected layer is not a raster layer".to_string());
         }
         Ok((doc_id, layer))
+    }
+
+    /// Whether the active document has a layer the Move marquee could select.
+    fn has_selectable_layer(&self) -> bool {
+        let Some(doc_id) = self
+            .active_document
+            .as_ref()
+            .map(|document| document.doc_id.clone())
+        else {
+            return false;
+        };
+        self.sessions
+            .get(&doc_id)
+            .map(|session| session.loaded_document().content_snapshot())
+            .is_some_and(|content| {
+                content.layers.iter().any(|layer| {
+                    layer.visible && !layer.locked && layer.is_background != Some(true)
+                })
+            })
     }
 
     /// The raster layer a brush stroke targets: unlike [`App::active_paint_target`] it
@@ -806,6 +849,7 @@ impl App {
             width: canonical.width,
             height: canonical.height,
             base_pixels: canonical.to_row_major(),
+            lock_transparency: layer.lock_transparency.unwrap_or(false),
         })
     }
 }
@@ -840,19 +884,6 @@ pub(crate) fn crop_cursor_for_handle(
     }
 }
 
-fn cursor_for_handle(handle: crate::app::transform_geometry::Handle) -> CursorPolicy {
-    use crate::app::transform_geometry::Handle;
-    match handle {
-        Handle::Move => CursorPolicy::SystemDefault,
-        Handle::Rotate => CursorPolicy::Rotate,
-        Handle::Nw | Handle::Se => CursorPolicy::ResizeNwse,
-        Handle::Ne | Handle::Sw => CursorPolicy::ResizeNesw,
-        Handle::W | Handle::E => CursorPolicy::ResizeEw,
-        Handle::N | Handle::S => CursorPolicy::ResizeNs,
-    }
-}
-
-/// The handle cursor turned with the frame: a 90-degree rotation swaps EW and NS.
 fn cursor_for_rotated_handle(
     handle: crate::app::transform_geometry::Handle,
     rotation: f64,
@@ -964,6 +995,32 @@ pub(crate) fn display_scale(
     .map(|(_, _, page_w, _)| (page_w / doc_size.0 as f32) as f64)
     .filter(|scale| scale.is_finite() && *scale > 0.0)
     .map(|scale| scale.min(1.0))
+    .unwrap_or(1.0)
+}
+
+/// The page scale without the 1:1 clamp, so screen chrome follows an enlarged page.
+pub(crate) fn display_scale_unclamped(
+    bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
+    doc_size: (u32, u32),
+    camera: Option<crate::display::canvas_bridge::Camera>,
+) -> f64 {
+    let Some(bounds) = bounds.get() else {
+        return 1.0;
+    };
+    if doc_size.0 == 0 || doc_size.1 == 0 {
+        return 1.0;
+    }
+    let viewport_w: f32 = bounds.size.width.into();
+    let viewport_h: f32 = bounds.size.height.into();
+    crate::display::canvas_bridge::camera_placement(
+        viewport_w,
+        viewport_h,
+        doc_size.0 as f32,
+        doc_size.1 as f32,
+        camera,
+    )
+    .map(|(_, _, page_w, _)| (page_w / doc_size.0 as f32) as f64)
+    .filter(|scale| scale.is_finite() && *scale > 0.0)
     .unwrap_or(1.0)
 }
 
@@ -1159,6 +1216,15 @@ pub(crate) struct SelectionResizeDrag {
     /// The press position, so an off-centre grab resizes from the pointer delta.
     start_point: (f64, f64),
     pub(crate) preview: SelectionState,
+}
+
+/// One in-flight translation of the committed pixel selection.
+#[derive(Clone, Debug)]
+pub(crate) struct SelectionMoveDrag {
+    start_doc: (f64, f64),
+    current_doc: (f64, f64),
+    selection: SelectionState,
+    moved: bool,
 }
 
 #[cfg(test)]

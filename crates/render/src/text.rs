@@ -1897,3 +1897,143 @@ mod tests {
             .unwrap_or_else(|error| panic!("{path} writes: {error}"));
     }
 }
+
+/// One laid-out line for the in-place text editor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLineMetrics {
+    /// Byte span of the line, newline excluded.
+    pub start: usize,
+    pub end: usize,
+    /// Line top and baseline, in text-local px.
+    pub top: f32,
+    pub baseline: f32,
+    /// Caret x for every boundary in `start..=end` as (byte offset, x), in order.
+    pub carets: Vec<(usize, f32)>,
+}
+
+impl TextLineMetrics {
+    /// Caret x for a byte offset, clamped to the nearest boundary.
+    pub fn caret_x(&self, offset: usize) -> f32 {
+        let mut best = 0.0;
+        let mut best_offset = usize::MAX;
+        for (boundary, x) in &self.carets {
+            let distance = boundary.abs_diff(offset);
+            if distance < best_offset {
+                best_offset = distance;
+                best = *x;
+            }
+        }
+        best
+    }
+}
+
+/// Lay out text with the rasterizer's font and metrics, reporting caret positions.
+pub fn layout_text(
+    data: &photrez_document::layer_params::TextData,
+    font_data: Option<&[u8]>,
+) -> Option<Vec<TextLineMetrics>> {
+    layout_text_scaled(data, font_data, 1.0)
+}
+
+/// [`layout_text`] at the rasterizer's document-to-bitmap scale.
+pub fn layout_text_scaled(
+    data: &photrez_document::layer_params::TextData,
+    font_data: Option<&[u8]>,
+    scale: f64,
+) -> Option<Vec<TextLineMetrics>> {
+    use photrez_document::layer_params::{TextAlign, TextBoxMode, TextFontStyle};
+
+    if !scale.is_finite()
+        || scale <= 0.0
+        || !data.font_size.is_finite()
+        || data.font_size <= 0.0
+        || !data.line_height.is_finite()
+        || data.line_height <= 0.0
+    {
+        return None;
+    }
+    let area = data.box_mode == TextBoxMode::Area;
+    let font_px = (data.font_size * scale) as f32;
+    let line_height_px = (data.line_height * data.font_size * scale) as f32;
+    if !font_px.is_finite()
+        || font_px <= 0.0
+        || font_px > MAX_GLYPH_FONT_PX
+        || !line_height_px.is_finite()
+        || line_height_px <= 0.0
+    {
+        return None;
+    }
+    let mut font_system_guard = cached_font_system(font_data);
+    let font_system = &mut font_system_guard.0;
+    let align = match data.align {
+        TextAlign::Left => Align::Left,
+        TextAlign::Center => Align::Center,
+        TextAlign::Right => Align::Right,
+    };
+    let mut attrs = Attrs::new()
+        .family(Family::Name(&data.font_family))
+        .weight(Weight((data.font_weight.round() as u16).clamp(100, 900)))
+        .style(if data.font_style == TextFontStyle::Italic {
+            Style::Italic
+        } else {
+            Style::Normal
+        });
+    if data.letter_spacing != 0.0 {
+        attrs = attrs.letter_spacing((data.letter_spacing / data.font_size) as f32);
+    }
+    let text = if data.uppercase == Some(true) {
+        data.content.to_uppercase()
+    } else {
+        data.content.clone()
+    };
+    let mut buffer = Buffer::new(&mut *font_system, Metrics::new(font_px, line_height_px));
+    if area {
+        let box_width_px = (data.box_width * scale) as f32;
+        let box_height_px = (data.box_height * scale) as f32;
+        if !box_width_px.is_finite() || box_width_px <= 0.0 {
+            return None;
+        }
+        buffer.set_size(Some(box_width_px.max(1.0)), Some(box_height_px.max(1.0)));
+        buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
+        buffer.shape_until_scroll(&mut *font_system, false);
+    } else {
+        buffer.set_size(None, None);
+        buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
+        buffer.shape_until_scroll(&mut *font_system, false);
+        let max_line_width = buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0f32, f32::max);
+        buffer.set_size(Some(max_line_width.max(1.0)), None);
+        buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
+        buffer.shape_until_scroll(&mut *font_system, false);
+    }
+    let mut lines = Vec::new();
+    let mut next_start = 0usize;
+    for run in buffer.layout_runs() {
+        let mut carets = Vec::with_capacity(run.glyphs.len() + 1);
+        let (start, end) = match (run.glyphs.first(), run.glyphs.last()) {
+            (Some(first), Some(last)) => {
+                carets.push((first.start, first.x));
+                for glyph in run.glyphs {
+                    carets.push((glyph.end, glyph.x + glyph.w));
+                }
+                (first.start, last.end)
+            }
+            _ => {
+                carets.push((next_start, 0.0));
+                (next_start, next_start)
+            }
+        };
+        // A wrapped run keeps its logical line; only a newline advances one.
+        next_start = end + usize::from(text.as_bytes().get(end) == Some(&b'\n'));
+        lines.push(TextLineMetrics {
+            start,
+            end,
+            top: run.line_top,
+            baseline: run.line_y,
+            carets,
+        });
+    }
+    Some(lines)
+}

@@ -789,6 +789,7 @@ impl AppState {
     /// Export and Print keep dropdown flags outside `active_dialog`. Clear them on
     /// every terminal path so overlay ownership and the next open start closed.
     pub(crate) fn clear_dialog_transient_selectors(&mut self) {
+        self.num_field = None;
         self.export_format_open = false;
         self.print.paper_open = false;
         self.print.unit_open = false;

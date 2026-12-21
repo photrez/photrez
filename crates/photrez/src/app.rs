@@ -279,6 +279,10 @@ pub struct App {
     selection_rotation_drag: Option<canvas_input::SelectionRotationDrag>,
     /// The live Selection-tool resize of the committed selection.
     selection_resize_drag: Option<canvas_input::SelectionResizeDrag>,
+    /// The live Selection-tool translation of the committed selection.
+    selection_move_drag: Option<canvas_input::SelectionMoveDrag>,
+    /// The byte offset a drag inside the in-place text editor started from.
+    text_edit_drag_anchor: Option<usize>,
     /// Selection transform mode (Ctrl+T): paints the eight
     /// resize handles and the rotate pin, and arms the pin drag.
     selection_edit_mode: bool,
@@ -861,6 +865,8 @@ impl App {
             state.has_document = true;
         });
         self.reset_transient_for_active_document(cx);
+        // The default Text size follows the new page height until overridden.
+        self.refresh_smart_text_size(cx);
         // A write prepared from the previous document's state must not be
         // applied after a replacement, even if its serialized id is reused.
         #[cfg(feature = "agent-bridge")]
@@ -992,6 +998,18 @@ impl Render for App {
             window.remove_window();
         }
         self.window_scale = window.scale_factor();
+        crate::app::cursor::set_canvas_rect(
+            self.canvas_bounds.get().map(|bounds| {
+                (
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                )
+            }),
+            self.canvas_capture.get().is_some(),
+            self.window_scale,
+        );
         let gpu_healthy = self.gpu_viewport.healthy();
         self.state
             .update(cx, |state, _| state.gpu_viewport_active = gpu_healthy);

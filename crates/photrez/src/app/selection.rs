@@ -287,7 +287,7 @@ impl App {
         self.apply_selection_command(Command::InvertSelection, cx)
     }
 
-    fn apply_selection_command(
+    pub(crate) fn apply_selection_command(
         &mut self,
         command: Command,
         cx: &mut Context<Self>,
@@ -342,6 +342,24 @@ impl App {
         })
     }
 
+    /// Arrow-key translation of the committed selection, one `SetSelection` per step.
+    pub(crate) fn nudge_selection(
+        &mut self,
+        dx: f64,
+        dy: f64,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(selection) = self.committed_selection() else {
+            return Ok(());
+        };
+        let next = SelectionState {
+            x: selection.x + dx,
+            y: selection.y + dy,
+            ..selection
+        };
+        self.apply_selection_command(Command::SetSelection { selection: next }, cx)
+    }
+
     /// The selection bar's X/Y/W/H/R fields submit one `SetSelection` that
     /// replaces one dimension; width and height ignore non-positive input, and
     /// the result takes the tool's current marquee shape.
@@ -388,8 +406,8 @@ impl App {
             width,
             height,
             angle,
-            shape: Some(shape),
-            inverted: None,
+            shape: selection.shape.or(Some(shape)),
+            inverted: selection.inverted,
         };
         self.apply_selection_command(Command::SetSelection { selection: next }, cx)
     }
@@ -525,12 +543,23 @@ impl App {
     }
 
     fn clear_selection_pixels(&mut self, cut: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        // Read the fill colour before `selection_target` takes its mutable borrow.
+        let background = self.state.read(cx).bg_color;
         let SelectionTarget {
             doc_id,
             layer,
             canonical,
             mask,
         } = self.selection_target(false, cx)?;
+        if layer.lock_transparency == Some(true) {
+            return Err(crate::i18n::t("status.toolTips.transparencyProtected"));
+        }
+        // The Background has no transparency to cut: deleting fills the swatch.
+        let replacement = if layer.is_background == Some(true) {
+            [background[0], background[1], background[2], 255]
+        } else {
+            [0, 0, 0, 0]
+        };
         let (x0, y0, x1, y1) = mask.window(canonical.width, canonical.height);
         let region_w = (x1 - x0) as usize;
         let region_h = (y1 - y0) as usize;
@@ -544,8 +573,8 @@ impl App {
                     continue;
                 }
                 let index = (row * region_w + col) * 4;
-                if pixels[index..index + 4] != [0, 0, 0, 0] {
-                    pixels[index..index + 4].copy_from_slice(&[0, 0, 0, 0]);
+                if pixels[index..index + 4] != replacement {
+                    pixels[index..index + 4].copy_from_slice(&replacement);
                     changed = true;
                 }
             }
@@ -681,6 +710,9 @@ impl App {
             return false;
         };
         let state = self.state.read(cx);
+        if !state.layers.is_empty() && state.selected_layers.is_empty() {
+            return false;
+        }
         let Some(core_id) = state
             .layers
             .iter()
@@ -702,6 +734,23 @@ impl App {
             .as_ref()
             .map(|clip| (clip.width, clip.height, clip.pixels.clone()))
     }
+}
+
+/// Whether a document point falls inside the selection's rotated rectangle.
+pub(crate) fn selection_contains(selection: &SelectionState, x: f64, y: f64) -> bool {
+    let center = crate::app::transform_geometry::Point {
+        x: selection.x + selection.width / 2.0,
+        y: selection.y + selection.height / 2.0,
+    };
+    let local = crate::app::transform_geometry::rotate_point(
+        crate::app::transform_geometry::Point { x, y },
+        center,
+        -selection.angle,
+    );
+    local.x >= selection.x
+        && local.x <= selection.x + selection.width
+        && local.y >= selection.y
+        && local.y <= selection.y + selection.height
 }
 
 /// Crop transparent padding from a straight-RGBA crop before it enters the clipboard.

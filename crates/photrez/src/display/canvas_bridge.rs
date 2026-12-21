@@ -678,6 +678,44 @@ fn canvas_element_inner(
                                 ants(window, &ring);
                             }
                         }
+                    } else if selection.ellipse {
+                        // A rotated ellipse keeps its shape, not its bounding box.
+                        let center = (
+                            selection.x + selection.w / 2.0,
+                            selection.y + selection.h / 2.0,
+                        );
+                        let steps = 96usize;
+                        let mut ring: Vec<(f32, f32)> = Vec::with_capacity(steps + 1);
+                        for step in 0..=steps {
+                            let t = step as f64 / steps as f64 * std::f64::consts::TAU;
+                            let (sin, cos) = t.sin_cos();
+                            let local = crate::app::transform_geometry::Point {
+                                x: center.0 + selection.w / 2.0 * cos,
+                                y: center.1 + selection.h / 2.0 * sin,
+                            };
+                            let turned = crate::app::transform_geometry::rotate_point(
+                                local,
+                                crate::app::transform_geometry::Point {
+                                    x: center.0,
+                                    y: center.1,
+                                },
+                                selection.angle,
+                            );
+                            if let Some(mapped) = doc_point_to_window(
+                                page_x,
+                                page_y,
+                                w,
+                                h,
+                                doc_w,
+                                doc_h,
+                                [turned.x, turned.y],
+                            ) {
+                                ring.push((f32::from(mapped.x), f32::from(mapped.y)));
+                            }
+                        }
+                        if ring.len() > 2 {
+                            ants(window, &ring);
+                        }
                     } else {
                         let corners = crate::app::transform_geometry::rotated_rect_corners(
                             selection.x,

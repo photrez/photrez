@@ -527,7 +527,7 @@ impl App {
                 (
                     layer.transform.scale_x,
                     layer.transform.scale_y,
-                    layer.transform.rotation,
+                    layer.transform.rotation.to_radians(),
                 )
             })
             .unwrap_or((1.0, 1.0, 0.0));
@@ -545,7 +545,7 @@ impl App {
         let cursor = self.brush_cursor_shape(cx)?;
         let position = self.hover_pos?;
         let (doc_w, doc_h) = self.active_canvas_dimensions()?;
-        let scale = crate::app::canvas_input::display_scale(
+        let scale = crate::app::canvas_input::display_scale_unclamped(
             &self.canvas_bounds,
             (doc_w, doc_h),
             self.active_camera(),

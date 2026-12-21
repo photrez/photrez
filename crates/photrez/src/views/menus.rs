@@ -585,6 +585,9 @@ fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
 
 /// A selected Text or Shape layer that is unlocked can be rasterized.
 fn selected_parametric_unlocked(state: &AppState) -> bool {
+    if state.selected_layers.is_empty() {
+        return false;
+    }
     if !matches!(state.selected_layer_type.as_deref(), Some("text" | "shape")) {
         return false;
     }
@@ -1128,7 +1131,7 @@ pub fn render_layer_context(
                 &t("layers.applyAdjustment"),
                 None,
                 "ctx-layer-apply-adjustment",
-                clicked_flags.has_adjustments,
+                clicked_flags.has_adjustments && !clicked_flags.locked,
                 cx,
                 |app, cx| app.apply_basic_adjustment_for_view(cx),
             ));

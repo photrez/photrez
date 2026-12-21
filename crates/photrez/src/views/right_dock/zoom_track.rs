@@ -116,6 +116,12 @@ impl Element for PointerCaptureSurface {
             {
                 return;
             }
+            if let Some(current) = window.captured_hitbox() {
+                if down_capture.get() != Some(current) {
+                    return;
+                }
+                window.release_pointer();
+            }
             // A modal dialog owns the input: the surface behind it takes no drag.
             let blocked = down_app
                 .upgrade()
@@ -171,6 +177,7 @@ impl Element for PointerCaptureSurface {
             }
             let _ = event;
             up_capture.set(None);
+            window.release_pointer();
         });
 
         self.visual.paint(window, cx);

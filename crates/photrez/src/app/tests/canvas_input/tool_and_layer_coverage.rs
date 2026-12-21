@@ -735,3 +735,125 @@ fn a_mid_loop_duplicate_failure_removes_seeded_buffers(cx: &mut gpui_kit::TestAp
     })
     .expect("test window remains open");
 }
+
+/// A projected document with no selected layer refuses every pixel write.
+#[gpui_kit::test]
+fn pixel_writes_refuse_without_a_selected_layer(cx: &mut gpui_kit::TestAppContext) {
+    use photrez_core::document::content::{SelectionShape, SelectionState};
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.set_core_selection_for_test(
+                SelectionState {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                    angle: 0.0,
+                    shape: Some(SelectionShape::Rect),
+                    inverted: None,
+                },
+                cx,
+            )
+            .expect("core accepts the selection");
+            app.state_for_test()
+                .update(cx, |state, _| state.selected_layers.clear());
+        });
+        let before = pixels(&content, cx).2;
+        content.update(cx, |app, cx| {
+            app.fill_bucket(0.5, 0.5, cx);
+            assert_eq!(
+                app.active_core_pixels_for_test().expect("pixels").2,
+                before,
+                "the bucket refuses"
+            );
+            assert!(
+                app.apply_gradient((0.0, 0.0), (1.0, 1.0), false, cx)
+                    .is_err(),
+                "the gradient refuses"
+            );
+            app.fill_foreground_action(&crate::app::canvas_input::FillForegroundAction, cx);
+            assert_eq!(
+                app.active_core_pixels_for_test().expect("pixels").2,
+                before,
+                "the foreground fill refuses"
+            );
+            assert!(app.copy_selection(cx).is_err(), "copy refuses");
+            assert!(app.cut_selection(cx).is_err(), "cut refuses");
+            assert!(app.delete_selection(cx).is_err(), "delete refuses");
+            assert!(
+                app.rasterize_selected_layer(cx).is_err(),
+                "rasterize refuses"
+            );
+        });
+        set_tool(&content, cx, ToolId::Brush, 2.0);
+        window.render_frame(cx);
+        let (doc_w, doc_h, _) = pixels(&content, cx);
+        drag_doc(window, (doc_w, doc_h), (0.5, 0.5), (1.5, 0.5), cx);
+        assert_eq!(pixels(&content, cx).2, before, "the brush refuses");
+    })
+    .expect("test window remains open");
+}
+
+/// A Gradient drag may start on the pasteboard and still paints.
+#[gpui_kit::test]
+fn a_gradient_drag_starting_on_the_pasteboard_paints(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        set_tool(&content, cx, ToolId::Gradient, 1.0);
+        window.render_frame(cx);
+        let (doc_w, doc_h, before) = pixels(&content, cx);
+        let doc = (doc_w, doc_h);
+        let (bounds, placement) = page(window, doc);
+        let start = point(
+            px(f32::from(bounds.origin.x) + placement.0 - 20.0),
+            px(f32::from(bounds.origin.y) + placement.1 + placement.3 / 2.0),
+        );
+        let end = window_point(
+            bounds,
+            placement,
+            doc,
+            doc_w as f32 / 2.0,
+            doc_h as f32 / 2.0,
+        );
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: end,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_ne!(
+            pixels(&content, cx).2,
+            before,
+            "the gradient paints from a pasteboard start"
+        );
+    })
+    .expect("test window remains open");
+}

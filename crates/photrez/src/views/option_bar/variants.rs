@@ -155,7 +155,14 @@ fn move_items(
         ))
         .child(divider())
         .child(position_group(readout, &editing, &num_focus, cx))
-        .child(size_group(readout))
+        // The read-only W/H pair shrinks first so the editable R stays reachable.
+        .child(
+            div()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .child(size_group(readout)),
+        )
         .child(transform_cell(
             "num-r",
             "R", // i18n-exempt: technical token (field label glyph)

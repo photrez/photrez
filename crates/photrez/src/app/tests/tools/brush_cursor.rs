@@ -162,3 +162,52 @@ fn a_locked_layer_keeps_its_not_allowed_cursor(cx: &mut gpui_kit::TestAppContext
     })
     .expect("test window remains open");
 }
+
+/// The native ring scales with unclamped zoom and stores radians.
+#[gpui_kit::test]
+fn the_native_brush_ring_follows_zoom_and_stores_radians(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 1.0);
+        content.update(cx, |app, cx| {
+            app.set_transform_field("num-r", 90.0, cx)
+                .expect("the fixture layer rotates");
+            app.set_camera(
+                crate::display::canvas_bridge::Camera::new(0.0, 0.0, 1.0).expect("camera"),
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (2, 1));
+        move_pointer(
+            window,
+            cx,
+            window_point(bounds, placement, (2, 1), 0.5, 0.25),
+        );
+        let base = content
+            .update(cx, |app, cx| app.brush_ring_for_overlay(cx))
+            .expect("the ring is visible");
+        assert!(
+            (base.rotation - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+            "the ring stores the layer rotation in radians: {}",
+            base.rotation
+        );
+        content.update(cx, |app, cx| {
+            app.set_camera(
+                crate::display::canvas_bridge::Camera::new(0.0, 0.0, 4.0).expect("camera"),
+                cx,
+            );
+        });
+        let zoomed = content
+            .update(cx, |app, cx| app.brush_ring_for_overlay(cx))
+            .expect("the ring is visible");
+        assert!(
+            (zoomed.radii[0] / base.radii[0] - 4.0).abs() < 1e-3,
+            "400% zoom scales the native ring 4x: {} vs {}",
+            zoomed.radii[0],
+            base.radii[0]
+        );
+    })
+    .expect("test window remains open");
+}

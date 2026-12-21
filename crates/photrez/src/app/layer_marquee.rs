@@ -13,7 +13,7 @@
 use gpui_kit::Context;
 
 use crate::app::App;
-use crate::app::transform_geometry::layer_aabb;
+use crate::app::transform_geometry::{layer_aabb, layer_frame_size};
 
 type MarqueeSelection = (Vec<u64>, Option<(f64, f64, f64, f64)>);
 
@@ -116,6 +116,7 @@ impl App {
             });
             cx.notify();
         }
+        self.sync_marquee_primary(cx);
     }
 
     /// Cancel handler: a drag that exceeded the threshold put its selection on
@@ -132,7 +133,26 @@ impl App {
             state.selected_layers = session.initial_selection;
             state.multi_bounds = multi_bounds;
         });
+        self.sync_marquee_primary(cx);
         cx.notify();
+    }
+
+    /// Keep the primary row inside a non-empty marquee selection.
+    fn sync_marquee_primary(&mut self, cx: &mut Context<Self>) {
+        let next = {
+            let state = self.state.read(cx);
+            if state.selected_layers.is_empty()
+                || state.selected_layers.contains(&state.selected_layer)
+            {
+                None
+            } else {
+                state.selected_layers.first().copied()
+            }
+        };
+        if let Some(row) = next {
+            self.state.update(cx, |state, _| state.selected_layer = row);
+            self.project_layers(cx);
+        }
     }
 
     /// Layers whose AABB intersects `rect`, skipping hidden, locked and
@@ -174,7 +194,10 @@ impl App {
             else {
                 continue;
             };
-            let aabb = layer_aabb(&layer.transform, layer.width, layer.height);
+            let aabb = {
+                let (frame_w, frame_h) = layer_frame_size(layer);
+                layer_aabb(&layer.transform, frame_w, frame_h)
+            };
             boxes.push((row.id, aabb));
             let (x, y, w, h) = aabb;
             let overlaps = !(max_x < x || min_x > x + w || max_y < y || min_y > y + h);
@@ -226,7 +249,8 @@ impl App {
             let Some(layer) = content.layers.iter().find(|layer| layer.id == core_id) else {
                 continue;
             };
-            let (x, y, w, h) = layer_aabb(&layer.transform, layer.width, layer.height);
+            let (frame_w, frame_h) = layer_frame_size(layer);
+            let (x, y, w, h) = layer_aabb(&layer.transform, frame_w, frame_h);
             bounds = Some(match bounds {
                 None => (x, y, w, h),
                 Some((bx, by, bw, bh)) => {

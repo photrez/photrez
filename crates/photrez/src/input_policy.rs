@@ -138,6 +138,8 @@ pub struct PaintTarget {
     pub height: u32,
     pub transform: photrez_core::document::content::Transform2D,
     pub base_pixels: Vec<u8>,
+    /// The layer refuses alpha changes: paints keep each pixel's original alpha.
+    pub lock_transparency: bool,
 }
 
 /// The layer a brush/eraser stroke targets. It carries no full-layer pixel

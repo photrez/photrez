@@ -324,6 +324,78 @@ fn num_session(content: &Entity<App>, cx: &gpui_kit::App) -> Option<crate::state
     content.read(cx).state_for_test().read(cx).num_field.clone()
 }
 
+/// Closing Print while a numeric field owns the keyboard must drop the block.
+#[gpui_kit::test]
+fn closing_print_with_an_open_copies_field_keeps_zoom_shortcuts(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let zoom_works =
+            |window: &mut gpui_kit::Window, content: &Entity<App>, cx: &mut gpui_kit::App| {
+                let before = content
+                    .read(cx)
+                    .camera_for_test()
+                    .map(|camera| camera.zoom)
+                    .unwrap_or(0.0);
+                window.press("ctrl-=", cx);
+                window.render_frame(cx);
+                let zoomed = content
+                    .read(cx)
+                    .camera_for_test()
+                    .map(|camera| camera.zoom)
+                    .unwrap_or(0.0);
+                assert!(zoomed > before, "Ctrl+= still zooms, {before} -> {zoomed}");
+                window.press("ctrl-0", cx);
+                window.render_frame(cx);
+            };
+        let open_copies =
+            |window: &mut gpui_kit::Window, content: &Entity<App>, cx: &mut gpui_kit::App| {
+                open_print_dialog(content, window, cx);
+                window.click("print-copies", cx);
+                window.render_frame(cx);
+                assert!(
+                    num_session(content, cx).is_some(),
+                    "the copies field is open"
+                );
+            };
+
+        // Escape: the first press cancels the field, the second closes Print.
+        open_copies(window, &content, cx);
+        window.press("escape", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            None
+        );
+        assert!(num_session(&content, cx).is_none());
+        zoom_works(window, &content, cx);
+
+        // Cancel.
+        open_copies(window, &content, cx);
+        window.click("print-cancel", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            None
+        );
+        assert!(num_session(&content, cx).is_none());
+        zoom_works(window, &content, cx);
+
+        // The titlebar close.
+        open_copies(window, &content, cx);
+        window.click("dialog-close", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            None
+        );
+        assert!(num_session(&content, cx).is_none());
+        zoom_works(window, &content, cx);
+    })
+    .expect("test window remains open");
+}
+
 /// The copies row takes a typed count. The `- 1 +` stepper it replaces is
 /// gone, and the row keeps the dialog's 1..=99 clamp.
 #[gpui_kit::test]

@@ -476,7 +476,7 @@ pub(super) fn crop_ratio_control(
     aspect: Option<(u32, u32)>,
     recents: &[(u32, u32)],
     open: bool,
-    _bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     use crate::crop_aspect::ratio_label;
@@ -528,7 +528,7 @@ pub(super) fn crop_ratio_control(
                     .absolute()
                     .top(px(CTRL_H + 6.0))
                     .left(px(0.0))
-                    .child(panel),
+                    .child(SelectPanelSurface::new(panel, bounds)),
             ))
         })
 }
@@ -774,7 +774,7 @@ pub(super) fn crop_size_fields(
     edit: Option<&str>,
     editing_size: bool,
     field: usize,
-    _bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let w_text = if editing_size && edit.is_some() && field == 0 {
@@ -862,7 +862,7 @@ pub(super) fn crop_size_fields(
                     .absolute()
                     .top(px(CTRL_H + 32.0))
                     .left(px(0.0))
-                    .child(crop_unit_list(unit, cx)),
+                    .child(SelectPanelSurface::new(crop_unit_list(unit, cx), bounds)),
             ))
         })
 }

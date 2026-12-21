@@ -356,6 +356,18 @@ impl App {
             commit_phases.raster_us = buffer.raster_us();
         }
         let target_epoch = self.brush_target_epoch.take();
+        let lock_transparency = self
+            .sessions
+            .get(&doc_id)
+            .map(|session| session.loaded_document().content_snapshot())
+            .and_then(|content| {
+                content
+                    .layers
+                    .iter()
+                    .find(|layer| layer.id == layer_id)
+                    .map(|layer| layer.lock_transparency == Some(true))
+            })
+            .unwrap_or(false);
         let committed = self.sessions.get_mut(&doc_id).and_then(|session| {
             let document = &mut session.loaded_document_mut().document;
             let layer = document.get_layer(&layer_id)?;
@@ -372,6 +384,12 @@ impl App {
             } else {
                 buffer.into_patches(layer, &dabs, brush, eraser, &raster_tip)
             };
+            let mut patches = patches;
+            if lock_transparency {
+                for patch in &mut patches {
+                    preserve_patch_alpha(layer, patch);
+                }
+            }
             #[cfg(feature = "input-measurement")]
             {
                 commit_phases.patch_us = _patch_us;
@@ -472,11 +490,19 @@ impl App {
             let _ = self.refresh_after_edit(cx);
             self.set_status_error(Some("Brush: the stroke commit was refused".into()), cx);
         }
-        if committed_ok && let Some(session) = self.sessions.get_mut(&doc_id) {
-            session
-                .loaded_document_mut()
-                .document
-                .set_history_label(if eraser { "Eraser" } else { "Brush" });
+        if committed_ok {
+            // The label follows the tool, not the stroke's blend mode.
+            let label = if self.state.read(cx).active_tool == ToolId::Eraser {
+                "Eraser"
+            } else {
+                "Brush"
+            };
+            if let Some(session) = self.sessions.get_mut(&doc_id) {
+                session
+                    .loaded_document_mut()
+                    .document
+                    .set_history_label(label);
+            }
         }
         if committed_ok {
             // The commit added history, whichever display arm ran above.
@@ -607,7 +633,13 @@ impl App {
             let Some(layer) = loaded.document.get_layer(layer_id) else {
                 return Ok(false);
             };
-            let Some(rgba) = stroke.buffer.region_rgba(
+            let lock_transparency = loaded
+                .content_snapshot()
+                .layers
+                .iter()
+                .find(|layer| layer.id == layer_id)
+                .is_some_and(|layer| layer.lock_transparency == Some(true));
+            let Some(mut rgba) = stroke.buffer.region_rgba(
                 layer,
                 layer_region.0,
                 layer_region.1,
@@ -616,6 +648,19 @@ impl App {
             ) else {
                 return Ok(false);
             };
+            if lock_transparency {
+                let row_bytes = layer_region.2 as usize * 4;
+                let mut canonical = vec![0u8; rgba.len()];
+                for row in 0..layer_region.3 as usize {
+                    layer.read_row_into(
+                        layer_region.0,
+                        layer_region.1 + row as u32,
+                        layer_region.2,
+                        &mut canonical[row * row_bytes..][..row_bytes],
+                    );
+                }
+                super::tool_applies::preserve_locked_alpha(&canonical, &mut rgba);
+            }
             rgba
         };
         let composite = {
@@ -881,6 +926,25 @@ impl photrez_core::render::RenderInput for StrokePreviewInput<'_> {
             height: self.region.3,
             pixels: &self.pixels,
         })
+    }
+}
+
+/// Keep every patched pixel's canonical alpha while RGB blends.
+fn preserve_patch_alpha(
+    layer: &photrez_core::raster::layer::PixelLayer,
+    patch: &mut photrez_core::raster::tile::TilePatch,
+) {
+    for row in 0..patch.h {
+        for col in 0..patch.w {
+            let original = layer.pixel_at(patch.x as u32 + col as u32, patch.y as u32 + row as u32);
+            let at = (row * patch.w + col) * 4;
+            let dst = &mut patch.data[at..at + 4];
+            if original[3] == 0 {
+                dst.fill(0);
+            } else {
+                dst[3] = original[3];
+            }
+        }
     }
 }
 

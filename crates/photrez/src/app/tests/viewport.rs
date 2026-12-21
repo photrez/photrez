@@ -54,7 +54,7 @@ fn ctrl_wheel_zooms_around_the_cursor_and_plain_wheel_pans(cx: &mut gpui_kit::Te
             window,
             PlatformInput::Scroll(ScrollEvent {
                 position: anchor,
-                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                delta: ScrollDelta::Pixels(point(px(0.), px(1.))),
                 modifiers: Modifiers {
                     control: true,
                     ..Default::default()
@@ -84,12 +84,85 @@ fn ctrl_wheel_zooms_around_the_cursor_and_plain_wheel_pans(cx: &mut gpui_kit::Te
         let panned = camera(&content, cx);
         assert!((panned.x - after.x).abs() < 1e-4);
         assert!(
-            (panned.y - (after.y - 40.)).abs() < 1e-4,
-            "plain wheel must pan by -delta: {} vs {}",
+            (panned.y - (after.y + 40.)).abs() < 1e-4,
+            "wheel-down pans the page up: {} vs {}",
             panned.y,
-            after.y - 40.
+            after.y + 40.
         );
         assert!((panned.zoom - after.zoom).abs() < 1e-6);
+
+        dispatch(
+            window,
+            PlatformInput::Scroll(ScrollEvent {
+                position: anchor,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                source: ScrollSource::Pointer,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let wheel_up = camera(&content, cx);
+        assert!(
+            (wheel_up.y - after.y).abs() < 1e-4,
+            "wheel-up reveals the top by moving the page down: {} vs {}",
+            wheel_up.y,
+            after.y
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Shift+wheel pans x on whichever axis the backend reports.
+#[gpui_kit::test]
+fn shift_wheel_pans_horizontally_on_the_reported_axis(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_camera(&content, cx, Camera::new(100., 100., 1.).unwrap());
+        let bounds = canvas_bounds(window, cx);
+        let anchor = centre(bounds);
+        fn scroll(
+            window: &mut gpui_kit::Window,
+            delta: Point<gpui_kit::Pixels>,
+            anchor: Point<gpui_kit::Pixels>,
+            cx: &mut gpui_kit::App,
+        ) {
+            dispatch(
+                window,
+                PlatformInput::Scroll(ScrollEvent {
+                    position: anchor,
+                    delta: ScrollDelta::Pixels(delta),
+                    modifiers: Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                    source: ScrollSource::Pointer,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+
+        let before = camera(&content, cx);
+        scroll(window, point(px(0.), px(30.)), anchor, cx);
+        let vertical = camera(&content, cx);
+        assert!(
+            (vertical.x - (before.x + 30.)).abs() < 1e-4,
+            "a Shift+wheel reported on y pans x: {} vs {}",
+            vertical.x,
+            before.x + 30.
+        );
+        assert!((vertical.y - before.y).abs() < 1e-4, "y stays put");
+
+        scroll(window, point(px(-20.), px(0.)), anchor, cx);
+        let horizontal = camera(&content, cx);
+        assert!(
+            (horizontal.x - (vertical.x - 20.)).abs() < 1e-4,
+            "a Shift+wheel reported on x pans x: {} vs {}",
+            horizontal.x,
+            vertical.x - 20.
+        );
+        assert!((horizontal.y - before.y).abs() < 1e-4, "y stays put");
     })
     .expect("test window remains open");
 }
@@ -638,6 +711,76 @@ fn navigator_padding_press_arms_no_pan(cx: &mut gpui_kit::TestAppContext) {
             (after.x, after.y),
             (before.x, before.y),
             "a rejected press must not arm panning"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Space pans from anywhere in the shell, even after a dock slider took focus.
+#[gpui_kit::test]
+fn space_pans_after_a_dock_slider_takes_focus(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Properties;
+            });
+            app.set_camera(Camera::new(0., 0., 1.).unwrap(), cx);
+        });
+        window.render_frame(cx);
+        window.click("prop-opacity-track", cx);
+        window.render_frame(cx);
+        let space = || gpui_kit::Keystroke {
+            modifiers: Modifiers::default(),
+            key: "space".to_string(),
+            key_char: None,
+        };
+        dispatch(
+            window,
+            PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                keystroke: space(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        let bounds = canvas_bounds(window, cx);
+        let start = centre(bounds);
+        let end = point(px(f32::from(start.x) + 15.), px(f32::from(start.y) + 25.));
+        dispatch(
+            window,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        dispatch(
+            window,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: end,
+                ..Default::default()
+            }),
+            cx,
+        );
+        dispatch(
+            window,
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: end,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let panned = camera(&content, cx);
+        assert!((panned.x - 15.).abs() < 1e-3, "x={}", panned.x);
+        assert!((panned.y - 25.).abs() < 1e-3, "y={}", panned.y);
+        dispatch(
+            window,
+            PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke: space() }),
+            cx,
         );
     })
     .expect("test window remains open");

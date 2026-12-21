@@ -156,6 +156,75 @@ fn exact_mask_limits_traversal() {
 }
 
 #[test]
+fn contiguous_fill_matches_a_naive_reference_with_a_rotated_mask() {
+    let (width, height) = (23usize, 17usize);
+    let mut source = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let stripe = (x + 2 * y) % 7 == 0;
+            source.extend_from_slice(&[
+                if stripe { 40 } else { 0 },
+                (x % 5) as u8 * 20,
+                (y % 3) as u8 * 30,
+                255,
+            ]);
+        }
+    }
+    // A rotated ellipse exercises a mask that is not axis-aligned.
+    let allowed = |x: i32, y: i32| {
+        let (dx, dy) = (x as f64 - 11.0, y as f64 - 8.0);
+        let (sin, cos) = 0.6f64.sin_cos();
+        let local_x = dx * cos + dy * sin;
+        let local_y = -dx * sin + dy * cos;
+        (local_x / 9.0).powi(2) + (local_y / 5.0).powi(2) <= 1.0
+    };
+    let mut filled = source.clone();
+    let changed = flood_fill_impl(
+        &mut filled,
+        width,
+        height,
+        11,
+        8,
+        9,
+        8,
+        7,
+        255,
+        0,
+        Some(MaskRegion::Exact(&allowed)),
+        true,
+    );
+    assert!(changed, "the rotated mask has matching pixels");
+
+    let start = (8 * width + 11) * 4;
+    let seed = source[start..start + 4].to_vec();
+    let mut expected = source.clone();
+    let mut seen = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::from([(11usize, 8usize)]);
+    while let Some((x, y)) = queue.pop_front() {
+        if !seen.insert((x, y)) || !allowed(x as i32, y as i32) {
+            continue;
+        }
+        let at = (y * width + x) * 4;
+        if source[at..at + 4] != seed {
+            continue;
+        }
+        expected[at..at + 4].copy_from_slice(&[9, 8, 7, 255]);
+        let neighbours = [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ];
+        for (nx, ny) in neighbours {
+            if nx < width && ny < height {
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+    assert_eq!(filled, expected, "the bounded fill matches plain BFS");
+}
+
+#[test]
 fn global_replace_fills_all_matching() {
     let mut img = solid(10, 10, 0, 0, 0, 255);
     img[5 * 4 + 1] = 100;

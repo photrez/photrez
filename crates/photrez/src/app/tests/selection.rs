@@ -168,6 +168,9 @@ fn shift_constrains_and_alt_centres_a_pixel_selection(cx: &mut gpui_kit::TestApp
             cx,
         );
 
+        content.update(cx, |app, cx| {
+            app.deselect(cx).expect("the committed selection clears");
+        });
         let centre = window_point(bounds, placement, doc, 0.5, 0.5);
         let edge = window_point(bounds, placement, doc, 1.5, 0.9);
         dispatch(
@@ -558,6 +561,118 @@ fn selection_bar_fields_read_and_rewrite_the_committed_selection(
             30.0,
             "the R field commits the angle"
         );
+    })
+    .expect("test window remains open");
+}
+
+/// Pressing inside a committed selection translates it on release.
+#[gpui_kit::test]
+fn dragging_inside_the_selection_translates_it_once(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        set_selection(&content, cx, 0.0, 0.0, 1.0, 1.0);
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        window.render_frame(cx);
+        let cursor_before = history_cursor(&content, cx);
+        let (w, h, _) = pixels(&content, cx);
+        super::canvas_input::drag_doc(window, (w, h), (0.25, 0.25), (0.75, 0.75), cx);
+        let moved = content
+            .read(cx)
+            .active_core_selection_for_test()
+            .expect("selection committed");
+        assert!(
+            (moved.x - 0.5).abs() < 1e-6 && (moved.y - 0.5).abs() < 1e-6,
+            "the selection translated: {moved:?}"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            cursor_before,
+            "selection edits ride document snapshots, not history entries"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Arrow keys translate the committed selection while the Selection tool is active.
+#[gpui_kit::test]
+fn arrows_nudge_the_committed_selection(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        set_selection(&content, cx, 1.0, 1.0, 1.0, 1.0);
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        content.update(cx, |app, cx| {
+            app.nudge_crop_right(&crate::app::crop::NudgeCropRight, cx);
+        });
+        assert_eq!(
+            content
+                .read(cx)
+                .active_core_selection_for_test()
+                .expect("selection")
+                .x,
+            2.0
+        );
+        content.update(cx, |app, cx| {
+            app.nudge_crop_right_large(&crate::app::crop::NudgeCropRightLarge, cx);
+        });
+        assert_eq!(
+            content
+                .read(cx)
+                .active_core_selection_for_test()
+                .expect("selection")
+                .x,
+            12.0,
+            "the large step moves ten"
+        );
+        content.update(cx, |app, cx| {
+            app.nudge_crop_down(&crate::app::crop::NudgeCropDown, cx);
+        });
+        assert_eq!(
+            content
+                .read(cx)
+                .active_core_selection_for_test()
+                .expect("selection")
+                .y,
+            2.0
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A field edit keeps the ellipse shape and the inverted flag of the selection.
+#[gpui_kit::test]
+fn editing_a_field_keeps_the_selection_shape_and_inversion(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.set_core_selection_for_test(
+                SelectionState {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                    angle: 0.0,
+                    shape: Some(SelectionShape::Ellipse),
+                    inverted: Some(true),
+                },
+                cx,
+            )
+            .expect("core accepts the selection");
+            app.set_selection_field("sel-x", 5.0, cx)
+                .expect("the field commits");
+        });
+        let selection = content
+            .read(cx)
+            .active_core_selection_for_test()
+            .expect("selection committed");
+        assert_eq!(selection.x, 5.0);
+        assert_eq!(selection.shape, Some(SelectionShape::Ellipse));
+        assert_eq!(selection.inverted, Some(true));
     })
     .expect("test window remains open");
 }

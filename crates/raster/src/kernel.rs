@@ -117,15 +117,13 @@ pub(crate) fn flood_fill_impl(
         return changed;
     }
 
-    let mut visited = vec![false; width * height];
-    let mut queue: Vec<(usize, usize)> = Vec::with_capacity(width * height);
-    queue.push((sx, sy));
-    visited[sy * width + sx] = true;
+    let mut visited = vec![0u8; (width * height).div_ceil(8)];
+    let mut queue: std::collections::VecDeque<(usize, usize)> =
+        std::collections::VecDeque::with_capacity(4096);
+    queue.push_back((sx, sy));
+    mark_visited(&mut visited, sy * width + sx);
     let mut changed = false;
-    let mut head = 0;
-    while head < queue.len() {
-        let (px, py) = queue[head];
-        head += 1;
+    while let Some((px, py)) = queue.pop_front() {
         if !is_inside_mask(px as i32, py as i32, mask_ref) {
             continue;
         }
@@ -138,24 +136,32 @@ pub(crate) fn flood_fill_impl(
         data[idx + 2] = fill_b;
         data[idx + 3] = fill_a;
         changed = true;
-        if px > 0 && !visited[py * width + (px - 1)] {
-            visited[py * width + (px - 1)] = true;
-            queue.push((px - 1, py));
+        if px > 0 && !is_visited(&visited, py * width + (px - 1)) {
+            mark_visited(&mut visited, py * width + (px - 1));
+            queue.push_back((px - 1, py));
         }
-        if px + 1 < width && !visited[py * width + (px + 1)] {
-            visited[py * width + (px + 1)] = true;
-            queue.push((px + 1, py));
+        if px + 1 < width && !is_visited(&visited, py * width + (px + 1)) {
+            mark_visited(&mut visited, py * width + (px + 1));
+            queue.push_back((px + 1, py));
         }
-        if py > 0 && !visited[(py - 1) * width + px] {
-            visited[(py - 1) * width + px] = true;
-            queue.push((px, py - 1));
+        if py > 0 && !is_visited(&visited, (py - 1) * width + px) {
+            mark_visited(&mut visited, (py - 1) * width + px);
+            queue.push_back((px, py - 1));
         }
-        if py + 1 < height && !visited[(py + 1) * width + px] {
-            visited[(py + 1) * width + px] = true;
-            queue.push((px, py + 1));
+        if py + 1 < height && !is_visited(&visited, (py + 1) * width + px) {
+            mark_visited(&mut visited, (py + 1) * width + px);
+            queue.push_back((px, py + 1));
         }
     }
     changed
+}
+
+fn is_visited(visited: &[u8], index: usize) -> bool {
+    visited[index / 8] & (1 << (index % 8)) != 0
+}
+
+fn mark_visited(visited: &mut [u8], index: usize) {
+    visited[index / 8] |= 1 << (index % 8);
 }
 
 /// Native entry point for flood fill. Copies the input RGBA buffer, runs the pure

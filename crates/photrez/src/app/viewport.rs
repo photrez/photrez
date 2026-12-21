@@ -379,21 +379,28 @@ impl App {
             return;
         };
         if event.modifiers.control || event.modifiers.alt {
-            let factor = if delta_y < 0. {
-                ZOOM_STEP
+            // A wheel-up delta is positive on every backend, and wheel-up zooms in.
+            if delta_y != 0. {
+                let factor = if delta_y > 0. {
+                    ZOOM_STEP
+                } else {
+                    1. / ZOOM_STEP
+                };
+                let local_x = f32::from(event.position.x) - f32::from(bounds.origin.x);
+                let local_y = f32::from(event.position.y) - f32::from(bounds.origin.y);
+                camera.zoom_to_point(factor, local_x, local_y);
+            }
+        } else if event.modifiers.shift {
+            // Windows already moves a Shift+wheel delta onto x; read whichever axis came.
+            let axis = if delta_y.abs() > delta_x.abs() {
+                delta_y
             } else {
-                1. / ZOOM_STEP
+                delta_x
             };
-            let local_x = f32::from(event.position.x) - f32::from(bounds.origin.x);
-            let local_y = f32::from(event.position.y) - f32::from(bounds.origin.y);
-            camera.zoom_to_point(factor, local_x, local_y);
+            camera.pan(axis, 0.);
         } else {
-            let (pan_x, pan_y) = if event.modifiers.shift {
-                (-delta_y, 0.)
-            } else {
-                (-delta_x, -delta_y)
-            };
-            camera.pan(pan_x, pan_y);
+            // The camera is the page's top-left: a wheel-up delta scrolls the page down.
+            camera.pan(delta_x, delta_y);
         }
         self.set_camera(camera, cx);
     }
@@ -435,6 +442,38 @@ impl App {
     }
 
     pub(crate) fn canvas_space_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "space" && self.space_pressed {
+            self.space_pressed = false;
+            self.sync_hover_cursor(cx);
+            cx.notify();
+        }
+    }
+
+    /// Window-level Space tracking, so panning does not depend on canvas focus.
+    pub(crate) fn workspace_space_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key != "space" || self.space_pressed {
+            return;
+        }
+        if self.shortcut_input_blocked(cx) || self.state.read(cx).open_select.is_some() {
+            return;
+        }
+        // The Layers panel binds Space to its own lock toggle.
+        if let Some(focused) = window.focused(cx)
+            && (focused == self.layers_tab_focus || focused == self.history_tab_focus)
+        {
+            return;
+        }
+        self.space_pressed = true;
+        self.sync_hover_cursor(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn workspace_space_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
         if event.keystroke.key == "space" && self.space_pressed {
             self.space_pressed = false;
             self.sync_hover_cursor(cx);
