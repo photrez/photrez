@@ -18,7 +18,7 @@ fn export_dialog_chooses_format_and_quality(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         window.click("export-format-trigger", cx);
         window.render_frame(cx);
-        window.click("export-format-jpg", cx);
+        window.click("export-format-option-1", cx);
         window.render_frame(cx);
         {
             let state = content.read(cx).state_for_test().read(cx);
@@ -49,7 +49,7 @@ fn export_cancel_with_format_list_open_releases_canvas_overlay(cx: &mut gpui_kit
         window.click("export-format-trigger", cx);
         window.render_frame(cx);
         assert!(
-            window.try_find("export-format-jpg").is_some(),
+            window.try_find("export-format-option-1").is_some(),
             "the format list opens"
         );
         assert!(
@@ -226,10 +226,10 @@ fn export_dialog_switches_format_and_quality(cx: &mut gpui_kit::TestAppContext) 
         window.click("export-format-trigger", cx);
         window.render_frame(cx);
         assert!(
-            window.try_find("export-format-jpg").is_some(),
+            window.try_find("export-format-option-1").is_some(),
             "the format list opens under the trigger"
         );
-        window.click("export-format-jpg", cx);
+        window.click("export-format-option-1", cx);
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).export_format,
@@ -276,7 +276,7 @@ fn export_dialog_switches_format_and_quality(cx: &mut gpui_kit::TestAppContext) 
         );
         window.click("export-format-trigger", cx);
         window.render_frame(cx);
-        window.click("export-format-png", cx);
+        window.click("export-format-option-0", cx);
         window.render_frame(cx);
         assert!(
             window.try_find("export-quality").is_none(),
@@ -299,7 +299,7 @@ fn the_export_quality_track_answers_arrow_keys(cx: &mut gpui_kit::TestAppContext
         window.render_frame(cx);
         window.click("export-format-trigger", cx);
         window.render_frame(cx);
-        window.click("export-format-jpg", cx);
+        window.click("export-format-option-1", cx);
         window.render_frame(cx);
 
         let bounds = window.find("export-quality").bounds();
@@ -356,7 +356,7 @@ fn the_export_quality_track_is_reachable_by_tab(cx: &mut gpui_kit::TestAppContex
         window.render_frame(cx);
         window.click("export-format-trigger", cx);
         window.render_frame(cx);
-        window.click("export-format-jpg", cx);
+        window.click("export-format-option-1", cx);
         window.render_frame(cx);
         let mut reached = false;
         for _ in 0..40 {

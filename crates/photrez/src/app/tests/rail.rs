@@ -79,9 +79,6 @@ fn rail_tool_click_switches_and_stays_fluid(cx: &mut gpui_kit::TestAppContext) {
 /// Hovering a rail button publishes the tool into `AppState`, which is what
 /// the icon tint resolves from, and leaving clears it. Mounted tests cannot
 /// read colour, so this pins the state path only.
-///
-/// RED proof: remove the `on_hover` listener from `tool_button` and the first
-/// hover assertion fails: `hovered_tool` stays `None`.
 #[gpui_kit::test]
 fn rail_hover_publishes_and_clears_the_hovered_tool(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -112,13 +109,10 @@ fn rail_hover_publishes_and_clears_the_hovered_tool(cx: &mut gpui_kit::TestAppCo
 /// A hovered rail button carries its tooltip, but only after the hover delay:
 /// the tooltip is absent the instant the pointer arrives and appears once the
 /// delay elapses, and leaving hides it at once.
-///
-/// RED proof: against the instant-show tooltip this fails on the first assert,
-/// which finds the tooltip already mounted under the pointer.
 #[gpui_kit::test]
 fn rail_hover_shows_the_tool_tooltip(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    let (window, _content, _source) = mount_fixture_app(cx, &directory);
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(
@@ -151,10 +145,11 @@ fn rail_hover_shows_the_tool_tooltip(cx: &mut gpui_kit::TestAppContext) {
             "the swatch's tooltip waits out the delay too"
         );
     });
-    settle_tooltip(cx, window, |window, _cx| {
+    settle_tooltip(cx, window, |window, cx| {
         assert!(
             window.try_find("rail-tooltip-fg").is_some(),
-            "hovering the foreground swatch shows its tooltip after the delay"
+            "hovering the foreground swatch shows its tooltip after the delay; live tooltip: {:?}",
+            content.read(cx).state_for_test().read(cx).tooltip
         );
     });
 }

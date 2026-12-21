@@ -11,7 +11,7 @@ pub(super) fn text_items(
     _more: &mut Option<Div>,
 ) -> Div {
     let (
-        text_layer,
+        _text_layer,
         size,
         editing,
         weight,
@@ -320,19 +320,4 @@ pub(super) fn text_items(
             cx,
         ),
     ))
-    .when(text_layer, |el| {
-        el.child(divider()).child(text_toggle_action(
-            "opt-text-rasterize",
-            div()
-                .font_weight(FontWeight(600.))
-                .text_size(px(TEXT_XS))
-                .child("Raster"), // i18n-exempt: not in catalog
-            false,
-            cx,
-            |app, cx| {
-                let result = app.rasterize_selected_layer(cx);
-                app.report_layer_op_for_view(result, cx);
-            },
-        ))
-    })
 }

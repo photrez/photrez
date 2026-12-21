@@ -360,8 +360,10 @@ impl App {
             .get(index)
             .cloned();
             if let Some(format) = format {
-                self.state
-                    .update(cx, |state, _| state.export_format = format);
+                self.state.update(cx, |state, _| {
+                    state.export_format = format;
+                    state.export_format_open = false;
+                });
             }
         }
         cx.notify();

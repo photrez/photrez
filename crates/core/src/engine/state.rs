@@ -38,6 +38,9 @@ pub struct DocumentCore {
     /// Pixel half of a destructive crop, drained by `Document` right
     /// after the command. The engine owns no pixels, so it only describes them.
     pub(crate) pending_crop_bake: Option<crate::engine::crop_bake::CropBakePlan>,
+    /// Pixel half of a canvas rotate/flip, drained like `pending_crop_bake`.
+    pub(crate) pending_canvas_transform:
+        Option<crate::engine::canvas_transform::CanvasTransformPlan>,
     /// Pixel half of a parametric rasterize, drained like `pending_crop_bake`:
     /// the host bitmap that materializes the rasterized layer's buffer.
     pub(crate) pending_rasterize: Option<crate::engine::rasterize_bake::RasterizePlan>,
@@ -66,6 +69,7 @@ impl Default for DocumentCore {
             max_entries: MAX_HISTORY_ENTRIES,
             pending_pixels: Vec::new(),
             pending_crop_bake: None,
+            pending_canvas_transform: None,
             pending_rasterize: None,
             pending_adjustment_bake: None,
             selection: None,

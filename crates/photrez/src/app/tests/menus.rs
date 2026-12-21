@@ -85,6 +85,7 @@ fn menus_gate_document_rows_when_no_document_is_open(cx: &mut gpui_kit::TestAppC
             (crate::state::MenuId::File, "menu-file-print"),
             (crate::state::MenuId::Edit, "menu-edit-select-all"),
             (crate::state::MenuId::Layer, "menu-layer-new"),
+            (crate::state::MenuId::Image, "menu-resize-canvas"),
             (crate::state::MenuId::View, "menu-view-zoom-in"),
         ] {
             content.update(cx, |app, cx| {

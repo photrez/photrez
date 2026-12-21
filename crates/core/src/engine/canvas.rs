@@ -22,7 +22,7 @@ pub fn crop_cos_sin(rot_degrees: f64) -> (f64, f64) {
 }
 
 /// Build an E_INVALID-style ProtocolError (mirrors the other arms' reject shape).
-fn e_invalid(msg: &str) -> ProtocolError {
+pub(super) fn e_invalid(msg: &str) -> ProtocolError {
     ProtocolError {
         code: "E_INVALID".to_string(),
         message: msg.to_string(),
@@ -31,7 +31,7 @@ fn e_invalid(msg: &str) -> ProtocolError {
 
 /// Normalize degrees to (-180, 180]: `angle % 360`, then fold the excess.
 /// -270 -> 90, 360 -> 0, 181 -> -179.
-fn normalize_rotation(angle_deg: f64) -> f64 {
+pub(super) fn normalize_rotation(angle_deg: f64) -> f64 {
     let mut a = angle_deg % 360.0;
     if a > 180.0 {
         a -= 360.0;
@@ -42,7 +42,7 @@ fn normalize_rotation(angle_deg: f64) -> f64 {
     a
 }
 
-fn identity_transform() -> Transform2D {
+pub(super) fn identity_transform() -> Transform2D {
     Transform2D {
         x: 0.0,
         y: 0.0,
@@ -332,7 +332,8 @@ impl DocumentCore {
                     axis_inside(new_x, final_scale_x.abs(), lw, final_w)
                         && axis_inside(new_y, final_scale_y.abs(), lh, final_h)
                 };
-                if final_rotation != 0.0
+                // Exact quarter turns keep texel centers on a grid; reject the rest.
+                if final_rotation.rem_euclid(90.0) != 0.0
                     || (!fully_retained
                         && (!grid_aligned(new_x, final_scale_x.abs())
                             || !grid_aligned(new_y, final_scale_y.abs())

@@ -2481,3 +2481,27 @@ fn releasing_shift_unsnaps_the_live_gradient(cx: &mut gpui_kit::TestAppContext) 
     })
     .expect("test window remains open");
 }
+
+/// The overflow trigger hugs the row and its panel opens rightward.
+#[gpui_kit::test]
+fn more_options_sits_flush_after_the_row_and_anchors_left(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Eraser, 1.0);
+        window.render_frame(cx);
+        let more = window.find("opt-more").bounds();
+        assert!(
+            f32::from(more.origin.x) < 900.0,
+            "the trigger hugs the row instead of floating to the bar's right edge: {more:?}"
+        );
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        let panel = window.find("opt-more-panel").bounds();
+        assert_eq!(
+            panel.origin.x, more.origin.x,
+            "the panel opens from the trigger's left edge"
+        );
+    })
+    .expect("test window remains open");
+}

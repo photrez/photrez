@@ -32,7 +32,9 @@ pub(super) fn printer_setup(
         move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
             cx.stop_propagation();
             toggle_state.update(cx, |state, _| {
-                state.print.printer_open = !state.print.printer_open
+                state.print.printer_open = !state.print.printer_open;
+                state.print.paper_open = false;
+                state.print.unit_open = false;
             });
             cx.notify();
         },

@@ -12,7 +12,46 @@ use crate::state::TabRow;
 
 use super::{App, CloseIntent};
 
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct NextDocumentTab;
+
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct PreviousDocumentTab;
+
 impl App {
+    /// Cycle the open tabs; the ends wrap.
+    fn cycle_document_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+        let tabs = self.document_tabs.clone();
+        if tabs.len() < 2 {
+            return;
+        }
+        let current = self
+            .active_document
+            .as_ref()
+            .and_then(|document| tabs.iter().position(|tab| *tab == document.doc_id));
+        let Some(current) = current else {
+            return;
+        };
+        let next = (current as isize + step).rem_euclid(tabs.len() as isize) as usize;
+        if let Err(error) = self.activate_document(&tabs[next], cx) {
+            self.set_status_error(Some(format!("Tab: {error}")), cx);
+        }
+    }
+
+    pub(crate) fn next_document_tab_action(&mut self, _: &NextDocumentTab, cx: &mut Context<Self>) {
+        self.cycle_document_tab(1, cx);
+    }
+
+    pub(crate) fn previous_document_tab_action(
+        &mut self,
+        _: &PreviousDocumentTab,
+        cx: &mut Context<Self>,
+    ) {
+        self.cycle_document_tab(-1, cx);
+    }
+
     /// Rebuild the tab strip from the open sessions, in tab order.
     pub(crate) fn project_tabs(&mut self, cx: &mut Context<Self>) {
         let active = self
@@ -78,6 +117,7 @@ impl App {
         }
         let canvas = self.composite_for(doc_id)?;
         self.clear_navigator_preview();
+        self.cancel_zoom_animation();
         self.cancel_canvas_gesture(cx);
         if self.state.read(cx).text_edit.is_some() {
             // A refused commit keeps the draft open; do not switch away from it.
@@ -113,6 +153,7 @@ impl App {
         self.project_layers(cx);
         self.project_history(cx);
         self.project_tabs(cx);
+        self.refresh_smart_text_size(cx);
         cx.notify();
         Ok(())
     }

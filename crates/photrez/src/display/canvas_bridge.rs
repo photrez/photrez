@@ -1098,7 +1098,7 @@ fn canvas_element_inner(
                         &[]
                     };
                     // The transform overlay draws a rotate pin 20 px above the top edge.
-                    if overlay.transform_controls {
+                    if overlay.transform_controls && frame.show_pin {
                         let window_corners: Vec<(f32, f32)> = frame
                             .corners
                             .iter()
@@ -1143,7 +1143,10 @@ fn canvas_element_inner(
                             }
                         }
                     }
-                    for handle in visible_handles {
+                    for (index, handle) in visible_handles.iter().enumerate() {
+                        if !frame.handles_visible.get(index).copied().unwrap_or(true) {
+                            continue;
+                        }
                         let Some(center) =
                             doc_point_to_window(page_x, page_y, w, h, doc_w, doc_h, *handle)
                         else {

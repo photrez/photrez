@@ -262,6 +262,9 @@ impl App {
         if let Some(document) = self.active_document.as_mut() {
             document.camera = None;
         }
+        if result.is_ok() {
+            self.refresh_smart_text_size(cx);
+        }
         self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
         result

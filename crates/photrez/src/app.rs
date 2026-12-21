@@ -283,6 +283,8 @@ pub struct App {
     /// resize handles and the rotate pin, and arms the pin drag.
     selection_edit_mode: bool,
     group_transform_drag: Option<transform_move::GroupTransformDrag>,
+    /// In-flight eased camera move for a discrete zoom action.
+    zoom_anim: Option<viewport::ZoomAnim>,
     pending_transform_drag_update: Option<transform_move::TransformDragUpdate>,
     transform_drag_frame_pending: bool,
     transform_drag_frame_generation: u64,
@@ -988,6 +990,9 @@ impl Render for App {
             window.remove_window();
         }
         self.window_scale = window.scale_factor();
+        let gpu_healthy = self.gpu_viewport.healthy();
+        self.state
+            .update(cx, |state, _| state.gpu_viewport_active = gpu_healthy);
         #[cfg(feature = "agent-bridge")]
         {
             self.a11y_active = window.is_a11y_active();
@@ -1030,6 +1035,9 @@ impl Render for App {
             self.a11y_tree_owner = None;
         }
         self.maybe_schedule_viewport_projection(cx);
+        if self.step_zoom_animation(cx) {
+            window.request_animation_frame();
+        }
         self.maybe_schedule_crop_preview(cx);
         #[cfg(feature = "agent-bridge")]
         self.maybe_schedule_consent_redraw(cx);

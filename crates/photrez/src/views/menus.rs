@@ -6,6 +6,7 @@ use crate::components::ui;
 use crate::i18n::{t, t_args};
 use crate::state::{AppState, DialogId, MenuId};
 use crate::tokens::{color, title};
+use photrez_core::protocol::CanvasTransform;
 
 const MENU_W: f32 = 224.0;
 
@@ -430,21 +431,72 @@ fn edit_menu(
 }
 
 fn image_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
-    let state_for_click = state.clone();
-    menu_shell(menu_entries(vec![ui::menu_row_action(
-        &t("menus.items.resizeCanvas"),
-        None,
-        "menu-resize-canvas",
-        cx.listener(
-            move |app, _: &gpui_kit::ClickEvent, window, cx: &mut Context<crate::app::App>| {
-                state_for_click.update(cx, |state, _| state.open_menu = None);
-                let result = app.begin_resize_canvas(window, cx);
-                if let Err(error) = result {
+    let has_document = state.read(cx).has_document;
+    let mut entries = Vec::new();
+    for (key, id, op) in [
+        (
+            "menus.items.rotate90Cw",
+            "menu-rotate-90-cw",
+            CanvasTransform::Rotate90Cw,
+        ),
+        (
+            "menus.items.rotate90Ccw",
+            "menu-rotate-90-ccw",
+            CanvasTransform::Rotate90Ccw,
+        ),
+        (
+            "menus.items.rotate180",
+            "menu-rotate-180",
+            CanvasTransform::Rotate180,
+        ),
+        (
+            "menus.items.flipHorizontal",
+            "menu-flip-horizontal",
+            CanvasTransform::FlipHorizontal,
+        ),
+        (
+            "menus.items.flipVertical",
+            "menu-flip-vertical",
+            CanvasTransform::FlipVertical,
+        ),
+    ] {
+        entries.push(command_row_enabled(
+            state,
+            &t(key),
+            None,
+            id,
+            has_document,
+            cx,
+            move |app, cx| {
+                if let Err(error) = app.transform_canvas(op, cx) {
+                    app.set_status_error(Some(format!("Transform: {error}")), cx);
+                }
+            },
+        ));
+    }
+    entries.push(ui::menu_separator().into_any_element());
+    entries.push(if has_document {
+        command_row_window(
+            state,
+            &t("menus.items.resizeCanvas"),
+            None,
+            "menu-resize-canvas",
+            cx,
+            |app, window, cx| {
+                if let Err(error) = app.begin_resize_canvas(window, cx) {
                     app.set_status_error(Some(format!("Resize: {error}")), cx);
                 }
             },
-        ),
-    )]))
+        )
+    } else {
+        disabled_command_row(
+            &t("menus.items.resizeCanvas"),
+            None,
+            "menu-resize-canvas",
+            cx,
+        )
+    });
+    menu_shell(menu_entries(entries))
 }
 
 fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
@@ -509,6 +561,18 @@ fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
         ui::menu_separator().into_any_element(),
         command_row_enabled(
             state,
+            &t("menus.items.rasterizeLayer"),
+            None,
+            "menu-layer-rasterize",
+            selected_parametric_unlocked(state.read(cx)),
+            cx,
+            |app, cx| {
+                let result = app.rasterize_selected_layer(cx);
+                app.report_layer_op_for_view(result, cx);
+            },
+        ),
+        command_row_enabled(
+            state,
             &t("menus.items.flattenImage"),
             Some("Ctrl+Shift+E"),
             "menu-layer-flatten",
@@ -517,6 +581,19 @@ fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
             |app, cx| app.flatten_document_action(&FlattenDocumentAction, cx),
         ),
     ]))
+}
+
+/// A selected Text or Shape layer that is unlocked can be rasterized.
+fn selected_parametric_unlocked(state: &AppState) -> bool {
+    if !matches!(state.selected_layer_type.as_deref(), Some("text" | "shape")) {
+        return false;
+    }
+    !state
+        .layers
+        .iter()
+        .position(|row| row.id == state.selected_layer)
+        .and_then(|index| state.layer_flags.get(index))
+        .is_some_and(|flags| flags.locked)
 }
 
 fn view_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
@@ -927,6 +1004,24 @@ pub fn render_layer_context(
                     move |app, window, cx| app.begin_rename_layer(rename_id.clone(), window, cx),
                 )
             });
+        }
+        if !multi {
+            rows.push(command_row_enabled(
+                state,
+                &t("menus.items.rasterizeLayer"),
+                None,
+                "ctx-layer-rasterize",
+                !locked
+                    && matches!(
+                        state.read(cx).selected_layer_type.as_deref(),
+                        Some("text" | "shape")
+                    ),
+                cx,
+                |app, cx| {
+                    let result = app.rasterize_selected_layer(cx);
+                    app.report_layer_op_for_view(result, cx);
+                },
+            ));
         }
         rows.push(ui::menu_separator().into_any_element());
         let visibility_label = if visible {

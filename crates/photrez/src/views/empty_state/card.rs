@@ -136,7 +136,7 @@ fn actions_live(cx: &gpui_kit::Context<crate::app::App>) -> Div {
                 icons::FOLDER_PLUS,
                 &String::from(t!("welcome.openImage")),
                 color::ACCENT,
-                color::WHITE,
+                color::BG,
                 false,
             )
             .id("empty-open-image")
@@ -198,6 +198,7 @@ fn action_button(icon: &'static [u8], label: &str, fill: Hsla, ink: Hsla, border
     }
 
     button
+        .hover(move |el| el.bg(fill.opacity(0.92)))
         .child(
             Icon::default()
                 .data(icon)
@@ -285,6 +286,10 @@ fn preset_tile_shell(index: usize) -> Div {
         .border_1()
         .border_color(color::BORDER)
         .bg(color::FIELD)
+        .hover(|el| {
+            el.bg(color::FIELD.opacity(0.6))
+                .border_color(color::FIELD_BORDER)
+        })
         .p(px(TILE_PAD))
         .child(
             div()

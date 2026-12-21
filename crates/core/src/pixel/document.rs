@@ -148,6 +148,9 @@ impl Document {
         if let Some(plan) = self.history.pending_crop_bake.take() {
             self.apply_crop_bake(plan);
         }
+        if let Some(plan) = self.history.pending_canvas_transform.take() {
+            self.apply_canvas_transform_bake(plan);
+        }
         if let Some(plan) = self.history.pending_adjustment_bake.take() {
             self.apply_adjustment_bake(plan);
         }
@@ -323,6 +326,39 @@ impl Document {
         if !deltas.is_empty() {
             self.history.attach_pixel_deltas(plan.entry_index, deltas);
         }
+    }
+
+    /// Pixel half of a canvas rotate/flip: remap exactly and record undo deltas.
+    fn apply_canvas_transform_bake(
+        &mut self,
+        plan: crate::engine::canvas_transform::CanvasTransformPlan,
+    ) {
+        let Some(px) = self.layers.get(&plan.layer_id) else {
+            return;
+        };
+        let (width, height, epoch) = (px.width, px.height, px.epoch());
+        if width == 0 || height == 0 {
+            return;
+        }
+        let before = px.current_state();
+        let source = before.to_row_major();
+        let (new_width, new_height, remapped) =
+            crate::engine::canvas_transform::remap_pixels(&source, width, height, plan.op);
+        let grid =
+            crate::raster::state_node::TileGrid::from_row_major(new_width, new_height, &remapped);
+        let after = Arc::new(StateNode::new(grid, epoch));
+        if let Some(layer) = self.layers.get_mut(&plan.layer_id) {
+            layer.set_current(after.clone());
+            layer.bump_epoch();
+        }
+        self.history.attach_pixel_deltas(
+            plan.entry_index,
+            vec![PixelDelta {
+                layer_id: plan.layer_id,
+                before,
+                after,
+            }],
+        );
     }
 
     /// Re-anchor the layer to a replayed state and bump its epoch. A layer with

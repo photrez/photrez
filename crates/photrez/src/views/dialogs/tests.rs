@@ -16,10 +16,16 @@ fn about_strings_are_ascii_and_the_version_is_the_crates() {
         assert_ne!(t(key), key, "label `{key}` is not in the catalog");
         assert!(t(key).is_ascii(), "label `{key}` left the Latin subset");
     }
-    for value in ABOUT_SPEC_VALUES {
-        assert!(!value.is_empty());
-        assert!(value.is_ascii(), "value `{value}` left the Latin subset");
+    for gpu_healthy in [false, true] {
+        for value in about::about_spec_values(gpu_healthy) {
+            assert!(!value.is_empty());
+            assert!(value.is_ascii(), "value `{value}` left the Latin subset");
+        }
     }
+    let cpu = about::about_spec_values(false);
+    let gpu = about::about_spec_values(true);
+    assert_eq!(cpu[1], "CPU tile renderer");
+    assert_eq!(gpu[1], "GPU (D3D11)");
     for text in [ABOUT_LINK_GITHUB, ABOUT_LINK_WEBSITE] {
         assert!(!text.is_empty());
         assert!(text.is_ascii(), "`{text}` left the Latin subset");

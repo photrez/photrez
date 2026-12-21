@@ -243,6 +243,7 @@ impl App {
             }
             state.selection_drag = None;
         });
+        self.refresh_smart_text_size(cx);
         self.sync_hover_cursor(cx);
         cx.notify();
     }

@@ -162,3 +162,61 @@ fn tab_reaches_the_print_copies_field_and_types_into_the_focused_one(
     })
     .expect("test window remains open");
 }
+
+/// X swaps the paint pair and D restores the desktop default.
+#[gpui_kit::test]
+fn x_and_d_swap_and_reset_the_paint_colours(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        crate::app::tests::canvas_input::tab_to_canvas(window, cx);
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.fg_color = [10, 20, 30, 255];
+                state.bg_color = [40, 50, 60, 255];
+            });
+        });
+        window.press("x", cx);
+        window.render_frame(cx);
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert_eq!(state.fg_color, [40, 50, 60, 255]);
+            assert_eq!(state.bg_color, [10, 20, 30, 255]);
+        }
+        window.press("d", cx);
+        window.render_frame(cx);
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert_eq!(state.fg_color, [0, 0, 0, 255]);
+            assert_eq!(state.bg_color, [255, 255, 255, 255]);
+        }
+    })
+    .expect("test window remains open");
+}
+
+/// Ctrl+Tab and Ctrl+Shift+Tab walk the open tabs in both directions.
+#[gpui_kit::test]
+fn ctrl_tab_cycles_open_documents(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(120, 80, cx).expect("second document");
+        });
+        window.render_frame(cx);
+        crate::app::tests::canvas_input::tab_to_canvas(window, cx);
+        let first = content.read(cx).active_document_id_for_test();
+        window.press("ctrl-tab", cx);
+        window.render_frame(cx);
+        let second = content.read(cx).active_document_id_for_test();
+        assert_ne!(first, second, "Ctrl+Tab activates another tab");
+        window.press("ctrl-shift-tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).active_document_id_for_test(),
+            first,
+            "Ctrl+Shift+Tab returns"
+        );
+    })
+    .expect("test window remains open");
+}

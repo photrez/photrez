@@ -694,14 +694,16 @@ fn wired_action_button(
                 .child(label.to_string()),
         );
     if enabled {
-        button = button.on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                let result = action(app, cx);
-                report_action(app, "Properties", result, cx);
-            }),
-        );
+        button = button
+            .hover(|s| s.bg(color::FIELD.opacity(0.6)))
+            .on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    let result = action(app, cx);
+                    report_action(app, "Properties", result, cx);
+                }),
+            );
     } else {
-        button = button.opacity(0.3);
+        button = button.opacity(0.35);
     }
     button
 }
@@ -748,14 +750,16 @@ fn quick_action_button(
                 .text_color(color::TEXT_DIM),
         );
     if enabled {
-        button = button.on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                let result = action(app, cx);
-                report_action(app, "Properties", result, cx);
-            }),
-        );
+        button = button
+            .hover(|s| s.bg(color::FIELD.opacity(0.6)))
+            .on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    let result = action(app, cx);
+                    report_action(app, "Properties", result, cx);
+                }),
+            );
     } else {
-        button = button.opacity(0.3);
+        button = button.opacity(0.35);
     }
     let tip = tooltip;
     let mut wrapper = h_flex()

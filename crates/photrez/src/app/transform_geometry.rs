@@ -263,6 +263,38 @@ pub(crate) fn detect_press_handle(
     )
 }
 
+/// Whether a press landed on the 20 px top rotate pin, not the outer band.
+pub(crate) fn press_on_rotate_pin(
+    point: Point,
+    transform: &Transform2D,
+    width: f64,
+    height: f64,
+    zoom: f64,
+) -> bool {
+    let corners = layer_corners(transform, width, height);
+    let top_mid = Point {
+        x: (corners[0].x + corners[1].x) / 2.0,
+        y: (corners[0].y + corners[1].y) / 2.0,
+    };
+    let center = layer_center(transform, width, height);
+    let edge = (corners[1].x - corners[0].x, corners[1].y - corners[0].y);
+    let mut normal = (-edge.1, edge.0);
+    let length = normal.0.hypot(normal.1);
+    if length <= f64::EPSILON {
+        return false;
+    }
+    normal = (normal.0 / length, normal.1 / length);
+    if normal.0 * (top_mid.x - center.x) + normal.1 * (top_mid.y - center.y) < 0.0 {
+        normal = (-normal.0, -normal.1);
+    }
+    let zoom = zoom.max(f64::EPSILON);
+    let pin = Point {
+        x: top_mid.x + normal.0 * 20.0 / zoom,
+        y: top_mid.y + normal.1 * 20.0 / zoom,
+    };
+    (point.x - pin.x).hypot(point.y - pin.y) * zoom <= 12.0
+}
+
 pub(crate) fn adaptive_rotate_band_px(width: f64, height: f64) -> f64 {
     (width.abs().min(height.abs()) * 0.15 + 24.0)
         .round()

@@ -31,7 +31,7 @@ fn translated_gradient_label(locale: crate::i18n::Locale, key: &str) -> &'static
     Box::leak(crate::i18n::t_in(locale, key).into_boxed_str()) as &'static str
 }
 
-fn gradient_option_labels(
+pub(super) fn gradient_option_labels(
     locale: crate::i18n::Locale,
 ) -> (&'static [&'static str; 2], &'static [&'static str; 2]) {
     static EN: std::sync::OnceLock<([&'static str; 2], [&'static str; 2])> =

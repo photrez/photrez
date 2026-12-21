@@ -39,6 +39,7 @@ impl DocumentCore {
             | Command::SetBackgroundFlag { .. }
             | Command::SetBlendMode { .. }
             | Command::SetLayerParams { .. }
+            | Command::SetTextGeometry { .. }
             | Command::SetAdjustment { .. }) => self.apply_metadata_arm(cmd)?,
             cmd @ (Command::GroupTransformLayers { .. }
             | Command::SetLayersVisible { .. }
@@ -98,6 +99,7 @@ impl DocumentCore {
                 fill_background,
             )?,
             Command::ResizeCanvas { width, height } => self.apply_resize_canvas(width, height)?,
+            Command::TransformCanvas { op } => self.apply_transform_canvas(op)?,
             Command::Undo => {
                 if self.cursor > 0 {
                     let entry = &self.entries[self.cursor - 1];

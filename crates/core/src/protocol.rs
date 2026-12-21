@@ -19,8 +19,8 @@ pub use crate::document::identity::ResourceId;
 pub use crate::engine::DocumentCore;
 pub use crate::wire::ProtocolError;
 pub use crate::wire::command::{
-    Command, CommandResult, DocumentVersion, LockKind, PixelPatchHandoff, RasterizePixels,
-    TransformLayerEntry, TransformPatch,
+    CanvasTransform, Command, CommandResult, DocumentVersion, LockKind, PixelPatchHandoff,
+    RasterizePixels, TransformLayerEntry, TransformPatch,
 };
 pub use crate::wire::history::{HistoryEntryView, HistoryQuery, PayloadKind};
 

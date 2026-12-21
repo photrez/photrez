@@ -85,12 +85,18 @@ pub(super) const ABOUT_SPEC_LABELS: [&str; 4] = [
 /// the shipped translations (see the i18n module), so a native-only string
 /// cannot join them. The rasterizer and shell rows name what actually runs
 /// here.
-pub(super) const ABOUT_SPEC_VALUES: [&str; 4] = [
-    "Rust (photrez-core)", // i18n-exempt: tech value, not in catalog
-    "CPU tile renderer",   // i18n-exempt: tech value, not in catalog
-    "Rust + GPUI",         // i18n-exempt: tech value, not in catalog
-    "AGPLv3 Open-Source",  // i18n-exempt: tech value, not in catalog
-];
+pub(super) fn about_spec_values(gpu_healthy: bool) -> [&'static str; 4] {
+    [
+        "Rust (photrez-core)", // i18n-exempt: tech value, not in catalog
+        if gpu_healthy {
+            "GPU (D3D11)" // i18n-exempt: tech value, not in catalog
+        } else {
+            "CPU tile renderer" // i18n-exempt: tech value, not in catalog
+        },
+        "Rust + GPUI",        // i18n-exempt: tech value, not in catalog
+        "AGPLv3 Open-Source", // i18n-exempt: tech value, not in catalog
+    ]
+}
 
 // The two shipped catalogues' names for themselves, so the line reads the
 // same under either locale. Comma-separated rather than a middle dot: the
@@ -121,7 +127,7 @@ pub(super) fn about_version() -> String {
 /// The chrome above and below is shared and
 /// untouched, and the capture difference is a recorded
 /// decision, not drift.
-pub(super) fn about_body() -> Div {
+pub(super) fn about_body(gpu_healthy: bool) -> Div {
     v_flex()
         .w_full()
         .h_full()
@@ -129,7 +135,7 @@ pub(super) fn about_body() -> Div {
         .gap(px(ABOUT_GAP))
         .py(px(ABOUT_BODY_PY))
         .child(about_hero())
-        .child(about_specs())
+        .child(about_specs(gpu_healthy))
         .child(about_links())
 }
 
@@ -220,7 +226,8 @@ fn about_version_pill() -> impl IntoElement {
 
 /// The spec panel: 6px corners, a field-border edge, the `#151516` fill and
 /// 10px padding, with a two-column grid inside at a 6px row gap.
-fn about_specs() -> Div {
+fn about_specs(gpu_healthy: bool) -> Div {
+    let values = about_spec_values(gpu_healthy);
     v_flex()
         .w_full()
         .rounded(px(R6))
@@ -229,22 +236,22 @@ fn about_specs() -> Div {
         .bg(ABOUT_PANEL_BG)
         .p(px(ABOUT_PANEL_PAD))
         .gap(px(ABOUT_PANEL_ROW_GAP))
-        .child(about_spec_row(0, 1))
-        .child(about_spec_row(2, 3))
+        .child(about_spec_row(&values, 0, 1))
+        .child(about_spec_row(&values, 2, 3))
 }
 
 /// One two-column row: two equal cells with no column gap.
-fn about_spec_row(left: usize, right: usize) -> Div {
+fn about_spec_row(values: &[&str; 4], left: usize, right: usize) -> Div {
     h_flex()
         .w_full()
-        .child(about_spec_cell(left))
-        .child(about_spec_cell(right))
+        .child(about_spec_cell(values, left))
+        .child(about_spec_cell(values, right))
 }
 
 /// `Label: value` on one line: the label in the caption colour, the value
 /// in medium weight and the full text colour. The label is pinned and the cell
 /// clips, so the first cell's longer value cannot paint over the second.
-fn about_spec_cell(i: usize) -> Div {
+fn about_spec_cell(values: &[&str; 4], i: usize) -> Div {
     ui::clip(h_flex().flex_1().gap(px(4.0)))
         .child(ui::pin(
             div()
@@ -261,7 +268,7 @@ fn about_spec_cell(i: usize) -> Div {
                 .font_weight(FontWeight(500.))
                 .line_height(px(18.0))
                 .text_color(color::TEXT)
-                .child(ABOUT_SPEC_VALUES[i].to_string()),
+                .child(values[i].to_string()),
         )
 }
 

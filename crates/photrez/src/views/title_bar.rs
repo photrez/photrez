@@ -228,7 +228,11 @@ fn pad_x(_label: &str) -> f32 {
 
 /// The empty titlebar span: window drag region plus double-click zoom.
 fn center_group(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl IntoElement {
-    let document_name = state.read(cx).document_name.clone();
+    let (has_document, document_name) = {
+        let s = state.read(cx);
+        (s.has_document, s.document_name.clone())
+    };
+    let named_document = has_document && !document_name.is_empty();
     h_flex()
         .id("titlebar-drag")
         .test_support()
@@ -257,20 +261,24 @@ fn center_group(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> impl
                 .items_center()
                 .gap(px(title::CENTER_GAP))
                 .opacity(0.9)
-                .child(
-                    div()
-                        .text_size(px(title::MENU_TEXT))
-                        .font_weight(FontWeight(600.))
-                        .text_color(color::TEXT)
-                        // Centered tracking shifts this row by 0.15px.
-                        .child(document_name),
-                )
-                .child(
-                    div()
-                        .text_size(px(title::SEP_TEXT))
-                        .text_color(color::TEXT_DIM_60)
-                        .child("\u{b7}"), // i18n-exempt: glyph or symbol
-                )
+                .when(named_document, |el| {
+                    el.child(
+                        div()
+                            .id("titlebar-document-name")
+                            .test_support()
+                            .text_size(px(title::MENU_TEXT))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color::TEXT)
+                            // Centered tracking shifts this row by 0.15px.
+                            .child(document_name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(title::SEP_TEXT))
+                            .text_color(color::TEXT_DIM_60)
+                            .child("\u{b7}"), // i18n-exempt: glyph or symbol
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(title::WORDMARK_TEXT))

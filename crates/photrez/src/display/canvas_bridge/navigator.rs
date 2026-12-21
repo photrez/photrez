@@ -343,6 +343,11 @@ pub(crate) struct SelectionOverlay {
 pub(crate) struct TransformFrame {
     pub corners: [[f64; 2]; 4],
     pub handles: [[f64; 2]; 8],
+    /// Per-handle paint flags in `handles` order, so an active resize can keep
+    /// only the handle it drags.
+    pub handles_visible: [bool; 8],
+    /// The 20 px top rotate pin; hidden during a Move or a corner-band rotate.
+    pub show_pin: bool,
 }
 
 /// The rotate-cursor sprite painted at the pointer: the

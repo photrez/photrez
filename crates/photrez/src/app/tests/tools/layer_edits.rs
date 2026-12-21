@@ -522,8 +522,8 @@ fn text_option_bar_edits_the_selected_layer_and_syncs_defaults(cx: &mut gpui_kit
             "a text selection exposes the typography controls"
         );
         assert!(
-            window.try_find("opt-text-rasterize").is_some(),
-            "layer-only actions appear in edit mode"
+            window.try_find("opt-text-rasterize").is_none(),
+            "rasterize moved out of the option bar"
         );
 
         window.click("opt-text-size", cx);
@@ -584,9 +584,12 @@ fn text_option_bar_edits_the_selected_layer_and_syncs_defaults(cx: &mut gpui_kit
         // pre-fix failure was that both kinds rasterized metadata-only and
         // failed with MissingPixels.
         content.update(cx, |app, cx| {
-            app.rasterize_selected_layer(cx)
-                .expect("a decorated text layer rasterizes");
+            app.state_for_test().update(cx, |state, _| {
+                state.open_menu = Some(crate::state::MenuId::Layer);
+            });
         });
+        window.render_frame(cx);
+        window.click("menu-layer-rasterize", cx);
         window.render_frame(cx);
         let layer_type = content
             .update(cx, |app, cx| {
@@ -599,12 +602,6 @@ fn text_option_bar_edits_the_selected_layer_and_syncs_defaults(cx: &mut gpui_kit
             photrez_core::document::content::LayerType::Raster,
             "the decorated layer materializes as raster"
         );
-        // Not proven here: that the option-bar trigger reports success. The
-        // trigger is present but not visible in this fixture once the decoration
-        // flags are set, so a click cannot reach it. The handler forwards
-        // through `report_layer_op_for_view`, the same path every sibling layer
-        // action uses; a fixture where the trigger is clickable is the check that
-        // proves the reporting end to end.
     })
     .expect("test window remains open");
 }
@@ -920,6 +917,48 @@ fn empty_text_rasterizes_to_a_transparent_one_by_one_bitmap(cx: &mut gpui_kit::T
             .expect("the rasterized layer carries pixels");
         assert_eq!((width, height), (1, 1));
         assert_eq!(rgba, vec![0, 0, 0, 0]);
+    })
+    .expect("test window remains open");
+}
+
+/// The default text size is 5% of canvas height until the user overrides it.
+#[gpui_kit::test]
+fn text_size_default_tracks_the_canvas_until_the_user_overrides_it(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(1000, 800, cx).expect("document");
+            app.select_canvas_tool(ToolId::Text, cx);
+        });
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).text_font_size,
+            40.0,
+            "800px tall canvas defaults to 40px text"
+        );
+        content.update(cx, |app, cx| {
+            app.create_document(1000, 4000, cx).expect("tall document");
+            app.select_canvas_tool(ToolId::Text, cx);
+        });
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).text_font_size,
+            200.0,
+            "the default is bounded at 240 and scales with the canvas"
+        );
+        content.update(cx, |app, cx| {
+            app.set_text_font_size(64.0, cx).expect("explicit size");
+        });
+        content.update(cx, |app, cx| {
+            app.create_document(1000, 800, cx).expect("document");
+            app.select_canvas_tool(ToolId::Text, cx);
+        });
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).text_font_size,
+            64.0,
+            "an explicit override survives canvas changes"
+        );
     })
     .expect("test window remains open");
 }

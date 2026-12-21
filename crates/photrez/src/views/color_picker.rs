@@ -103,14 +103,15 @@ fn panel(
         .child(header(title, cx))
         .child(body(session, capture, cx));
 
-    let (limit_x, limit_y) = drag::offset_limit(viewport);
     let (offset_x, offset_y) = drag::offset_at(drag::COLOR_PICKER_SLOT);
+    let left = (PANEL_LEFT + offset_x).clamp(0.0, (f32::from(viewport.width) - 64.0).max(0.0));
+    let top = (PANEL_TOP + offset_y).clamp(0.0, (f32::from(viewport.height) - 40.0).max(0.0));
     div()
         .id("color-picker")
         .test_support()
         .absolute()
-        .left(px(PANEL_LEFT + offset_x.clamp(-limit_x, limit_x)))
-        .top(px(PANEL_TOP + offset_y.clamp(-limit_y, limit_y)))
+        .left(px(left))
+        .top(px(top))
         .occlude()
         .child(PickerHitbox::new(
             content,
@@ -151,7 +152,6 @@ fn header(title: String, cx: &Context<crate::app::App>) -> impl IntoElement {
                 .items_center()
                 .justify_center()
                 .rounded(px(4.0))
-                .cursor(gpui_kit::CursorStyle::PointingHand)
                 .text_size(px(14.0))
                 .text_color(color::ICON)
                 .hover(|s| s.bg(color::WHITE_5).text_color(color::TEXT))
@@ -654,7 +654,12 @@ impl Element for PickerHitbox {
                 let viewport = window.viewport_size();
                 if let Some(app) = drag_app.upgrade() {
                     app.update(cx, |_app, cx| {
-                        if drag::drag_move(position, viewport) {
+                        if drag::drag_move_within(
+                            position,
+                            viewport,
+                            (PANEL_LEFT, PANEL_TOP),
+                            (64.0, 40.0),
+                        ) {
                             cx.notify();
                         }
                     });

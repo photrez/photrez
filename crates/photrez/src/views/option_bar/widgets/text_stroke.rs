@@ -126,26 +126,19 @@ fn text_stroke_popover(
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let enabled = width > 0.0;
+    // Desktop checkbox, not a web pill switch; the id stays for mounted tests.
     let switch = div()
         .id("opt-text-stroke-toggle")
         .test_support()
-        .h(px(16.0))
-        .w(px(28.0))
         .flex_shrink_0()
-        .h_flex()
-        .items_center()
-        .rounded_full()
-        .bg(if enabled {
-            color::ACCENT
-        } else {
-            crate::palette::hsla([0x2D, 0x32, 0x3C, 0xFF])
-        })
-        .px(px(2.0))
-        .when(enabled, |el| el.justify_end())
         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
             app.toggle_text_stroke(cx);
         }))
-        .child(div().size(px(12.0)).rounded_full().bg(color::WHITE));
+        .child(if enabled {
+            crate::views::option_bar::controls::checked_box()
+        } else {
+            crate::views::option_bar::controls::unchecked_box()
+        });
 
     let width_row = h_flex()
         .items_center()

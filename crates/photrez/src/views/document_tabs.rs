@@ -195,8 +195,9 @@ fn tab(
         .border_r_1()
         .border_color(color::BORDER)
         .when(active, |el| el.bg(color::BG))
+        .when(!active, |el| el.hover(|s| s.bg(color::WHITE_5)))
         // The inset ring highlights the drop target without shifting layout.
-        .when(dimmed, |el| el.opacity(0.3))
+        .when(dimmed, |el| el.opacity(0.35))
         .when(drag_over, |el| {
             el.shadow(vec![ui::inset_ring(color::ACCENT)])
         })

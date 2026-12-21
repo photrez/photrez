@@ -99,3 +99,38 @@ fn a_locked_layer_releases_the_bucket_cursor(cx: &mut gpui_kit::TestAppContext) 
     })
     .expect("test window remains open");
 }
+
+/// Desktop controls use the OS arrow cursor; the hand belongs to external
+/// links only.
+#[test]
+fn desktop_controls_do_not_use_a_hand_cursor() {
+    let chrome = include_str!("../../../views/dialogs/chrome.rs");
+    let close_box = chrome
+        .split("fn close_box()")
+        .nth(1)
+        .expect("close_box body")
+        .split("\nfn ")
+        .next()
+        .expect("close_box only");
+    assert!(
+        !close_box.contains("PointingHand"),
+        "the dialog close box is a desktop control"
+    );
+    let picker = include_str!("../../../views/color_picker.rs");
+    let close = picker
+        .split("\"color-picker-close\"")
+        .nth(1)
+        .expect("color picker close")
+        .split(".on_click")
+        .next()
+        .expect("close chrome only");
+    assert!(
+        !close.contains("PointingHand"),
+        "the color picker close is a desktop control"
+    );
+    let about = include_str!("../../../views/dialogs/about.rs");
+    assert!(
+        about.contains("cursor_pointer"),
+        "external links keep the hand cursor"
+    );
+}

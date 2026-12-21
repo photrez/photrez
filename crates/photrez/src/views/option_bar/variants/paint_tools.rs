@@ -141,6 +141,8 @@ pub(super) fn gradient_items(
         )
     };
     let (from, to) = gradient_preview(fg_color, bg_color, fg_transparent, reverse);
+    let (gradient_type_options, gradient_preset_options) =
+        super::shape::gradient_option_labels(crate::i18n::locale());
     let type_active = if open == Some("opt-gradient-type") {
         cursor
     } else if radial {
@@ -170,11 +172,11 @@ pub(super) fn gradient_items(
                 None,
                 Some(format!("{}: ", String::from(t!("tools.options.gradientType"))).as_str()),
                 if radial {
-                    "Radial".to_string() // i18n-exempt: not in catalog
+                    String::from(t!("tools.options.radial"))
                 } else {
                     String::from(t!("tools.options.linear"))
                 },
-                &["Linear", "Radial"], // i18n-exempt: not in catalog
+                gradient_type_options,
                 type_active,
                 open == Some("opt-gradient-type"),
                 state.read(cx).bounds.select_panel.clone(),
@@ -186,11 +188,11 @@ pub(super) fn gradient_items(
                 None,
                 Some(format!("{}: ", String::from(t!("tools.options.gradientPreset"))).as_str()),
                 if fg_transparent {
-                    "FG to transparent".to_string() // i18n-exempt: not in catalog
+                    String::from(t!("tools.options.fgTransparent"))
                 } else {
                     String::from(t!(GRADIENT_PRESET_KEY))
                 },
-                &["FG to BG", "FG to transparent"], // i18n-exempt: not in catalog
+                gradient_preset_options,
                 preset_active,
                 open == Some("opt-gradient-preset"),
                 state.read(cx).bounds.select_panel.clone(),

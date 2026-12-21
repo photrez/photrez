@@ -372,7 +372,29 @@ fn swatch_stack(
         .my(px(dim::SWATCH_MY))
         .child(background_swatch(bg, enabled, cx))
         .child(foreground_swatch(fg, enabled, cx))
+        .child(background_corner(enabled, cx))
         .child(swap_button(enabled, cx))
+}
+
+/// Hover and click target for the Background swatch's exposed corner; the
+/// foreground swatch covers the rest of it.
+fn background_corner(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
+    let mut corner = div()
+        .id("bg-swatch-corner")
+        .absolute()
+        .bottom(px(0.))
+        .right(px(0.))
+        .size(px(10.0))
+        .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+            app.set_tooltip(hovered.then(|| "rail-tooltip-bg".to_string()), cx);
+        }));
+    if enabled {
+        corner = corner.on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
+            cx.stop_propagation();
+            app.open_color_picker(crate::state::ColorTarget::Background, window, cx);
+        }));
+    }
+    corner
 }
 
 fn background_swatch(fill: Hsla, enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
@@ -448,7 +470,10 @@ fn swap_button(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement
         .shadow_sm()
         .opacity(0.)
         .group_hover("swatch", |s| s.opacity(1.))
-        .hover(|s| s.text_color(color::TEXT));
+        .hover(|s| s.text_color(color::TEXT))
+        .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
+            app.set_tooltip(hovered.then(|| "rail-tooltip-swap".to_string()), cx);
+        }));
     if enabled {
         button = button.on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _, cx| {
             cx.stop_propagation();

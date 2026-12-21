@@ -176,6 +176,37 @@ impl DocumentCore {
                     self.finish_forward(_e);
                 }
             }
+            Command::SetTextGeometry {
+                id,
+                text_data,
+                transform,
+            } => {
+                if (text_data.font_size as f32) > crate::render::MAX_GLYPH_FONT_PX {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "text font_size exceeds the renderer glyph limit".to_string(),
+                    });
+                }
+                if let Some(pos) = self.layers.position_by_id(&id)
+                    && let Some(mut layer) = self.layers.get(pos).cloned()
+                {
+                    let _e = self.begin_forward("Set Text Geometry", std::slice::from_ref(&id));
+                    layer.text_data = Some(text_data);
+                    layer.transform.x = transform.x;
+                    layer.transform.y = transform.y;
+                    layer.transform.scale_x = transform.scale_x;
+                    layer.transform.scale_y = transform.scale_y;
+                    layer.transform.rotation = transform.rotation;
+                    if let Some(flip_h) = transform.flip_h {
+                        layer.transform.flip_h = flip_h;
+                    }
+                    if let Some(flip_v) = transform.flip_v {
+                        layer.transform.flip_v = flip_v;
+                    }
+                    self.layers = self.layers.replaced(pos, layer);
+                    self.finish_forward(_e);
+                }
+            }
             Command::SetAdjustment { id, adjustment } => {
                 // Some sets the adjustment and derives has_adjustments from the
                 // channels; None clears it. Unknown id is a silent no-op.

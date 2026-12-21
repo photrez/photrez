@@ -110,11 +110,57 @@ impl App {
         let Some((viewport_w, viewport_h)) = self.viewport_size() else {
             return;
         };
-        let Some(mut camera) = self.effective_camera() else {
-            return;
+        // Retarget from an in-flight animation's target, so rapid presses land
+        // on exact steps instead of stacking eased fractions.
+        let mut camera = match self.zoom_anim.map(|anim| anim.target) {
+            Some(target) => target,
+            None => {
+                let Some(camera) = self.effective_camera() else {
+                    return;
+                };
+                camera
+            }
         };
         camera.zoom_to_point(factor, viewport_w / 2., viewport_h / 2.);
+        self.animate_zoom_to(camera, cx);
+    }
+
+    fn animate_zoom_to(&mut self, target: Camera, cx: &mut Context<Self>) {
+        if cx.reduce_motion() || cfg!(test) {
+            self.zoom_anim = None;
+            self.set_camera(target, cx);
+            return;
+        }
+        let from = self.effective_camera().unwrap_or(target);
+        self.zoom_anim = Some(ZoomAnim {
+            from,
+            target,
+            started: std::time::Instant::now(),
+            viewport: self.viewport_size().unwrap_or_default(),
+        });
+        cx.notify();
+    }
+
+    /// Advance an in-flight zoom animation; true while another frame is due.
+    pub(crate) fn step_zoom_animation(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(anim) = self.zoom_anim else {
+            return false;
+        };
+        if self.viewport_size() != Some(anim.viewport) {
+            self.zoom_anim = None;
+            return false;
+        }
+        let (camera, done) = anim.sample(anim.started.elapsed().as_secs_f32());
+        if done {
+            self.zoom_anim = None;
+        }
         self.set_camera(camera, cx);
+        !done
+    }
+
+    /// Drop an in-flight zoom animation when another input takes the camera.
+    pub(crate) fn cancel_zoom_animation(&mut self) {
+        self.zoom_anim = None;
     }
 
     pub(crate) fn zoom_in(&mut self, cx: &mut Context<Self>) {
@@ -132,13 +178,14 @@ impl App {
             return;
         };
         if let Some(camera) = Camera::fit(viewport_w, viewport_h, doc_w, doc_h) {
-            self.set_camera(camera, cx);
+            self.animate_zoom_to(camera, cx);
         }
     }
 
     /// Set the zoom outright, keeping the viewport's centre point anchored.
     /// The Navigator's track and +/- buttons drive this.
     pub(crate) fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.cancel_zoom_animation();
         let Some(mut camera) = self.effective_camera() else {
             return;
         };
@@ -165,7 +212,11 @@ impl App {
     }
 
     pub(crate) fn actual_size(&mut self, cx: &mut Context<Self>) {
-        let Some(mut camera) = self.effective_camera() else {
+        let base = self
+            .zoom_anim
+            .map(|anim| anim.target)
+            .or_else(|| self.effective_camera());
+        let Some(mut camera) = base else {
             return;
         };
         let factor = 1. / camera.zoom;
@@ -173,7 +224,7 @@ impl App {
             return;
         };
         camera.zoom_to_point(factor, viewport_w / 2., viewport_h / 2.);
-        self.set_camera(camera, cx);
+        self.animate_zoom_to(camera, cx);
     }
 
     pub(crate) fn zoom_to_selection(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
@@ -244,6 +295,7 @@ impl App {
         clamp_to_document: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.cancel_zoom_animation();
         let Some(nav) = self.navigator_bounds.get() else {
             return false;
         };
@@ -317,6 +369,7 @@ impl App {
         let Some(bounds) = self.canvas_bounds.get() else {
             return;
         };
+        self.cancel_zoom_animation();
         let (delta_x, delta_y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
             ScrollDelta::Lines(delta) => (delta.x * WHEEL_LINE_PX, delta.y * WHEEL_LINE_PX),
@@ -397,6 +450,7 @@ impl App {
         let Some(camera) = self.effective_camera() else {
             return false;
         };
+        self.cancel_zoom_animation();
         self.pan = Some(PanDrag {
             start: event.position,
             camera,
@@ -466,5 +520,76 @@ impl App {
             .session_meta()
             .viewport;
         Some((viewport.pan_x, viewport.pan_y, viewport.zoom))
+    }
+}
+
+/// Duration of a discrete zoom animation.
+pub(crate) const ZOOM_ANIM_SECONDS: f32 = 0.1;
+
+/// One ease-out camera interpolation for a discrete zoom action.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ZoomAnim {
+    pub(crate) from: Camera,
+    pub(crate) target: Camera,
+    pub(crate) started: std::time::Instant,
+    pub(crate) viewport: (f32, f32),
+}
+
+impl ZoomAnim {
+    /// The camera at `elapsed_seconds` and whether the animation is complete.
+    pub(crate) fn sample(&self, elapsed_seconds: f32) -> (Camera, bool) {
+        let progress = (elapsed_seconds / ZOOM_ANIM_SECONDS).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        let camera = Camera {
+            x: self.from.x + (self.target.x - self.from.x) * eased,
+            y: self.from.y + (self.target.y - self.from.y) * eased,
+            zoom: self.from.zoom + (self.target.zoom - self.from.zoom) * eased,
+        };
+        (camera, progress >= 1.0)
+    }
+}
+
+#[cfg(test)]
+mod zoom_anim_tests {
+    use super::{Camera, ZoomAnim};
+
+    fn anim() -> ZoomAnim {
+        ZoomAnim {
+            from: Camera {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            target: Camera {
+                x: 100.0,
+                y: -50.0,
+                zoom: 2.0,
+            },
+            started: std::time::Instant::now(),
+            viewport: (800.0, 600.0),
+        }
+    }
+
+    #[test]
+    fn sampling_stays_between_the_endpoints_and_completes() {
+        let anim = anim();
+        let (start, done) = anim.sample(0.0);
+        assert_eq!(start, anim.from);
+        assert!(!done);
+        let (mid, done) = anim.sample(super::ZOOM_ANIM_SECONDS / 2.0);
+        assert!(!done);
+        assert!(mid.zoom > 1.0 && mid.zoom < 2.0, "mid={mid:?}");
+        assert!(mid.x > 0.0 && mid.x < 100.0);
+        let (end, done) = anim.sample(super::ZOOM_ANIM_SECONDS);
+        assert!(done);
+        assert_eq!(end, anim.target);
+    }
+
+    #[test]
+    fn overshooting_elapsed_time_clamps_to_the_target() {
+        let anim = anim();
+        let (end, done) = anim.sample(10.0);
+        assert!(done);
+        assert_eq!(end, anim.target);
     }
 }

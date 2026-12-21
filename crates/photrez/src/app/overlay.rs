@@ -336,7 +336,12 @@ impl App {
         {
             if state.selected_layers.len() > 1 {
                 if let Some(frame) = self.group_overlay_frame(cx) {
-                    overlay.transform = Some(frame);
+                    let drag = self.group_transform_drag.as_ref();
+                    overlay.transform = gesture_transform_frame(
+                        frame,
+                        drag.map(|drag| drag.mode),
+                        drag.is_some_and(|drag| drag.rotated_from_pin),
+                    );
                     overlay.transform_controls = state.show_transform_controls;
                 }
             } else if let Ok((_, layer)) = self.selected_layer_for_cursor(cx) {
@@ -348,10 +353,11 @@ impl App {
                 let transformable = crate::app::transform_geometry::layer_can_transform(&layer);
                 overlay.transform_controls = state.show_transform_controls && transformable;
                 if transformable {
-                    let transform = self
+                    let active_drag = self
                         .transform_drag
                         .as_ref()
-                        .filter(|drag| drag.layer_id == layer.id)
+                        .filter(|drag| drag.layer_id == layer.id);
+                    let transform = active_drag
                         .map(|drag| drag.preview.clone())
                         .unwrap_or_else(|| layer.transform.clone());
                     let (frame_w, frame_h) =
@@ -376,10 +382,16 @@ impl App {
                         mid(corners[2], corners[3]),
                         mid(corners[3], corners[0]),
                     ];
-                    overlay.transform = Some(TransformFrame {
-                        corners: corners.map(|point| [point.x, point.y]),
-                        handles: handles.map(|point| [point.x, point.y]),
-                    });
+                    overlay.transform = gesture_transform_frame(
+                        TransformFrame {
+                            corners: corners.map(|point| [point.x, point.y]),
+                            handles: handles.map(|point| [point.x, point.y]),
+                            handles_visible: [true; 8],
+                            show_pin: true,
+                        },
+                        active_drag.map(|drag| drag.mode),
+                        active_drag.is_some_and(|drag| drag.rotated_from_pin),
+                    );
                 }
             }
         }
@@ -437,6 +449,9 @@ impl App {
                 }
             }
         }
+        if state.active_tool == crate::state::ToolId::Crop {
+            overlay.selection = None;
+        }
         if !crate::app::ring_overlay::visible() {
             overlay.brush_cursor = self.brush_cursor_shape(cx);
         }
@@ -484,6 +499,16 @@ impl App {
             }
         };
         let position = self.hover_pos?;
+        let over_menu = self
+            .state
+            .read(cx)
+            .bounds
+            .brush_menu_panel
+            .get()
+            .is_some_and(|bounds| bounds.contains(&position));
+        if over_menu {
+            return None;
+        }
         let (doc_w, doc_h) = self.active_canvas_dimensions()?;
         let center = crate::app::canvas_input::canvas_doc_position(
             position,
@@ -637,5 +662,52 @@ impl App {
         cx: &Context<Self>,
     ) -> Option<(f64, f64, f64, f64)> {
         self.canvas_overlay(cx).text_box_preview
+    }
+}
+
+/// Active-gesture chrome: Move hides the frame, Resize keeps the outline with
+/// only its handle, Rotate keeps the pin only when the gesture started on it.
+fn gesture_transform_frame(
+    frame: TransformFrame,
+    mode: Option<crate::app::transform_move::TransformMode>,
+    rotated_from_pin: bool,
+) -> Option<TransformFrame> {
+    use crate::app::transform_move::TransformMode;
+    let Some(mode) = mode else {
+        return Some(frame);
+    };
+    match mode {
+        TransformMode::Move => None,
+        TransformMode::Rotate => Some(TransformFrame {
+            handles_visible: [false; 8],
+            show_pin: rotated_from_pin,
+            ..frame
+        }),
+        TransformMode::Resize(handle) => {
+            let mut handles_visible = [false; 8];
+            if let Some(index) = handle_index(handle) {
+                handles_visible[index] = true;
+            }
+            Some(TransformFrame {
+                handles_visible,
+                show_pin: false,
+                ..frame
+            })
+        }
+    }
+}
+
+fn handle_index(handle: crate::app::transform_geometry::Handle) -> Option<usize> {
+    use crate::app::transform_geometry::Handle;
+    match handle {
+        Handle::Nw => Some(0),
+        Handle::Ne => Some(1),
+        Handle::Se => Some(2),
+        Handle::Sw => Some(3),
+        Handle::N => Some(4),
+        Handle::E => Some(5),
+        Handle::S => Some(6),
+        Handle::W => Some(7),
+        Handle::Move | Handle::Rotate => None,
     }
 }

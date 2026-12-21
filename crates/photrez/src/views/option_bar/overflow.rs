@@ -71,7 +71,7 @@ pub(super) fn more_dropdown_overflow(
             .test_support()
             .absolute()
             .top(px(CTRL_H + 4.0))
-            .right(px(0.0))
+            .left(px(0.0))
             .min_w(px(150.0))
             .flex()
             .flex_col()
@@ -146,7 +146,7 @@ pub(super) fn overflow_icon_button(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
         );
     } else {
-        button = button.opacity(0.3);
+        button = button.opacity(0.35);
     }
     button
 }
@@ -188,7 +188,7 @@ pub(super) fn overflow_action_button(
                 cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
             );
     } else {
-        button = button.opacity(0.3);
+        button = button.opacity(0.35);
     }
     if let Some(data) = icon {
         button = button.child(

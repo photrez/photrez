@@ -119,6 +119,7 @@ pub(in super::super) fn text_toggle_action(
         .border_1()
         .border_color(color::BORDER)
         .bg(if active { ACCENT_20 } else { FIELD_40 })
+        .hover(|s| s.bg(if active { ACCENT_20 } else { color::FIELD }))
         .text_color(if active { color::WHITE } else { ZINC })
         .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)))
         .child(glyph)
@@ -145,6 +146,7 @@ pub(in super::super) fn text_icon_action(
         .border_1()
         .border_color(color::BORDER)
         .bg(if active { ACCENT_20 } else { FIELD_40 })
+        .hover(|s| s.bg(if active { ACCENT_20 } else { color::FIELD }))
         .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)))
         .child(
             Icon::default()

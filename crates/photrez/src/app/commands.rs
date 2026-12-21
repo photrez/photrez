@@ -940,9 +940,40 @@ impl App {
         });
     }
 
+    /// Whole-canvas rotate/flip: one core step, then drop derived views and refit.
+    pub(crate) fn transform_canvas(
+        &mut self,
+        op: photrez_core::protocol::CanvasTransform,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let doc_id = self.active_doc_id()?;
+        self.cancel_transform_drag(cx);
+        self.clear_brush_anchor();
+        let result = self.apply_core_command(
+            &doc_id,
+            photrez_core::protocol::Command::TransformCanvas { op },
+            true,
+            cx,
+        );
+        if result.is_ok() {
+            self.viewport_cache.evict_document(&doc_id);
+            self.gpu_viewport.evict_document(&doc_id);
+            self.refresh_layer_thumbs(&doc_id);
+            self.refresh_smart_text_size(cx);
+            if let Some(document) = self.active_document.as_mut() {
+                document.camera = None;
+            }
+        }
+        cx.notify();
+        result
+    }
+
     /// Clear the active dialog ID; each caller owns any session cleanup.
     pub(crate) fn close_active_dialog(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
+            if state.active_dialog == Some(DialogId::Recovery) {
+                state.recovery_entries.clear();
+            }
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
         });

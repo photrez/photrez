@@ -298,9 +298,23 @@ pub(super) fn render(
         )
         .child(
             h_flex()
+                .id("print-body")
+                .test_support()
                 .flex_1()
                 .w_full()
                 .overflow_hidden()
+                // Triggers stop their own clicks; a click here closes any list.
+                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    let open = {
+                        let state = app.state.read(cx);
+                        state.print.paper_open || state.print.unit_open || state.print.printer_open
+                    };
+                    if open {
+                        app.state
+                            .update(cx, |state, _| state.clear_dialog_transient_selectors());
+                        cx.notify();
+                    }
+                }))
                 .child(left)
                 .child(inspector),
         )

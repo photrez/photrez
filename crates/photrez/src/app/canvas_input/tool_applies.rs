@@ -315,6 +315,7 @@ impl App {
         box_rect: Option<(f64, f64, f64, f64)>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.refresh_smart_text_size(cx);
         let (color, font_size, font_weight, italic, align, stroke) = {
             let state = self.state.read(cx);
             (

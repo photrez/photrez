@@ -85,6 +85,7 @@ impl Default for AppState {
             shape_fill: true,
             shape_stroke: false,
             text_font_size: 48.0,
+            text_font_size_custom: false,
             text_font_weight: 400.0,
             text_italic: false,
             text_align: TextAlign::Left,
@@ -158,6 +159,7 @@ impl Default for AppState {
             hovered_tool: None,
             resize_canvas: None,
             performance: crate::state::PerformanceSnapshot::default(),
+            gpu_viewport_active: false,
         }
     }
 }

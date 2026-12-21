@@ -252,9 +252,33 @@ pub(crate) fn render(
 
     // Outer BG fill — full window, the editor background (`#171717`).
     let brush_away_state = state.clone();
+    let brush_away_capture = state.clone();
+    let brush_away_canvas = canvas_bounds.clone();
     v_flex()
         .size_full()
         .bg(color::BG)
+        // Capture phase: a click on a control that stops propagation still
+        // dismisses the menu. Canvas presses stay on the bubble path so the
+        // canvas can consume the dismissing click without painting.
+        .capture_any_mouse_down(cx.listener(
+            move |app, event: &gpui_kit::MouseDownEvent, _window, cx| {
+                if brush_away_capture.read(cx).brush_menu.is_none() {
+                    return;
+                }
+                let inside = brush_away_capture
+                    .read(cx)
+                    .bounds
+                    .brush_menu_panel
+                    .get()
+                    .is_some_and(|bounds| bounds.contains(&event.position));
+                let on_canvas = brush_away_canvas
+                    .get()
+                    .is_some_and(|bounds| bounds.contains(&event.position));
+                if !inside && !on_canvas {
+                    app.close_brush_menu(cx);
+                }
+            },
+        ))
         .on_mouse_down(
             gpui_kit::MouseButton::Left,
             cx.listener(move |app, event: &gpui_kit::MouseDownEvent, _window, cx| {
@@ -560,11 +584,15 @@ pub(crate) fn render(
         })
         // A hovered rail button's own tooltip, painted here because the panel
         // overlaps the canvas and GPUI paints in tree order.
-        .child(tooltips::render_live(state, cx))
+        .child(tooltips::render_live(state, window, cx))
         // Last child in the window-sized root: the host stacks at level 50
         // there, and GPUI paints in tree order, so anything appended earlier
         // sits under the dock (`views::toasts` module docs).
-        .child(toasts::render_live(state, cx))
+        .child({
+            let (right_inset, bottom_inset) =
+                toasts::canvas_insets(dock_open, chrome_visible, dock_w, STATUSBAR_H);
+            toasts::render_live(state, right_inset, bottom_inset, cx)
+        })
 }
 
 /// Transparent pointer surface over the canvas slot.

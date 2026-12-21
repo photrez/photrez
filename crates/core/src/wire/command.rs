@@ -50,6 +50,16 @@ pub enum LockKind {
     Rotation,
 }
 
+/// A whole-canvas orientation change: quarter turns and mirror flips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanvasTransform {
+    Rotate90Cw,
+    Rotate90Ccw,
+    Rotate180,
+    FlipHorizontal,
+    FlipVertical,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     // Host owns identity + placement: active-layer is UI state the engine must
@@ -176,6 +186,13 @@ pub enum Command {
         shape_params: Option<ShapeParams>,
         text_data: Option<TextData>,
         name: Option<String>,
+    },
+    // Set a text layer's data and transform together in ONE history entry:
+    // direct handle resizing scales the glyphs instead of the layer transform.
+    SetTextGeometry {
+        id: String,
+        text_data: TextData,
+        transform: TransformPatch,
     },
     // Set or clear the non-destructive basic adjustment for an existing layer.
     // `adjustment: Some(...)` sets it and derives has_adjustments from the values
@@ -322,6 +339,10 @@ pub enum Command {
     ResizeCanvas {
         width: f64,
         height: f64,
+    },
+    /// Rotate or flip the whole canvas, every layer included, in one history step.
+    TransformCanvas {
+        op: CanvasTransform,
     },
     Undo,
     Redo,

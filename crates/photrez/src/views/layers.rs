@@ -468,7 +468,7 @@ fn lock_button(
         );
     if spec.disabled {
         if spec.dimmed {
-            button = button.opacity(0.3);
+            button = button.opacity(0.35);
         }
     } else {
         let kind = spec.kind;
@@ -550,7 +550,7 @@ fn actions_footer(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Di
             .id(format!("layer-action-{index}"))
             .test_support();
         if dimmed {
-            button = button.opacity(0.3);
+            button = button.opacity(0.35);
         }
         if clickable {
             button = button.on_click(cx.listener(
