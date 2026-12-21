@@ -27,6 +27,7 @@ use crate::i18n::t;
 use crate::palette::{Hsv, hsla, hsv_to_rgb};
 use crate::state::{AppState, ColorPickerSession, PickerArea};
 use crate::tokens::color;
+use crate::views::dialogs::drag;
 
 const PANEL_W: f32 = 470.0;
 const PANEL_LEFT: f32 = 448.0;
@@ -55,6 +56,7 @@ pub(crate) fn render(
     state: &Entity<AppState>,
     focus: &FocusHandle,
     capture: Rc<Cell<Option<(PickerArea, HitboxId)>>>,
+    viewport: gpui_kit::Size<gpui_kit::Pixels>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let Some(session) = state.read(cx).color_picker.clone() else {
@@ -71,13 +73,14 @@ pub(crate) fn render(
                 app.color_picker_key(event, window, cx);
             }),
         )
-        .child(panel(&session, capture, cx))
+        .child(panel(&session, capture, viewport, cx))
         .into_any_element()
 }
 
 fn panel(
     session: &ColorPickerSession,
     capture: Rc<Cell<Option<(PickerArea, HitboxId)>>>,
+    viewport: gpui_kit::Size<gpui_kit::Pixels>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let title = match session.target {
@@ -100,12 +103,15 @@ fn panel(
         .child(header(title, cx))
         .child(body(session, capture, cx));
 
+    let (limit_x, limit_y) = drag::offset_limit(viewport);
+    let (offset_x, offset_y) = drag::offset_at(drag::COLOR_PICKER_SLOT);
     div()
         .id("color-picker")
         .test_support()
         .absolute()
-        .left(px(PANEL_LEFT))
-        .top(px(PANEL_TOP))
+        .left(px(PANEL_LEFT + offset_x.clamp(-limit_x, limit_x)))
+        .top(px(PANEL_TOP + offset_y.clamp(-limit_y, limit_y)))
+        .occlude()
         .child(PickerHitbox::new(
             content,
             cx.entity().downgrade(),
@@ -123,6 +129,13 @@ fn header(title: String, cx: &Context<crate::app::App>) -> impl IntoElement {
         .justify_between()
         .border_b_1()
         .border_color(color::DIVIDER)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_app, event: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                drag::start_drag_at(drag::COLOR_PICKER_SLOT, event.position);
+            }),
+        )
         .child(
             div()
                 .text_size(px(12.0))
@@ -133,12 +146,13 @@ fn header(title: String, cx: &Context<crate::app::App>) -> impl IntoElement {
             div()
                 .id("color-picker-close")
                 .test_support()
-                .size(px(20.0))
+                .size(px(26.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(4.0))
-                .text_size(px(12.0))
+                .cursor(gpui_kit::CursorStyle::PointingHand)
+                .text_size(px(14.0))
                 .text_color(color::ICON)
                 .hover(|s| s.bg(color::WHITE_5).text_color(color::TEXT))
                 .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
@@ -434,7 +448,7 @@ pub(crate) struct Readout {
 }
 
 /// The picker lists both colour models at once - hue/saturation/brightness
-/// first, then red/green/blue - and every field derives from the live colour in
+/// first, then the RGB triple - and every field derives from the live colour in
 /// the open session, which is the only input the column can read. Deriving them
 /// here, rather than in six inline expressions, keeps the captions and the
 /// numbers on the same source value, so the two models cannot drift apart or
@@ -624,6 +638,36 @@ impl Element for PickerHitbox {
                     app.update(cx, |app, cx| {
                         app.close_color_picker(false, window, cx);
                     });
+                }
+            });
+            // Window-level moves keep a header drag tracking outside the panel.
+            let drag_app = self.app.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || !drag::dragging() {
+                    return;
+                }
+                if event.pressed_button != Some(MouseButton::Left) {
+                    drag::end_drag();
+                    return;
+                }
+                let position = window.mouse_position();
+                let viewport = window.viewport_size();
+                if let Some(app) = drag_app.upgrade() {
+                    app.update(cx, |_app, cx| {
+                        if drag::drag_move(position, viewport) {
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+            let up_app = self.app.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Bubble || !drag::dragging() {
+                    return;
+                }
+                let ended = drag::end_drag();
+                if ended && let Some(app) = up_app.upgrade() {
+                    app.update(cx, |_app, cx| cx.notify());
                 }
             });
             self.visual.paint(window, cx);

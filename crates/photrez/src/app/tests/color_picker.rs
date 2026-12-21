@@ -934,3 +934,78 @@ fn ctrl_j_stands_down_while_the_color_picker_is_open(cx: &mut gpui_kit::TestAppC
     })
     .expect("test window remains open");
 }
+
+/// The picker's titlebar drags the panel instead of pinning it.
+#[gpui_kit::test]
+fn the_color_picker_header_drags_the_panel(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("fg-swatch", cx);
+        window.render_frame(cx);
+        let before = window.find("color-picker").bounds();
+        let start = gpui_kit::point(before.origin.x + px(200.0), before.origin.y + px(20.0));
+        let end = gpui_kit::point(start.x + px(40.0), start.y + px(30.0));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: end,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let after = window.find("color-picker").bounds();
+        assert!(
+            f32::from(after.origin.x) > f32::from(before.origin.x) + 30.0,
+            "the panel moved right: {:?} -> {:?}",
+            before.origin,
+            after.origin
+        );
+        assert!(
+            f32::from(after.origin.y) > f32::from(before.origin.y) + 20.0,
+            "the panel moved down"
+        );
+
+        // A further move outside the panel's previous bounds keeps dragging.
+        let far = gpui_kit::point(before.origin.x + px(20.0), before.origin.y + px(600.0));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: far,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let outside = window.find("color-picker").bounds();
+        assert!(
+            f32::from(outside.origin.y) > f32::from(after.origin.y) + 100.0,
+            "a move outside the panel keeps the drag: {:?} -> {:?}",
+            after.origin,
+            outside.origin
+        );
+        assert!(
+            f32::from(outside.origin.x) < f32::from(after.origin.x),
+            "the horizontal delta follows too"
+        );
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .color_picker
+                .is_some(),
+            "dragging does not close the picker"
+        );
+    })
+    .expect("test window remains open");
+}

@@ -96,6 +96,87 @@ fn right_click_with_the_brush_opens_the_live_brush_menu(cx: &mut gpui_kit::TestA
     .expect("test window remains open");
 }
 
+/// The canvas keeps its hover affordances; clicks outside still land.
+#[gpui_kit::test]
+fn the_menu_does_not_swallow_canvas_or_panel_clicks(cx: &mut gpui_kit::TestAppContext) {
+    use super::canvas_input::{page, pixels, window_point};
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        content.update(cx, |app, cx| {
+            app.create_document(400, 400, cx).expect("blank document");
+        });
+        window.render_frame(cx);
+        let doc = (400, 400);
+        let (bounds, placement) = page(window, doc);
+        let before = pixels(&content, cx).2;
+        let anchor = window_point(bounds, placement, doc, 200.0, 200.0);
+        right_click(window, anchor, cx);
+        window.render_frame(cx);
+        assert!(
+            content.read(cx).brush_menu_for_test(cx).is_some(),
+            "the right-click opens the menu"
+        );
+        assert!(
+            !content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .overlay_owns_canvas(),
+            "the brush menu no longer hides the canvas hover cursor"
+        );
+        let track = surface_bounds(&content, cx, |state| state.bounds.brush_menu_size.get());
+        assert!(
+            f32::from(track.size.width) > 0.0,
+            "the brush menu slider is laid out"
+        );
+
+        // A page click away from the panel: the menu closes, nothing paints.
+        let away = window_point(bounds, placement, doc, 20.0, 20.0);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: away,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: away,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content.read(cx).brush_menu_for_test(cx).is_none(),
+            "a canvas click closes the menu"
+        );
+        assert_eq!(
+            pixels(&content, cx).2,
+            before,
+            "the dismissing click does not paint"
+        );
+
+        // Reopen, then click the rail: the menu closes and the tool switches.
+        right_click(window, anchor, cx);
+        window.render_frame(cx);
+        window.click("move", cx);
+        window.render_frame(cx);
+        assert!(content.read(cx).brush_menu_for_test(cx).is_none());
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_tool,
+            ToolId::Move,
+            "the click reaches the rail button under the dismissed menu"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn right_click_with_the_move_tool_keeps_the_canvas_menu(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -303,7 +384,11 @@ fn escape_and_click_away_close_the_brush_menu(cx: &mut gpui_kit::TestAppContext)
 
         right_click(window, position, cx);
         window.render_frame(cx);
-        window.click("brush-menu-away", cx);
+        window.click_at(
+            "canvas-hitbox",
+            gpui_kit::point(gpui_kit::px(4.0), gpui_kit::px(4.0)),
+            cx,
+        );
         window.render_frame(cx);
         assert!(
             content.read(cx).brush_menu_for_test(cx).is_none(),

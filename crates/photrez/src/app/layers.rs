@@ -211,11 +211,8 @@ impl App {
     fn report_layer_op(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         match result {
             Ok(()) => self.set_status_error(None, cx),
-            Err(error) => {
-                // The status bar is easy to miss, so a refusal also posts a warn toast.
-                self.set_status_error(Some(error.clone()), cx);
-                self.show_toast(error, crate::state::ToastSeverity::Warn, cx);
-            }
+            // A refusal posts one toast; the status bar is not a second copy.
+            Err(error) => self.show_toast(error, crate::state::ToastSeverity::Warn, cx),
         }
         cx.notify();
     }
@@ -932,8 +929,14 @@ impl App {
     pub(crate) fn adjust_selected_opacity(&mut self, delta: f64, cx: &mut Context<Self>) {
         let result = (|| {
             let (doc_id, layer) = self.selected_layer(cx)?;
+            if layer.locked {
+                return Ok(());
+            }
             let opacity = (layer.opacity + delta).clamp(0.0, 1.0);
-            let ids = self.target_core_ids(cx, &layer.id);
+            let ids = self.unlocked_selected_core_ids(cx, &doc_id, &layer.id);
+            if ids.is_empty() {
+                return Ok(());
+            }
             self.apply_core_command(
                 &doc_id,
                 Command::SetLayersOpacity { ids, opacity },

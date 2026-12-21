@@ -61,7 +61,7 @@ pub fn render(
     window: &gpui_kit::Window,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    h_flex()
+    let mut strip = h_flex()
         .h(px(BAR_H))
         .flex_shrink_0()
         .items_center()
@@ -72,10 +72,73 @@ pub fn render(
         .bg(color::TOPBAR)
         // Inter is required for the measured 89.86px "Baseline" tab width.
         .font_family(ui::FONT_UI)
-        // Let the tab list yield; keep the trailing controls fixed.
-        .child(ui::clip(tab_list(state, tabs, active_id, cx)))
+        // The scroll goes after the clip wrapper, which would override it.
+        .child(ui::clip(tab_list(state, tabs, active_id, cx)).overflow_x_scroll());
+    if tabs.len() >= OVERFLOW_AT {
+        strip = strip.child(overflow_button(state, tabs, active_id, cx));
+    }
+    strip
         .child(new_tab_button(cx))
         .child(ui::pin(cluster(state, window, cx)))
+}
+
+/// Tab count at which the strip offers the full tab list; it scrolls below.
+pub(crate) const OVERFLOW_AT: usize = 6;
+
+/// The compact tab-list dropdown: every open tab, the active one marked.
+fn overflow_button(
+    state: &gpui_kit::Entity<crate::state::AppState>,
+    tabs: &[crate::state::TabRow],
+    active_id: Option<&str>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let open = state.read(cx).open_select == Some("tab-overflow");
+    let active = tabs
+        .iter()
+        .position(|tab| active_id == Some(tab.doc_id.as_str()))
+        .unwrap_or(0);
+    let names: Vec<String> = tabs.iter().map(|tab| tab.name.clone()).collect();
+    let count = tabs.len();
+    let mut button = h_flex()
+        .id("tab-overflow")
+        .test_support()
+        .relative()
+        .w(px(28.0))
+        .h(px(28.0))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS_4))
+        .aria_label(t("menus.items.openTabs"))
+        .hover(|s| s.bg(color::WHITE_45))
+        .on_click(
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+                app.toggle_select("tab-overflow", active, count, window, cx);
+            }),
+        )
+        .child(
+            Icon::default()
+                .data(icons::CHEVRON_DOWN)
+                .size(px(16.0))
+                .text_color(color::ICON),
+        );
+    if open {
+        button = button.child(gpui_kit::deferred(
+            crate::views::option_bar::SelectPanelSurface::new(
+                crate::views::option_bar::controls::floating_options_panel(
+                    "tab-overflow",
+                    &names,
+                    active,
+                    BAR_H + 4.0,
+                    0.0,
+                    210.0,
+                    cx,
+                ),
+                state.read(cx).bounds.select_panel.clone(),
+            ),
+        ));
+    }
+    button
 }
 
 /// Tab roles, keyboard order, and wheel navigation are not implemented.
@@ -84,8 +147,9 @@ fn tab_list(
     tabs: &[crate::state::TabRow],
     active_id: Option<&str>,
     cx: &Context<crate::app::App>,
-) -> Div {
+) -> gpui_kit::Stateful<Div> {
     h_flex()
+        .id("document-tab-list")
         .self_stretch()
         .items_stretch()
         .flex_1()

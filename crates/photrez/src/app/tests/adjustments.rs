@@ -1012,3 +1012,69 @@ fn selected_layer_thumbnail_reuses_the_shared_layer_thumb(cx: &mut gpui_kit::Tes
     })
     .expect("test window remains open");
 }
+
+/// Locked and non-raster layers refuse adjustments: no command, no history.
+#[gpui_kit::test]
+fn adjustments_refuse_locked_and_pixel_less_layers(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Adjustments;
+            });
+            let core = app.active_core_layer_ids_for_test()[0].clone();
+            app.toggle_layer_locked(core, cx);
+        });
+        window.render_frame(cx);
+        let before = super::canvas_input::history_cursor(&content, cx);
+        let bright = slider_bounds(&content, cx, 0);
+        one_delta_drag_track(window, bright, 0.9, cx);
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert_eq!(
+                state.adjustment_brightness, 0.0,
+                "a locked layer keeps its adjustment"
+            );
+        }
+        assert_eq!(
+            super::canvas_input::history_cursor(&content, cx),
+            before,
+            "a locked layer writes no history"
+        );
+
+        content.update(cx, |app, cx| {
+            let core = app.active_core_layer_ids_for_test()[0].clone();
+            app.toggle_layer_locked(core, cx);
+        });
+        super::canvas_input::set_tool(&content, cx, ToolId::Shape, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = super::canvas_input::pixels(&content, cx);
+        super::canvas_input::drag_doc(window, (w, h), (0.5, 0.5), (1.5, 1.5), cx);
+        window.render_frame(cx);
+        assert!(
+            !content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .active_layer_has_pixels,
+            "the Shape layer owns no pixel store"
+        );
+        let before = super::canvas_input::history_cursor(&content, cx);
+        let bright = slider_bounds(&content, cx, 0);
+        one_delta_drag_track(window, bright, 0.9, cx);
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert_eq!(
+                state.adjustment_brightness, 0.0,
+                "a Shape layer has nothing to adjust"
+            );
+        }
+        assert_eq!(
+            super::canvas_input::history_cursor(&content, cx),
+            before,
+            "a Shape layer writes no history"
+        );
+    })
+    .expect("test window remains open");
+}

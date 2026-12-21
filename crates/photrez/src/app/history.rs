@@ -171,6 +171,7 @@ impl App {
         // One bounded preview for the landing state, not one per step.
         self.navigator_preview_suspended = true;
         let result = (|| -> Result<(), String> {
+            self.cancel_text_edit(cx)?;
             let doc_id = self.active_doc_id()?;
             let cursor = |app: &Self| {
                 app.sessions

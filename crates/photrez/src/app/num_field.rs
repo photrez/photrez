@@ -323,8 +323,12 @@ impl App {
     }
 
     pub(crate) fn num_field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        match event.keystroke.key.as_str() {
+        let handled = match event.keystroke.key.as_str() {
             "escape" => {
+                // Only an active edit owns Escape; idle rows leave it to the dialog.
+                if self.state.read(cx).num_field.is_none() {
+                    return false;
+                }
                 self.cancel_num_field(cx);
                 true
             }
@@ -358,7 +362,12 @@ impl App {
                 self.apply_num_field_buffer(cx);
                 true
             }
+        };
+        if handled {
+            // The field owns the key; a dialog's Escape handler must not also run.
+            cx.stop_propagation();
         }
+        handled
     }
 
     fn apply_num_field_buffer(&mut self, cx: &mut Context<Self>) {
@@ -479,6 +488,12 @@ fn num_field_error_prefix(id: &str) -> &'static str {
 /// that only moves focus or ends the edit. One classifier keeps the row-adopt
 /// test and the buffer test from drifting apart.
 fn numeric_key(event: &KeyDownEvent) -> Option<String> {
+    if event.keystroke.modifiers.control
+        || event.keystroke.modifiers.alt
+        || event.keystroke.modifiers.platform
+    {
+        return None;
+    }
     let text = event
         .keystroke
         .key_char
@@ -491,7 +506,8 @@ fn numeric_key(event: &KeyDownEvent) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::num_field_error_prefix;
+    use super::{KeyDownEvent, num_field_error_prefix, numeric_key};
+    use gpui_kit::{Keystroke, Modifiers};
 
     #[test]
     fn every_numeric_field_names_its_own_control_in_errors() {
@@ -505,5 +521,46 @@ mod tests {
         assert_eq!(num_field_error_prefix("prop-r"), "Transform");
         assert_eq!(num_field_error_prefix("print-copies"), "Print");
         assert_eq!(num_field_error_prefix("opt-brush-flow"), "Brush");
+    }
+
+    fn typed(key: &str, modifiers: Modifiers) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers,
+                key: key.to_string(),
+                key_char: Some(key.to_string()),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }
+    }
+
+    /// A shortcut chord is not numeric input; a bare key still is.
+    #[test]
+    fn modified_chords_are_not_numeric_input() {
+        assert_eq!(
+            numeric_key(&typed("5", Modifiers::default())),
+            Some("5".to_string())
+        );
+        for modifiers in [
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+            Modifiers {
+                platform: true,
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(
+                numeric_key(&typed("5", modifiers)),
+                None,
+                "{modifiers:?} must not type"
+            );
+        }
     }
 }

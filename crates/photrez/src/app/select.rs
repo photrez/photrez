@@ -169,8 +169,22 @@ impl App {
                 }
                 "layer-blend" | "tab-export" | "settings-language" | "settings-gpu"
                 | "settings-memory" | "settings-history" | "settings-autosave"
-                | "export-format" => {
+                | "export-format" | "tab-overflow" => {
                     // Applied after the panel closes; see the arms below.
+                }
+                "print-unit" => {
+                    if let Some(code) = ["mm", "cm", "in", "px"].get(index) {
+                        state.print.unit = (*code).to_string();
+                    }
+                    state.print.unit_open = false;
+                }
+                "print-paper" => {
+                    state.print.paper = index;
+                    state.print.paper_open = false;
+                }
+                "print-printer" => {
+                    state.print.printer = index;
+                    state.print.printer_open = false;
                 }
                 "opt-shape-kind" => {
                     state.shape_kind = match index {
@@ -277,6 +291,18 @@ impl App {
         }
         if id == "layer-blend" {
             self.set_selected_blend(index, cx);
+        }
+        if id == "tab-overflow" {
+            let target = self.document_tabs.get(index).cloned();
+            if let Some(target) = target
+                && let Err(error) = self.activate_document(&target, cx)
+            {
+                self.set_status_error(Some(format!("Tab: {error}")), cx);
+            }
+        }
+        if id == "print-printer" {
+            // A new printer driver means the paper list is asked again.
+            self.refresh_print_papers(cx);
         }
         if id == "tab-export" {
             // The quick items open the Export dialog with the format preset;

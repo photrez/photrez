@@ -292,10 +292,93 @@ fn closing_a_clean_tab_activates_the_neighbour_and_dirty_tabs_prompt(
     .expect("test window remains open");
 }
 
+/// `Ctrl+W` in a multi-tab session activates the neighbour tab.
+#[gpui_kit::test]
+fn ctrl_w_on_a_multi_tab_session_activates_the_next_tab(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            open_second_document(app, cx, &directory);
+        });
+        window.press("ctrl-w", cx);
+        window.render_frame(cx);
+        let app = content.read(cx);
+        assert_eq!(app.open_tab_ids_for_test(), vec!["bounded-raster-doc"]);
+        assert_eq!(
+            app.active_tab_id_for_test().as_deref(),
+            Some("bounded-raster-doc")
+        );
+        assert!(
+            app.state_for_test().read(cx).has_document,
+            "a remaining tab keeps the workspace"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The last close drops the transient popovers, crop frame and edit sessions.
+#[gpui_kit::test]
+fn closing_the_last_document_clears_transient_state(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.open_select = Some("layer-blend");
+                state.more_open = true;
+                state.brush_menu = Some((12.0, 34.0));
+                state.selection_flyout_open = true;
+                state.stroke_popover_open = true;
+                state.text_stroke_popover_open = true;
+                state.crop.rect = Some([1.0, 2.0, 3.0, 4.0]);
+                state.crop.ratio_open = true;
+            });
+        });
+        window.press("ctrl-w", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert!(!state.has_document, "the last tab closed");
+        assert!(state.open_select.is_none());
+        assert!(!state.more_open);
+        assert!(state.brush_menu.is_none());
+        assert!(!state.selection_flyout_open);
+        assert!(!state.stroke_popover_open);
+        assert!(!state.text_stroke_popover_open);
+        assert!(state.crop.rect.is_none());
+        assert!(!state.crop.ratio_open);
+    })
+    .expect("test window remains open");
+}
+
+/// A tab switch closes popovers that were addressed to the previous document.
+#[gpui_kit::test]
+fn switching_tabs_closes_transient_popovers(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            open_second_document(app, cx, &directory);
+            app.state_for_test().update(cx, |state, _| {
+                state.open_select = Some("layer-blend");
+                state.more_open = true;
+                state.brush_menu = Some((8.0, 9.0));
+            });
+            app.activate_document("bounded-raster-doc", cx)
+                .expect("the first tab activates");
+            let state = app.state_for_test();
+            let state = state.read(cx);
+            assert!(state.open_select.is_none());
+            assert!(!state.more_open);
+            assert!(state.brush_menu.is_none());
+        });
+    })
+    .expect("test window remains open");
+}
+
 fn press_key(app: &mut App, window: &gpui_kit::Window, cx: &mut gpui_kit::Context<App>, key: &str) {
     press_char(app, window, cx, key, key);
 }
-
 fn press_char(
     app: &mut App,
     window: &gpui_kit::Window,
@@ -463,6 +546,103 @@ fn new_document_form_types_the_name_and_size_and_converts_units(cx: &mut gpui_ki
     .expect("test window remains open");
 }
 
+fn press_chord(
+    app: &mut App,
+    window: &gpui_kit::Window,
+    cx: &mut gpui_kit::Context<App>,
+    key: &str,
+    modifiers: gpui_kit::Modifiers,
+) {
+    let event = gpui_kit::KeyDownEvent {
+        keystroke: gpui_kit::Keystroke {
+            modifiers,
+            key: key.to_string(),
+            key_char: Some(key.to_string()),
+        },
+        is_held: false,
+        prefer_character_input: false,
+    };
+    app.new_document_key(&event, window, cx);
+}
+
+/// Shortcut chords never type into the New Document fields.
+#[gpui_kit::test]
+fn new_document_ignores_shortcut_chords(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| app.open_new_document(cx));
+        window.render_frame(cx);
+        window.click("new-doc-name", cx);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            press_key(app, window, cx, "A");
+            for (key, modifiers) in [
+                (
+                    "a",
+                    gpui_kit::Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "c",
+                    gpui_kit::Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "b",
+                    gpui_kit::Modifiers {
+                        alt: true,
+                        ..Default::default()
+                    },
+                ),
+            ] {
+                press_chord(app, window, cx, key, modifiers);
+            }
+        });
+        window.render_frame(cx);
+        let form = content
+            .read(cx)
+            .new_document_form_for_test(cx)
+            .expect("the dialog owns a form");
+        assert_eq!(form.name, "New ProjectA", "only the bare key typed");
+    })
+    .expect("test window remains open");
+}
+
+/// Shortcut chords never type into the Resize Canvas fields.
+#[gpui_kit::test]
+fn resize_ignores_shortcut_chords(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.open_menu = Some(crate::state::MenuId::Image);
+            });
+        });
+        window.render_frame(cx);
+        window.click("menu-resize-canvas", cx);
+        window.render_frame(cx);
+        window.click("resize-width", cx);
+        window.render_frame(cx);
+        let before = content.read(cx).resize_fields_for_test(cx);
+        for chord in ["ctrl-a", "ctrl-c", "alt-b"] {
+            window.press(chord, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                content.read(cx).resize_fields_for_test(cx),
+                before,
+                "{chord} must not insert into the resize field"
+            );
+        }
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn new_document_transparent_background_starts_with_an_empty_layer(
     cx: &mut gpui_kit::TestAppContext,
@@ -555,6 +735,47 @@ fn escape_closes_an_open_dropdown_before_the_dialog(cx: &mut gpui_kit::TestAppCo
     .expect("test window remains open");
 }
 
+/// A click on empty shell space dismisses an open dropdown.
+#[gpui_kit::test]
+fn clicking_the_new_document_shell_closes_its_dropdown(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| app.open_new_document(cx));
+        window.render_frame(cx);
+        window.click("new-doc-unit", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .new_document_form_for_test(cx)
+                .is_some_and(|form| form.unit_open),
+            "the unit select opens"
+        );
+        window.click_at(
+            "new-doc-shell",
+            gpui_kit::Point {
+                x: gpui_kit::px(6.0),
+                y: gpui_kit::px(10.0),
+            },
+            cx,
+        );
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(
+            state.new_document.as_ref().map(|form| form.unit_open),
+            Some(false),
+            "the shell click dismisses the open list"
+        );
+        assert_eq!(
+            state.active_dialog,
+            Some(crate::state::DialogId::NewDocument),
+            "the dialog itself stays open"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn edit_menu_rows_run_real_commands(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -623,6 +844,40 @@ fn dropped_project_paths_open_as_tabs(cx: &mut gpui_kit::TestAppContext) {
                 vec!["bounded-raster-doc".to_string(), "multi-doc".to_string()]
             );
             assert_eq!(app.active_tab_id_for_test().as_deref(), Some("multi-doc"));
+        });
+    })
+    .expect("test window remains open");
+}
+
+/// A drop behind a modal opens nothing and clears the staged paths.
+#[gpui_kit::test]
+fn a_drop_is_ignored_while_a_modal_owns_input(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let dropped = directory.path().join("dropped-modal.ptz");
+    std::fs::write(&dropped, super::commands::multi_layer_archive_with(false))
+        .expect("dropped archive is written");
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.file_io
+                .clone()
+                .expect("file boundary is open")
+                .approve_path(&dropped)
+                .expect("dropped path is approved");
+            app.state_for_test().update(cx, |state, _| {
+                state.active_dialog = Some(crate::state::DialogId::Export);
+            });
+            app.stage_dropped_paths(vec![dropped.clone()], gpui_kit::Point::default());
+            app.submit_dropped_paths(cx);
+            assert_eq!(
+                app.open_tab_ids_for_test(),
+                vec!["bounded-raster-doc".to_string()],
+                "a modal drop opens no tab"
+            );
+            assert!(
+                app.dropped_paths.is_empty(),
+                "the ignored drop does not stay staged"
+            );
         });
     })
     .expect("test window remains open");

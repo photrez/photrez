@@ -275,6 +275,90 @@ fn escape_dismisses_settings_and_about(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+/// Escape reaches Export and Print, closing an open Print dropdown first.
+#[gpui_kit::test]
+fn escape_dismisses_export_and_print_and_print_close_clears_its_dropdown(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let open_file_row = |window: &mut gpui_kit::Window,
+                             content: &Entity<App>,
+                             row: &'static str,
+                             cx: &mut gpui_kit::App| {
+            content.update(cx, |app, cx| {
+                app.state_for_test().update(cx, |state, _| {
+                    state.open_menu = Some(crate::state::MenuId::File);
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(row, cx);
+            window.render_frame(cx);
+        };
+
+        open_file_row(window, &content, "menu-file-export", cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::Export)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            None,
+            "Escape closes Export"
+        );
+
+        open_file_row(window, &content, "menu-file-print", cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::Print)
+        );
+        window.click("print-unit", cx);
+        window.render_frame(cx);
+        assert!(
+            content.read(cx).state_for_test().read(cx).print.unit_open,
+            "the unit list opens"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert!(!state.print.unit_open, "the first Escape closes the list");
+            assert_eq!(
+                state.active_dialog,
+                Some(crate::state::DialogId::Print),
+                "the dialog stays"
+            );
+        }
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            None,
+            "the second Escape closes Print"
+        );
+
+        open_file_row(window, &content, "menu-file-print", cx);
+        window.click("print-unit", cx);
+        window.render_frame(cx);
+        window.click("dialog-close", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(
+            state.active_dialog, None,
+            "the close button dismisses Print"
+        );
+        assert!(
+            !state.print.unit_open,
+            "the close button clears the open dropdown"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// The About dialog mounts through the Help menu with its two link
 /// buttons and the crate version, and its footer/inline close both dismiss it.
 #[gpui_kit::test]

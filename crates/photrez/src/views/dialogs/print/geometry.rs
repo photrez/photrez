@@ -1,17 +1,19 @@
 //! The paper-preview maths: how big the page is on screen and where the
 //! document lands on it.
 
-/// A 440 px tall page keeps the paper's ratio. The document is fitted to the
-/// margins, or to the fitted size scaled by the chosen percentage, and is never
-/// drawn smaller than 8 px.
+/// The paper preview in pixels plus the document's physical millimetres.
+#[derive(Clone, Copy)]
 pub(super) struct PagePreview {
     pub(super) page_w: f32,
     pub(super) page_h: f32,
-    pub(super) doc_scale: f32,
+    pub(super) page_mm: (f64, f64),
     pub(super) doc_px_w: f32,
     pub(super) doc_px_h: f32,
     pub(super) doc_x: f32,
     pub(super) doc_y: f32,
+    pub(super) fit_mm: f64,
+    pub(super) width_mm: f64,
+    pub(super) height_mm: f64,
 }
 
 pub(super) fn page_preview(
@@ -22,31 +24,39 @@ pub(super) fn page_preview(
     scale_to_fit: bool,
     scale: u32,
 ) -> PagePreview {
-    let (doc_w, doc_h) = doc_px;
+    let (doc_w, doc_h) = (f64::from(doc_px.0), f64::from(doc_px.1));
     let page_h = 440.0_f32;
     let page_w = page_h * (page_mm.0 as f32) / (page_mm.1 as f32);
-    let fit = ((page_w - 2.0 * margins as f32) / doc_w as f32)
-        .min((page_h - 2.0 * margins as f32) / doc_h as f32);
-    let doc_scale = if scale_to_fit {
-        fit
+    let mm_to_px = f64::from(page_h) / page_mm.1;
+    let available_w = (page_mm.0 - 2.0 * margins).max(0.1);
+    let available_h = (page_mm.1 - 2.0 * margins).max(0.1);
+    let fit_mm = (available_w / doc_w).min(available_h / doc_h);
+    let factor = if scale_to_fit {
+        1.0
     } else {
-        fit * (scale as f32 / 100.0)
+        f64::from(scale) / 100.0
     };
-    let doc_px_w = (doc_w as f32 * doc_scale).max(8.0);
-    let doc_px_h = (doc_h as f32 * doc_scale).max(8.0);
+    let mm_per_px = fit_mm * factor;
+    let width_mm = doc_w * mm_per_px;
+    let height_mm = doc_h * mm_per_px;
+    let doc_px_w = ((width_mm * mm_to_px) as f32).max(8.0);
+    let doc_px_h = ((height_mm * mm_to_px) as f32).max(8.0);
     let (doc_x, doc_y) = if center {
         ((page_w - doc_px_w) / 2.0, (page_h - doc_px_h) / 2.0)
     } else {
-        (margins as f32, margins as f32)
+        ((margins * mm_to_px) as f32, (margins * mm_to_px) as f32)
     };
     PagePreview {
         page_w,
         page_h,
-        doc_scale,
+        page_mm,
         doc_px_w,
         doc_px_h,
         doc_x,
         doc_y,
+        fit_mm,
+        width_mm,
+        height_mm,
     }
 }
 
@@ -54,16 +64,28 @@ pub(super) fn page_preview(
 mod tests {
     use super::page_preview;
 
-    /// A4 portrait is narrow for an 800x600 page, so the width is the axis that
-    /// runs out first: the fitted document spans the page minus both margins.
+    /// The width axis binds for 800x600 on A4, in millimetres converted to px.
     #[test]
     fn the_fit_uses_the_binding_axis_and_keeps_the_ratio() {
         let p = page_preview((210.0, 297.0), (800, 600), 5.0, false, true, 100);
         assert_eq!(p.page_h, 440.0);
-        assert!((p.doc_px_w - (p.page_w - 10.0)).abs() < 1e-3);
+        let mm_to_px = 440.0 / 297.0;
+        assert!((f64::from(p.doc_px_w) - 200.0 * mm_to_px).abs() < 1e-3);
         assert!((p.doc_px_h / p.doc_px_w - 600.0 / 800.0).abs() < 1e-4);
-        assert_eq!(p.doc_x, 5.0);
-        assert_eq!(p.doc_y, 5.0);
+        assert!((f64::from(p.doc_x) - 5.0 * mm_to_px).abs() < 1e-4);
+        assert!((f64::from(p.doc_y) - 5.0 * mm_to_px).abs() < 1e-4);
+    }
+
+    /// The physical size is documented in millimetres, not preview pixels.
+    #[test]
+    fn the_physical_size_is_reported_in_millimetres() {
+        let p = page_preview((210.0, 297.0), (800, 600), 5.0, true, true, 100);
+        assert!((p.width_mm - 200.0).abs() < 1e-6);
+        assert!((p.height_mm - 150.0).abs() < 1e-6);
+        let half = page_preview((210.0, 297.0), (800, 600), 5.0, true, false, 50);
+        assert!((half.width_mm - 100.0).abs() < 1e-6);
+        assert!((half.height_mm - 75.0).abs() < 1e-6);
+        assert!((half.doc_px_w - p.doc_px_w * 0.5).abs() < 1e-3);
     }
 
     /// A tall document on the same paper is limited by the page height instead,
@@ -71,8 +93,10 @@ mod tests {
     #[test]
     fn a_tall_document_is_limited_by_height_and_centering_splits_the_rest() {
         let p = page_preview((210.0, 297.0), (200, 800), 5.0, true, true, 100);
-        assert!((p.doc_px_h - (p.page_h - 10.0)).abs() < 1e-3);
-        assert!((p.doc_x - (p.page_w - p.doc_px_w) / 2.0).abs() < 1e-4);
+        assert!((p.height_mm - 287.0).abs() < 1e-6);
+        assert!(
+            (f64::from(p.doc_x) - (f64::from(p.page_w) - f64::from(p.doc_px_w)) / 2.0).abs() < 1e-4
+        );
         assert!(p.doc_x > 5.0);
     }
 
@@ -84,7 +108,17 @@ mod tests {
         let landscape = page_preview((297.0, 210.0), (800, 600), 5.0, true, true, 100);
         assert!(landscape.page_w > portrait.page_w);
         let half = page_preview((210.0, 297.0), (800, 600), 5.0, true, false, 50);
-        assert!((half.doc_scale - portrait.doc_scale * 0.5).abs() < 1e-5);
         assert!((half.doc_px_w - portrait.doc_px_w * 0.5).abs() < 1e-3);
+        assert!((half.doc_px_w - portrait.doc_px_w * 0.5).abs() < 1e-3);
+    }
+
+    /// The reported case: 800x600 on A4 at Scale to Fit is 200 x 150 mm, ~102 PPI.
+    #[test]
+    fn a4_scale_to_fit_reports_the_true_physical_size() {
+        let p = page_preview((210.0, 297.0), (800, 600), 5.0, true, true, 100);
+        let ppi = super::super::quality::effective_ppi((800.0, 600.0), (p.width_mm, p.height_mm));
+        assert_eq!(ppi, 102);
+        let landscape = page_preview((297.0, 210.0), (800, 600), 5.0, true, true, 100);
+        assert!((landscape.height_mm - 200.0).abs() < 1e-6);
     }
 }

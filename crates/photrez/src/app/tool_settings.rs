@@ -569,6 +569,29 @@ impl App {
         cx.notify();
     }
 
+    /// The selected layer only accepts adjustments when unlocked and raster.
+    pub(crate) fn selected_adjustable_layer(
+        &self,
+        cx: &Context<Self>,
+    ) -> Result<(String, photrez_core::document::content::PtzLayer), String> {
+        let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
+        if layer.locked {
+            return Err("the layer is locked".to_string());
+        }
+        // The target's own pixel store: the projected flag can lag a selection.
+        let has_pixels = self.sessions.get(&doc_id).is_some_and(|session| {
+            session
+                .loaded_document()
+                .document
+                .get_layer(&layer.id)
+                .is_some()
+        });
+        if !has_pixels {
+            return Err("the layer has no pixels to adjust".to_string());
+        }
+        Ok((doc_id, layer))
+    }
+
     /// Adjustments panel sliders write one channel, clamped to -100..=100.
     pub(crate) fn set_selected_adjustment(
         &mut self,
@@ -576,7 +599,7 @@ impl App {
         value: f64,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
+        let (doc_id, layer) = self.selected_adjustable_layer(cx)?;
         let mut adjustment = layer.basic_adjustment.clone().unwrap_or_default();
         let value = value.clamp(-100.0, 100.0);
         let channel_value = adjustment_channel_mut(&mut adjustment, channel);
@@ -603,7 +626,7 @@ impl App {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
+        let (doc_id, layer) = self.selected_adjustable_layer(cx)?;
         self.apply_core_command(
             &doc_id,
             Command::SetAdjustment {

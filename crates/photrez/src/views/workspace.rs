@@ -251,9 +251,27 @@ pub(crate) fn render(
     });
 
     // Outer BG fill — full window, the editor background (`#171717`).
+    let brush_away_state = state.clone();
     v_flex()
         .size_full()
         .bg(color::BG)
+        .on_mouse_down(
+            gpui_kit::MouseButton::Left,
+            cx.listener(move |app, event: &gpui_kit::MouseDownEvent, _window, cx| {
+                if brush_away_state.read(cx).brush_menu.is_none() {
+                    return;
+                }
+                let inside = brush_away_state
+                    .read(cx)
+                    .bounds
+                    .brush_menu_panel
+                    .get()
+                    .is_some_and(|bounds| bounds.contains(&event.position));
+                if !inside {
+                    app.close_brush_menu(cx);
+                }
+            }),
+        )
         .child(
             // AppTitleBar — 46px (title bar)
             div()
@@ -436,6 +454,7 @@ pub(crate) fn render(
                 zoom_percent,
                 document_size,
                 active_tool,
+                selection_shape,
                 selected_layer_name.as_deref(),
                 autosave_status,
                 frame,
@@ -527,6 +546,7 @@ pub(crate) fn render(
                     state,
                     picker_focus,
                     Rc::clone(&color_picker_capture),
+                    window.viewport_size(),
                     cx,
                 ))
             },

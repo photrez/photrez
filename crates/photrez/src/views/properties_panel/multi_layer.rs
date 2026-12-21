@@ -7,7 +7,7 @@ pub(super) fn multi_layers_section(
     state: &gpui_kit::Entity<crate::state::AppState>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let (count, names, bounds) = {
+    let (count, names, bounds, position_editable) = {
         let s = state.read(cx);
         let names: Vec<String> = s
             .layers
@@ -15,8 +15,17 @@ pub(super) fn multi_layers_section(
             .filter(|row| s.selected_layers.contains(&row.id))
             .map(|row| row.name.clone())
             .collect();
-        (names.len(), names.join(", "), s.multi_bounds)
+        let position_editable =
+            position_editable_count(&s.layers, &s.layer_flags, &s.selected_layers);
+        (
+            names.len(),
+            names.join(", "),
+            s.multi_bounds,
+            position_editable,
+        )
     };
+    let align_enabled = position_editable >= 1;
+    let distribute_enabled = position_editable >= 3;
     let bound_string = |value: f64| format!("{}", (value * 10.0).round() / 10.0);
 
     let mut panel = v_flex().w_full().flex_shrink_0().child(
@@ -125,7 +134,7 @@ pub(super) fn multi_layers_section(
     }
 
     let align_button = |id: &'static str, icon: &'static [u8], mode: u8| {
-        multi_icon_button(id, icon, cx, move |app, cx| {
+        multi_icon_button(id, icon, align_enabled, cx, move |app, cx| {
             app.align_selected_layers(mode, cx)
         })
     };
@@ -165,6 +174,7 @@ pub(super) fn multi_layers_section(
                             "prop-distribute-h",
                             icons::DISTRIBUTE_H,
                             &String::from(t!("properties.distributeH")),
+                            distribute_enabled,
                             cx,
                             |app, cx| app.distribute_selected_layers(true, cx),
                         ))
@@ -172,6 +182,7 @@ pub(super) fn multi_layers_section(
                             "prop-distribute-v",
                             icons::DISTRIBUTE_V,
                             &String::from(t!("properties.distributeV")),
+                            distribute_enabled,
                             cx,
                             |app, cx| app.distribute_selected_layers(false, cx),
                         )),
@@ -226,13 +237,27 @@ pub(super) fn multi_layers_section(
     )
 }
 
+/// Selected layers that accept a position edit; Align needs one, Distribute three.
+fn position_editable_count(
+    rows: &[crate::state::LayerRow],
+    flags: &[crate::state::LayerFlags],
+    selected: &[u64],
+) -> usize {
+    rows.iter()
+        .filter(|row| selected.contains(&row.id))
+        .filter_map(|row| flags.get(row.id as usize))
+        .filter(|flags| !flags.locked && !flags.lock_position && !flags.is_background)
+        .count()
+}
+
 fn multi_icon_button(
     id: &'static str,
     icon: &'static [u8],
+    enabled: bool,
     cx: &Context<crate::app::App>,
     action: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) -> Result<(), String> + 'static,
 ) -> impl IntoElement {
-    div()
+    let mut button = div()
         .id(id)
         .test_support()
         .flex_1()
@@ -243,8 +268,9 @@ fn multi_icon_button(
         .rounded(px(R3))
         .border(px(1.0))
         .border_color(color::DIVIDER)
-        .bg(color::FIELD)
-        .on_click(
+        .bg(color::FIELD);
+    if enabled {
+        button = button.on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 let result = action(app, cx);
                 match result {
@@ -252,23 +278,27 @@ fn multi_icon_button(
                     Err(error) => app.set_status_error(Some(format!("Properties: {error}")), cx),
                 }
             }),
-        )
-        .child(
-            Icon::default()
-                .data(icon)
-                .size(px(14.0))
-                .text_color(color::TEXT_DIM),
-        )
+        );
+    } else {
+        button = button.opacity(0.4);
+    }
+    button.child(
+        Icon::default()
+            .data(icon)
+            .size(px(14.0))
+            .text_color(color::TEXT_DIM),
+    )
 }
 
 fn multi_text_button(
     id: &'static str,
     icon: &'static [u8],
     label: &str,
+    enabled: bool,
     cx: &Context<crate::app::App>,
     action: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) -> Result<(), String> + 'static,
 ) -> impl IntoElement {
-    h_flex()
+    let mut button = h_flex()
         .id(id)
         .test_support()
         .flex_1()
@@ -283,8 +313,9 @@ fn multi_text_button(
         .text_size(px(11.0))
         .font_family(ui::FONT_UI)
         .font_weight(FontWeight(500.))
-        .text_color(color::TEXT_DIM)
-        .on_click(
+        .text_color(color::TEXT_DIM);
+    if enabled {
+        button = button.on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 let result = action(app, cx);
                 match result {
@@ -292,7 +323,11 @@ fn multi_text_button(
                     Err(error) => app.set_status_error(Some(format!("Properties: {error}")), cx),
                 }
             }),
-        )
+        );
+    } else {
+        button = button.opacity(0.4);
+    }
+    button
         .child(
             Icon::default()
                 .data(icon)
@@ -300,4 +335,53 @@ fn multi_text_button(
                 .text_color(color::TEXT_DIM),
         )
         .child(label.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::position_editable_count;
+    use crate::state::{LayerFlags, LayerRow};
+
+    fn row(id: u64) -> LayerRow {
+        LayerRow {
+            id,
+            name: format!("Layer {id}"),
+            core_id: Some(format!("core-{id}")),
+        }
+    }
+
+    fn layer_flags(locked: bool, lock_position: bool, is_background: bool) -> LayerFlags {
+        LayerFlags {
+            visible: true,
+            locked,
+            has_adjustments: false,
+            lock_transparency: false,
+            lock_position,
+            lock_rotation: false,
+            is_background,
+            is_text: false,
+        }
+    }
+
+    /// Only unlocked, position-free, non-Background selected layers count.
+    #[test]
+    fn the_align_gate_counts_only_position_editable_selected_layers() {
+        let rows = [row(0), row(1), row(2), row(3)];
+        let flags = [
+            layer_flags(false, false, false),
+            layer_flags(true, false, false),
+            layer_flags(false, true, false),
+            layer_flags(false, false, true),
+        ];
+        assert_eq!(position_editable_count(&rows, &flags, &[0, 1, 2, 3]), 1);
+        assert_eq!(position_editable_count(&rows, &flags, &[1, 2, 3]), 0);
+        assert_eq!(position_editable_count(&rows, &flags, &[0, 1, 2]), 1);
+        let all_free = [
+            layer_flags(false, false, false),
+            layer_flags(false, false, false),
+            layer_flags(false, false, false),
+            layer_flags(false, false, false),
+        ];
+        assert_eq!(position_editable_count(&rows, &all_free, &[0, 1, 2]), 3);
+    }
 }

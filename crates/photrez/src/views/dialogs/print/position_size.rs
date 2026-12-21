@@ -27,7 +27,7 @@ pub(super) fn position_size(
     scale_focus: Option<gpui_kit::FocusHandle>,
     doc_w: u32,
     doc_h: u32,
-    doc_scale: f32,
+    preview: PagePreview,
     sizes: PaperSizes,
     num_field: Option<crate::state::NumFieldSession>,
     cx: &Context<crate::app::App>,
@@ -35,6 +35,42 @@ pub(super) fn position_size(
     // Position and Size: the header carries the unit select.
     let position_state = state.clone();
     let unit_state = state.clone();
+    let mut unit_field = div().relative().w(px(120.0)).child(
+        field(
+            "print-unit",
+            unit_label(&unit),
+            cx,
+            move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                unit_state.update(cx, |state, _| {
+                    state.print.unit_open = !state.print.unit_open
+                });
+                cx.notify();
+            },
+        )
+        .into_any_element(),
+    );
+    if unit_open {
+        let options: Vec<String> = ["mm", "cm", "in", "px"]
+            .iter()
+            .map(|code| unit_label(code))
+            .collect();
+        let active = ["mm", "cm", "in", "px"]
+            .iter()
+            .position(|code| *code == unit)
+            .unwrap_or(0);
+        unit_field = unit_field.child(gpui_kit::deferred(
+            crate::views::option_bar::controls::floating_options_panel(
+                "print-unit",
+                &options,
+                active,
+                30.0,
+                0.0,
+                120.0,
+                cx,
+            ),
+        ));
+    }
     let position_header = h_flex()
         .id("print-position-header")
         .test_support()
@@ -69,62 +105,40 @@ pub(super) fn position_size(
                         .child(String::from(t!("dialogs.print.positionAndSize"))),
                 ),
         )
-        .child(
-            div().w(px(120.0)).child(
-                field(
-                    "print-unit",
-                    unit_label(&unit),
-                    cx,
-                    move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
-                        cx.stop_propagation();
-                        unit_state.update(cx, |state, _| {
-                            state.print.unit_open = !state.print.unit_open
-                        });
-                        cx.notify();
-                    },
-                )
-                .into_any_element(),
-            ),
-        );
+        .child(unit_field);
     inspector = inspector.child(position_header);
 
     if position_open {
-        if unit_open {
-            let mut list = v_flex().w_full().gap(px(2.0)).pb(px(4.0));
-            for code in ["mm", "cm", "in", "px"] {
-                let pick = state.clone();
-                list = list.child(
-                    div()
-                        .id(format!("print-unit-{code}"))
-                        .test_support()
-                        .h(px(22.0))
-                        .px(px(8.0))
-                        .flex()
-                        .items_center()
-                        .rounded(px(3.0))
-                        .text_size(px(11.0))
-                        .text_color(if unit == code {
-                            color::ACCENT
-                        } else {
-                            color::TEXT
-                        })
-                        .on_click(cx.listener(
-                            move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
-                                cx.stop_propagation();
-                                pick.update(cx, |state, _| {
-                                    state.print.unit = code.to_string();
-                                    state.print.unit_open = false;
-                                });
-                                cx.notify();
-                            },
-                        ))
-                        .child(unit_label(code)),
-                );
-            }
-            inspector = inspector.child(list);
-        }
-
         let paper_state = state.clone();
+        let mut paper_field = div().relative().flex_1().child(field(
+            "print-paper",
+            paper_label(paper, &sizes),
+            cx,
+            move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                paper_state.update(cx, |state, _| {
+                    state.print.paper_open = !state.print.paper_open
+                });
+                cx.notify();
+            },
+        ));
+        if paper_open {
+            let options: Vec<String> = PRINT_PAPERS
+                .iter()
+                .map(|(name, _, w, h)| format!("{name} ({w:.0} \u{00d7} {h:.0} mm)"))
+                .collect();
+            paper_field = paper_field.child(gpui_kit::deferred(
+                crate::views::option_bar::controls::floating_options_panel(
+                    "print-paper",
+                    &options,
+                    paper,
+                    30.0,
+                    0.0,
+                    210.0,
+                    cx,
+                ),
+            ));
+        }
         inspector = inspector.child(
             h_flex()
                 .w_full()
@@ -132,18 +146,7 @@ pub(super) fn position_size(
                 .gap(px(8.0))
                 .h(px(ROW_H))
                 .child(label(&String::from(t!("dialogs.print.paperSize"))))
-                .child(div().flex_1().child(field(
-                    "print-paper",
-                    paper_label(paper, &sizes),
-                    cx,
-                    move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
-                        cx.stop_propagation();
-                        paper_state.update(cx, |state, _| {
-                            state.print.paper_open = !state.print.paper_open
-                        });
-                        cx.notify();
-                    },
-                ))),
+                .child(paper_field),
         );
         // What the driver itself reports. An empty answer needs no extra row:
         // the field's own tail already says the paper is not listed.
@@ -187,47 +190,8 @@ pub(super) fn position_size(
                     .into_any_element(),
             ),
         };
-        if paper_open {
-            let mut list = v_flex().w_full().gap(px(2.0)).pb(px(4.0));
-            for (index, (name, _, w, h)) in PRINT_PAPERS.iter().enumerate() {
-                let pick = state.clone();
-                list = list.child(
-                    div()
-                        .id(format!("print-paper-{index}"))
-                        .test_support()
-                        .h(px(22.0))
-                        .px(px(8.0))
-                        .flex()
-                        .items_center()
-                        .rounded(px(3.0))
-                        .text_size(px(11.0))
-                        .text_color(if index == paper {
-                            color::ACCENT
-                        } else {
-                            color::TEXT
-                        })
-                        .on_click(cx.listener(
-                            move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
-                                cx.stop_propagation();
-                                pick.update(cx, |state, _| {
-                                    state.print.paper = index;
-                                    state.print.paper_open = false;
-                                });
-                                cx.notify();
-                            },
-                        ))
-                        .child(format!("{name} ({w:.0} \u{00d7} {h:.0} mm)")),
-                );
-            }
-            inspector = inspector.child(list);
-            // The driver's answer goes under the presets, inside the open list.
-            // These rows carry no click: the dialog prints the paper picked from
-            // the preset list, so this is the printer's own report, not a second
-            // control. Keeping it here also holds the inspector's fixed height,
-            // because a driver can name many sizes.
-            if let Some(report) = report {
-                inspector = inspector.child(report);
-            }
+        if paper_open && let Some(report) = report {
+            inspector = inspector.child(report);
         }
 
         inspector = inspector.child(
@@ -385,19 +349,13 @@ pub(super) fn position_size(
                 ),
         );
 
-        let width_mm = doc_w as f64 * doc_scale as f64 * 25.4 / PRINT_PPI;
-        let height_mm = doc_h as f64 * doc_scale as f64 * 25.4 / PRINT_PPI;
+        let (width_mm, height_mm) = (preview.width_mm, preview.height_mm);
         // The printed size at 100 % scale, already in the shown unit. `to_unit`
         // is a pure scale, so a typed size divides by this basis to get the
         // percentage back and needs no second conversion.
-        let fit = if scale_to_fit {
-            doc_scale as f64
-        } else {
-            doc_scale as f64 * 100.0 / scale as f64
-        };
         let basis = (
-            to_unit(doc_w as f64 * fit * 25.4 / PRINT_PPI, &unit),
-            to_unit(doc_h as f64 * fit * 25.4 / PRINT_PPI, &unit),
+            to_unit(doc_w as f64 * preview.fit_mm, &unit),
+            to_unit(doc_h as f64 * preview.fit_mm, &unit),
         );
         // The field seeds the one decimal it shows, so opening it does not type
         // a longer number than the row can display.

@@ -3,7 +3,7 @@
 //! models, and every surface re-derives them instead of leaving the previous
 //! colour's text behind.
 //!
-//! The picker lists hue/saturation/brightness and red/green/blue at the same
+//! The picker lists hue/saturation/brightness and the RGB triple at the same
 //! time, so these tests drive the live session and read the column through the
 //! view's own derivation. The colours are chosen so the two models print
 //! different numbers: a pure hue, a mid grey and a low-saturation colour.
@@ -203,6 +203,35 @@ fn a_hue_strip_drag_rederives_both_models_and_the_hex_field(cx: &mut gpui_kit::T
         assert!(
             window.find("color-picker").visible(),
             "both surfaces stay inside one open picker"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Shortcut chords never type into the hex buffer: only a bare character does.
+#[gpui_kit::test]
+fn modified_chords_leave_the_hex_buffer_alone(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("fg-swatch", cx);
+        window.render_frame(cx);
+        let before = printed_hex(&content, cx);
+        for chord in ["ctrl-a", "ctrl-c", "alt-b", "ctrl-shift-x"] {
+            window.press(chord, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                printed_hex(&content, cx),
+                before,
+                "{chord} must not insert into the hex field"
+            );
+        }
+        window.press("f", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            printed_hex(&content, cx),
+            "f",
+            "a bare hex digit still replaces the full buffer"
         );
     })
     .expect("test window remains open");

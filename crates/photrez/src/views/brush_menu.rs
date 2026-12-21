@@ -22,7 +22,7 @@ const MENU_H: f32 = 260.0;
 const PAD: f32 = 12.0;
 const GAP: f32 = 12.0;
 const BLOCK_GAP: f32 = 4.0;
-const SLIDER_H: f32 = 14.0;
+const SLIDER_H: f32 = 18.0;
 const BTN_TEXT: f32 = 10.0;
 const BTN_PX: f32 = 8.0;
 const BTN_PY: f32 = 4.0;
@@ -71,9 +71,6 @@ pub(crate) fn render(
         }
     };
 
-    let close = cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-        app.close_brush_menu(cx);
-    });
     let stop = cx.listener(|_app, _: &gpui_kit::ClickEvent, _window, cx| {
         cx.stop_propagation();
     });
@@ -227,6 +224,7 @@ pub(crate) fn render(
         .border_color(color::FIELD_BORDER)
         .bg(color::PANEL)
         .p(px(PAD))
+        .occlude()
         // Large drop shadow: 0 20px 25px -5px / 0 8px 10px -6px at 10% black.
         // GPUI has no spread, so only the offsets and blurs carry over.
         .shadow(vec![
@@ -271,13 +269,8 @@ pub(crate) fn render(
     v_flex()
         .absolute()
         .inset(px(0.0))
-        .child(
-            div()
-                .id("brush-menu-away")
-                .test_support()
-                .absolute()
-                .inset(px(0.0))
-                .on_click(close),
-        )
-        .child(panel)
+        .child(crate::views::option_bar::SelectPanelSurface::new(
+            panel,
+            state.read(cx).bounds.brush_menu_panel.clone(),
+        ))
 }

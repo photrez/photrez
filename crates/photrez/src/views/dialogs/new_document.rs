@@ -258,6 +258,7 @@ fn new_doc_select(
             .border_1()
             .border_color(color::FIELD_BORDER)
             .bg(color::PANEL)
+            .occlude()
             .shadow(vec![
                 BoxShadow::new(px(0.0), px(8.0), hsla(0.0, 0.0, 0.0, 0.5)).blur_radius(px(20.0)),
             ]);
@@ -646,8 +647,9 @@ pub(super) fn new_document_shell(
     dialog: crate::state::DialogId,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
-    let stop = cx.listener(|_app, _: &gpui_kit::ClickEvent, _window, cx| {
+    let stop = cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
         cx.stop_propagation();
+        app.dismiss_new_document_panel(cx);
     });
     v_flex()
         .id("new-doc-shell")

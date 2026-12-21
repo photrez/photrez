@@ -128,6 +128,11 @@ impl App {
                 return;
             }
         }
+        if self.state.read(cx).brush_menu.is_some() {
+            // Reaching the canvas closes the menu without painting.
+            self.close_brush_menu(cx);
+            return;
+        }
         if self.begin_pan(event, cx) {
             return;
         }

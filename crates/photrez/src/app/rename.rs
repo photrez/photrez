@@ -30,6 +30,8 @@ impl App {
         else {
             return;
         };
+        #[cfg(feature = "agent-bridge")]
+        self.record_displaced_consent(cx);
         self.state.update(cx, |state, _| {
             state.rename_layer = Some(RenameSession {
                 layer_id,
@@ -46,6 +48,7 @@ impl App {
             state.rename_layer = None;
             state.active_dialog = None;
         });
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
     }
 
@@ -74,6 +77,12 @@ impl App {
                 true
             }
             _ => {
+                if event.keystroke.modifiers.control
+                    || event.keystroke.modifiers.alt
+                    || event.keystroke.modifiers.platform
+                {
+                    return false;
+                }
                 let text = event
                     .keystroke
                     .key_char
@@ -118,6 +127,7 @@ impl App {
             state.rename_layer = None;
             state.active_dialog = None;
         });
+        self.maybe_show_pending_bridge_consent(cx);
         if unchanged {
             return Ok(());
         }

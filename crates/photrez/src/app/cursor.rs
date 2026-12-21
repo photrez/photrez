@@ -48,9 +48,7 @@ mod imp {
     static CURSORS: OnceLock<[Option<HCURSOR>; DIRECTIONS]> = OnceLock::new();
     static ARROW: OnceLock<Option<HCURSOR>> = OnceLock::new();
 
-    /// RT_CURSOR resources for eyedropper, bucket, and crop tool icons.
-    /// icon rather than a crosshair. Each record is a LOCALHEADER plus a
-    /// 32x32 32bpp DIB, drawn from the app's own tool glyphs.
+    /// RT_CURSOR resources for the eyedropper and bucket tool icons.
     const TOOL_COUNT: usize = 3;
     const TOOL_RESOURCE_LEN: usize = TOOL_COUNT * RECORD_LEN;
     #[repr(align(8))]
@@ -131,16 +129,26 @@ mod imp {
 
     #[cfg(not(test))]
     fn tool_cursor_for(index: u8) -> Option<HCURSOR> {
-        if index == super::CURSOR_CROSSHAIR || index == super::CURSOR_IBEAM {
-            let id = if index == super::CURSOR_CROSSHAIR {
-                32515 // IDC_CROSS
-            } else {
-                32513 // IDC_IBEAM
-            };
+        let system = match index {
+            super::CURSOR_CROSSHAIR => Some(32515),   // IDC_CROSS
+            super::CURSOR_IBEAM => Some(32513),       // IDC_IBEAM
+            super::CURSOR_OPEN_HAND => Some(32649),   // IDC_HAND
+            super::CURSOR_GRABBING => Some(32649),    // IDC_HAND
+            super::CURSOR_NOT_ALLOWED => Some(32648), // IDC_NO
+            super::CURSOR_RESIZE_NS => Some(32645),   // IDC_SIZENS
+            super::CURSOR_RESIZE_EW => Some(32644),   // IDC_SIZEWE
+            super::CURSOR_RESIZE_NWSE => Some(32642), // IDC_SIZENWSE
+            super::CURSOR_RESIZE_NESW => Some(32643), // IDC_SIZENESW
+            _ => None,
+        };
+        if let Some(id) = system {
             let handle = unsafe { LoadCursorW(0, id as *const u16) };
             return (handle != 0).then_some(handle);
         }
-        TOOL_CURSORS.get_or_init(build_tools)[usize::from(index) % TOOL_COUNT]
+        if usize::from(index) >= TOOL_COUNT {
+            return None;
+        }
+        TOOL_CURSORS.get_or_init(build_tools)[usize::from(index)]
     }
 
     fn restore_arrow() {
@@ -414,13 +422,25 @@ mod imp {
 /// Indices into the tool cursor resource.
 pub(crate) const TOOL_EYEDROPPER: u8 = 0;
 pub(crate) const TOOL_BUCKET: u8 = 1;
-pub(crate) const TOOL_CROP: u8 = 2;
-/// System cursors served through the same SetCursor path: crosshair and
-/// I-beam, for tools whose policy is Crosshair/Text without a custom glyph.
+/// System cursors served through the same SetCursor path.
 pub(crate) const CURSOR_CROSSHAIR: u8 = 3;
 pub(crate) const CURSOR_IBEAM: u8 = 4;
 #[cfg(windows)]
-pub(crate) const CURSOR_COUNT: usize = 5;
+pub(crate) const CURSOR_OPEN_HAND: u8 = 5;
+#[cfg(windows)]
+pub(crate) const CURSOR_GRABBING: u8 = 6;
+#[cfg(windows)]
+pub(crate) const CURSOR_NOT_ALLOWED: u8 = 7;
+#[cfg(windows)]
+pub(crate) const CURSOR_RESIZE_NS: u8 = 8;
+#[cfg(windows)]
+pub(crate) const CURSOR_RESIZE_EW: u8 = 9;
+#[cfg(windows)]
+pub(crate) const CURSOR_RESIZE_NWSE: u8 = 10;
+#[cfg(windows)]
+pub(crate) const CURSOR_RESIZE_NESW: u8 = 11;
+#[cfg(windows)]
+pub(crate) const CURSOR_COUNT: usize = 12;
 #[cfg(test)]
 thread_local! {
     static LAST_REQUEST: Cell<Option<(bool, u8)>> = const { Cell::new(None) };
@@ -473,16 +493,29 @@ pub(crate) fn tool_cursor_index(
     policy: crate::input_policy::CursorPolicy,
 ) -> Option<u8> {
     use crate::input_policy::CursorPolicy;
+    // Non-Windows bitmap fallback has no records for these: Windows-only.
+    #[cfg(windows)]
+    {
+        // The pointer affordance wins over the tool glyph: pan, refusal, resize.
+        match policy {
+            CursorPolicy::OpenHand => return Some(CURSOR_OPEN_HAND),
+            CursorPolicy::Grabbing => return Some(CURSOR_GRABBING),
+            CursorPolicy::NotAllowed => return Some(CURSOR_NOT_ALLOWED),
+            CursorPolicy::ResizeNs => return Some(CURSOR_RESIZE_NS),
+            CursorPolicy::ResizeEw => return Some(CURSOR_RESIZE_EW),
+            CursorPolicy::ResizeNwse => return Some(CURSOR_RESIZE_NWSE),
+            CursorPolicy::ResizeNesw => return Some(CURSOR_RESIZE_NESW),
+            _ => {}
+        }
+    }
     match (tool, policy) {
         (crate::state::ToolId::Eyedropper, CursorPolicy::Crosshair) => Some(TOOL_EYEDROPPER),
         (crate::state::ToolId::PaintBucket, CursorPolicy::Crosshair) => Some(TOOL_BUCKET),
+        // The crop glyph read as noise; a crosshair aims the frame cleanly.
         (crate::state::ToolId::Crop, CursorPolicy::Crosshair | CursorPolicy::SystemDefault) => {
-            Some(TOOL_CROP)
+            Some(CURSOR_CROSSHAIR)
         }
-        // Selection/Gradient/Shape resolve to a crosshair and Text to an
-        // I-beam in the 0.1 build. These policies are otherwise left to GPUI's
-        // element cursor, which the canvas pointer surface covers, so serve
-        // the system cursor through the same SetCursor path as the tool icons.
+        // Serve crosshair/I-beam through the same SetCursor path as tool icons.
         (
             crate::state::ToolId::Selection
             | crate::state::ToolId::Gradient
@@ -630,6 +663,34 @@ mod tests {
             super::tool_cursor_index(ToolId::Move, CursorPolicy::SystemDefault),
             None
         );
+    }
+
+    /// Pan, refusal and resize take a system cursor over any tool glyph.
+    #[cfg(windows)]
+    #[test]
+    fn pointer_affordances_request_their_system_cursors() {
+        use crate::input_policy::CursorPolicy;
+        use crate::state::ToolId;
+        for (policy, expected) in [
+            (CursorPolicy::OpenHand, super::CURSOR_OPEN_HAND),
+            (CursorPolicy::Grabbing, super::CURSOR_GRABBING),
+            (CursorPolicy::NotAllowed, super::CURSOR_NOT_ALLOWED),
+            (CursorPolicy::ResizeNs, super::CURSOR_RESIZE_NS),
+            (CursorPolicy::ResizeEw, super::CURSOR_RESIZE_EW),
+            (CursorPolicy::ResizeNwse, super::CURSOR_RESIZE_NWSE),
+            (CursorPolicy::ResizeNesw, super::CURSOR_RESIZE_NESW),
+        ] {
+            assert_eq!(
+                super::tool_cursor_index(ToolId::Crop, policy),
+                Some(expected),
+                "{policy:?} wins over the Crop tool"
+            );
+            assert_eq!(
+                super::tool_cursor_index(ToolId::Brush, policy),
+                Some(expected),
+                "{policy:?} wins over the Brush tool"
+            );
+        }
     }
 
     #[cfg(windows)]

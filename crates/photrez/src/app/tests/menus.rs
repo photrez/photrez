@@ -76,6 +76,50 @@ fn canvas_menu_disables_rows_without_a_selection_or_clipboard(cx: &mut gpui_kit:
     .expect("test window remains open");
 }
 
+/// Document-requiring menu rows disable with no document; shell rows keep working.
+#[gpui_kit::test]
+fn menus_gate_document_rows_when_no_document_is_open(cx: &mut gpui_kit::TestAppContext) {
+    let (window, content) = mount_app(cx, None, None);
+    cx.update_window(window.into(), |_, window, cx| {
+        for (menu, row) in [
+            (crate::state::MenuId::File, "menu-file-print"),
+            (crate::state::MenuId::Edit, "menu-edit-select-all"),
+            (crate::state::MenuId::Layer, "menu-layer-new"),
+            (crate::state::MenuId::View, "menu-view-zoom-in"),
+        ] {
+            content.update(cx, |app, cx| {
+                app.state_for_test().update(cx, |state, _| {
+                    state.open_menu = Some(menu);
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click(row, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                content.read(cx).state_for_test().read(cx).open_menu,
+                Some(menu),
+                "{row} is disabled, so it leaves its menu open"
+            );
+        }
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.open_menu = Some(crate::state::MenuId::File);
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("menu-new-document", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::NewDocument),
+            "New Document does not need a document"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn canvas_menu_enables_paste_once_the_clipboard_holds_a_selection(
     cx: &mut gpui_kit::TestAppContext,

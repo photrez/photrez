@@ -179,6 +179,7 @@ fn menu_shadow() -> Vec<BoxShadow> {
 }
 
 fn file_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
+    let has_document = state.read(cx).has_document;
     let new_document = command_row(
         state,
         &t("menus.items.newDocument"),
@@ -198,37 +199,41 @@ fn file_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
             |app, cx| app.open_document_action(&crate::app::OpenDocument, cx),
         ),
         ui::menu_separator().into_any_element(),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.save"),
             Some("Ctrl+S"),
             "menu-file-save",
+            has_document,
             cx,
             |app, cx| app.save_document_action(&crate::app::SaveDocument, cx),
         ),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.saveAs"),
             Some("Ctrl+Shift+S"),
             "menu-file-save-as",
+            has_document,
             cx,
             |app, cx| app.save_document_as_action(&crate::app::SaveDocumentAs, cx),
         ),
         ui::menu_separator().into_any_element(),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.export"),
             Some("Ctrl+Alt+E"),
             "menu-file-export",
+            has_document,
             cx,
             |app, cx| app.export_document_action(&crate::app::ExportDocument, cx),
         ),
         ui::menu_separator().into_any_element(),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.print"),
             Some("Ctrl+P"),
             "menu-file-print",
+            has_document,
             cx,
             |app, cx| app.print_document_action(&crate::app::PrintDocument, cx),
         ),
@@ -345,6 +350,7 @@ fn edit_menu(
         CopySelectionAction, CutSelectionAction, DeselectAction, InvertSelectionAction,
         PasteSelectionAction, RedoDocument, SelectAllAction, UndoDocument,
     };
+    let has_document = state.read(cx).has_document;
     menu_shell(menu_entries(vec![
         command_row_enabled(
             state,
@@ -393,11 +399,12 @@ fn edit_menu(
             |app, cx| app.paste_selection_action(&PasteSelectionAction, cx),
         ),
         ui::menu_separator().into_any_element(),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.selectAll"),
             Some("Ctrl+A"),
             "menu-edit-select-all",
+            has_document,
             cx,
             |app, cx| app.select_all_action(&SelectAllAction, cx),
         ),
@@ -410,11 +417,12 @@ fn edit_menu(
             cx,
             |app, cx| app.deselect_action(&DeselectAction, cx),
         ),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.invertSelection"),
             Some("Ctrl+Shift+I"),
             "menu-edit-invert",
+            has_document,
             cx,
             |app, cx| app.invert_selection_action(&InvertSelectionAction, cx),
         ),
@@ -441,62 +449,70 @@ fn image_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
 
 fn layer_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     use crate::app::{DuplicateLayerAction, FlattenDocumentAction, MergeLayerDownAction};
+    let has_document = state.read(cx).has_document;
     menu_shell(menu_entries(vec![
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.newLayer"),
             Some("Ctrl+Shift+N"),
             "menu-layer-new",
+            has_document,
             cx,
             |app, cx| app.add_empty_layer(cx),
         ),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.duplicateLayer"),
             Some("Ctrl+J"),
             "menu-layer-duplicate",
+            has_document,
             cx,
             |app, cx| app.duplicate_layer_action(&DuplicateLayerAction, cx),
         ),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.deleteLayer"),
             None,
             "menu-layer-delete",
+            has_document,
             cx,
             |app, cx| app.delete_selected_layer(cx),
         ),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.selectAllLayers"),
             Some("Ctrl+Alt+A"),
             "menu-layer-select-all",
+            has_document,
             cx,
             |app, cx| app.select_all_layers(cx),
         ),
         ui::menu_separator().into_any_element(),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.mergeDown"),
             Some("Ctrl+E"),
             "menu-layer-merge",
+            has_document,
             cx,
             |app, cx| app.merge_layer_down_action(&MergeLayerDownAction, cx),
         ),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.stampVisible"),
             Some("Ctrl+Shift+Alt+E"),
             "menu-layer-stamp",
+            has_document,
             cx,
             |app, cx| app.stamp_visible_action(&crate::app::StampVisibleAction, cx),
         ),
         ui::menu_separator().into_any_element(),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.flattenImage"),
             Some("Ctrl+Shift+E"),
             "menu-layer-flatten",
+            has_document,
             cx,
             |app, cx| app.flatten_document_action(&FlattenDocumentAction, cx),
         ),
@@ -520,44 +536,50 @@ fn view_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
     } else {
         t("menus.items.useStackedSideDock")
     };
+    let has_document = state.read(cx).has_document;
     menu_shell(menu_entries(vec![
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.zoomIn"),
             Some("Ctrl++"),
             "menu-view-zoom-in",
+            has_document,
             cx,
             |app, cx| app.zoom_in_action(&ZoomInAction, cx),
         ),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.zoomOut"),
             Some("Ctrl+-"),
             "menu-view-zoom-out",
+            has_document,
             cx,
             |app, cx| app.zoom_out_action(&ZoomOutAction, cx),
         ),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.actualSize"),
             Some("Ctrl+1"),
             "menu-view-actual",
+            has_document,
             cx,
             |app, cx| app.actual_size_action(&ActualSizeAction, cx),
         ),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.fitCanvas"),
             Some("Ctrl+0"),
             "menu-view-fit",
+            has_document,
             cx,
             |app, cx| app.fit_to_screen_action(&FitToScreenAction, cx),
         ),
-        command_row(
+        command_row_enabled(
             state,
             &t("menus.items.zoomToSelection"),
             Some("Ctrl+Alt+0"),
             "menu-view-zoom-selection",
+            has_document,
             cx,
             |app, cx| app.zoom_to_selection_action(&ZoomToSelectionAction, cx),
         ),
@@ -928,11 +950,12 @@ pub fn render_layer_context(
         } else {
             t("layers.lockLayer")
         };
-        rows.push(command_row(
+        rows.push(command_row_enabled(
             state,
             &lock_label,
             None,
             "ctx-layer-toggle-lock",
+            !background,
             cx,
             {
                 let core_id = core_id.clone();

@@ -264,12 +264,12 @@ fn blend_select(
         .px(px(GAP_2));
     if enabled {
         select = select.on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
                 let active = BLEND_MODES
                     .iter()
                     .position(|mode| blend_label(mode) == current_label)
                     .unwrap_or(0);
-                app.toggle_select_stay("layer-blend", active, 12, cx);
+                app.toggle_select("layer-blend", active, BLEND_MODES.len(), window, cx);
             }),
         );
     }
@@ -297,15 +297,20 @@ fn blend_select(
             .map(blend_label)
             .map(|label| label.to_string())
             .collect::<Vec<_>>();
-        wrapper = wrapper.child(gpui_kit::deferred(floating_options_panel(
-            "layer-blend",
-            &options,
-            active,
-            SELECT_H + 4.0,
-            0.0,
-            SELECT_W,
-            cx,
-        )));
+        wrapper = wrapper.child(gpui_kit::deferred(
+            crate::views::option_bar::SelectPanelSurface::new(
+                floating_options_panel(
+                    "layer-blend",
+                    &options,
+                    active,
+                    SELECT_H + 4.0,
+                    0.0,
+                    SELECT_W,
+                    cx,
+                ),
+                state.read(cx).bounds.select_panel.clone(),
+            ),
+        ));
     }
     wrapper
 }
@@ -505,12 +510,14 @@ fn actions_footer(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Di
     let has_active = position.is_some();
     let at_bottom = position.is_none_or(|index| index + 1 >= layers.len());
     let single = layers.len() <= 1;
+    let multi_selected = selected_layers.len() > 1;
     let states = footer_button_states(
         !layers.is_empty(),
         has_active,
         at_bottom,
         single,
         background,
+        multi_selected,
     );
     let texts = [
         t("layers.newLayer"),
@@ -593,11 +600,13 @@ fn footer_button_states(
     at_bottom: bool,
     single: bool,
     background: bool,
+    multi_selected: bool,
 ) -> [(bool, bool); 5] {
+    let can_stack = multi_selected || (has_active && !at_bottom);
     [
         (active_document, false),
         (has_active, !has_active),
-        (has_active && !at_bottom, !has_active || at_bottom),
+        (can_stack, !can_stack),
         (!single, single),
         (!single && !background, single || background),
     ]
@@ -762,7 +771,7 @@ mod tests {
 
     #[test]
     fn footer_buttons_lose_their_clicks_while_no_document_is_open() {
-        let states = footer_button_states(false, false, false, true, false);
+        let states = footer_button_states(false, false, false, true, false, false);
         assert!(
             states.iter().all(|(clickable, _)| !clickable),
             "no footer action runs without a document"
@@ -779,28 +788,32 @@ mod tests {
 
     #[test]
     fn footer_buttons_keep_their_pinned_rules_while_a_document_is_open() {
-        let open = footer_button_states(true, true, false, false, false);
+        let open = footer_button_states(true, true, false, false, false, false);
         assert!(open.iter().all(|(clickable, _)| *clickable));
         assert!(open.iter().all(|(_, dimmed)| !dimmed));
 
         // No active layer gates duplicate, merge and flatten; delete refuses
         // the last layer and the Background on top of that.
-        let gated = footer_button_states(true, false, true, true, true);
+        let gated = footer_button_states(true, false, true, true, true, false);
         assert!(gated[0].0, "New Layer only needs the document");
         assert!(!gated[1].0 && !gated[2].0 && !gated[3].0 && !gated[4].0);
         assert!(gated[1].1 && gated[2].1 && gated[3].1 && gated[4].1);
 
         // Merge-down runs with a layer beneath and refuses the bottom row;
         // flatten and delete refuse a one-layer stack.
-        let bottom = footer_button_states(true, true, true, false, false);
+        let bottom = footer_button_states(true, true, true, false, false, false);
         assert!(!bottom[2].0, "merge-down refuses the bottom layer");
         assert!(bottom[1].0, "duplicate runs on the bottom layer");
-        let last = footer_button_states(true, true, false, true, false);
+        let last = footer_button_states(true, true, false, true, false, false);
         assert!(
             !last[3].0 && !last[4].0,
             "flatten and delete refuse a one-layer stack"
         );
         assert!(last[1].0, "duplicate runs on the only layer");
+
+        // A multi-selection merges validly even when the active row is last.
+        let multi = footer_button_states(true, true, true, false, false, true);
+        assert!(multi[2].0, "merge-selected runs on a multi-selection");
     }
 }
 

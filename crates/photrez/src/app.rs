@@ -1064,6 +1064,16 @@ impl Render for App {
         if dialog_changed && dialog_id == Some(DialogId::Settings) {
             self.refresh_performance_snapshot(cx);
         }
+        // A dialog opened by a global action focuses its chrome here for Escape.
+        let chrome_focus = match dialog_id {
+            Some(DialogId::Export | DialogId::Print | DialogId::Recovery) => true,
+            #[cfg(feature = "agent-bridge")]
+            Some(DialogId::AgentConsent) => true,
+            _ => false,
+        };
+        if dialog_changed && chrome_focus {
+            window.focus(&self.dialog_focus, cx);
+        }
         // The tree captured at the top of this frame still shows the dialog
         // that is closing, or predates one that is opening. Request one more
         // frame so the cache reflects what this frame paints.

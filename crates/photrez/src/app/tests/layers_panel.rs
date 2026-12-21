@@ -663,6 +663,35 @@ fn rename_button_opens_a_focused_prompt_and_enter_commits(cx: &mut gpui_kit::Tes
     .expect("test window remains open");
 }
 
+/// Shortcut chords never type into the rename buffer; bare keys still do.
+#[gpui_kit::test]
+fn rename_ignores_shortcut_chords(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        double_click_name(window, 0, cx);
+        for chord in ["ctrl-a", "ctrl-c", "alt-b"] {
+            window.press(chord, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                content.read(cx).rename_content_for_test(cx).as_deref(),
+                Some("Raster"),
+                "{chord} must not insert into the rename buffer"
+            );
+        }
+        window.press("z", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).rename_content_for_test(cx).as_deref(),
+            Some("Rasterz"),
+            "a bare key still types"
+        );
+        window.press("escape", cx);
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn tab_reaches_the_rename_field_and_types_into_it(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -1117,6 +1146,107 @@ fn right_click_on_an_unselected_row_opens_the_menu_and_selects_it(
         assert!(
             window.try_find("ctx-layer-delete").is_some(),
             "Delete row mounted"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The Background's Lock row is disabled: it posts nothing and stays open.
+#[gpui_kit::test]
+fn the_context_menu_cannot_lock_the_background(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with_background(),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let rows = super::canvas_input::layer_rows(&content, cx).0;
+        right_click_row(window, rows[1].id, cx);
+        assert!(window.try_find("ctx-layer-toggle-lock").is_some());
+        window.click("ctx-layer-toggle-lock", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert!(
+            state.toasts.is_empty(),
+            "the disabled row must not reach the guarded lock toggle"
+        );
+        assert!(
+            state.layer_context_menu.is_some(),
+            "a disabled row leaves the context menu open"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The blend dropdown publishes its panel bounds for click-away dismissal.
+#[gpui_kit::test]
+fn the_blend_dropdown_publishes_its_panel_bounds(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .bounds
+                .select_panel
+                .get()
+                .is_none(),
+            "no dropdown is open at rest"
+        );
+        window.click("layer-blend-cycle", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).open_select,
+            Some("layer-blend")
+        );
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .bounds
+                .select_panel
+                .get()
+                .is_some(),
+            "the blend panel publishes its rect"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A refused layer action posts one toast; the status bar does not repeat it.
+#[gpui_kit::test]
+fn a_refused_layer_action_reports_one_surface(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with_background(),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let rows = super::canvas_input::layer_rows(&content, cx).0;
+        super::canvas_input::select_layer(&content, cx, rows[1].id);
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.open_menu = Some(crate::state::MenuId::Layer);
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("menu-layer-delete", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(state.toasts.len(), 1, "the refusal is one toast");
+        assert!(
+            state.status_error.is_none(),
+            "the status bar does not print the same refusal again: {:?}",
+            state.status_error
         );
     })
     .expect("test window remains open");

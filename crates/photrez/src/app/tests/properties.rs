@@ -702,3 +702,41 @@ fn properties_panel_scrolls_under_the_wheel(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// The Layers panel's opacity step refuses a locked layer, like its slider.
+#[gpui_kit::test]
+fn the_opacity_step_refuses_a_locked_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            let core = app.active_core_layer_ids_for_test()[0].clone();
+            app.toggle_layer_locked(core, cx);
+        });
+        window.render_frame(cx);
+        let before = content.read(cx).state_for_test().read(cx).layer_opacity;
+        let cursor = super::canvas_input::history_cursor(&content, cx);
+        window.click("layer-opacity-inc", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).layer_opacity,
+            before,
+            "a locked layer keeps its opacity"
+        );
+        assert_eq!(
+            super::canvas_input::history_cursor(&content, cx),
+            cursor,
+            "a locked layer writes no history"
+        );
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert!(
+                state.status_error.is_none() && state.toasts.is_empty(),
+                "a refused step reports nothing: {:?} {:?}",
+                state.status_error,
+                state.toasts
+            );
+        }
+    })
+    .expect("test window remains open");
+}

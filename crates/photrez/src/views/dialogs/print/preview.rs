@@ -7,19 +7,20 @@ pub(super) fn preview_column(
     preview: PagePreview,
     doc_w: u32,
     doc_h: u32,
+    document_name: &str,
     paper_name: &str,
-    paper_w_mm: f64,
-    paper_h_mm: f64,
     show_paper_white: bool,
 ) -> Div {
+    let paper_w_mm = preview.page_mm.0;
+    let paper_h_mm = preview.page_mm.1;
     let PagePreview {
         page_w,
         page_h,
-        doc_scale: _,
         doc_px_w,
         doc_px_h,
         doc_x,
         doc_y,
+        ..
     } = preview;
 
     let card = h_flex()
@@ -36,10 +37,13 @@ pub(super) fn preview_column(
                 .items_center()
                 .child(
                     div()
+                        .id("print-preview-doc-name")
+                        .test_support()
+                        .aria_label(document_name.to_string())
                         .text_size(px(11.5))
                         .font_weight(FontWeight(600.))
                         .text_color(color::TEXT)
-                        .child(format!("Baseline ({doc_w} \u{00d7} {doc_h} px)")),
+                        .child(format!("{document_name} ({doc_w} \u{00d7} {doc_h} px)")),
                 )
                 .child(
                     div()
@@ -91,11 +95,5 @@ pub(super) fn preview_column(
                 .items_center()
                 .justify_center()
                 .child(page),
-        )
-        .child(
-            div()
-                .text_size(px(11.0))
-                .text_color(color::TEXT_DIM)
-                .child("Click and drag image on paper to reposition"), // i18n-exempt: copy not in catalog
         )
 }

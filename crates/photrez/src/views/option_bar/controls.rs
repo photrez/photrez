@@ -1,5 +1,8 @@
 use super::*;
 
+/// A floating options panel stops growing here and scrolls instead.
+const PANEL_MAX_H: f32 = 320.0;
+
 // ── Shared parts ───────────────────────────────────────────────────────────────
 
 /// A pill button: an icon plus a label, at the control height.
@@ -433,6 +436,9 @@ pub(crate) fn floating_options_panel(
         .bg(color::MENU_LIST)
         .py(px(4.0))
         .occlude()
+        // A long list stays reachable in a short window instead of running off.
+        .max_h(px(PANEL_MAX_H))
+        .overflow_y_scroll()
         .shadow(vec![
             BoxShadow::new(px(0.), px(6.), SHADOW_XS).blur_radius(px(18.)),
         ]);

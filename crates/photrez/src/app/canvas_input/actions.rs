@@ -218,6 +218,10 @@ impl App {
             state.active_tool = tool;
             state.more_open = false;
             state.open_select = None;
+            state.brush_menu = None;
+            state.context_menu = None;
+            state.layer_context_menu = None;
+            state.selection_flyout_open = false;
             state.stroke_popover_open = false;
             state.text_stroke_popover_open = false;
             state.crop.ratio_open = false;

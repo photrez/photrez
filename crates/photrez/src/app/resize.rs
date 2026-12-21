@@ -20,6 +20,8 @@ impl App {
         let (width, height) = self.active_document_size()?;
         let width_px = width as u32;
         let height_px = height as u32;
+        #[cfg(feature = "agent-bridge")]
+        self.record_displaced_consent(cx);
         self.state.update(cx, |state, _| {
             state.open_select = None;
             state.resize_canvas = Some(ResizeSession {
@@ -110,8 +112,8 @@ impl App {
             state.resize_canvas = None;
             state.active_dialog = None;
             state.open_select = None;
-            state.open_select = None;
         });
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
     }
 
@@ -163,6 +165,12 @@ impl App {
                 true
             }
             _ => {
+                if event.keystroke.modifiers.control
+                    || event.keystroke.modifiers.alt
+                    || event.keystroke.modifiers.platform
+                {
+                    return false;
+                }
                 let text = event
                     .keystroke
                     .key_char
@@ -241,9 +249,8 @@ impl App {
             state.resize_canvas = None;
             state.active_dialog = None;
             state.open_select = None;
-            state.open_select = None;
         });
-        self.apply_core_command(
+        let result = self.apply_core_command(
             &doc_id,
             Command::ResizeCanvas {
                 width: f64::from(width),
@@ -251,12 +258,13 @@ impl App {
             },
             true,
             cx,
-        )?;
+        );
         if let Some(document) = self.active_document.as_mut() {
             document.camera = None;
         }
+        self.maybe_show_pending_bridge_consent(cx);
         cx.notify();
-        Ok(())
+        result
     }
 
     #[cfg(test)]

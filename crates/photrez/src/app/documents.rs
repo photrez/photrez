@@ -31,9 +31,13 @@ impl App {
                 })
             })
             .collect();
+        let overflow_visible = tabs.len() >= crate::views::document_tabs::OVERFLOW_AT;
         self.state.update(cx, |state, _| {
             state.tabs = tabs;
             state.active_tab = active;
+            if !overflow_visible && state.open_select == Some("tab-overflow") {
+                state.open_select = None;
+            }
         });
     }
 
@@ -130,12 +134,15 @@ impl App {
             .as_ref()
             .map(|document| document.canvas.dimensions())
         else {
-            self.state
-                .update(cx, |state, _| state.crop.hidden_preview = None);
+            self.state.update(cx, |state, _| {
+                state.clear_transient_popovers();
+                state.crop.hidden_preview = None;
+            });
             return;
         };
         let crop_active = self.state.read(cx).active_tool == crate::state::ToolId::Crop;
         self.state.update(cx, |state, _| {
+            state.clear_transient_popovers();
             state.crop.rect =
                 crop_active.then_some([0.0, 0.0, f64::from(width), f64::from(height)]);
             state.crop.hidden_preview = None;
@@ -189,6 +196,13 @@ impl App {
         if self.sessions.get(doc_id).is_none() {
             return false;
         }
+        if self
+            .active_document
+            .as_ref()
+            .is_some_and(|document| document.doc_id == doc_id)
+        {
+            self.prepare_active_document_close(cx);
+        }
         if self.sessions.discard(doc_id).is_err() {
             return false;
         }
@@ -222,12 +236,38 @@ impl App {
                     state.layers.clear();
                     state.layer_flags.clear();
                     state.history.clear();
+                    state.selected_layers.clear();
+                    state.paint_target_core_id = None;
+                    state.selection_drag = None;
+                    state.hud = None;
+                    state.crop.rect = None;
+                    state.crop.hidden_preview = None;
+                    state.crop.history.clear();
+                    state.crop.redo.clear();
+                    state.crop.offset = (0.0, 0.0);
+                    state.crop.rotation = 0.0;
                 });
             }
         }
         self.project_tabs(cx);
         cx.notify();
         true
+    }
+
+    /// Drop in-flight gestures and transient editors of the closing document.
+    fn prepare_active_document_close(&mut self, cx: &mut Context<Self>) {
+        self.cancel_canvas_gesture(cx);
+        let _ = self.cancel_text_edit(cx);
+        self.clear_brush_anchor();
+        self.state.update(cx, |state, _| {
+            state.clear_transient_popovers();
+            state.color_picker = None;
+            state.rename_layer = None;
+            state.num_field = None;
+            state.selected_shape = None;
+            state.selection_drag = None;
+            state.hud = None;
+        });
     }
 
     /// Reorder one tab by document id; the active document does not change.

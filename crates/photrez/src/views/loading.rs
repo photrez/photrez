@@ -9,7 +9,7 @@
 
 use gpui_kit::base::v_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, FontWeight, Hsla, div, px};
+use gpui_kit::{BoxShadow, Div, FontWeight, Hsla, TestSupportExt, div, px};
 
 use crate::components::ui;
 use crate::tokens::color;
@@ -32,6 +32,10 @@ const BAR_W: f32 = 280.0;
 const BAR_H: f32 = 6.0;
 const CAPTION_GAP: f32 = 8.0;
 
+/// The dialog-styled card that carries the caption and track.
+const CARD_PAD: f32 = 20.0;
+const CARD_R: f32 = 8.0;
+
 /// The fraction drawn when no caller has real progress to report.
 const INDETERMINATE_FRACTION: f32 = 0.35;
 
@@ -49,33 +53,43 @@ pub fn render(progress: Option<f32>) -> impl IntoElement {
 }
 
 fn centred_progress(fill_width: f32) -> Div {
-    v_flex()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap(px(CAPTION_GAP))
-        .child(
-            div()
-                .text_size(px(12.0))
-                .font_family(ui::FONT_UI)
-                .font_weight(FontWeight(500.))
-                .text_color(color::TEXT)
-                .child(crate::i18n::t("common.loading")),
-        )
-        .child(
-            div()
-                .w(px(BAR_W))
-                .h(px(BAR_H))
-                .rounded_full()
-                .bg(color::BORDER)
-                .child(
-                    div()
-                        .w(px(fill_width))
-                        .h_full()
-                        .rounded_full()
-                        .bg(color::ACCENT),
-                ),
-        )
+    v_flex().size_full().items_center().justify_center().child(
+        v_flex()
+            .id("loading-card")
+            .test_support()
+            .items_center()
+            .gap(px(CAPTION_GAP))
+            .p(px(CARD_PAD))
+            .rounded(px(CARD_R))
+            .border_1()
+            .border_color(color::FIELD_BORDER)
+            .bg(color::PANEL)
+            .shadow(vec![
+                BoxShadow::new(px(0.0), px(10.0), SCRIM).blur_radius(px(30.0)),
+            ])
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_family(ui::FONT_UI)
+                    .font_weight(FontWeight(500.))
+                    .text_color(color::TEXT)
+                    .child(crate::i18n::t("common.loading")),
+            )
+            .child(
+                div()
+                    .w(px(BAR_W))
+                    .h(px(BAR_H))
+                    .rounded_full()
+                    .bg(color::BORDER)
+                    .child(
+                        div()
+                            .w(px(fill_width))
+                            .h_full()
+                            .rounded_full()
+                            .bg(color::ACCENT),
+                    ),
+            ),
+    )
 }
 
 /// `None` means no real progress is known; the bar shows its indeterminate

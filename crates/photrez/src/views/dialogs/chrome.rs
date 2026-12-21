@@ -145,7 +145,7 @@ fn titlebar_with(
     titlebar.child(close)
 }
 
-/// Inert close affordance: the 20px box is the whole hit area, not just the 10px glyph; `dialog_close_button` adds dismissal.
+/// Inert close affordance: the 26px box is the whole hit area, not just the 14px glyph; `dialog_close_button` adds dismissal.
 fn close_box() -> Stateful<Div> {
     div()
         .id("dialog-close")
@@ -156,6 +156,7 @@ fn close_box() -> Stateful<Div> {
         .justify_center()
         .flex_shrink_0()
         .rounded(px(4.0))
+        .cursor(gpui_kit::CursorStyle::PointingHand)
         // No token holds 8 % white; the alpha blends over TOPBAR.
         .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.08)))
         .child(

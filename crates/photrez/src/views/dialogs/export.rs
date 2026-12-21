@@ -123,17 +123,14 @@ pub(super) fn export_body(
                 .text_color(color::TEXT_DIM),
         );
 
-    let mut format_section = v_flex()
-        .w_full()
-        .gap(px(6.0))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight(700.0))
-                .text_color(color::TEXT_DIM)
-                .child(String::from(t!("dialogs.export.format")).to_uppercase()),
-        )
-        .child(trigger);
+    let mut format_section = v_flex().w_full().gap(px(6.0)).child(
+        div()
+            .text_size(px(11.0))
+            .font_weight(FontWeight(700.0))
+            .text_color(color::TEXT_DIM)
+            .child(String::from(t!("dialogs.export.format")).to_uppercase()),
+    );
+    let mut trigger_wrapper = div().relative().w_full().child(trigger);
     if open {
         // The format list floats over the dialog: deferred paints it above
         // the dialog's own chrome, so the open list never expands the form.
@@ -175,25 +172,27 @@ pub(super) fn export_body(
                     }),
             );
         }
-        format_section = format_section.child(
-            div().relative().w_full().child(gpui_kit::deferred(
-                div()
-                    .absolute()
-                    .top(px(30.0))
-                    .left(px(0.0))
-                    .w_full()
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(color::BORDER)
-                    .bg(color::PANEL)
-                    .shadow(vec![
-                        BoxShadow::new(px(0.0), px(8.0), hsla(0.0, 0.0, 0.0, 0.5))
-                            .blur_radius(px(20.0)),
-                    ])
-                    .child(list),
-            )),
-        );
+        trigger_wrapper = trigger_wrapper.child(gpui_kit::deferred(
+            div()
+                .id("export-format-panel")
+                .test_support()
+                .absolute()
+                .top(px(34.0))
+                .left(px(0.0))
+                .w_full()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(color::BORDER)
+                .bg(color::PANEL)
+                .occlude()
+                .shadow(vec![
+                    BoxShadow::new(px(0.0), px(8.0), hsla(0.0, 0.0, 0.0, 0.5))
+                        .blur_radius(px(20.0)),
+                ])
+                .child(list),
+        ));
     }
+    format_section = format_section.child(trigger_wrapper);
     let description = match format {
         ExportFormat::Png => String::from(t!("dialogs.export.formats.pngDesc")),
         ExportFormat::Jpeg => String::from(t!("dialogs.export.formats.jpegDesc")),

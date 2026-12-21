@@ -87,14 +87,13 @@ pub(super) fn render(
         scale,
     );
 
-    let doc_scale = preview.doc_scale;
+    let document_name = s.document_name.clone();
     let left = preview_column(
         preview,
         doc_w,
         doc_h,
+        &document_name,
         paper_name,
-        paper_w_mm,
-        paper_h_mm,
         show_paper_white,
     );
 
@@ -182,7 +181,7 @@ pub(super) fn render(
         scale_focus,
         doc_w,
         doc_h,
-        doc_scale,
+        preview,
         sizes,
         num_field,
         cx,
@@ -242,14 +241,11 @@ pub(super) fn render(
         );
 
     let title = String::from(t!("dialogs.print.title"));
-    let close_state = state.clone();
-    let close = chrome::dialog_close_button(cx.listener(
-        move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
+    let close =
+        chrome::dialog_close_button(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
             cx.stop_propagation();
-            close_state.update(cx, |state, _| state.active_dialog = None);
-            cx.notify();
-        },
-    ));
+            app.close_active_dialog(cx);
+        }));
 
     v_flex()
         .id("dialog-print")

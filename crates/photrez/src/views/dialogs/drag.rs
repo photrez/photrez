@@ -10,7 +10,10 @@ use gpui_kit::{Point, Size, point};
 
 use crate::state::DialogId;
 
-const SLOT_COUNT: usize = 11;
+const SLOT_COUNT: usize = 12;
+
+/// The color picker panel reuses the dialog drag state under its own slot.
+pub(crate) const COLOR_PICKER_SLOT: usize = 10;
 
 thread_local! {
     static DIALOG_OFFSETS: RefCell<[(f32, f32); SLOT_COUNT]> =
@@ -42,13 +45,17 @@ fn slot(dialog: DialogId) -> usize {
 }
 
 pub(super) fn offset(dialog: DialogId) -> (f32, f32) {
-    DIALOG_OFFSETS.with(|offsets| offsets.borrow()[slot(dialog)])
+    offset_at(slot(dialog))
+}
+
+pub(crate) fn offset_at(slot: usize) -> (f32, f32) {
+    DIALOG_OFFSETS.with(|offsets| offsets.borrow()[slot])
 }
 
 /// Per-axis room to shift the centred panel while keeping a grabbable part
 /// of it inside the window. Using the shorter viewport edge for both axes
 /// starved horizontal drag on wide (maximized) windows.
-pub(super) fn offset_limit(viewport: Size<gpui_kit::Pixels>) -> (f32, f32) {
+pub(crate) fn offset_limit(viewport: Size<gpui_kit::Pixels>) -> (f32, f32) {
     (
         (f32::from(viewport.width) / 2.0 - 48.0).max(0.0),
         (f32::from(viewport.height) / 2.0 - 48.0).max(0.0),
@@ -56,11 +63,14 @@ pub(super) fn offset_limit(viewport: Size<gpui_kit::Pixels>) -> (f32, f32) {
 }
 
 pub(super) fn start_drag(dialog: DialogId, grab: Point<gpui_kit::Pixels>) {
-    let index = slot(dialog);
-    let origin_offset = DIALOG_OFFSETS.with(|offsets| offsets.borrow()[index]);
+    start_drag_at(slot(dialog), grab);
+}
+
+pub(crate) fn start_drag_at(slot: usize, grab: Point<gpui_kit::Pixels>) {
+    let origin_offset = DIALOG_OFFSETS.with(|offsets| offsets.borrow()[slot]);
     DRAG_SESSION.with(|session| {
         *session.borrow_mut() = Some(DragSession {
-            slot: index,
+            slot,
             grab,
             origin_offset,
         })
@@ -71,7 +81,7 @@ fn clamp(value: f32, limit: f32) -> f32 {
     value.clamp(-limit, limit)
 }
 
-pub(super) fn drag_move(
+pub(crate) fn drag_move(
     position: Point<gpui_kit::Pixels>,
     viewport: Size<gpui_kit::Pixels>,
 ) -> bool {
@@ -93,6 +103,11 @@ pub(super) fn drag_move(
     })
 }
 
-pub(super) fn end_drag() -> bool {
+pub(crate) fn end_drag() -> bool {
     DRAG_SESSION.with(|session| session.borrow_mut().take().is_some())
+}
+
+/// Whether a drag is in flight, so window-level move handlers ignore a hover.
+pub(crate) fn dragging() -> bool {
+    DRAG_SESSION.with(|session| session.borrow().is_some())
 }
