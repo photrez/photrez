@@ -357,6 +357,38 @@ fn tile_destination_edges_share_the_snapped_grid() {
 }
 
 #[test]
+fn the_page_rect_snaps_to_the_shared_device_grid() {
+    for zoom in [0.18f32, 0.33, 0.71] {
+        for scale in [1.0f32, 1.25, 1.5] {
+            let page_x = 13.3 + zoom * 7.0;
+            let page_y = 71.125;
+            let page_w = 4000.0 * zoom;
+            let page_h = 3000.0 * zoom;
+            let (x, y, w, h) = snapped_page_rect(page_x, page_y, page_w, page_h, scale);
+            assert_eq!(x, snap_edge(page_x, scale), "zoom {zoom} scale {scale}");
+            assert_eq!(y, snap_edge(page_y, scale), "zoom {zoom} scale {scale}");
+            assert_eq!(
+                x + w,
+                snap_edge(page_x + page_w, scale),
+                "zoom {zoom} scale {scale}"
+            );
+            assert_eq!(
+                y + h,
+                snap_edge(page_y + page_h, scale),
+                "zoom {zoom} scale {scale}"
+            );
+            for edge in [x, y, x + w, y + h] {
+                let device = edge * scale;
+                assert!(
+                    (device - device.round()).abs() < 1e-3,
+                    "zoom {zoom} scale {scale}: {edge} is not a device pixel"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn subpixel_one_pixel_edge_tile_is_skipped_not_squeezed() {
     let doc_w = TILE_SIZE * 2 + 1;
     let rects = tile_rects(doc_w, 12);

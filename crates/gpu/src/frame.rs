@@ -59,6 +59,36 @@ impl Viewport {
     }
 }
 
+/// The live Crop preview's inverse mapping: the image pans and rotates under the frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CropPreview {
+    /// Pan in document pixels (the logical screen offset divided by zoom).
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub cos: f32,
+    pub sin: f32,
+    /// Frame centre in document pixels; used only when `has_pivot`.
+    pub pivot_x: f32,
+    pub pivot_y: f32,
+    pub has_pivot: bool,
+}
+
+impl CropPreview {
+    /// Map a document position through the preview's inverse transform.
+    pub fn inverse(&self, x: f32, y: f32) -> (f32, f32) {
+        if self.has_pivot {
+            let dx = x - self.pivot_x - self.offset_x;
+            let dy = y - self.pivot_y - self.offset_y;
+            (
+                self.pivot_x + dx * self.cos + dy * self.sin,
+                self.pivot_y - dx * self.sin + dy * self.cos,
+            )
+        } else {
+            (x - self.offset_x, y - self.offset_y)
+        }
+    }
+}
+
 /// A layer's placement, mirroring the compositor's transform fields.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayerTransform {

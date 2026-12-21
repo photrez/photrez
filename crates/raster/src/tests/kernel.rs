@@ -1,7 +1,7 @@
 //! Tests for the native compute kernels.
 
 use crate::kernel::{
-    FillMaskRust, apply_basic_adjustment_impl, flood_fill_impl, gradient_fill_impl,
+    FillMaskRust, MaskRegion, apply_basic_adjustment_impl, flood_fill_impl, gradient_fill_impl,
 };
 
 /// The channel writeback rounding, copied so the oracle stays at the old
@@ -102,11 +102,57 @@ fn ellipse_mask_only_fills_inside() {
         shape: 1,
         inverted: false,
     });
-    let changed = flood_fill_impl(&mut img, 20, 20, 10, 10, 255, 255, 255, 255, 0, mask, true);
+    let changed = flood_fill_impl(
+        &mut img,
+        20,
+        20,
+        10,
+        10,
+        255,
+        255,
+        255,
+        255,
+        0,
+        mask.map(MaskRegion::Box),
+        true,
+    );
     assert!(changed);
     assert_eq!(&img[0..4], &[0, 0, 0, 255]);
     let c = (10 * 20 + 10) * 4;
     assert_eq!(&img[c..c + 4], &[255, 255, 255, 255]);
+}
+
+#[test]
+fn exact_mask_limits_traversal() {
+    let mut img = solid(5, 3, 0, 0, 0, 255);
+    // Everything except column 2 is allowed.
+    let allowed = |x: i32, _y: i32| x != 2;
+    let changed = flood_fill_impl(
+        &mut img,
+        5,
+        3,
+        0,
+        1,
+        255,
+        0,
+        0,
+        255,
+        0,
+        Some(MaskRegion::Exact(&allowed)),
+        true,
+    );
+    assert!(changed);
+    for y in 0..3 {
+        for x in 0..5 {
+            let at = ((y * 5 + x) * 4) as usize;
+            let expected: [u8; 4] = if x < 2 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 0, 255]
+            };
+            assert_eq!(&img[at..at + 4], &expected, "({x}, {y})");
+        }
+    }
 }
 
 #[test]

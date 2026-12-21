@@ -532,6 +532,8 @@ fn register_guarded_action<A: gpui_kit::Action>(
 ) {
     register_global_action::<A>(cx, move |app, action, cx| {
         if app.shortcut_input_blocked(cx) {
+            // An unhandled chord must reach the focused editor's key listener.
+            cx.propagate();
             return;
         }
         handler(app, action, cx);
@@ -571,6 +573,7 @@ impl App {
             }
         };
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
+        self.gpu_viewport.set_document(&doc_id);
         // The canonical document is the size authority: the canvas can lag a
         // resize until its rebuild lands.
         let (doc_w, doc_h) = {
@@ -662,15 +665,16 @@ impl App {
                 }
             }
         }
+        let crop_preview = self.gpu_crop_preview(cx);
         let viewport = crate::display::gpu_viewport::viewport(
             bounds,
             window.scale_factor(),
             (doc_w, doc_h),
             (page_x, page_y, page_w, page_h),
         );
-        let presented = self
-            .gpu_viewport
-            .present(window, Some(&frame), viewport, active_layer);
+        let presented =
+            self.gpu_viewport
+                .present(window, Some(&frame), viewport, active_layer, crop_preview);
         if self.gpu_viewport.uploads_deferred() {
             window.request_animation_frame();
         }
@@ -691,6 +695,8 @@ impl App {
             let _ = self.preview_transform_group(&drag.members, &drag.previews, cx);
         }
         self.restore_cpu_slider_preview(cx);
+        // The GPU owned the live Crop preview; hand it back before the frame.
+        self.maybe_schedule_crop_preview(cx);
         if self.state.read(cx).text_edit.is_some() && !self.gpu_viewport.healthy() {
             // The draft lives only in UI state; reinstall its CPU patch after fallback.
             cx.spawn(async move |this, cx| {

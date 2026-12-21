@@ -43,6 +43,73 @@ fn shape_fill_for_kind(
     }
 }
 
+/// The selection constraint one paint kernel applies: its coarse box plus exact membership.
+pub(super) struct SelectionFill {
+    pub mask: (i32, i32, i32, i32),
+    pub inverted: bool,
+    pub coverage: crate::app::selection::SelectionCoverage,
+}
+
+impl SelectionFill {
+    /// Kernel mask arguments; a rectangular coarse box lets `apply_exact` trim.
+    fn kernel_mask(&self) -> (bool, i32, i32, i32, i32, u32, bool) {
+        if self.inverted {
+            (false, 0, 0, 0, 0, 0, false)
+        } else {
+            (
+                true,
+                self.mask.0,
+                self.mask.1,
+                self.mask.2,
+                self.mask.3,
+                0,
+                false,
+            )
+        }
+    }
+
+    /// Keep only the pixels the exact document-space selection covers.
+    fn apply_exact(&self, base: &[u8], filled: &mut [u8], width: u32, height: u32) {
+        let (left, top, right, bottom) = if self.inverted {
+            (0, 0, width as i32, height as i32)
+        } else {
+            (
+                self.mask.0.max(0).min(width as i32),
+                self.mask.1.max(0).min(height as i32),
+                (self.mask.0 + self.mask.2).max(0).min(width as i32),
+                (self.mask.1 + self.mask.3).max(0).min(height as i32),
+            )
+        };
+        for y in top..bottom {
+            for x in left..right {
+                if self.coverage.covers(x, y) {
+                    continue;
+                }
+                let at = ((y as usize * width as usize) + x as usize) * 4;
+                filled[at..at + 4].copy_from_slice(&base[at..at + 4]);
+            }
+        }
+    }
+}
+
+/// Clamp a layer-local box to the layer and return the i32 kernel mask tuple.
+fn clamped_mask(
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    layer_width: f64,
+    layer_height: f64,
+) -> (i32, i32, i32, i32) {
+    let clamp_x = |value: f64| value.clamp(0.0, layer_width.max(0.0));
+    let clamp_y = |value: f64| value.clamp(0.0, layer_height.max(0.0));
+    let left = clamp_x(min_x.floor()) as i32;
+    let top = clamp_y(min_y.floor()) as i32;
+    let right = clamp_x(max_x.ceil()) as i32;
+    let bottom = clamp_y(max_y.ceil()) as i32;
+    (left, top, right - left, bottom - top)
+}
+
 impl App {
     pub(super) fn apply_selection(
         &mut self,
@@ -318,44 +385,44 @@ impl App {
         Ok(())
     }
 
-    /// The document selection as a layer-local mask: the box of its mapped corners.
+    /// The selection as a layer-local constraint: coarse kernel box plus exact membership.
     pub(super) fn selection_fill_mask(
         &self,
         cx: &Context<Self>,
         transform: &Transform2D,
         layer_width: f64,
         layer_height: f64,
-        respect_rotation: bool,
-    ) -> (bool, i32, i32, i32, i32, u32, bool) {
-        let Some(doc_id) = self.active_document.as_ref().map(|doc| doc.doc_id.clone()) else {
-            return (false, 0, 0, 0, 0, 0, false);
-        };
-        let Some(selection) = self
+    ) -> Option<SelectionFill> {
+        let doc_id = self.active_document.as_ref()?.doc_id.clone();
+        let selection = self
             .sessions
-            .get(&doc_id)
-            .map(|session| session.loaded_document().content_snapshot())
-            .and_then(|content| content.selection)
-        else {
-            return (false, 0, 0, 0, 0, 0, false);
-        };
+            .get(&doc_id)?
+            .loaded_document()
+            .content_snapshot()
+            .selection?;
         let _ = cx;
-        let shape = match selection.shape {
-            Some(CoreSelectionShape::Ellipse) => 1,
-            _ => 0,
-        };
         let inverted = selection.inverted.unwrap_or(false);
+        let coverage = crate::app::selection::SelectionCoverage::new(
+            transform,
+            layer_width,
+            layer_height,
+            selection,
+        );
         if crate::app::transform_geometry::is_identity_transform(transform)
-            && (!respect_rotation || selection.angle == 0.0)
+            && selection.angle == 0.0
         {
-            return (
-                true,
-                selection.x.round() as i32,
-                selection.y.round() as i32,
-                selection.width.round() as i32,
-                selection.height.round() as i32,
-                shape,
+            return Some(SelectionFill {
+                mask: clamped_mask(
+                    selection.x,
+                    selection.y,
+                    selection.x + selection.width,
+                    selection.y + selection.height,
+                    layer_width,
+                    layer_height,
+                ),
                 inverted,
-            );
+                coverage,
+            });
         }
         let corners = crate::app::transform_geometry::rotated_rect_corners(
             selection.x,
@@ -381,15 +448,11 @@ impl App {
             max_x = max_x.max(local.x);
             max_y = max_y.max(local.y);
         }
-        (
-            true,
-            min_x.round() as i32,
-            min_y.round() as i32,
-            (max_x - min_x).round() as i32,
-            (max_y - min_y).round() as i32,
-            shape,
+        Some(SelectionFill {
+            mask: clamped_mask(min_x, min_y, max_x, max_y, layer_width, layer_height),
             inverted,
-        )
+            coverage,
+        })
     }
 
     pub(super) fn apply_gradient(
@@ -439,14 +502,16 @@ impl App {
             f64::from(target.width),
             f64::from(target.height),
         );
-        let (has_mask, mx, my, mw, mh, shape, inverted) = self.selection_fill_mask(
+        let selection_fill = self.selection_fill_mask(
             cx,
             &target.transform,
             f64::from(target.width),
             f64::from(target.height),
-            false,
         );
-        let filled = photrez_core::raster::kernel::gradient_fill(
+        let (has_mask, mx, my, mw, mh, shape, inverted) = selection_fill
+            .as_ref()
+            .map_or((false, 0, 0, 0, 0, 0, false), SelectionFill::kernel_mask);
+        let mut filled = photrez_core::raster::kernel::gradient_fill(
             &target.base_pixels,
             target.width,
             target.height,
@@ -467,6 +532,14 @@ impl App {
             shape,
             inverted,
         );
+        if let Some(fill) = &selection_fill {
+            fill.apply_exact(
+                &target.base_pixels,
+                &mut filled,
+                target.width,
+                target.height,
+            );
+        }
         self.apply_pixel_region(target, filled, "Gradient", cx)
     }
 
@@ -483,12 +556,11 @@ impl App {
                     state.fill_contiguous,
                 )
             };
-            let (has_mask, mx, my, mw, mh, shape, inverted) = self.selection_fill_mask(
+            let selection_fill = self.selection_fill_mask(
                 cx,
                 &target.transform,
                 f64::from(target.width),
                 f64::from(target.height),
-                false,
             );
             let local = crate::app::transform_geometry::document_to_layer_local(
                 x,
@@ -508,7 +580,18 @@ impl App {
             }
             let sx = local.x as u32;
             let sy = local.y as u32;
-            let filled = photrez_core::raster::kernel::flood_fill(
+            if let Some(fill) = &selection_fill
+                && !fill.coverage.covers(sx as i32, sy as i32)
+            {
+                return Ok(());
+            }
+            // Exact membership both admits the seed and blocks traversal.
+            let allowed = |x: i32, y: i32| {
+                selection_fill
+                    .as_ref()
+                    .is_none_or(|fill| fill.coverage.covers(x, y))
+            };
+            let filled = photrez_core::raster::kernel::flood_fill_masked(
                 &target.base_pixels,
                 target.width,
                 target.height,
@@ -519,13 +602,7 @@ impl App {
                 color[2] as u32,
                 color[3] as u32,
                 tolerance,
-                has_mask,
-                mx,
-                my,
-                mw,
-                mh,
-                shape,
-                inverted,
+                allowed,
                 contiguous,
             );
             self.apply_pixel_region(target, filled, "Fill", cx)
@@ -565,15 +642,17 @@ impl App {
             let target = self
                 .active_paint_target(false, cx)
                 .map_err(|error| format!("Fill: {error}"))?;
-            let (has_mask, mx, my, mw, mh, shape, inverted) = self.selection_fill_mask(
+            let selection_fill = self.selection_fill_mask(
                 cx,
                 &target.transform,
                 f64::from(target.width),
                 f64::from(target.height),
-                true,
             );
+            let (has_mask, mx, my, mw, mh, shape, inverted) = selection_fill
+                .as_ref()
+                .map_or((false, 0, 0, 0, 0, 0, false), SelectionFill::kernel_mask);
             // A constant two-stop gradient paints the mask with one solid colour.
-            let filled = photrez_core::raster::kernel::gradient_fill(
+            let mut filled = photrez_core::raster::kernel::gradient_fill(
                 &target.base_pixels,
                 target.width,
                 target.height,
@@ -594,6 +673,14 @@ impl App {
                 shape,
                 inverted,
             );
+            if let Some(fill) = &selection_fill {
+                fill.apply_exact(
+                    &target.base_pixels,
+                    &mut filled,
+                    target.width,
+                    target.height,
+                );
+            }
             self.apply_pixel_region(
                 target,
                 filled,
@@ -718,6 +805,26 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_extreme_selection_box_clamps_to_the_layer() {
+        assert_eq!(
+            clamped_mask(
+                -2147483648.0,
+                -2147483648.0,
+                2147483648.0,
+                2147483648.0,
+                32.0,
+                32.0
+            ),
+            (0, 0, 32, 32),
+            "a full i32 span cannot overflow the mask"
+        );
+        assert_eq!(
+            clamped_mask(10.4, 2.6, 14.6, 8.2, 32.0, 32.0),
+            (10, 2, 5, 7)
+        );
     }
 
     #[test]

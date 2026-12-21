@@ -62,14 +62,19 @@ impl App {
         } else {
             let decode_path = path.clone();
             cx.spawn(async move |this, cx| {
-                let decoded = cx
+                let prepared = cx
                     .background_spawn(async move {
-                        crate::services::image_files::decode_import(file_io.as_ref(), &decode_path)
+                        let decoded = crate::services::image_files::decode_import(
+                            file_io.as_ref(),
+                            &decode_path,
+                        )
+                        .map_err(|error| format!("Open failed ({}): {error}", error.code()))?;
+                        prepare_import(decoded, &decode_path)
                     })
                     .await;
-                let result = this.update(cx, |app, cx| match decoded {
-                    Ok(decoded) => app.install_import(decoded, &path, cx),
-                    Err(error) => Err(format!("Open failed ({}): {error}", error.code())),
+                let result = this.update(cx, |app, cx| match prepared {
+                    Ok(loaded) => app.install_prepared_import(loaded, cx),
+                    Err(error) => Err(error),
                 });
                 let _ = this.update(cx, |app, cx| {
                     app.end_loading(cx);
@@ -128,14 +133,86 @@ fn prepare_project(
         progress.store(scaled, Ordering::Relaxed);
     })
     .map_err(|error| format!("document load failed: {error:?}"))?;
+    prewarm_display_mips(&loaded);
     let rgba = std::mem::take(&mut loaded.display_rgba);
     let canvas = CanvasImage::from_rgba(loaded.display_width, loaded.display_height, rgba)
         .map_err(|error| format!("document presentation failed: {error:?}"))?;
     Ok((loaded, canvas))
 }
 
+/// Build the imported document where its decode ran, warming display mips.
+pub(crate) fn prepare_import(
+    decoded: crate::services::image_files::DecodedImport,
+    path: &Path,
+) -> Result<LoadedDocument, String> {
+    let name = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Imported image")
+        .to_owned();
+    let id = format!(
+        "import-{}-{}",
+        std::process::id(),
+        super::commands::next_import_id()
+    );
+    let loaded =
+        LoadedDocument::imported_image(id, name, decoded.width, decoded.height, decoded.rgba)
+            .map_err(|error| format!("import failed: {error:?}"))?;
+    prewarm_display_mips(&loaded);
+    Ok(loaded)
+}
+
+/// Build LOD 1..3 mips off-thread while the loading overlay still owns the window.
+fn prewarm_display_mips(loaded: &LoadedDocument) {
+    for layer in loaded.document.view().layers {
+        let Some(pixels) = loaded.document.get_layer(&layer.id) else {
+            continue;
+        };
+        let grid = pixels.grid();
+        for ty in 0..grid.tiles_h() {
+            for tx in 0..grid.tiles_w() {
+                for lod in 1..=3 {
+                    let _ = grid.tile_lod(tx, ty, lod);
+                }
+            }
+        }
+    }
+}
+
 fn is_project_path(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|extension| extension.eq_ignore_ascii_case("ptz"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loaded_document_warms_every_display_mip() {
+        let loaded = LoadedDocument::imported_image(
+            "prewarm-doc".into(),
+            "prewarm".into(),
+            512,
+            512,
+            vec![128; 512 * 512 * 4],
+        )
+        .expect("imported document");
+        let layer_id = loaded.document.view().layers[0].id.clone();
+        let grid = loaded.document.get_layer(&layer_id).expect("layer").grid();
+        assert!(!grid.tile_block(0, 0).expect("tile").mip_initialized(1));
+
+        prewarm_display_mips(&loaded);
+
+        for ty in 0..grid.tiles_h() {
+            for tx in 0..grid.tiles_w() {
+                let block = grid.tile_block(tx, ty).expect("stored tile");
+                for lod in 1..=3 {
+                    assert!(block.mip_initialized(lod), "tile ({tx}, {ty}) LOD {lod}");
+                }
+            }
+        }
+    }
 }

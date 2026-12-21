@@ -243,6 +243,8 @@ pub(crate) struct CanvasOverlay {
     pub crop_guides: crate::crop_geometry::CropGuides,
     /// A viewport-sized derived image replaces the untransformed page while active.
     pub crop_preview_active: bool,
+    /// The live Crop pan/rotate is applied (CPU bitmap or GPU shader).
+    pub crop_transform_active: bool,
     /// Move-tool transform frame: four visual corners and eight handle points
     /// in document space.
     pub transform: Option<TransformFrame>,

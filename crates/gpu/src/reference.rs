@@ -6,13 +6,22 @@
 
 use crate::adjustment::BasicAdjustmentKernel;
 use crate::blend::source_over;
-use crate::frame::{FrameSource, LayerDesc, Viewport};
+use crate::frame::{CropPreview, FrameSource, LayerDesc, Viewport};
 use crate::lod::{mip_dim, select_lod};
 use crate::mips::{CoarseTile, assemble};
 
 /// Render one frame on the CPU. The output is straight-alpha RGBA8 of the
 /// viewport texture size.
 pub fn render(source: &dyn FrameSource, viewport: Viewport) -> Vec<u8> {
+    render_with_crop(source, viewport, CropPreview::default())
+}
+
+/// [`render`] with the live Crop preview inverse applied to every fragment.
+pub fn render_with_crop(
+    source: &dyn FrameSource,
+    viewport: Viewport,
+    crop: CropPreview,
+) -> Vec<u8> {
     let width = viewport.texture_width as usize;
     let height = viewport.texture_height as usize;
     let mut out = vec![0u8; width * height * 4];
@@ -42,7 +51,8 @@ pub fn render(source: &dyn FrameSource, viewport: Viewport) -> Vec<u8> {
         };
         for y in 0..height {
             for x in 0..width {
-                let pixel = composite_layer(&prepared, viewport, layer_lod, x as u32, y as u32);
+                let pixel =
+                    composite_layer(&prepared, viewport, layer_lod, x as u32, y as u32, crop);
                 let at = (y * width + x) * 4;
                 let mut dst: [u8; 4] = out[at..at + 4].try_into().unwrap_or([0; 4]);
                 source_over(&mut dst, pixel, u32::from(desc.opacity), desc.blend);
@@ -86,6 +96,7 @@ fn composite_layer(
     lod: u32,
     x: u32,
     y: u32,
+    crop: CropPreview,
 ) -> [u8; 4] {
     let layer = &prepared.desc;
     let scale = 1u32 << lod;
@@ -106,6 +117,7 @@ fn composite_layer(
 
     let to_document = |px: f64, py: f64| {
         let (x, y) = viewport.texture_to_document(px as f32, py as f32);
+        let (x, y) = crop.inverse(x, y);
         (f64::from(x), f64::from(y))
     };
     let to_layer = |doc_x: f64, doc_y: f64| {

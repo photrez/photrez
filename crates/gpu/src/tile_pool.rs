@@ -94,6 +94,16 @@ impl TilePool {
         Some(entry.slice)
     }
 
+    /// Whether `key` still owns a slice, without touching its recency.
+    pub fn contains(&self, key: &TileKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    /// The slice owned by `key`, without touching its recency.
+    pub fn peek(&self, key: &TileKey) -> Option<u32> {
+        self.entries.get(key).map(|entry| entry.slice)
+    }
+
     /// Reserve a slice for `key`, evicting the least recently used tile when
     /// the pool is full. `None` means the pool holds no evictable slice.
     pub fn acquire(&mut self, key: TileKey) -> Option<Resident> {
@@ -204,6 +214,23 @@ mod tests {
         assert_eq!(pool.evictions(), 1);
         assert_eq!(pool.get(&key(2)), None);
         assert_eq!(pool.get(&key(1)), Some(0));
+        assert!(pool.contains(&key(1)));
+        assert!(!pool.contains(&key(2)));
+    }
+
+    #[test]
+    fn peeking_does_not_change_recency() {
+        let mut pool = TilePool::new(2);
+        assert_eq!(pool.acquire(key(1)), Some(Resident::Upload(0)));
+        assert_eq!(pool.acquire(key(2)), Some(Resident::Upload(1)));
+        assert_eq!(pool.peek(&key(1)), Some(0));
+        assert_eq!(
+            pool.acquire(key(3)),
+            Some(Resident::Upload(0)),
+            "key 1 stays the oldest after a peek"
+        );
+        assert_eq!(pool.peek(&key(1)), None);
+        assert_eq!(pool.peek(&key(2)), Some(1));
     }
 
     #[test]

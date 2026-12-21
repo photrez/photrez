@@ -3983,6 +3983,66 @@ fn modern_crop_offset_and_rotation_render_a_derived_preview(cx: &mut gpui_kit::T
 }
 
 #[gpui_kit::test]
+fn the_healthy_gpu_keeps_the_crop_presentation_without_a_cpu_bitmap(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(4, 4, cx).expect("blank document");
+            app.gpu_viewport.force_healthy_for_test();
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Crop;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some([0.0, 0.0, 4.0, 4.0]);
+                state.crop.offset = (5.0, -3.0);
+                state.crop.rotation = 17.0;
+            });
+        });
+        window.render_frame(cx);
+        let overlay = content.update(cx, |app, cx| app.canvas_overlay(cx));
+        assert!(
+            overlay.crop_transform_active,
+            "the live crop still drives the presentation"
+        );
+        assert!(
+            !overlay.crop_preview_active,
+            "the GPU path owns the preview, so no CPU bitmap is scheduled"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn a_gpu_refusal_hands_the_crop_preview_back_to_the_cpu(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(4, 4, cx).expect("blank document");
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Crop;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Modern;
+                state.crop.rect = Some([0.0, 0.0, 4.0, 4.0]);
+                state.crop.offset = (5.0, -3.0);
+                state.crop.rotation = 17.0;
+            });
+        });
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.crop_preview_running = None;
+            let _ = app.recover_cpu_after_gpu_refusal(cx);
+            assert!(
+                app.crop_preview_running.is_some(),
+                "a refused GPU frame reschedules the CPU crop preview"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn modern_crop_preview_rejects_stale_work_and_clears_when_inactive(
     cx: &mut gpui_kit::TestAppContext,
 ) {

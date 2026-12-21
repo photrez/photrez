@@ -274,6 +274,7 @@ impl App {
         overlay.crop_delete_pixels = state.crop.delete_pixels;
         overlay.crop_guides = state.crop.guides;
         overlay.crop_preview_active = self.crop_preview_active_for_overlay(cx);
+        overlay.crop_transform_active = self.crop_transform_active(cx);
         overlay.guides = self.snap_guides.clone();
         if let Some(pending) = self
             .pending_gesture

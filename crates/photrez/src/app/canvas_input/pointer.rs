@@ -290,9 +290,6 @@ impl App {
         }
         if tool == ToolId::Shape
             && mapped.is_none()
-            && !event.modifiers.shift
-            && !event.modifiers.control
-            && !event.modifiers.alt
             && let Some(point) = free_mapped
             && self.begin_shape_transform_at(point, cx)
         {
@@ -470,12 +467,7 @@ impl App {
                 } else {
                     None
                 };
-                if tool == ToolId::Shape
-                    && !event.modifiers.shift
-                    && !event.modifiers.control
-                    && !event.modifiers.alt
-                    && self.begin_shape_transform_at((x, y), cx)
-                {
+                if tool == ToolId::Shape && self.begin_shape_transform_at((x, y), cx) {
                     return;
                 }
                 self.pending_gesture = Some(PendingGesture {
@@ -795,7 +787,7 @@ impl App {
                     }
                     cx.notify();
                 }
-                ToolId::Shape | ToolId::Text => cx.notify(),
+                ToolId::Shape | ToolId::Text | ToolId::Gradient => cx.notify(),
                 _ => {}
             }
             if let Some(badge) = gradient_badge {

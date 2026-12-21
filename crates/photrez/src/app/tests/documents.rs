@@ -34,6 +34,50 @@ pub(super) fn open_second_document(
         .expect("the second document opens in a new tab");
 }
 
+/// An imported raster arrives with its display mips already built.
+#[gpui_kit::test]
+fn importing_a_raster_warms_its_display_mips(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.install_import(
+                crate::services::image_files::DecodedImport {
+                    width: 512,
+                    height: 512,
+                    rgba: vec![128; 512 * 512 * 4],
+                },
+                std::path::Path::new("warm.png"),
+                cx,
+            )
+            .expect("the raster imports");
+        });
+        let app = content.read(cx);
+        let doc_id = app
+            .active_document
+            .as_ref()
+            .expect("the import is active")
+            .doc_id
+            .clone();
+        let loaded = app
+            .sessions
+            .get(&doc_id)
+            .expect("the import has a session")
+            .loaded_document();
+        let layer_id = loaded.document.view().layers[0].id.clone();
+        let grid = loaded
+            .document
+            .get_layer(&layer_id)
+            .expect("the imported layer")
+            .grid();
+        assert!(
+            grid.tile_block(0, 0).expect("tile").mip_initialized(1),
+            "the import builds its display mips before it is shown"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn opening_a_second_document_adds_a_tab_and_keeps_the_first(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

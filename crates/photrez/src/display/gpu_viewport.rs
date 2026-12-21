@@ -19,6 +19,7 @@ use photrez_core::document::content::{
 use photrez_core::document::layer_params::TextData;
 use photrez_core::pixel::Document;
 use photrez_core::raster::state_node::{StateNode, TileGrid};
+use photrez_gpu::frame::CropPreview;
 use photrez_gpu::{
     BasicAdjustment, BlendMode, FrameSource, LayerDesc, LayerTransform, TileData, Viewport,
     ViewportMode,
@@ -78,6 +79,9 @@ pub(crate) struct GpuViewport {
     uploads_deferred: bool,
     #[cfg(windows)]
     generation: Option<u64>,
+    /// The document the backend's resident fallbacks belong to.
+    #[cfg(windows)]
+    document_id: Option<String>,
     shape_text: ShapeTextCache,
 }
 
@@ -94,6 +98,8 @@ impl GpuViewport {
             uploads_deferred: false,
             #[cfg(windows)]
             generation: None,
+            #[cfg(windows)]
+            document_id: None,
             shape_text: ShapeTextCache::new(),
         };
         viewport.set_mode(mode);
@@ -156,6 +162,22 @@ impl GpuViewport {
         self.shape_text.evict_document(doc_id);
     }
 
+    /// Bind resident fallbacks to the active document; a switch forgets them.
+    #[cfg(windows)]
+    pub(crate) fn set_document(&mut self, document_id: &str) {
+        if self.document_id.as_deref() == Some(document_id) {
+            return;
+        }
+        self.document_id = Some(document_id.to_owned());
+        if let Some(backend) = &mut self.backend {
+            backend.clear_resident_fallbacks();
+        }
+    }
+
+    /// Non-Windows has no GPU backend to rebind.
+    #[cfg(not(windows))]
+    pub(crate) fn set_document(&mut self, _document_id: &str) {}
+
     /// Bytes held by the shape and text bitmap cache.
     pub(crate) fn cache_bytes(&self) -> u64 {
         self.shape_text.bytes()
@@ -211,6 +233,7 @@ impl GpuViewport {
         frame: Option<&GpuDocumentFrame>,
         viewport: Viewport,
         active_layer: Option<usize>,
+        crop: CropPreview,
     ) -> Option<GpuPresent> {
         self.last_frame_ok = false;
         self.uploads_deferred = false;
@@ -237,6 +260,7 @@ impl GpuViewport {
             }
         }
         let backend = self.backend.as_mut()?;
+        backend.set_crop_preview(crop);
         match backend.compose(frame, viewport, active_layer) {
             Ok(presented) => {
                 self.last_frame_ok = true;
@@ -266,6 +290,7 @@ impl GpuViewport {
         _frame: Option<&GpuDocumentFrame>,
         _viewport: Viewport,
         _active_layer: Option<usize>,
+        _crop: CropPreview,
     ) -> Option<GpuPresent> {
         self.last_frame_ok = false;
         self.uploads_deferred = false;
@@ -414,6 +439,16 @@ fn state_from_bitmap(width: u32, height: u32, pixels: &[u8]) -> Option<Arc<State
         return None;
     }
     let grid = TileGrid::from_row_major(width, height, pixels);
+    // Large cached bitmaps warm their display mips so Frame 1 never gathers them live.
+    if width > 256 || height > 256 {
+        for ty in 0..grid.tiles_h() {
+            for tx in 0..grid.tiles_w() {
+                for lod in 1..=3 {
+                    let _ = grid.tile_lod(tx, ty, lod);
+                }
+            }
+        }
+    }
     Some(Arc::new(StateNode::new(grid, 0)))
 }
 
@@ -623,16 +658,36 @@ pub(crate) fn viewport(
     document: (u32, u32),
     page: (f32, f32, f32, f32),
 ) -> Viewport {
-    let (page_x, page_y, page_w, page_h) = page;
+    let origin_x = f32::from(bounds.origin.x);
+    let origin_y = f32::from(bounds.origin.y);
+    let (page_x, page_y, page_w, page_h) = crate::display::canvas_bridge::snapped_page_rect(
+        origin_x + page.0,
+        origin_y + page.1,
+        page.2,
+        page.3,
+        scale_factor,
+    );
+    // The texture origin is snapped by the host: derive the page from absolute edges.
+    let to_device = |value: f32| (value * scale_factor).round();
+    let left = to_device(page_x);
+    let top = to_device(page_y);
+    let origin_left = to_device(crate::display::canvas_bridge::snap_edge(
+        origin_x,
+        scale_factor,
+    ));
+    let origin_top = to_device(crate::display::canvas_bridge::snap_edge(
+        origin_y,
+        scale_factor,
+    ));
     Viewport {
         texture_width: device_edge(bounds.size.width, scale_factor),
         texture_height: device_edge(bounds.size.height, scale_factor),
         document_width: document.0,
         document_height: document.1,
-        page_x: page_x * scale_factor,
-        page_y: page_y * scale_factor,
-        page_width: page_w * scale_factor,
-        page_height: page_h * scale_factor,
+        page_x: left - origin_left,
+        page_y: top - origin_top,
+        page_width: to_device(page_x + page_w) - left,
+        page_height: to_device(page_y + page_h) - top,
     }
 }
 
@@ -866,6 +921,58 @@ mod tests {
         assert_eq!((viewport.page_x, viewport.page_y), (20.0, 40.0));
         assert_eq!((viewport.page_width, viewport.page_height), (100.0, 80.0));
         assert_eq!(viewport.scale(), 100.0 / 300.0);
+    }
+
+    #[test]
+    fn the_viewport_page_snaps_to_device_pixels() {
+        let bounds = Bounds {
+            origin: point(px(0.), px(0.)),
+            size: gpui_kit::size(px(200.), px(100.)),
+        };
+        let viewport = viewport(bounds, 1.25, (4000, 3000), (13.3, 71.125, 123.45, 67.89));
+        for edge in [
+            viewport.page_x,
+            viewport.page_y,
+            viewport.page_x + viewport.page_width,
+            viewport.page_y + viewport.page_height,
+        ] {
+            assert_eq!(edge, edge.round(), "{edge} is a whole device pixel");
+        }
+    }
+
+    #[test]
+    fn a_large_cached_bitmap_warms_its_display_mips() {
+        let large = vec![255u8; 300 * 300 * 4];
+        let state = state_from_bitmap(300, 300, &large).expect("large state");
+        let block = state.grid.tile_block(0, 0).expect("stored tile");
+        for lod in 1..=3 {
+            assert!(block.mip_initialized(lod), "LOD {lod} is warm");
+        }
+        let small = vec![255u8; 256 * 256 * 4];
+        let state = state_from_bitmap(256, 256, &small).expect("small state");
+        assert!(
+            !state
+                .grid
+                .tile_block(0, 0)
+                .expect("tile")
+                .mip_initialized(1),
+            "a single-tile bitmap stays lazy"
+        );
+    }
+
+    #[test]
+    fn the_viewport_page_follows_the_snapped_canvas_origin() {
+        let bounds = Bounds {
+            origin: point(px(122.5), px(122.5)),
+            size: gpui_kit::size(px(200.), px(100.)),
+        };
+        let viewport = viewport(bounds, 1.25, (300, 260), (0.0, 0.6, 10.0, 10.8));
+        let origin = crate::display::canvas_bridge::snap_edge(122.5, 1.25);
+        let expected_top = crate::display::canvas_bridge::snap_edge(122.5 + 0.6, 1.25) - origin;
+        let expected_bottom =
+            crate::display::canvas_bridge::snap_edge(122.5 + 0.6 + 10.8, 1.25) - origin;
+        assert!((viewport.page_y - expected_top * 1.25).abs() < 1e-4);
+        assert!((viewport.page_y + viewport.page_height - expected_bottom * 1.25).abs() < 1e-4);
     }
 
     fn shape_params() -> photrez_core::document::layer_params::ShapeParams {

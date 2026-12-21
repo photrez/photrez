@@ -9,7 +9,9 @@ use photrez_core::document::content::{
 use photrez_core::protocol::Command;
 
 use super::App;
-use super::transform_geometry::{document_to_layer_local, rotated_rect_corners};
+use super::transform_geometry::{
+    document_to_layer_local, layer_local_to_document, rotated_rect_corners,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ClipboardImage {
@@ -25,25 +27,93 @@ struct SelectionTarget<'a> {
     mask: SelectionMask,
 }
 
+/// Exact document-space membership of one selection, tested per layer-local pixel.
+#[derive(Clone, Debug)]
+pub(crate) struct SelectionCoverage {
+    transform: Transform2D,
+    layer_width: f64,
+    layer_height: f64,
+    centre_x: f64,
+    centre_y: f64,
+    half_width: f64,
+    half_height: f64,
+    cos: f64,
+    sin: f64,
+    ellipse: bool,
+    inverted: bool,
+}
+
+impl SelectionCoverage {
+    pub(crate) fn new(
+        transform: &Transform2D,
+        layer_width: f64,
+        layer_height: f64,
+        selection: &SelectionState,
+    ) -> Self {
+        let (sin, cos) = selection.angle.to_radians().sin_cos();
+        Self {
+            transform: transform.clone(),
+            layer_width,
+            layer_height,
+            centre_x: selection.x + selection.width / 2.0,
+            centre_y: selection.y + selection.height / 2.0,
+            half_width: selection.width / 2.0,
+            half_height: selection.height / 2.0,
+            cos,
+            sin,
+            ellipse: matches!(selection.shape, Some(SelectionShape::Ellipse)),
+            inverted: selection.inverted.unwrap_or(false),
+        }
+    }
+
+    pub(crate) fn inverted(&self) -> bool {
+        self.inverted
+    }
+
+    pub(crate) fn ellipse(&self) -> bool {
+        self.ellipse
+    }
+
+    pub(crate) fn covers(&self, px: i32, py: i32) -> bool {
+        let document = layer_local_to_document(
+            f64::from(px) + 0.5,
+            f64::from(py) + 0.5,
+            &self.transform,
+            self.layer_width,
+            self.layer_height,
+        );
+        let dx = document.x - self.centre_x;
+        let dy = document.y - self.centre_y;
+        // Undo the selection rotation, then measure from its top-left corner.
+        let u = dx * self.cos + dy * self.sin + self.half_width;
+        let v = -dx * self.sin + dy * self.cos + self.half_height;
+        let inside = if self.ellipse {
+            self.half_width > 0.0 && self.half_height > 0.0 && {
+                let nx = (u - self.half_width) / self.half_width;
+                let ny = (v - self.half_height) / self.half_height;
+                nx * nx + ny * ny <= 1.0
+            }
+        } else {
+            u >= 0.0 && u < self.half_width * 2.0 && v >= 0.0 && v < self.half_height * 2.0
+        };
+        inside != self.inverted
+    }
+}
+
 #[derive(Debug)]
 struct SelectionMask {
     x0: u32,
     y0: u32,
     x1: u32,
     y1: u32,
-    left: f64,
-    top: f64,
-    width: f64,
-    height: f64,
-    ellipse: bool,
-    inverted: bool,
+    coverage: SelectionCoverage,
 }
 
 impl SelectionMask {
     /// Pixels the command iterates: the layer box for an inverted selection,
     /// the mask box otherwise.
     fn window(&self, layer_w: u32, layer_h: u32) -> (u32, u32, u32, u32) {
-        if self.inverted {
+        if self.coverage.inverted() {
             (0, 0, layer_w, layer_h)
         } else {
             (self.x0, self.y0, self.x1, self.y1)
@@ -51,20 +121,10 @@ impl SelectionMask {
     }
 
     fn covers(&self, px: u32, py: u32) -> bool {
-        let inside = if self.ellipse {
-            let rx = self.width / 2.0;
-            let ry = self.height / 2.0;
-            if rx <= 0.0 || ry <= 0.0 {
-                false
-            } else {
-                let nx = (px as f64 - (self.left + rx)) / rx;
-                let ny = (py as f64 - (self.top + ry)) / ry;
-                nx * nx + ny * ny <= 1.0
-            }
-        } else {
-            px >= self.x0 && px < self.x1 && py >= self.y0 && py < self.y1
+        let (Ok(px), Ok(py)) = (i32::try_from(px), i32::try_from(py)) else {
+            return false;
         };
-        inside != self.inverted
+        self.coverage.covers(px, py)
     }
 }
 
@@ -351,9 +411,7 @@ impl App {
         self.selection_edit_mode
     }
 
-    /// Resolve a document-space selection onto the layer-local pixel grid through
-    /// the layer transform: a rotated selection addresses the box of its rotated
-    /// corners, an ellipse the inscribed ellipse, an inverted one the layer minus that box.
+    /// Resolve the document selection onto the layer grid: iterate the mapped box, test exactly.
     fn selection_mask(
         transform: &Transform2D,
         layer_w: f64,
@@ -402,12 +460,7 @@ impl App {
             y0,
             x1,
             y1,
-            left: min_x,
-            top: min_y,
-            width: max_x - min_x,
-            height: max_y - min_y,
-            ellipse: matches!(selection.shape, Some(SelectionShape::Ellipse)),
-            inverted: selection.inverted.unwrap_or(false),
+            coverage: SelectionCoverage::new(transform, layer_w, layer_h, selection),
         })
     }
 
@@ -447,7 +500,7 @@ impl App {
         }
         // Only a plain marquee copy trims transparent edges; an inverted copy is
         // the layer minus the marquee, an ellipse copy keeps its box for the paste.
-        let (clip_w, clip_h, pixels) = if mask.inverted || mask.ellipse {
+        let (clip_w, clip_h, pixels) = if mask.coverage.inverted() || mask.coverage.ellipse() {
             (crop_w as u32, crop_h as u32, crop)
         } else {
             trim_transparent(crop_w, crop_h, &crop)
@@ -728,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rotated_selection_addresses_the_box_of_its_rotated_corners() {
+    fn a_rotated_selection_addresses_only_its_rotated_quad() {
         let mask = App::selection_mask(
             &identity(),
             32.0,
@@ -740,11 +793,62 @@ mod tests {
         .expect("the rotated selection lies inside the layer");
         // A 4x4 square has a 2.828 half-diagonal, so the box spans 7.17..12.83.
         assert_eq!((mask.x0, mask.y0, mask.x1, mask.y1), (7, 7, 13, 13));
+        assert!(mask.covers(9, 9), "a point on the rotated quad is inside");
         assert!(
-            mask.covers(7, 10),
-            "a plain marquee clears its whole box, not the rotated quad"
+            !mask.covers(7, 10),
+            "the box corner is outside the rotated quad"
         );
-        assert!(!mask.covers(6, 10));
+        assert!(
+            !mask.covers(10, 7),
+            "the opposite box corner is outside too"
+        );
+        assert!(!mask.covers(6, 10), "outside the box is never addressed");
+    }
+
+    #[test]
+    fn a_rotated_and_scaled_layer_keeps_exact_selection_area() {
+        let transform = Transform2D {
+            x: 3.0,
+            y: -2.0,
+            scale_x: 0.74,
+            scale_y: 0.74,
+            rotation: 8.0,
+            ..identity()
+        };
+        let mask = App::selection_mask(
+            &transform,
+            64.0,
+            64.0,
+            64,
+            64,
+            &selection(20.0, 18.0, 20.0, 12.0, 30.0),
+        )
+        .expect("the selection overlaps the layer");
+        let covered = (0..64u32)
+            .flat_map(|y| (0..64u32).map(move |x| (x, y)))
+            .filter(|(x, y)| mask.covers(*x, *y))
+            .count() as f64;
+        // 20x12 document pixels cover 240 / 0.74^2 layer pixels; the corner box counts ~2x.
+        let expected = 240.0 / (0.74 * 0.74);
+        assert!(
+            (covered - expected).abs() / expected < 0.15,
+            "covered {covered}, expected about {expected}"
+        );
+    }
+
+    #[test]
+    fn a_finite_extreme_angle_keeps_finite_coverage() {
+        let mask = App::selection_mask(
+            &identity(),
+            16.0,
+            16.0,
+            16,
+            16,
+            &selection(4.0, 4.0, 8.0, 8.0, 1e308),
+        )
+        .expect("a finite angle is a valid selection");
+        assert!(mask.coverage.cos.is_finite() && mask.coverage.sin.is_finite());
+        assert!(mask.covers(8, 8), "the centre stays covered");
     }
 
     #[test]
