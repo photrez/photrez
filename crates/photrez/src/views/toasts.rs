@@ -13,10 +13,8 @@ use crate::tokens::color;
 /// 1.5rem from the right: all four recorded baselines end at x=1342.0 = 1366 - 24.
 pub const RIGHT_INSET: f32 = 24.0;
 
-/// 1.5rem up from the bottom: both recorded stacks end on 796 = 820 - 24, the
-/// status bar's top edge. Kept separate from [`RIGHT_INSET`]: if the status bar
-/// grows, only this inset moves.
-pub const BOTTOM_INSET: f32 = 24.0;
+/// Above the 24px status bar and the Navigator zoom readout, with a 24px gap.
+pub const BOTTOM_INSET: f32 = 48.0;
 
 /// One toast's border-box height: 1 + 8 + 18.75 + 8 + 1 = 36.75. The manifest
 /// displays 37; the fractional value comes from the 18.75px line box, not rounding.
@@ -59,7 +57,7 @@ pub fn render_live(state: &gpui_kit::Entity<AppState>, cx: &Context<crate::app::
     let stack: Vec<AnyElement> = toasts
         .into_iter()
         .map(|toast| {
-            render_toast(&toast.message)
+            render_toast(&toast.message, toast.severity)
                 .id(format!("toast-{}", toast.id))
                 .test_support()
                 .into_any_element()
@@ -84,17 +82,21 @@ fn host(stack: Vec<AnyElement>) -> Div {
         .child(v_flex().items_stretch().gap(px(TOAST_GAP)).children(stack))
 }
 
-/// One toast: 4px radius, 1px border, 16px/8px padding, 12.5px text and the
-/// large shadow. Width and height are hugged from the label (109.609/160.766/
-/// 103.062 recorded), so a fractional width moves only the left border.
-fn render_toast(message: &str) -> Div {
+/// One toast: severity-accented border, 16px/8px padding, 12.5px text, large shadow.
+fn render_toast(message: &str, severity: crate::state::ToastSeverity) -> Div {
+    use crate::state::ToastSeverity;
+    let accent = match severity {
+        ToastSeverity::Info => color::TEXT_DIM,
+        ToastSeverity::Warn => color::AMBER_400,
+        ToastSeverity::Error => color::ROSE_400,
+    };
     div()
         // The widest child sits at exactly its max-content width, so nowrap
         // prevents fractional rounding from tipping it into a second line.
         .whitespace_nowrap()
         .rounded(px(RADIUS))
         .border_1()
-        .border_color(color::BORDER)
+        .border_color(accent)
         .bg(color::PANEL)
         .px(px(PAD_X))
         .py(px(PAD_Y))
@@ -105,7 +107,19 @@ fn render_toast(message: &str) -> Div {
         // Both layers show: the 8px gaps sit inside the element and reveal the
         // shadow on the dock.
         .shadow(shadow_lg())
-        .child(message.to_string())
+        .child(
+            gpui_kit::base::h_flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(accent),
+                )
+                .child(message.to_string()),
+        )
 }
 
 /// The theme's large shadow as GPUI layers, both at 10% black. Measured at gap 2:

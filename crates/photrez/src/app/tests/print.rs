@@ -50,7 +50,7 @@ fn print_cancel_with_paper_list_open_starts_closed_on_reopen(cx: &mut gpui_kit::
         window.click("print-paper", cx);
         window.render_frame(cx);
         assert!(
-            window.try_find("print-paper-1").is_some(),
+            window.try_find("print-paper-option-1").is_some(),
             "the paper list opens"
         );
         assert!(
@@ -63,7 +63,7 @@ fn print_cancel_with_paper_list_open_starts_closed_on_reopen(cx: &mut gpui_kit::
         let state = content.read(cx).state_for_test().read(cx);
         assert!(!state.print.paper_open);
         assert!(
-            window.try_find("print-paper-1").is_none(),
+            window.try_find("print-paper-option-1").is_none(),
             "reopened Print must not show the previous paper list"
         );
     })
@@ -115,10 +115,10 @@ fn print_dialog_controls_paper_orientation_and_copies(cx: &mut gpui_kit::TestApp
             content.read(cx).state_for_test().read(cx).active_dialog,
             Some(crate::state::DialogId::Print)
         );
-        // The paper list is inline behind its select, like the dialog's.
+        // The paper list floats under its select, like the dialog's.
         window.click("print-paper", cx);
         window.render_frame(cx);
-        window.click("print-paper-1", cx);
+        window.click("print-paper-option-1", cx);
         window.render_frame(cx);
         window.click("print-orientation-landscape", cx);
         window.render_frame(cx);
@@ -129,7 +129,7 @@ fn print_dialog_controls_paper_orientation_and_copies(cx: &mut gpui_kit::TestApp
         window.render_frame(cx);
         window.click("print-unit", cx);
         window.render_frame(cx);
-        window.click("print-unit-cm", cx);
+        window.click("print-unit-option-1", cx);
         window.render_frame(cx);
         window.click("print-center", cx);
         window.render_frame(cx);
@@ -585,7 +585,7 @@ fn picking_a_printer_asks_its_driver_for_its_paper_sizes(cx: &mut gpui_kit::Test
 
         window.click("print-printer-trigger", cx);
         window.render_frame(cx);
-        window.click("print-printer-1", cx);
+        window.click("print-printer-option-1", cx);
         window.render_frame(cx);
 
         let state = content.read(cx).state_for_test().read(cx);
@@ -596,6 +596,28 @@ fn picking_a_printer_asks_its_driver_for_its_paper_sizes(cx: &mut gpui_kit::Test
         assert!(
             state.print.papers.is_some() || state.print.papers_error.is_some(),
             "the pick enumerates the new printer's papers, or records why it could not"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The preview card names the live document, not a hardcoded demo name.
+#[gpui_kit::test]
+fn the_print_preview_names_the_live_document(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_print_dialog(&content, window, cx);
+        let name = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .document_name
+            .clone();
+        assert_eq!(
+            window.find("print-preview-doc-name").label(),
+            Some(name.as_str()),
+            "the preview names the document on screen"
         );
     })
     .expect("test window remains open");

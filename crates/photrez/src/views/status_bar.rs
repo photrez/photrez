@@ -114,6 +114,7 @@ pub fn render(
     zoom_percent: Option<u32>,
     doc_size: Option<(u32, u32)>,
     tool: crate::state::ToolId,
+    selection_shape: crate::state::SelectionShape,
     layer_name: Option<&str>,
     autosave: crate::state::AutosaveStatus,
     frame: FrameMetrics,
@@ -143,6 +144,7 @@ pub fn render(
                 zoom_percent,
                 doc_size,
                 tool,
+                selection_shape,
                 layer_name,
                 frame,
                 &status_tip,
@@ -164,6 +166,7 @@ fn left_group(
     zoom_percent: Option<u32>,
     doc_size: Option<(u32, u32)>,
     tool: crate::state::ToolId,
+    selection_shape: crate::state::SelectionShape,
     layer_name: Option<&str>,
     frame: FrameMetrics,
     status_tip: &str,
@@ -174,7 +177,7 @@ fn left_group(
     let doc = doc_size
         .map(|(width, height)| format!("{width} \u{d7} {height} px"))
         .unwrap_or_else(|| DOC_SIZE.to_string());
-    let tool_label = t(tool_key(tool));
+    let tool_label = t(tool_key(tool, selection_shape));
     let layer = layer_name
         .map(str::to_string)
         .unwrap_or_else(|| t("status.noActiveLayer"));
@@ -194,11 +197,17 @@ fn left_group(
         .child(divided_frame(frame))
 }
 
-fn tool_key(tool: crate::state::ToolId) -> &'static str {
-    use crate::state::ToolId;
+fn tool_key(
+    tool: crate::state::ToolId,
+    selection_shape: crate::state::SelectionShape,
+) -> &'static str {
+    use crate::state::{SelectionShape, ToolId};
     match tool {
         ToolId::Move => "tools.move",
-        ToolId::Selection => "tools.rectSelect",
+        ToolId::Selection => match selection_shape {
+            SelectionShape::Rect => "tools.rectSelect",
+            SelectionShape::Ellipse => "tools.ellipseSelect",
+        },
         ToolId::Crop => "tools.crop",
         ToolId::Eyedropper => "tools.eyedropper",
         ToolId::Brush => "tools.brush",
@@ -417,6 +426,20 @@ mod tests {
         assert_eq!(runs[2].color.a, FRAME_TAIL_COLOR.a);
     }
 
+    /// The Selection tool's Active label follows its sub-variant.
+    #[test]
+    fn selection_tool_reports_its_shape() {
+        use crate::state::{SelectionShape, ToolId};
+        assert_eq!(
+            tool_key(ToolId::Selection, SelectionShape::Rect),
+            "tools.rectSelect"
+        );
+        assert_eq!(
+            tool_key(ToolId::Selection, SelectionShape::Ellipse),
+            "tools.ellipseSelect"
+        );
+    }
+
     #[test]
     fn frame_metrics_source_values() {
         assert_eq!(FRAME.p50_str(), "1.1");
@@ -458,7 +481,7 @@ mod tests {
             ToolId::Text,
         ];
         for tool in tools {
-            let key = tool_key(tool);
+            let key = tool_key(tool, crate::state::SelectionShape::Rect);
             assert_ne!(
                 crate::i18n::t(key),
                 key,

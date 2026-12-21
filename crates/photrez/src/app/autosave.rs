@@ -409,8 +409,20 @@ impl App {
     /// so the next start offers it again.
     pub(crate) fn restore_autosaves_from(&mut self, cache_root: &Path, cx: &mut Context<Self>) {
         let store = AutosaveStore::new(cache_root);
+        let offered: Vec<String> = self
+            .state
+            .read(cx)
+            .recovery_entries
+            .iter()
+            .map(|entry| entry.doc_id.clone())
+            .collect();
         let outcome = match (store.list(), self.ensure_file_io()) {
             (Ok(entries), Ok(file_io)) => {
+                // Only the listed archives; suppressed ones were never offered.
+                let entries: Vec<_> = entries
+                    .into_iter()
+                    .filter(|entry| offered.iter().any(|doc_id| doc_id == entry.doc_id()))
+                    .collect();
                 let total = entries.len();
                 let mut restored = 0;
                 let mut failures: Vec<String> = Vec::new();
@@ -480,40 +492,32 @@ impl App {
             .map_err(|error| format!("opened, but its autosave file stayed: {error}"))
     }
 
-    /// Decline the offer without touching the store: every autosave is still
-    /// there for the next start, and the 7-day cleanup bounds how long.
-    pub(crate) fn decline_autosaves(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, _| {
-            state.active_dialog = None;
-            state.recovery_entries.clear();
-        });
-        self.maybe_show_pending_bridge_consent(cx);
-        cx.notify();
-    }
-
-    /// Throw away the recoverable autosaves this prompt actually listed.
+    /// Decline for good: clear the listed archives so the prompt does not return.
     ///
     /// A suppressed archive stays on disk. `holds_state_of` hides a row only when
     /// an open session provably holds the same or newer state, and the user never
     /// sees that row, so no choice of theirs can cover deleting it. Clearing the
     /// whole store here would destroy the copy that suppression left behind.
-    pub(crate) fn discard_autosaves_from(&mut self, cache_root: &Path, cx: &mut Context<Self>) {
-        let store = AutosaveStore::new(cache_root);
-        let listed: Vec<String> = self
-            .state
-            .read(cx)
-            .recovery_entries
-            .iter()
-            .map(|entry| entry.doc_id.clone())
-            .collect();
-        let mut failed = Vec::new();
-        for doc_id in &listed {
-            if let Err(error) = store.clear_one(doc_id) {
-                failed.push(format!("{doc_id}: {error}"));
+    pub(crate) fn decline_autosaves(&mut self, cx: &mut Context<Self>) {
+        let cache_root = self.autosave_cache_root.clone();
+        if let Some(cache_root) = cache_root {
+            let store = AutosaveStore::new(&cache_root);
+            let listed: Vec<String> = self
+                .state
+                .read(cx)
+                .recovery_entries
+                .iter()
+                .map(|entry| entry.doc_id.clone())
+                .collect();
+            let mut failed = Vec::new();
+            for doc_id in &listed {
+                if let Err(error) = store.clear_one(doc_id) {
+                    failed.push(format!("{doc_id}: {error}"));
+                }
             }
-        }
-        if !failed.is_empty() {
-            self.set_status_error(Some(format!("Recovery: {}", failed.join("; "))), cx);
+            if !failed.is_empty() {
+                self.set_status_error(Some(format!("Recovery: {}", failed.join("; "))), cx);
+            }
         }
         self.state.update(cx, |state, _| {
             state.active_dialog = None;
@@ -533,12 +537,6 @@ impl App {
     pub(crate) fn restore_autosaves(&mut self, cx: &mut Context<Self>) {
         if let Some(root) = self.autosave_cache_root.clone() {
             self.restore_autosaves_from(&root, cx);
-        }
-    }
-
-    pub(crate) fn discard_autosaves(&mut self, cx: &mut Context<Self>) {
-        if let Some(root) = self.autosave_cache_root.clone() {
-            self.discard_autosaves_from(&root, cx);
         }
     }
 

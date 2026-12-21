@@ -1,5 +1,4 @@
-//! The startup recovery prompt: one row per autosave entry and three answers -
-//! restore the entries, leave them in the store for another day, or delete them.
+//! The startup recovery prompt: restore the listed entries, or decline for good.
 use rust_i18n::t;
 
 use super::*;
@@ -53,17 +52,6 @@ pub(super) fn recovery_body(
 pub(super) fn recovery_actions(
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> Vec<gpui_kit::AnyElement> {
-    let discard = recovery_button(
-        "recovery-discard",
-        &String::from(t!("common.discard")),
-        false,
-        cx,
-    )
-    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-        cx.stop_propagation();
-        app.discard_autosaves(cx);
-    }))
-    .into_any_element();
     let decline = recovery_button(
         "recovery-decline",
         &String::from(t!("dialogs.recovery.decline")),
@@ -86,7 +74,7 @@ pub(super) fn recovery_actions(
         app.restore_autosaves(cx);
     }))
     .into_any_element();
-    vec![discard, decline, restore]
+    vec![decline, restore]
 }
 
 fn recovery_button(id: &'static str, label: &str, primary: bool, cx: &gpui_kit::App) -> Button {

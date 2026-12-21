@@ -153,6 +153,12 @@ impl App {
                 true
             }
             _ => {
+                if event.keystroke.modifiers.control
+                    || event.keystroke.modifiers.alt
+                    || event.keystroke.modifiers.platform
+                {
+                    return false;
+                }
                 let text = event
                     .keystroke
                     .key_char

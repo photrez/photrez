@@ -115,27 +115,31 @@ pub(super) fn basic_section(
     state: &gpui_kit::Entity<crate::state::AppState>,
     cx: &Context<crate::app::App>,
 ) -> Div {
-    let (bright, contrast, saturate, has_pixels, has_pending) = {
+    let (bright, contrast, saturate, has_pixels, locked, has_pending) = {
         let s = state.read(cx);
         (
             s.adjustment_brightness.round() as i32,
             s.adjustment_contrast.round() as i32,
             s.adjustment_saturation.round() as i32,
             s.active_layer_has_pixels,
+            s.layer_flags
+                .get(s.selected_layer as usize)
+                .is_some_and(|flags| flags.locked),
             s.adjustment_brightness != 0.0
                 || s.adjustment_contrast != 0.0
                 || s.adjustment_saturation != 0.0,
         )
     };
+    let adjustable = has_pixels && !locked;
     let mut reset = reset_button().id("adj-reset").test_support();
-    if has_pending {
+    if has_pending && adjustable {
         reset = reset.opacity(1.0);
     }
     let reset = reset
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
-                if has_pending {
+                if has_pending && adjustable {
                     let result = app.reset_selected_adjustment(cx);
                     match result {
                         Ok(()) => app.set_status_error(None, cx),
@@ -157,29 +161,38 @@ pub(super) fn basic_section(
                 .gap(px(8.0))
                 .w_full()
                 .child(slider_row(
-                    &String::from(t!("adjustments.bright")),
-                    ui::SliderKind::Brightness,
-                    bright,
-                    crate::state::SliderTarget::AdjustmentBrightness,
-                    "adj-bright-track",
+                    SliderRow {
+                        label: String::from(t!("adjustments.bright")),
+                        kind: ui::SliderKind::Brightness,
+                        value: bright,
+                        target: crate::state::SliderTarget::AdjustmentBrightness,
+                        id: "adj-bright-track",
+                        enabled: adjustable,
+                    },
                     state,
                     cx,
                 ))
                 .child(slider_row(
-                    &String::from(t!("adjustments.contrast")),
-                    ui::SliderKind::Contrast,
-                    contrast,
-                    crate::state::SliderTarget::AdjustmentContrast,
-                    "adj-contrast-track",
+                    SliderRow {
+                        label: String::from(t!("adjustments.contrast")),
+                        kind: ui::SliderKind::Contrast,
+                        value: contrast,
+                        target: crate::state::SliderTarget::AdjustmentContrast,
+                        id: "adj-contrast-track",
+                        enabled: adjustable,
+                    },
                     state,
                     cx,
                 ))
                 .child(slider_row(
-                    &String::from(t!("adjustments.saturate")),
-                    ui::SliderKind::Saturation,
-                    saturate,
-                    crate::state::SliderTarget::AdjustmentSaturation,
-                    "adj-saturate-track",
+                    SliderRow {
+                        label: String::from(t!("adjustments.saturate")),
+                        kind: ui::SliderKind::Saturation,
+                        value: saturate,
+                        target: crate::state::SliderTarget::AdjustmentSaturation,
+                        id: "adj-saturate-track",
+                        enabled: adjustable,
+                    },
                     state,
                     cx,
                 ))
@@ -201,17 +214,30 @@ pub(super) fn basic_section(
         )
 }
 
+/// One adjustment slider row: caption, channel, value and whether it answers.
+struct SliderRow {
+    label: String,
+    kind: ui::SliderKind,
+    value: i32,
+    target: crate::state::SliderTarget,
+    id: &'static str,
+    enabled: bool,
+}
+
 /// Slider row: 58px label,
 /// slider, and 40px value box.
 ///
 /// Not [`ui::prop_row`]: this label is 58px of 12px medium dim text;
 /// `PropRow` uses 50px of 11px `#A1A1AA`.
 fn slider_row(
-    label: &str,
-    kind: ui::SliderKind,
-    value: i32,
-    target: crate::state::SliderTarget,
-    id: &'static str,
+    SliderRow {
+        label,
+        kind,
+        value,
+        target,
+        id,
+        enabled,
+    }: SliderRow,
     state: &gpui_kit::Entity<crate::state::AppState>,
     cx: &Context<crate::app::App>,
 ) -> Div {
@@ -254,6 +280,7 @@ fn slider_row(
         .min_h(px(SLIDER_ROW_H))
         .items_center()
         .gap(px(ROW_GAP))
+        .opacity(if enabled { 1.0 } else { 0.4 })
         .child(
             div()
                 .w(px(SLIDER_LABEL_W))

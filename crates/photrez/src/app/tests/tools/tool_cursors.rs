@@ -1,10 +1,8 @@
-//! The native tool cursors: Eyedropper, Paint Bucket, Crop, Selection,
-//! Gradient, Shape and Text switch the pointer over the canvas (custom glyphs
-//! or the 0.1 build's crosshair/I-beam), while Move keeps its policy cursor.
+//! The native tool cursors: custom glyphs for Eyedropper and Bucket, system cursors elsewhere.
 
 use super::*;
 use crate::app::cursor::{
-    CURSOR_CROSSHAIR, CURSOR_IBEAM, TOOL_BUCKET, TOOL_CROP, TOOL_EYEDROPPER,
+    CURSOR_CROSSHAIR, CURSOR_IBEAM, CURSOR_NOT_ALLOWED, TOOL_BUCKET, TOOL_EYEDROPPER,
     take_tool_cursor_request_for_test,
 };
 
@@ -52,7 +50,7 @@ fn tool_cursors_follow_eyedropper_bucket_and_crop(cx: &mut gpui_kit::TestAppCont
 
         check(ToolId::Eyedropper, Some(TOOL_EYEDROPPER), 100.0, 50.0);
         check(ToolId::PaintBucket, Some(TOOL_BUCKET), 100.0, 50.0);
-        check(ToolId::Crop, Some(TOOL_CROP), 200.0, 100.0);
+        check(ToolId::Crop, Some(CURSOR_CROSSHAIR), 200.0, 100.0);
         // Selection/Gradient/Shape resolve to a crosshair and Text to an
         // I-beam in the 0.1 build, served through the same SetCursor path.
         check(ToolId::Selection, Some(CURSOR_CROSSHAIR), 100.0, 50.0);
@@ -86,7 +84,7 @@ fn a_locked_layer_releases_the_bucket_cursor(cx: &mut gpui_kit::TestAppContext) 
         hover_doc(window, cx, bounds, placement, (400, 200), 100.0, 50.0);
         assert_eq!(
             take_tool_cursor_request_for_test(),
-            Some(None),
+            Some(Some(CURSOR_NOT_ALLOWED)),
             "a locked layer keeps the not-allowed cursor"
         );
     })

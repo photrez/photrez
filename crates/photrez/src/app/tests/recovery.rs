@@ -309,9 +309,9 @@ fn recovery_of_one_broken_archive_still_restores_the_others(cx: &mut gpui_kit::T
     );
 }
 
-/// Declining the offer answers the prompt without destroying any backup.
+/// Decline is final: the listed archive is discarded so the prompt does not return.
 #[gpui_kit::test]
-fn declining_recovery_keeps_every_autosave(cx: &mut gpui_kit::TestAppContext) {
+fn declining_recovery_clears_the_offered_autosaves(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let cache = directory.path().join("recovery-decline");
     let autosave_dir = cache.join("autosave");
@@ -346,16 +346,73 @@ fn declining_recovery_keeps_every_autosave(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 
     assert!(
-        autosave_dir.join("multi-doc.ptz").exists(),
-        "declining keeps the backup for the next start"
+        !autosave_dir.join("multi-doc.ptz").exists(),
+        "declining removes the archive it listed"
     );
     let remaining = crate::services::autosave::AutosaveStore::new(&cache)
         .list()
         .expect("the manifest reads");
-    assert_eq!(
-        remaining.len(),
-        1,
-        "declining leaves the manifest untouched"
+    assert!(
+        remaining.is_empty(),
+        "declining clears the manifest entries it listed"
+    );
+}
+
+/// Escape dismisses without deleting: the destructive answer stays a button.
+#[gpui_kit::test]
+fn escape_defers_the_recovery_prompt_without_deleting_archives(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let cache = directory.path().join("recovery-escape");
+    let autosave_dir = cache.join("autosave");
+    std::fs::create_dir_all(&autosave_dir).expect("autosave directory");
+    std::fs::write(
+        autosave_dir.join("multi-doc.ptz"),
+        super::commands::multi_layer_archive_with(false),
+    )
+    .expect("recovery archive is written");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    std::fs::write(
+        autosave_dir.join("manifest.json"),
+        format!(r#"{{"multi-doc":"Multi layer|{now_ms}"}}"#),
+    )
+    .expect("recovery manifest is written");
+
+    let file_io = Arc::new(
+        LocalFileIo::new(directory.path(), directory.path().join("approvals.json"))
+            .expect("file boundary opens"),
+    );
+    let (window, content) = mount_app(cx, None, Some(file_io));
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.prepare_recovery_from(&cache, cx);
+            assert_eq!(
+                app.state_for_test().read(cx).active_dialog,
+                Some(crate::state::DialogId::Recovery),
+                "the prompt opens"
+            );
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::Recovery),
+            "the prompt survives the frame"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            None,
+            "Escape closes the prompt"
+        );
+    })
+    .expect("test window remains open");
+
+    assert!(
+        autosave_dir.join("multi-doc.ptz").exists(),
+        "Escape must not delete the only copy of unsaved work"
     );
 }
 
@@ -392,11 +449,6 @@ fn recovery_prompt_buttons_reach_their_actions(cx: &mut gpui_kit::TestAppContext
         },
         Case {
             button: "recovery-decline",
-            expect_open: 0,
-            expect_archive: true,
-        },
-        Case {
-            button: "recovery-discard",
             expect_open: 0,
             expect_archive: false,
         },

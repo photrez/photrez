@@ -63,3 +63,32 @@ fn the_tab_strip_mounts_the_dock_layout_toggle_and_it_flips_the_dock(
     })
     .expect("test window remains open");
 }
+
+/// Many tabs: the strip lists them all and a row activates its document.
+#[gpui_kit::test]
+fn the_tab_overflow_list_reaches_every_open_tab(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let ids = content.update(cx, |app, cx| {
+            for _ in 0..7 {
+                app.create_document(200, 150, cx).expect("blank document");
+            }
+            app.open_tab_ids_for_test()
+        });
+        assert_eq!(ids.len(), 8, "the fixture plus seven new tabs");
+        window.render_frame(cx);
+        window.click("tab-overflow", cx);
+        window.render_frame(cx);
+        window.click("tab-overflow-option-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).active_tab_id_for_test().as_deref(),
+            Some(ids[0].as_str()),
+            "the first row activates the first tab"
+        );
+    })
+    .expect("test window remains open");
+}

@@ -1,6 +1,29 @@
 //! The live loading overlay around document opening.
 
 use super::*;
+use gpui_kit::test::TestWindowExt as _;
+
+/// The overlay paints a dialog-styled card (not bare text) over the workspace.
+#[gpui_kit::test]
+fn the_loading_overlay_mounts_its_card(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, cx| {
+                state.loading = Some(crate::state::LoadingState::Indeterminate);
+                cx.notify();
+            });
+        });
+        window.render_frame(cx);
+        let bounds = window.find("loading-card").bounds();
+        assert!(
+            f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
+            "the loading card is laid out"
+        );
+    })
+    .expect("test window remains open");
+}
 
 /// The open action starts the loading overlay before the background load and
 /// clears it after the document installs.

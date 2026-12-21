@@ -332,6 +332,12 @@ impl App {
         {
             return;
         }
+        // Adjustment previews are refused for locked and pixel-less layers too.
+        if matches!(update, PendingSliderUpdate::Adjustment { .. })
+            && self.selected_adjustable_layer(cx).is_err()
+        {
+            return;
+        }
         // The GPU viewport previews the value from the constant buffer and
         // commits to core once on release, so no CPU composite runs per move.
         if self.gpu_viewport.healthy() {
@@ -400,7 +406,7 @@ impl App {
         value: f64,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
+        let (doc_id, layer) = self.selected_adjustable_layer(cx)?;
         let mut adjustment = layer.basic_adjustment.clone().unwrap_or_default();
         let value = value.clamp(-100.0, 100.0);
         let channel_value = adjustment_channel_mut(&mut adjustment, channel);

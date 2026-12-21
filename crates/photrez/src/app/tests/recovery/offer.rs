@@ -63,12 +63,12 @@ fn an_older_archive_of_the_open_document_is_not_offered(cx: &mut gpui_kit::TestA
     );
 }
 
-/// Discard answers the prompt, not the whole store. The suppressed archive from
+/// Decline answers the prompt, not the whole store. The suppressed archive from
 /// `an_older_archive_of_the_open_document_is_not_offered` is still on disk when
 /// the prompt opens for a different document, and the user never saw that row,
 /// so declining what was listed must not delete what was not.
 #[gpui_kit::test]
-fn discarding_the_prompt_keeps_the_archive_it_never_listed(cx: &mut gpui_kit::TestAppContext) {
+fn declining_the_prompt_keeps_the_archive_it_never_listed(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let source = directory.path().join("named.ptz");
     std::fs::write(&source, super::commands::multi_layer_archive_with(false))
@@ -114,18 +114,18 @@ fn discarding_the_prompt_keeps_the_archive_it_never_listed(cx: &mut gpui_kit::Te
             listed, 1,
             "the prompt lists the archive with no session on screen and nothing else"
         );
-        window.click("recovery-discard", cx);
+        window.click("recovery-decline", cx);
         window.render_frame(cx);
     })
     .expect("test window remains open");
 
     assert!(
         !cache.join("autosave").join("other-doc.ptz").exists(),
-        "the archive the prompt showed is the one Discard removed"
+        "the archive the prompt showed is the one Decline removed"
     );
     assert!(
         cache.join("autosave").join("multi-doc.ptz").exists(),
-        "Discard deleted a suppressed archive the user was never shown"
+        "Decline deleted a suppressed archive the user was never shown"
     );
 }
 
@@ -346,6 +346,68 @@ fn a_newer_archive_of_the_open_document_keeps_both_copies(cx: &mut gpui_kit::Tes
             .collect::<Vec<_>>(),
         vec!["multi-doc"],
         "the offer leaves the entry in the manifest"
+    );
+}
+
+/// Restore reopens only what the prompt listed; a suppressed archive stays.
+#[gpui_kit::test]
+fn restoring_skips_the_archive_the_prompt_suppressed(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let source = directory.path().join("named.ptz");
+    std::fs::write(&source, super::commands::multi_layer_archive_with(false))
+        .expect("the named archive is written");
+    let file_io = LocalFileIo::new(directory.path(), directory.path().join("approvals.json"))
+        .expect("the file boundary opens");
+    file_io
+        .approve_path(&source)
+        .expect("the named archive is approved");
+    let io: Arc<dyn FileIo> = Arc::new(file_io);
+
+    let cache = directory.path().join("restore-suppressed-cache");
+    let autosave = cache.join("autosave");
+    std::fs::create_dir_all(&autosave).expect("the autosave directory");
+    let archive = autosave.join("multi-doc.ptz");
+    std::fs::write(&archive, super::commands::multi_layer_archive_with(true))
+        .expect("the older autosave archive is written");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    std::fs::write(
+        autosave.join("manifest.json"),
+        format!(r#"{{"multi-doc":"Older edits|{}"}}"#, now_ms - 60_000),
+    )
+    .expect("the manifest is written");
+
+    let (window, content) = mount_app_with_cache_root(cx, source, io, cache.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            assert!(
+                app.state_for_test().read(cx).recovery_entries.is_empty(),
+                "the older archive was suppressed, not offered"
+            );
+            app.restore_autosaves_from(&cache, cx);
+            assert_eq!(
+                app.open_tab_ids_for_test(),
+                vec!["multi-doc"],
+                "restoring installs nothing the prompt never offered"
+            );
+        });
+    })
+    .expect("test window remains open");
+
+    assert!(
+        archive.is_file(),
+        "a suppressed archive is not restored, so it stays on disk"
+    );
+    let listed = crate::services::autosave::AutosaveStore::new(&cache)
+        .list()
+        .expect("the manifest reads");
+    assert_eq!(
+        listed.len(),
+        1,
+        "the suppressed entry keeps its manifest row"
     );
 }
 

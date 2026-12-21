@@ -37,6 +37,21 @@ pub(super) fn printer_setup(
             cx.notify();
         },
     );
+    let mut printer_field = div().relative().flex_1().child(trigger);
+    if printer_open {
+        let options = printers.clone();
+        printer_field = printer_field.child(gpui_kit::deferred(
+            crate::views::option_bar::controls::floating_options_panel(
+                "print-printer",
+                &options,
+                printer,
+                30.0,
+                0.0,
+                210.0,
+                cx,
+            ),
+        ));
+    }
     inspector = inspector.child(
         h_flex()
             .w_full()
@@ -44,7 +59,7 @@ pub(super) fn printer_setup(
             .gap(px(8.0))
             .py(px(6.0))
             .child(label(&String::from(t!("dialogs.print.printer"))))
-            .child(div().flex_1().child(trigger))
+            .child(printer_field)
             .child(
                 div()
                     .id("print-refresh")
@@ -72,42 +87,6 @@ pub(super) fn printer_setup(
                     ),
             ),
     );
-    if printer_open {
-        let mut list = v_flex().w_full().gap(px(2.0)).pb(px(4.0));
-        for (index, name) in printers.iter().enumerate() {
-            let pick = state.clone();
-            list = list.child(
-                div()
-                    .id(format!("print-printer-{index}"))
-                    .test_support()
-                    .h(px(22.0))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(3.0))
-                    .text_size(px(11.0))
-                    .text_color(if index == printer {
-                        color::ACCENT
-                    } else {
-                        color::TEXT
-                    })
-                    .on_click(
-                        cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            pick.update(cx, |state, _| {
-                                state.print.printer = index;
-                                state.print.printer_open = false;
-                            });
-                            // A different printer has a different driver, so the
-                            // paper list the dialog quotes has to be asked again.
-                            app.refresh_print_papers(cx);
-                        }),
-                    )
-                    .child(name.clone()),
-            );
-        }
-        inspector = inspector.child(list);
-    }
     if let Some(message) = printer_notice(print_error.as_deref(), printers.len()) {
         inspector = inspector.child(
             h_flex()

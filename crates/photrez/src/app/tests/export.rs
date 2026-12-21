@@ -380,3 +380,31 @@ fn the_export_quality_track_is_reachable_by_tab(cx: &mut gpui_kit::TestAppContex
     })
     .expect("test window remains open");
 }
+
+/// The format list anchors directly under its trigger.
+#[gpui_kit::test]
+fn the_export_format_list_anchors_under_its_trigger(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.export_document_action(&crate::app::ExportDocument, cx);
+        });
+        window.render_frame(cx);
+        window.click("export-format-trigger", cx);
+        window.render_frame(cx);
+        let trigger = window.find("export-format-trigger").bounds();
+        let panel = window.find("export-format-panel").bounds();
+        let gap = f32::from(panel.origin.y)
+            - (f32::from(trigger.origin.y) + f32::from(trigger.size.height));
+        assert!(
+            (gap - 4.0).abs() < 1.0,
+            "the list sits 4px under the trigger, got {gap}"
+        );
+        assert!(
+            (f32::from(panel.origin.x) - f32::from(trigger.origin.x)).abs() < 0.5,
+            "the list shares the trigger's left edge"
+        );
+    })
+    .expect("test window remains open");
+}

@@ -211,41 +211,13 @@ impl App {
     }
 
     fn close_document_by_id(&mut self, doc_id: &str, cx: &mut Context<Self>) {
-        if self
-            .active_document
-            .as_ref()
-            .is_none_or(|document| document.doc_id != doc_id)
-        {
-            self.close_document_tab_unchecked(doc_id, cx);
-            return;
-        }
-        if self.sessions.get(doc_id).is_some() {
-            let _ = self.sessions.discard(doc_id);
-        }
-        self.viewport_cache.evict_document(doc_id);
-        self.gpu_viewport.evict_document(doc_id);
-        self.clear_navigator_preview();
-        if let Some(retired) = self.active_document.take() {
-            self.retired_textures.extend(retired.canvas.into_textures());
-        }
+        // The tab path owns next-tab activation and last-tab cleanup.
+        self.close_document_tab_unchecked(doc_id, cx);
         self.state.update(cx, |state, _| {
             state.active_dialog = None;
             state.status_error = None;
-            state.has_document = false;
-            state.document_id = None;
-            state.document_name = "Baseline".to_owned(); // i18n-exempt: demo content
-            // Nothing is on screen once the last document closes, so the
-            // panels must not keep projecting its layers or history.
-            state.layers.clear();
-            state.selected_layers.clear();
-            state.paint_target_core_id = None;
-            state.layer_flags.clear();
-            state.history.clear();
         });
         self.maybe_show_pending_bridge_consent(cx);
-        self.document_tabs.retain(|open| open != doc_id);
-        self.tab_cameras.remove(doc_id);
-        self.project_tabs(cx);
         cx.notify();
     }
 
@@ -981,9 +953,26 @@ impl App {
     /// Escape on a dialog without a field-specific handler; the chrome routes it
     /// here. Alert prompts (dirty close) keep their explicit decision buttons.
     pub(crate) fn dismiss_chrome_dialog(&mut self, cx: &mut Context<Self>) {
-        match self.state.read(cx).active_dialog {
+        let dialog = self.state.read(cx).active_dialog;
+        let dropdown_open = {
+            let state = self.state.read(cx);
+            state.export_format_open
+                || state.print.paper_open
+                || state.print.unit_open
+                || state.print.printer_open
+        };
+        if dropdown_open && matches!(dialog, Some(DialogId::Export | DialogId::Print)) {
+            self.state
+                .update(cx, |state, _| state.clear_dialog_transient_selectors());
+            cx.notify();
+            return;
+        }
+        match dialog {
             Some(DialogId::Settings) => self.close_settings(cx),
-            Some(DialogId::About) => self.close_active_dialog(cx),
+            Some(DialogId::About)
+            | Some(DialogId::Export)
+            | Some(DialogId::Print)
+            | Some(DialogId::Recovery) => self.close_active_dialog(cx),
             // Escape on the consent prompt is a denial, like its Deny button.
             #[cfg(feature = "agent-bridge")]
             Some(DialogId::AgentConsent) => self.deny_bridge(cx),
@@ -1611,6 +1600,44 @@ mod tests {
                     "Ctrl+W must not close the startup document while Recovery is open"
                 );
                 assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::Recovery));
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    /// A replaced consent prompt returns when the dialog closes.
+    #[cfg(feature = "agent-bridge")]
+    #[gpui_kit::test]
+    fn resize_and_rename_restore_a_displaced_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
+        let (window, content) = mount_commands_test_app(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            content.update(cx, |app, cx| {
+                dirty_document_with_consent(app, cx);
+                app.begin_resize_canvas(window, cx).expect("resize opens");
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::ResizeCanvas)
+                );
+                app.cancel_resize_canvas(cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "cancelling Resize restores the displaced consent prompt"
+                );
+
+                app.state.update(cx, |state, cx| {
+                    state.active_dialog = Some(DialogId::AgentConsent);
+                    cx.notify();
+                });
+                let layer_id = app.active_core_layer_ids_for_test()[0].clone();
+                app.begin_rename_layer(layer_id, window, cx);
+                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::Rename));
+                app.cancel_rename_layer(cx);
+                assert_eq!(
+                    app.state.read(cx).active_dialog,
+                    Some(DialogId::AgentConsent),
+                    "cancelling Rename restores the displaced consent prompt"
+                );
             });
         })
         .expect("test window remains open");

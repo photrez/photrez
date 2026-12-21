@@ -506,6 +506,8 @@ pub struct MeasuredBounds {
     pub brush_menu_size: BoundsCell,
     pub brush_menu_hardness: BoundsCell,
     pub brush_menu_strength: BoundsCell,
+    /// The brush/eraser right-click menu panel (click-away).
+    pub brush_menu_panel: BoundsCell,
     /// Pointer capture held by a brush-menu slider while dragging.
     pub brush_menu_capture: SliderCaptureCell,
 }
@@ -534,6 +536,7 @@ impl Default for MeasuredBounds {
             brush_menu_size: BoundsCell::default(),
             brush_menu_hardness: BoundsCell::default(),
             brush_menu_strength: BoundsCell::default(),
+            brush_menu_panel: BoundsCell::default(),
             brush_menu_capture: SliderCaptureCell::default(),
         }
     }
@@ -787,6 +790,22 @@ impl AppState {
         self.print.unit_open = false;
         self.print.printer_open = false;
     }
+
+    /// Close every transient popover/menu before a tab switch or close.
+    pub(crate) fn clear_transient_popovers(&mut self) {
+        self.open_menu = None;
+        self.open_select = None;
+        self.more_open = false;
+        self.context_menu = None;
+        self.layer_context_menu = None;
+        self.brush_menu = None;
+        self.selection_flyout_open = false;
+        self.stroke_popover_open = false;
+        self.text_stroke_popover_open = false;
+        self.crop.ratio_open = false;
+        self.crop.unit_open = false;
+        self.clear_dialog_transient_selectors();
+    }
     /// An overlay owns the pointer, so the canvas must not keep a hover cursor
     /// after the pointer stops moving.
     pub fn overlay_owns_canvas(&self) -> bool {
@@ -796,7 +815,6 @@ impl AppState {
             || self.more_open
             || self.context_menu.is_some()
             || self.layer_context_menu.is_some()
-            || self.brush_menu.is_some()
             || self.color_picker.is_some()
             || self.selection_flyout_open
             || self.stroke_popover_open

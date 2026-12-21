@@ -1535,11 +1535,14 @@ fn delete_prefers_the_pixel_selection_then_the_layer(cx: &mut gpui_kit::TestAppC
             "the Background cannot be deleted"
         );
         assert!(
-            status_error(&content, cx)
-                .as_deref()
-                .is_some_and(|error| error.contains("background")),
-            "the Background refusal is reported: {:?}",
-            status_error(&content, cx)
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains("background")),
+            "the Background refusal is reported as one toast"
         );
 
         content.update(cx, |app, cx| {

@@ -86,3 +86,44 @@ fn new_document_history_starts_at_open(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// A History jump closes an open text editor before stepping.
+#[gpui_kit::test]
+fn jumping_history_closes_an_open_text_edit(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (1.0, 0.5), (1.0, 0.5), cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .text_edit
+                .is_some(),
+            "the click opens the text editor"
+        );
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.layer_tab = crate::state::LayerTab::History
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("history-row-0", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .text_edit
+                .is_none(),
+            "the history jump closes the text editor"
+        );
+    })
+    .expect("test window remains open");
+}

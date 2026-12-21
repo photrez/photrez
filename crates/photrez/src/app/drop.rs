@@ -27,6 +27,10 @@ impl App {
     }
 
     pub(crate) fn submit_dropped_paths(&mut self, cx: &mut Context<Self>) {
+        if self.modal_input_active(cx) {
+            self.clear_dropped_paths();
+            return;
+        }
         let paths = std::mem::take(&mut self.dropped_paths);
         let position = self.dropped_position.take();
         if paths.is_empty() {

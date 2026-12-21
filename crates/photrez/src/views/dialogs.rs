@@ -39,8 +39,8 @@ const BODY_PY: f32 = 20.0;
 const BTN_H: f32 = 28.0;
 const BTN_MIN_W: f32 = 64.0;
 
-const CLOSE_BOX: f32 = 20.0;
-const CLOSE_ICON: f32 = 10.0;
+const CLOSE_BOX: f32 = 26.0;
+const CLOSE_ICON: f32 = 14.0;
 
 const BRAND: f32 = 18.0;
 
@@ -144,6 +144,21 @@ fn close_button(
             cancel(app, cx);
         }),
     )
+}
+
+/// Dialogs whose Escape has no field-specific handler and goes to the chrome.
+fn chrome_escape_dialog(dialog: DialogId) -> bool {
+    let chrome_only = matches!(
+        dialog,
+        DialogId::Settings
+            | DialogId::About
+            | DialogId::Export
+            | DialogId::Print
+            | DialogId::Recovery
+    );
+    #[cfg(feature = "agent-bridge")]
+    let chrome_only = chrome_only || dialog == DialogId::AgentConsent;
+    chrome_only
 }
 
 /// Draws the dialog centred over a transparent overlay that ignores outside clicks.
@@ -404,19 +419,16 @@ pub fn render_dialog(
                     }),
                 )
         })
-        // Settings and About have no field of their own; Escape routes through the managed key handler.
-        .when(
-            matches!(dialog, DialogId::Settings | DialogId::About),
-            |overlay| {
-                overlay.track_focus(dialog_focus).on_key_down(cx.listener(
-                    |app, event: &gpui_kit::KeyDownEvent, _window, cx| {
-                        if event.keystroke.key == "escape" {
-                            app.dismiss_chrome_dialog(cx);
-                        }
-                    },
-                ))
-            },
-        )
+        // Settings, About and chrome-only dialogs route Escape to the key handler.
+        .when(chrome_escape_dialog(dialog), |overlay| {
+            overlay.track_focus(dialog_focus).on_key_down(cx.listener(
+                |app, event: &gpui_kit::KeyDownEvent, _window, cx| {
+                    if event.keystroke.key == "escape" {
+                        app.dismiss_chrome_dialog(cx);
+                    }
+                },
+            ))
+        })
         // Modal: a click outside must not discard the user's decision; only the dialog's own controls dismiss it.
         .on_click(|_, _, _| {})
         .on_mouse_move(
@@ -532,7 +544,7 @@ mod consent_tests {
 
 mod about;
 mod chrome;
-mod drag;
+pub(crate) mod drag;
 #[cfg(test)]
 mod consent_button_tests {
     #[test]
