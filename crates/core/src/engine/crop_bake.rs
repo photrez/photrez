@@ -33,8 +33,8 @@ pub(crate) struct CropBakeLayer {
 /// The pending pixel half of one crop command.
 #[derive(Clone, Debug)]
 pub(crate) struct CropBakePlan {
-    /// Index of the metadata entry this bake belongs to.
-    pub entry_index: usize,
+    /// History seq of the metadata entry: trimming may shift its index.
+    pub entry_seq: u64,
     /// New document size.
     pub doc_width: f64,
     pub doc_height: f64,

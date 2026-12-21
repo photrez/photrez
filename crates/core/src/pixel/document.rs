@@ -228,6 +228,15 @@ impl Document {
     /// Pixel half of a destructive crop: discard outside pixels and fold the
     /// before/after states into the crop's entry. One command, one history step.
     fn apply_crop_bake(&mut self, plan: crate::engine::crop_bake::CropBakePlan) {
+        // The entry is addressed by seq: trimming may have shifted its index.
+        let Some(entry_index) = self
+            .history
+            .entries
+            .iter()
+            .position(|entry| entry.seq == plan.entry_seq)
+        else {
+            return;
+        };
         let mut deltas = Vec::new();
         if let Some(fill) = &plan.fill {
             // Bake the colour under the Background, then draw the cropped
@@ -324,7 +333,7 @@ impl Document {
             });
         }
         if !deltas.is_empty() {
-            self.history.attach_pixel_deltas(plan.entry_index, deltas);
+            self.history.attach_pixel_deltas(entry_index, deltas);
         }
     }
 

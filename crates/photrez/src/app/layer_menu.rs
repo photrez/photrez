@@ -4,6 +4,7 @@
 //! the document as it is.
 
 use gpui_kit::Context;
+use photrez_core::document::content::LayerType;
 
 use super::App;
 
@@ -33,9 +34,35 @@ impl App {
             }
             state.layer_context_menu = Some((at.0, at.1, core_id.to_string()));
         });
-        // The menu gates rows on the selected layer's type, so a right-click
-        // selection change must refresh the projection before it renders.
-        self.project_layers(cx);
+        // Type-gated menu rows read the projected selection type. Refresh only
+        // that field: reprojecting would fold the primary row into a marquee
+        // selection the user did not make.
+        let sessions = &self.sessions;
+        let layer_type = self
+            .active_document
+            .as_ref()
+            .map(|document| document.doc_id.clone())
+            .and_then(|doc_id| {
+                sessions.get(&doc_id).and_then(|session| {
+                    session
+                        .loaded_document()
+                        .content_snapshot()
+                        .layers
+                        .iter()
+                        .find(|layer| layer.id == core_id)
+                        .map(|layer| match layer.layer_type {
+                            LayerType::Raster => "raster",
+                            LayerType::Shape => "shape",
+                            LayerType::Text => "text",
+                            _ => "other",
+                        })
+                })
+            });
+        if let Some(layer_type) = layer_type {
+            self.state.update(cx, |state, _| {
+                state.selected_layer_type = Some(layer_type.to_string());
+            });
+        }
         cx.notify();
     }
 

@@ -483,8 +483,9 @@ impl DocumentCore {
                 Vec::new()
             };
             if !layers.is_empty() || background_fill.is_some() {
+                let entry_seq = self.entries[_e].seq;
                 self.pending_crop_bake = Some(crate::engine::crop_bake::CropBakePlan {
-                    entry_index: _e,
+                    entry_seq,
                     doc_width: final_w,
                     doc_height: final_h,
                     layers,

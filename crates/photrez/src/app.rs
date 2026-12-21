@@ -799,7 +799,6 @@ impl App {
     ) -> Result<(), String> {
         loaded.document.set_max_depth(self.history_states);
         self.cancel_canvas_gesture(cx);
-        self.cancel_zoom_animation();
         if self.state.read(cx).text_edit.is_some() {
             let _ = self.commit_text_edit(cx);
         }
@@ -831,6 +830,8 @@ impl App {
                 self.document_tabs.push(doc_id.clone());
             }
         }
+        // Registration succeeded: a rejected reopen keeps the active zoom.
+        self.cancel_zoom_animation();
         // A loaded document can reuse serialized ids and epochs.
         self.viewport_cache.evict_document(&doc_id);
         self.gpu_viewport.evict_document(&doc_id);
