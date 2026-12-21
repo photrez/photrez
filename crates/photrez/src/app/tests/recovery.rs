@@ -408,12 +408,34 @@ fn escape_defers_the_recovery_prompt_without_deleting_archives(cx: &mut gpui_kit
             None,
             "Escape closes the prompt"
         );
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .recovery_entries
+                .is_empty(),
+            "Escape clears the listed entries instead of leaving them stale"
+        );
+
+        content.update(cx, |app, cx| {
+            app.prepare_recovery_from(&cache, cx);
+        });
+        window.render_frame(cx);
+        window.click("dialog-close", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(state.active_dialog, None, "the close box closes the prompt");
+        assert!(
+            state.recovery_entries.is_empty(),
+            "the close box clears the listed entries too"
+        );
     })
     .expect("test window remains open");
 
     assert!(
         autosave_dir.join("multi-doc.ptz").exists(),
-        "Escape must not delete the only copy of unsaved work"
+        "dismissing must not delete the only copy of unsaved work"
     );
 }
 

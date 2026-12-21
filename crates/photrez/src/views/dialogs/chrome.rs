@@ -15,17 +15,6 @@ use super::{
     ACTIONS_H, BAR_PX, BODY_PX, BODY_PY, BRAND, BTN_H, BTN_MIN_W, BTN_R, BTN_TEXT, CLOSE_BOX,
     CLOSE_ICON, FOOTER_FILL, GAP_2, SHELL_R, TITLE_TEXT, TITLEBAR_H,
 };
-pub(super) fn dialog_shell_live(
-    title: &str,
-    w: f32,
-    h: f32,
-    body: Div,
-    close: impl IntoElement,
-    cx_title: Option<(&gpui_kit::Context<crate::app::App>, crate::state::DialogId)>,
-) -> Div {
-    dialog_shell_with_actions_live(title, w, h, body, Vec::new(), close, cx_title)
-}
-
 pub(super) fn dialog_shell_auto_actions(
     title: &str,
     w: f32,
@@ -83,6 +72,27 @@ fn dialog_frame(
             shell,
             div().w_full().px(px(BODY_PX)).py(px(BODY_PY)).child(body),
         ),
+    };
+    // A bubbling click on the body closes any open dialog selector.
+    let body = body.id("dialog-body");
+    let body = match cx_title {
+        Some((cx, _)) => {
+            body.on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                let open = {
+                    let state = app.state.read(cx);
+                    state.export_format_open
+                        || state.print.paper_open
+                        || state.print.unit_open
+                        || state.print.printer_open
+                };
+                if open {
+                    app.state
+                        .update(cx, |state, _| state.clear_dialog_transient_selectors());
+                    cx.notify();
+                }
+            }))
+        }
+        None => body,
     };
     shell
         .child(titlebar_with(title, close, cx_title))
@@ -156,7 +166,6 @@ fn close_box() -> Stateful<Div> {
         .justify_center()
         .flex_shrink_0()
         .rounded(px(4.0))
-        .cursor(gpui_kit::CursorStyle::PointingHand)
         // No token holds 8 % white; the alpha blends over TOPBAR.
         .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.08)))
         .child(

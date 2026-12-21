@@ -69,6 +69,9 @@ pub(super) fn section(
     };
     let editing = |id: &'static str| crate::views::option_bar::editing_value(session.as_ref(), id);
     let open = crate::app::App::begin_transform_field;
+    let (locked, lock_position, lock_rotation) = readout
+        .map(|readout| (readout.locked, readout.lock_position, readout.lock_rotation))
+        .unwrap_or((false, false, false));
     let focus_for = |id: &'static str| state.read(cx).num_field_focus_for(id);
     // Same slider host as the option bar: shared pointer capture, arrow keys step one percent.
     let track = h_flex()
@@ -120,25 +123,31 @@ pub(super) fn section(
                     h_flex()
                         .flex_1()
                         .gap(px(SLOT_GAP))
-                        .child(ui::live_num_field(
-                            "prop-x",
-                            Some("X"), // i18n-exempt: technical token (field label glyph)
-                            &row_text(readout.map(|layer| layer.x), REST_X),
-                            Some("px"), // i18n-exempt: technical token (unit)
-                            editing("prop-x").as_deref(),
-                            focus_for("prop-x"),
-                            open,
-                            cx,
+                        .child(dimmed(
+                            !(locked || lock_position),
+                            ui::live_num_field(
+                                "prop-x",
+                                Some("X"), // i18n-exempt: technical token (field label glyph)
+                                &row_text(readout.map(|layer| layer.x), REST_X),
+                                Some("px"), // i18n-exempt: technical token (unit)
+                                editing("prop-x").as_deref(),
+                                focus_for("prop-x"),
+                                open,
+                                cx,
+                            ),
                         ))
-                        .child(ui::live_num_field(
-                            "prop-y",
-                            Some("Y"), // i18n-exempt: technical token (field label glyph)
-                            &row_text(readout.map(|layer| layer.y), REST_Y),
-                            Some("px"), // i18n-exempt: technical token (unit)
-                            editing("prop-y").as_deref(),
-                            focus_for("prop-y"),
-                            open,
-                            cx,
+                        .child(dimmed(
+                            !(locked || lock_position),
+                            ui::live_num_field(
+                                "prop-y",
+                                Some("Y"), // i18n-exempt: technical token (field label glyph)
+                                &row_text(readout.map(|layer| layer.y), REST_Y),
+                                Some("px"), // i18n-exempt: technical token (unit)
+                                editing("prop-y").as_deref(),
+                                focus_for("prop-y"),
+                                open,
+                                cx,
+                            ),
                         )),
                 )
                 .into_any_element(),
@@ -148,40 +157,49 @@ pub(super) fn section(
                     h_flex()
                         .flex_1()
                         .gap(px(SLOT_GAP))
-                        .child(ui::live_num_field(
-                            "prop-w",
-                            Some("W"), // i18n-exempt: technical token (field label glyph)
-                            &row_text(readout.map(|layer| layer.width), REST_W),
-                            Some("px"), // i18n-exempt: technical token (unit)
-                            editing("prop-w").as_deref(),
-                            focus_for("prop-w"),
-                            open,
-                            cx,
+                        .child(dimmed(
+                            !locked,
+                            ui::live_num_field(
+                                "prop-w",
+                                Some("W"), // i18n-exempt: technical token (field label glyph)
+                                &row_text(readout.map(|layer| layer.width), REST_W),
+                                Some("px"), // i18n-exempt: technical token (unit)
+                                editing("prop-w").as_deref(),
+                                focus_for("prop-w"),
+                                open,
+                                cx,
+                            ),
                         ))
-                        .child(ui::live_num_field(
-                            "prop-h",
-                            Some("H"), // i18n-exempt: technical token (field label glyph)
-                            &row_text(readout.map(|layer| layer.height), REST_H),
-                            Some("px"), // i18n-exempt: technical token (unit)
-                            editing("prop-h").as_deref(),
-                            focus_for("prop-h"),
-                            open,
-                            cx,
+                        .child(dimmed(
+                            !locked,
+                            ui::live_num_field(
+                                "prop-h",
+                                Some("H"), // i18n-exempt: technical token (field label glyph)
+                                &row_text(readout.map(|layer| layer.height), REST_H),
+                                Some("px"), // i18n-exempt: technical token (unit)
+                                editing("prop-h").as_deref(),
+                                focus_for("prop-h"),
+                                open,
+                                cx,
+                            ),
                         ))
                         .child(constrain_toggle(constrain, cx)),
                 )
                 .into_any_element(),
                 ui::prop_row(
                     &String::from(t!("properties.rotation")),
-                    ui::live_num_field(
-                        "prop-r",
-                        Some("R"), // i18n-exempt: technical token (field label glyph)
-                        &row_text(readout.map(|layer| layer.rotation), REST_R),
-                        Some("deg"), // i18n-exempt: technical token (unit)
-                        editing("prop-r").as_deref(),
-                        focus_for("prop-r"),
-                        open,
-                        cx,
+                    dimmed(
+                        !(locked || lock_rotation),
+                        ui::live_num_field(
+                            "prop-r",
+                            Some("R"), // i18n-exempt: technical token (field label glyph)
+                            &row_text(readout.map(|layer| layer.rotation), REST_R),
+                            Some("deg"), // i18n-exempt: technical token (unit)
+                            editing("prop-r").as_deref(),
+                            focus_for("prop-r"),
+                            open,
+                            cx,
+                        ),
                     ),
                 )
                 .into_any_element(),
@@ -211,7 +229,9 @@ pub(super) fn section(
                         .items_center()
                         .gap(px(10.0))
                         // `h_flex` + `items_center` centres the 4px track in its 24px row.
-                        .child(opacity_surface)
+                        // The surface stays mounted while locked; its handler is
+                        // what ignores the edit.
+                        .child(dimmed(!locked, opacity_surface))
                         .child(
                             div()
                                 .id("prop-opacity-value")
@@ -287,6 +307,15 @@ pub(super) fn section(
                 .into_any_element(),
             ]),
         )
+}
+
+/// A field slot that dims when the layer lock makes it non-editable.
+fn dimmed(enabled: bool, el: impl IntoElement) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .when(!enabled, |el| el.opacity(0.35))
+        .child(el)
 }
 
 /// Accent link while axes are held together, dim unlink while free; writes the same state as the Move bar's ratio button.

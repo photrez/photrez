@@ -21,6 +21,7 @@ fn toolbar_field(id: &'static str) -> Stateful<Div> {
         .border_1()
         .border_color(color::BORDER)
         .bg(color::FIELD)
+        .hover(|el| el.bg(color::FIELD.opacity(0.6)))
         .px(px(FIELD_PX))
 }
 
@@ -54,7 +55,12 @@ fn bar_action_button(id: &'static str, label: String, tone: BarActionTone) -> St
         ]),
         BarActionTone::Secondary => button,
     };
-    button.child(label)
+    button
+        .hover(move |el| match tone {
+            BarActionTone::Primary => el.bg(ACCENT_20),
+            BarActionTone::Secondary => el.bg(color::FIELD),
+        })
+        .child(label)
 }
 
 /// One Move-bar transform cell: editable for X/Y/R, read-only for the size pair.
@@ -710,7 +716,7 @@ pub(super) fn crop_fill_swatch_group(
                 app.open_color_picker(crate::state::ColorTarget::Background, window, cx);
             }));
     } else {
-        group = group.opacity(0.3);
+        group = group.opacity(0.35);
     }
     group
 }

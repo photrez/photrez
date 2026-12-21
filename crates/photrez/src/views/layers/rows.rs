@@ -1,6 +1,7 @@
 use super::*;
 use rust_i18n::t;
 
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{Bounds, Pixels, relative};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -110,7 +111,7 @@ pub(super) fn layer_list(
     thumbs: &[Option<std::sync::Arc<gpui_kit::RenderImage>>],
     state: &Entity<AppState>,
     cx: &Context<crate::app::App>,
-) -> Div {
+) -> gpui_kit::AnyElement {
     if layers.is_empty() {
         // The empty state mirrors the properties panel's no-document branch:
         // 12px from the glyph to the title, 4px to the supporting line.
@@ -160,14 +161,16 @@ pub(super) fn layer_list(
                     .text_center()
                     .text_color(color::TEXT_DIM)
                     .child(String::from(t!("layers.addAnImage"))),
-            );
+            )
+            .into_any_element();
     }
     v_flex()
+        .id("layers-list-scroll")
         .key_context("LayersPanel")
         .w_full()
         .flex_1()
         .min_h(px(0.0))
-        .overflow_hidden()
+        .overflow_y_scrollbar()
         .pr(px(6.0))
         .border_y(px(1.0))
         .border_color(color::BORDER)
@@ -188,6 +191,7 @@ pub(super) fn layer_list(
                 cx,
             )
         }))
+        .into_any_element()
 }
 
 struct RowView<'a> {
@@ -453,7 +457,7 @@ fn layer_row(
                             .data(icons::EYE)
                             .size(px(ROW_EYE_ICON))
                             .text_color(color::ICON)
-                            .when(!visible, |icon| icon.opacity(0.3)),
+                            .when(!visible, |icon| icon.opacity(0.35)),
                     ),
             ))
         })
@@ -791,6 +795,8 @@ fn row_icon_button(id: String) -> gpui_kit::Stateful<Div> {
         .items_center()
         .justify_center()
         .flex_shrink_0()
+        .rounded(px(3.0))
+        .hover(|s| s.bg(color::WHITE_5))
 }
 
 fn is_double_click(event: &gpui_kit::ClickEvent) -> bool {

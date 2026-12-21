@@ -861,14 +861,37 @@ impl App {
     ) -> Result<(), String> {
         let value = value.clamp(1.0, 2000.0);
         if !self.is_text_layer_selected(cx) {
-            self.state
-                .update(cx, |state, _| state.text_font_size = value);
+            self.state.update(cx, |state, _| {
+                state.text_font_size = value;
+                state.text_font_size_custom = true;
+            });
             cx.notify();
             return Ok(());
         }
+        self.state
+            .update(cx, |state, _| state.text_font_size_custom = true);
         self.edit_selected_text(cx, |data| data.font_size = value)?;
         cx.notify();
         Ok(())
+    }
+
+    /// The canvas-relative default text size: 5% of document height, bounded.
+    pub(crate) fn smart_text_font_size(&self) -> f64 {
+        self.active_document
+            .as_ref()
+            .map(|document| document.canvas.dimensions().1)
+            .map(|height| (f64::from(height) * 0.05).clamp(24.0, 240.0).round())
+            .unwrap_or(48.0)
+    }
+
+    /// Keep the size field honest while the user has not overridden it.
+    pub(crate) fn refresh_smart_text_size(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).text_font_size_custom {
+            return;
+        }
+        let size = self.smart_text_font_size();
+        self.state
+            .update(cx, |state, _| state.text_font_size = size);
     }
 
     pub(crate) fn set_text_font_weight(

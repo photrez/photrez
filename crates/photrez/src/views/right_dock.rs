@@ -544,7 +544,7 @@ fn navigator(
                 .gap(px(8.0))
                 .child(
                     Icon::default()
-                        .data(icons::CROP)
+                        .data(icons::IMAGE)
                         .size(px(20.0))
                         .text_color(color::TEXT_DIM)
                         .opacity(0.5),

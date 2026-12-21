@@ -332,6 +332,8 @@ impl App {
                 [mid_x, max_y],
                 [min_x, mid_y],
             ],
+            handles_visible: [true; 8],
+            show_pin: true,
         })
     }
 

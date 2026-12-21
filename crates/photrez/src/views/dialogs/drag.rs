@@ -81,6 +81,15 @@ fn clamp(value: f32, limit: f32) -> f32 {
     value.clamp(-limit, limit)
 }
 
+fn store(session: DragSession, offset: (f32, f32)) -> bool {
+    DIALOG_OFFSETS.with(|offsets| {
+        let mut offsets = offsets.borrow_mut();
+        let changed = offsets[session.slot] != offset;
+        offsets[session.slot] = offset;
+        changed
+    })
+}
+
 pub(crate) fn drag_move(
     position: Point<gpui_kit::Pixels>,
     viewport: Size<gpui_kit::Pixels>,
@@ -94,13 +103,37 @@ pub(crate) fn drag_move(
         clamp(session.origin_offset.0 + f32::from(delta.x), limit_x),
         clamp(session.origin_offset.1 + f32::from(delta.y), limit_y),
     );
+    store(session, offset)
+}
 
-    DIALOG_OFFSETS.with(|offsets| {
-        let mut offsets = offsets.borrow_mut();
-        let changed = offsets[session.slot] != offset;
-        offsets[session.slot] = offset;
-        changed
-    })
+/// Drags a panel from `base`, keeping `min_visible` on screen without a dead zone.
+pub(crate) fn drag_move_within(
+    position: Point<gpui_kit::Pixels>,
+    viewport: Size<gpui_kit::Pixels>,
+    base: (f32, f32),
+    min_visible: (f32, f32),
+) -> bool {
+    let Some(mut session) = DRAG_SESSION.with(|session| *session.borrow()) else {
+        return false;
+    };
+    let delta = point(position.x - session.grab.x, position.y - session.grab.y);
+    let min_x = -base.0;
+    let min_y = -base.1;
+    let max_x = ((f32::from(viewport.width) - min_visible.0).max(0.0) - base.0).max(min_x);
+    let max_y = ((f32::from(viewport.height) - min_visible.1).max(0.0) - base.1).max(min_y);
+    let desired = (
+        session.origin_offset.0 + f32::from(delta.x),
+        session.origin_offset.1 + f32::from(delta.y),
+    );
+    let offset = (desired.0.clamp(min_x, max_x), desired.1.clamp(min_y, max_y));
+    if offset != desired {
+        // Re-anchor at the edge: dropping the overshoot keeps the next move
+        // tracking the pointer 1:1 instead of crossing a dead zone first.
+        session.origin_offset = offset;
+        session.grab = position;
+        DRAG_SESSION.with(|slot| *slot.borrow_mut() = Some(session));
+    }
+    store(session, offset)
 }
 
 pub(crate) fn end_drag() -> bool {

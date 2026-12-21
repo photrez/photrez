@@ -394,7 +394,7 @@ impl App {
 
     /// Rasterize a parametric layer to a plain raster (`RasterizeLayer`): the host
     /// renders the bitmap because the store keeps parametric layers metadata-only.
-    /// The only entry point is the text layer's `opt-text-rasterize` trigger.
+    /// The Layer menu and the layer context menu are the entry points.
     pub(crate) fn rasterize_selected_layer(
         &mut self,
         cx: &mut Context<Self>,

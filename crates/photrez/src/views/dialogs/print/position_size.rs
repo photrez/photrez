@@ -43,7 +43,9 @@ pub(super) fn position_size(
             move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
                 unit_state.update(cx, |state, _| {
-                    state.print.unit_open = !state.print.unit_open
+                    state.print.unit_open = !state.print.unit_open;
+                    state.print.printer_open = false;
+                    state.print.paper_open = false;
                 });
                 cx.notify();
             },
@@ -110,44 +112,6 @@ pub(super) fn position_size(
 
     if position_open {
         let paper_state = state.clone();
-        let mut paper_field = div().relative().flex_1().child(field(
-            "print-paper",
-            paper_label(paper, &sizes),
-            cx,
-            move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
-                cx.stop_propagation();
-                paper_state.update(cx, |state, _| {
-                    state.print.paper_open = !state.print.paper_open
-                });
-                cx.notify();
-            },
-        ));
-        if paper_open {
-            let options: Vec<String> = PRINT_PAPERS
-                .iter()
-                .map(|(name, _, w, h)| format!("{name} ({w:.0} \u{00d7} {h:.0} mm)"))
-                .collect();
-            paper_field = paper_field.child(gpui_kit::deferred(
-                crate::views::option_bar::controls::floating_options_panel(
-                    "print-paper",
-                    &options,
-                    paper,
-                    30.0,
-                    0.0,
-                    210.0,
-                    cx,
-                ),
-            ));
-        }
-        inspector = inspector.child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .gap(px(8.0))
-                .h(px(ROW_H))
-                .child(label(&String::from(t!("dialogs.print.paperSize"))))
-                .child(paper_field),
-        );
         // What the driver itself reports. An empty answer needs no extra row:
         // the field's own tail already says the paper is not listed.
         let report = match &sizes {
@@ -190,9 +154,47 @@ pub(super) fn position_size(
                     .into_any_element(),
             ),
         };
-        if paper_open && let Some(report) = report {
-            inspector = inspector.child(report);
+        let mut paper_field = div().relative().flex_1().child(field(
+            "print-paper",
+            paper_label(paper, &sizes),
+            cx,
+            move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                paper_state.update(cx, |state, _| {
+                    state.print.paper_open = !state.print.paper_open;
+                    state.print.printer_open = false;
+                    state.print.unit_open = false;
+                });
+                cx.notify();
+            },
+        ));
+        if paper_open {
+            let options: Vec<String> = PRINT_PAPERS
+                .iter()
+                .map(|(name, _, w, h)| format!("{name} ({w:.0} \u{00d7} {h:.0} mm)"))
+                .collect();
+            paper_field = paper_field.child(gpui_kit::deferred(
+                crate::views::option_bar::controls::floating_options_panel_with_footer(
+                    "print-paper",
+                    &options,
+                    paper,
+                    30.0,
+                    0.0,
+                    210.0,
+                    report,
+                    cx,
+                ),
+            ));
         }
+        inspector = inspector.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(ROW_H))
+                .child(label(&String::from(t!("dialogs.print.paperSize"))))
+                .child(paper_field),
+        );
 
         inspector = inspector.child(
             h_flex()

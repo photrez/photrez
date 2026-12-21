@@ -222,17 +222,42 @@ pub fn render_dialog(
                 ),
             )
         }
-        DialogId::Rename => dialog_frame(
-            "dialog-rename",
-            dialog_shell_live(
-                "Rename layer",
-                360.0,
-                180.0,
-                rename_body(state, cx),
-                close_button(cx, crate::app::App::cancel_rename_layer),
-                Some((cx, dialog)),
-            ),
-        ),
+        DialogId::Rename => {
+            let cancel = dialog_action_button(
+                &t("common.cancel"),
+                false,
+                "rename-cancel",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.cancel_rename_layer(cx);
+                }),
+            )
+            .into_any_element();
+            let confirm = dialog_action_button(
+                &t("layers.renameLayer"),
+                true,
+                "rename-confirm",
+                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    match app.commit_rename_layer(cx) {
+                        Ok(()) => app.set_status_error(None, cx),
+                        Err(error) => app.set_status_error(Some(format!("Rename: {error}")), cx),
+                    }
+                }),
+            )
+            .into_any_element();
+            dialog_frame(
+                "dialog-rename",
+                chrome::dialog_shell_auto_actions(
+                    &t("layers.renameLayer"),
+                    360.0,
+                    rename_body(state, cx),
+                    vec![cancel, confirm],
+                    close_button(cx, crate::app::App::cancel_rename_layer),
+                    Some((cx, dialog)),
+                ),
+            )
+        }
         DialogId::Print => print::render(state, document_size, cx),
         DialogId::Export => {
             let cancel = dialog_action_button(
@@ -370,7 +395,7 @@ pub fn render_dialog(
                 chrome::dialog_shell_auto_actions(
                     &t("dialogs.about.title"),
                     400.0,
-                    about_body(),
+                    about_body(state.read(cx).gpu_viewport_active),
                     vec![close],
                     dismiss,
                     Some((cx, dialog)),
@@ -625,12 +650,8 @@ mod tests;
 
 use about::about_body;
 #[cfg(test)]
-use about::{
-    ABOUT_LINK_GITHUB, ABOUT_LINK_WEBSITE, ABOUT_SPEC_LABELS, ABOUT_SPEC_VALUES, about_version,
-};
-use chrome::{
-    dialog_action_button, dialog_close_button, dialog_shell_live, dialog_shell_with_actions_live,
-};
+use about::{ABOUT_LINK_GITHUB, ABOUT_LINK_WEBSITE, ABOUT_SPEC_LABELS, about_version};
+use chrome::{dialog_action_button, dialog_close_button, dialog_shell_with_actions_live};
 use export::export_body;
 use new_document::new_document_shell;
 use recovery::{recovery_actions, recovery_body};

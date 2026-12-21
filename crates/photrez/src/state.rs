@@ -642,6 +642,8 @@ pub struct AppState {
     pub gradient_fg_transparent: bool,
     /// Text tool defaults used when a text layer is created.
     pub text_font_size: f64,
+    /// True once the user edits the size field, so the smart default stops.
+    pub text_font_size_custom: bool,
     pub text_font_weight: f64,
     pub text_italic: bool,
     pub text_align: TextAlign,
@@ -779,6 +781,8 @@ pub struct AppState {
     /// Performance settings readout, refreshed when the dialog opens or a
     /// choice changes.
     pub performance: PerformanceSnapshot,
+    /// The GPU viewport is healthy this frame; the About dialog reports it.
+    pub gpu_viewport_active: bool,
 }
 
 impl AppState {

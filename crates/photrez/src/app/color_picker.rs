@@ -15,6 +15,14 @@ use crate::state::{ColorPickerSession, ColorTarget, PickerArea};
 
 use super::App;
 
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct SwapColorsAction;
+
+#[derive(Clone, PartialEq, Debug, Default, gpui_kit::Action)]
+#[action(namespace = photrez, no_json)]
+pub(crate) struct ResetColorsAction;
+
 impl App {
     pub(crate) fn release_color_picker_pointer(&mut self, window: &mut Window) {
         let Some((_, hitbox)) = self.color_picker_capture.take() else {
@@ -209,6 +217,23 @@ impl App {
             std::mem::swap(&mut state.fg_color, &mut state.bg_color);
         });
         cx.notify();
+    }
+
+    /// The standard default pair: black foreground, white background.
+    pub(crate) fn reset_colors(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, _| {
+            state.fg_color = [0, 0, 0, 255];
+            state.bg_color = [255, 255, 255, 255];
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn swap_colors_action(&mut self, _: &SwapColorsAction, cx: &mut Context<Self>) {
+        self.swap_colors(cx);
+    }
+
+    pub(crate) fn reset_colors_action(&mut self, _: &ResetColorsAction, cx: &mut Context<Self>) {
+        self.reset_colors(cx);
     }
 
     fn apply_color(&mut self, target: ColorTarget, color: [u8; 4], cx: &mut Context<Self>) {

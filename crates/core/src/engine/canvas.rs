@@ -22,7 +22,7 @@ pub fn crop_cos_sin(rot_degrees: f64) -> (f64, f64) {
 }
 
 /// Build an E_INVALID-style ProtocolError (mirrors the other arms' reject shape).
-fn e_invalid(msg: &str) -> ProtocolError {
+pub(super) fn e_invalid(msg: &str) -> ProtocolError {
     ProtocolError {
         code: "E_INVALID".to_string(),
         message: msg.to_string(),
@@ -31,7 +31,7 @@ fn e_invalid(msg: &str) -> ProtocolError {
 
 /// Normalize degrees to (-180, 180]: `angle % 360`, then fold the excess.
 /// -270 -> 90, 360 -> 0, 181 -> -179.
-fn normalize_rotation(angle_deg: f64) -> f64 {
+pub(super) fn normalize_rotation(angle_deg: f64) -> f64 {
     let mut a = angle_deg % 360.0;
     if a > 180.0 {
         a -= 360.0;
@@ -42,7 +42,7 @@ fn normalize_rotation(angle_deg: f64) -> f64 {
     a
 }
 
-fn identity_transform() -> Transform2D {
+pub(super) fn identity_transform() -> Transform2D {
     Transform2D {
         x: 0.0,
         y: 0.0,
@@ -321,26 +321,43 @@ impl DocumentCore {
                     }
                     false
                 };
+                let axis_inside = |offset: f64, spacing: f64, count: f64, final_size: f64| {
+                    spacing <= 0.0
+                        || (offset + spacing / 2.0 >= 0.0
+                            && offset + (count - 0.5) * spacing < final_size)
+                };
+                // A quarter turn swaps the layer's axes, so retention is judged
+                // on the swapped extents; every other angle keeps them.
+                let swaps_axes = (final_rotation.rem_euclid(180.0) - 90.0).abs() < 1e-9;
+                let (extent_x, extent_y) = if swaps_axes { (lh, lw) } else { (lw, lh) };
+                // A swapped box is centred, so its visual origin is not `new_x`.
+                let origin_x = new_x + (lw - extent_x) / 2.0;
+                let origin_y = new_y + (lh - extent_y) / 2.0;
                 // Every texel center inside the output loses nothing, so
                 // alignment cannot matter.
-                let fully_retained = final_rotation == 0.0 && {
-                    let axis_inside = |offset: f64, spacing: f64, count: f64, final_size: f64| {
-                        spacing <= 0.0
-                            || (offset + spacing / 2.0 >= 0.0
-                                && offset + (count - 0.5) * spacing < final_size)
-                    };
-                    axis_inside(new_x, final_scale_x.abs(), lw, final_w)
-                        && axis_inside(new_y, final_scale_y.abs(), lh, final_h)
-                };
-                if final_rotation != 0.0
-                    || (!fully_retained
+                let fully_retained = axis_inside(origin_x, final_scale_x.abs(), extent_x, final_w)
+                    && axis_inside(origin_y, final_scale_y.abs(), extent_y, final_h);
+                if final_rotation.rem_euclid(90.0) != 0.0 {
+                    return Err(e_invalid(
+                        "applyCrop cannot destructively crop a raster layer at a non-quarter-turn rotation; use delete_cropped_pixels=false",
+                    ));
+                }
+                if final_rotation == 0.0 {
+                    if !fully_retained
                         && (!grid_aligned(new_x, final_scale_x.abs())
                             || !grid_aligned(new_y, final_scale_y.abs())
                             || loses_samples(new_x, final_scale_x.abs(), lw, final_w)
-                            || loses_samples(new_y, final_scale_y.abs(), lh, final_h)))
-                {
+                            || loses_samples(new_y, final_scale_y.abs(), lh, final_h))
+                    {
+                        return Err(e_invalid(
+                            "applyCrop cannot destructively crop a raster layer whose final placement is not grid-aligned without losing visible pixels; use delete_cropped_pixels=false",
+                        ));
+                    }
+                } else if !fully_retained {
+                    // A rotated placement loses edge samples unless the whole
+                    // mapped extent sits inside the output.
                     return Err(e_invalid(
-                        "applyCrop cannot destructively crop a raster layer whose final placement is not grid-aligned without losing visible pixels; use delete_cropped_pixels=false",
+                        "applyCrop cannot destructively crop a rotated raster layer that leaves the output; use delete_cropped_pixels=false",
                     ));
                 }
             }
@@ -466,8 +483,9 @@ impl DocumentCore {
                 Vec::new()
             };
             if !layers.is_empty() || background_fill.is_some() {
+                let entry_seq = self.entries[_e].seq;
                 self.pending_crop_bake = Some(crate::engine::crop_bake::CropBakePlan {
-                    entry_index: _e,
+                    entry_seq,
                     doc_width: final_w,
                     doc_height: final_h,
                     layers,

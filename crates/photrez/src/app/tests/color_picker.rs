@@ -1009,3 +1009,100 @@ fn the_color_picker_header_drags_the_panel(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// An overshooting header drag leaves the picker on screen, and the stored
+/// offset is clamped so turning back moves the panel immediately.
+#[gpui_kit::test]
+fn the_color_picker_drag_is_clamped_without_a_dead_zone(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, _content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("fg-swatch", cx);
+        window.render_frame(cx);
+        let viewport = window.viewport_size();
+        let before = window.find("color-picker").bounds();
+        let start = gpui_kit::point(before.origin.x + px(200.0), before.origin.y + px(20.0));
+        let overshoot = gpui_kit::point(start.x - px(2000.0), start.y - px(2000.0));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: overshoot,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let clamped = window.find("color-picker").bounds();
+        let left = f32::from(clamped.origin.x);
+        let top = f32::from(clamped.origin.y);
+        assert!(
+            left >= 0.0 && top >= 0.0,
+            "panel parked off screen: {clamped:?}"
+        );
+        assert!(
+            left <= (f32::from(viewport.width) - 64.0).max(0.0),
+            "panel left its 64px visible strip: {clamped:?}"
+        );
+        assert!(
+            top <= (f32::from(viewport.height) - 40.0).max(0.0),
+            "panel left its 40px visible strip: {clamped:?}"
+        );
+
+        let back = gpui_kit::point(overshoot.x + px(30.0), overshoot.y + px(30.0));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: back,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let after = window.find("color-picker").bounds();
+        assert_eq!(
+            f32::from(after.origin.x),
+            left + 30.0,
+            "turning back moves the panel with no dead zone"
+        );
+        assert_eq!(f32::from(after.origin.y), top + 30.0);
+    })
+    .expect("test window remains open");
+}
+
+/// D typed into the hex field edits the value; the Canvas shortcut never fires.
+#[gpui_kit::test]
+fn d_inside_the_hex_field_edits_instead_of_resetting_the_colours(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("fg-swatch", cx);
+        window.render_frame(cx);
+        let opening = content.read(cx).state_for_test().read(cx).fg_color;
+        window.press("d", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(
+            state.fg_color, opening,
+            "D in the hex field leaves the paint colour alone"
+        );
+        assert_eq!(
+            state
+                .color_picker
+                .as_ref()
+                .map(|picker| picker.hex.as_str()),
+            Some("d"),
+            "the letter joins the hex buffer"
+        );
+    })
+    .expect("test window remains open");
+}

@@ -41,7 +41,7 @@ pub(super) fn fade_in_row(
     let row = h_flex()
         .items_center()
         .gap(px(GAP))
-        .flex_1()
+        .flex_shrink(1.0)
         .min_w(px(0.0))
         .overflow_hidden();
     let row = match active_tool {

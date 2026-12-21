@@ -95,7 +95,6 @@ fn resize_field(
     let trigger = div()
         .id(trigger_id)
         .test_support()
-        .relative()
         .h(px(28.0))
         .w(px(60.0))
         .flex()
@@ -122,7 +121,26 @@ fn resize_field(
                 .size(px(9.0))
                 .text_color(color::TEXT_DIM),
         );
-    let row = h_flex()
+    let mut unit_wrapper = div().relative().child(trigger);
+    if list_open {
+        // The unit list floats from the trigger, not from the whole row.
+        let options = DimensionUnit::ALL
+            .iter()
+            .map(|candidate| candidate.label().to_string())
+            .collect::<Vec<_>>();
+        unit_wrapper = unit_wrapper.child(gpui_kit::deferred(
+            crate::views::option_bar::controls::floating_options_panel(
+                "resize-unit",
+                &options,
+                unit_index,
+                28.0 + 4.0,
+                0.0,
+                60.0,
+                cx,
+            ),
+        ));
+    }
+    h_flex()
         .items_center()
         .gap(px(8.0))
         .child(
@@ -164,28 +182,7 @@ fn resize_field(
                 .child(format!("{value}|")),
             focus,
         ))
-        .child(trigger);
-    if !list_open {
-        return row;
-    }
-    // The unit list floats over the dialog from the shared dropdown panel:
-    // it paints late (deferred), above the dialog's own chrome, and takes
-    // its clicks itself.
-    let options = DimensionUnit::ALL
-        .iter()
-        .map(|candidate| candidate.label().to_string())
-        .collect::<Vec<_>>();
-    row.child(gpui_kit::deferred(
-        crate::views::option_bar::controls::floating_options_panel(
-            "resize-unit",
-            &options,
-            unit_index,
-            28.0 + 4.0,
-            0.0,
-            60.0,
-            cx,
-        ),
-    ))
+        .child(unit_wrapper)
 }
 
 /// The `Keep proportions` pill's colours for one lock state, kept out of the

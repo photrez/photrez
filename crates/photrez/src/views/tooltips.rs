@@ -64,9 +64,9 @@ const RAIL_TIP_Y: f32 = 59.0;
 const RAIL_ROW_PITCH: f32 = 38.0;
 /// The tooltip-id prefix the rail buttons publish.
 const RAIL_TOOLTIP_PREFIX: &str = "rail-tooltip-";
-/// The foreground swatch's tooltip, measured at (42,743) with no shortcut.
+/// Swatch tooltip x is measured; y derives from the window height (743 at 820).
 const SWATCH_TIP_X: f32 = 42.0;
-const SWATCH_TIP_Y: f32 = 743.0;
+const SWATCH_TIP_FROM_BOTTOM: f32 = 77.0;
 
 /// 8px horizontal padding; label ink starts at crop x=10, i.e. 1 border
 /// + 8 padding + the "M" glyph's ~1px side bearing.
@@ -155,10 +155,16 @@ pub(crate) fn tooltip(label: &str, shortcut: Option<&str>) -> Div {
 fn live_spec(
     id: &str,
     selection_shape: SelectionShape,
+    viewport_height: f32,
 ) -> Option<(f32, String, Option<&'static str>)> {
     let name = id.strip_prefix(RAIL_TOOLTIP_PREFIX)?;
-    if name == "fg" {
-        return Some((SWATCH_TIP_Y, t("tools.foregroundColor"), None));
+    if matches!(name, "fg" | "bg" | "swap") {
+        let (label, shortcut) = match name {
+            "bg" => (t("tools.backgroundColor"), None),
+            "swap" => (t("tools.swapColors"), Some("X")),
+            _ => (t("tools.foregroundColor"), None),
+        };
+        return Some((viewport_height - SWATCH_TIP_FROM_BOTTOM, label, shortcut));
     }
     let index = crate::views::tool_rail::tool_index(name)?;
     let (label, shortcut) = if name == "selection" {
@@ -186,6 +192,7 @@ fn live_spec(
 /// GPUI paints in tree order and the tooltip overlaps the canvas.
 pub(crate) fn render_live(
     state: &Entity<AppState>,
+    window: &gpui_kit::Window,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let (hovered, since, selection_shape) = {
@@ -198,10 +205,11 @@ pub(crate) fn render_live(
     if !tooltip_delay_elapsed(since, cx) {
         return div().into_any_element();
     }
-    let Some((y, label, shortcut)) = live_spec(&id, selection_shape) else {
+    let viewport_height = f32::from(window.viewport_size().height);
+    let Some((y, label, shortcut)) = live_spec(&id, selection_shape, viewport_height) else {
         return div().into_any_element();
     };
-    let x = if id.ends_with("-fg") {
+    let x = if id.contains("-fg") || id.contains("-bg") || id.contains("-swap") {
         SWATCH_TIP_X
     } else {
         RAIL_TIP_X
@@ -301,5 +309,17 @@ mod tests {
             (LABEL_TEXT - 11.0).abs() < 0.001,
             "LABEL_TEXT = {LABEL_TEXT}"
         );
+    }
+}
+
+#[cfg(test)]
+mod swatch_position_tests {
+    use super::SWATCH_TIP_FROM_BOTTOM;
+
+    /// The captured 743px tooltip top at the 820px test window stays exact.
+    #[test]
+    fn swatch_tooltip_derives_from_the_window_height() {
+        assert_eq!(820.0 - SWATCH_TIP_FROM_BOTTOM, 743.0);
+        assert_eq!(1080.0 - SWATCH_TIP_FROM_BOTTOM, 1003.0);
     }
 }

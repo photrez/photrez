@@ -27,6 +27,7 @@ pub use state::DocumentCore;
 pub(crate) mod adjustment_bake;
 mod apply;
 mod canvas;
+pub(crate) mod canvas_transform;
 pub(crate) mod crop_bake;
 pub(crate) mod duplicate_name;
 pub(crate) mod history;

@@ -262,6 +262,10 @@ impl App {
                 selection::DeleteSelectionAction,
                 Some("Canvas"),
             ),
+            KeyBinding::new("x", color_picker::SwapColorsAction, Some("Canvas")),
+            KeyBinding::new("d", color_picker::ResetColorsAction, Some("Canvas")),
+            KeyBinding::new("ctrl-tab", documents::NextDocumentTab, None),
+            KeyBinding::new("ctrl-shift-tab", documents::PreviousDocumentTab, None),
             KeyBinding::new("alt-backspace", FillForegroundAction, None),
             KeyBinding::new("ctrl-backspace", FillBackgroundAction, None),
             KeyBinding::new("alt-delete", FillForegroundAction, None),
@@ -381,6 +385,7 @@ impl App {
             selection_resize_drag: None,
             selection_edit_mode: false,
             group_transform_drag: None,
+            zoom_anim: None,
             pending_transform_drag_update: None,
             transform_drag_frame_pending: false,
             transform_drag_frame_generation: 0,
@@ -598,6 +603,13 @@ impl App {
         register_global_action::<history::RedoDocument>(cx, |app, _, cx| {
             app.history_shortcut(true, cx);
         });
+        register_guarded_action::<color_picker::SwapColorsAction>(cx, App::swap_colors_action);
+        register_guarded_action::<color_picker::ResetColorsAction>(cx, App::reset_colors_action);
+        register_guarded_action::<documents::NextDocumentTab>(cx, App::next_document_tab_action);
+        register_guarded_action::<documents::PreviousDocumentTab>(
+            cx,
+            App::previous_document_tab_action,
+        );
         register_guarded_action::<viewport::ZoomInAction>(cx, App::zoom_in_action);
         register_guarded_action::<viewport::ZoomOutAction>(cx, App::zoom_out_action);
         register_guarded_action::<viewport::FitToScreenAction>(cx, App::fit_to_screen_action);

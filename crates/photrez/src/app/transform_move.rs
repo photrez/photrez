@@ -2,7 +2,7 @@
 //! One history entry per gesture: `TransformLayer` or `GroupTransformLayers`.
 
 use gpui_kit::Context;
-use photrez_core::document::content::Transform2D;
+use photrez_core::document::content::{LayerType, Transform2D};
 use photrez_core::protocol::{Command, TransformPatch};
 
 use crate::app::transform_geometry::{
@@ -63,6 +63,7 @@ pub(crate) struct GroupTransformDrag {
     pub mode: TransformMode,
     pub start_doc: Point,
     pub previews: Vec<(String, Transform2D)>,
+    pub rotated_from_pin: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +76,9 @@ pub(crate) struct TransformDrag {
     pub start_doc: Point,
     pub preview: Transform2D,
     pub lock_position: bool,
+    pub snapped_x: bool,
+    pub snapped_y: bool,
+    pub rotated_from_pin: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -88,6 +92,24 @@ pub(crate) struct TransformDragUpdate {
 
 fn nearly_equal(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
+}
+
+/// The nearest source-to-target delta within `threshold`, if any.
+fn best_snap(sources: [f64; 3], targets: &[f64], threshold: f64) -> Option<(f64, f64)> {
+    let mut best: Option<(f64, f64)> = None;
+    for source in sources {
+        for target in targets {
+            let delta = target - source;
+            if delta.abs() <= threshold
+                && best
+                    .map(|(closest, _)| delta.abs() < closest.abs())
+                    .unwrap_or(true)
+            {
+                best = Some((delta, *target));
+            }
+        }
+    }
+    best
 }
 
 /// A no-op update (click without drag, or a drag back to origin) is not a history entry.
@@ -315,6 +337,7 @@ impl App {
         zoom: f64,
         cx: &Context<Self>,
     ) -> bool {
+        self.cancel_zoom_animation();
         if self.begin_group_transform_drag(point, zoom, cx) {
             return true;
         }
@@ -341,6 +364,17 @@ impl App {
         if !layer_answers_mode(&layer, mode) {
             return false;
         }
+        let rotated_from_pin = handle == Handle::Rotate
+            && crate::app::transform_geometry::press_on_rotate_pin(
+                Point {
+                    x: point.0,
+                    y: point.1,
+                },
+                &layer.transform,
+                frame_w,
+                frame_h,
+                zoom,
+            );
         let lock_position = effective_lock_position(&layer);
         self.clear_queued_transform_drag_update();
         self.invalidate_transform_preview();
@@ -356,6 +390,9 @@ impl App {
             },
             lock_position,
             preview: layer.transform,
+            snapped_x: false,
+            snapped_y: false,
+            rotated_from_pin,
         });
         true
     }
@@ -523,6 +560,17 @@ impl App {
         if !self.mode_is_allowed(mode, cx) {
             return false;
         }
+        let rotated_from_pin = handle == Handle::Rotate
+            && crate::app::transform_geometry::press_on_rotate_pin(
+                Point {
+                    x: point.0,
+                    y: point.1,
+                },
+                &group_transform,
+                group_start.2,
+                group_start.3,
+                zoom,
+            );
         members.retain(|member| member_answers_mode(member, mode));
         if members.is_empty() {
             return false;
@@ -542,6 +590,7 @@ impl App {
                 y: point.1,
             },
             previews,
+            rotated_from_pin,
         });
         true
     }
@@ -670,7 +719,24 @@ impl App {
             next.x = drag.start.x;
             next.y = drag.start.y;
         }
+        // Area side handles resize one box axis; keep the preview box-only too.
+        if let TransformMode::Resize(handle) = drag.mode
+            && !handle.is_corner()
+            && let Ok((_, layer)) = self.selected_layer(cx)
+            && layer.layer_type == LayerType::Text
+            && layer.text_data.as_ref().is_some_and(|data| {
+                data.box_mode == photrez_core::document::layer_params::TextBoxMode::Area
+            })
+        {
+            match handle {
+                Handle::E | Handle::W => next.scale_y = drag.start.scale_y,
+                Handle::N | Handle::S => next.scale_x = drag.start.scale_x,
+                _ => {}
+            }
+        }
         self.snap_guides.clear();
+        let mut snapped_x = false;
+        let mut snapped_y = false;
         if matches!(drag.mode, TransformMode::Move)
             && !bypass_snap
             && self.state.read(cx).snap_enabled
@@ -682,13 +748,19 @@ impl App {
                     canvas: state.snap_to_canvas,
                 }
             };
+            // Initial-fit zoom must not read as 1.0, or the magnet threshold
+            // collapses on large canvases.
             let camera_zoom = self
-                .active_camera()
+                .effective_camera()
                 .map(|camera| camera.zoom as f64)
                 .unwrap_or(1.0);
-            if let Some((dx, dy, guides)) =
-                self.snap_offsets(&drag.layer_id, &next, camera_zoom, snap_targets)
-            {
+            if let Some((dx, dy, guides)) = self.snap_offsets(
+                &drag.layer_id,
+                &next,
+                camera_zoom,
+                snap_targets,
+                (drag.snapped_x, drag.snapped_y),
+            ) {
                 self.snap_guides = guides;
                 if let Some((axis_x, axis_y)) = constrained_axis {
                     // Align one guide exactly along the axis instead of pulling off it.
@@ -714,8 +786,12 @@ impl App {
                     next.y += dy;
                 }
             }
+            snapped_x = self.snap_guides.iter().any(|(vertical, _)| *vertical);
+            snapped_y = self.snap_guides.iter().any(|(vertical, _)| !*vertical);
         }
         if let Some(state) = self.transform_drag.as_mut() {
+            state.snapped_x = snapped_x;
+            state.snapped_y = snapped_y;
             state.preview = next.clone();
         }
         let hud = match drag.mode {
@@ -905,13 +981,15 @@ impl App {
         true
     }
 
-    /// Snap offsets to the enabled target sets, within 6 screen pixels.
+    /// Snap offsets to the enabled target sets, with a wider release band on an
+    /// axis that is already snapped.
     fn snap_offsets(
         &self,
         layer_id: &str,
         next: &Transform2D,
         zoom: f64,
         targets: SnapTargets,
+        snapped: (bool, bool),
     ) -> Option<(f64, f64, Vec<GuideLine>)> {
         let doc_id = self.active_document.as_ref()?.doc_id.clone();
         let content = self
@@ -941,33 +1019,19 @@ impl App {
                 horizontal_targets.extend([y, y + h / 2.0, y + h]);
             }
         }
-        let threshold = 6.0 / zoom.max(0.01);
-        let mut best_x: Option<(f64, f64)> = None;
-        for source in [left, left + width / 2.0, left + width] {
-            for target in &vertical_targets {
-                let delta = target - source;
-                if delta.abs() <= threshold
-                    && best_x
-                        .map(|(_, best)| delta.abs() < best.abs())
-                        .unwrap_or(true)
-                {
-                    best_x = Some((delta, *target));
-                }
-            }
-        }
-        let mut best_y: Option<(f64, f64)> = None;
-        for source in [top, top + height / 2.0, top + height] {
-            for target in &horizontal_targets {
-                let delta = target - source;
-                if delta.abs() <= threshold
-                    && best_y
-                        .map(|(_, best)| delta.abs() < best.abs())
-                        .unwrap_or(true)
-                {
-                    best_y = Some((delta, *target));
-                }
-            }
-        }
+        let zoom = zoom.max(0.01);
+        let capture = 9.5 / zoom;
+        let release = 14.0 / zoom;
+        let best_x = best_snap(
+            [left, left + width / 2.0, left + width],
+            &vertical_targets,
+            if snapped.0 { release } else { capture },
+        );
+        let best_y = best_snap(
+            [top, top + height / 2.0, top + height],
+            &horizontal_targets,
+            if snapped.1 { release } else { capture },
+        );
         if best_x.is_none() && best_y.is_none() {
             return None;
         }
@@ -1038,6 +1102,25 @@ impl App {
             cx.notify();
             return true;
         }
+        // Direct text resizing grows glyphs (and the Area box) in one entry.
+        if let TransformMode::Resize(handle) = drag.mode
+            && let Ok((_, layer)) = self.selected_layer(cx)
+            && layer.layer_type == LayerType::Text
+            && (drag.start.scale_x.abs() - 1.0).abs() < 1e-6
+            && (drag.start.scale_y.abs() - 1.0).abs() < 1e-6
+            && layer.text_data.as_ref().is_some_and(|data| {
+                handle.is_corner()
+                    || data.box_mode == photrez_core::document::layer_params::TextBoxMode::Area
+            })
+        {
+            let result = self.commit_text_handle_resize(&layer, handle, &drag, cx);
+            match result {
+                Ok(()) => self.set_status_error(None, cx),
+                Err(error) => self.set_status_error(Some(format!("Text: {error}")), cx),
+            }
+            cx.notify();
+            return true;
+        }
         let Ok(doc_id) = self.active_doc_id() else {
             return true;
         };
@@ -1060,6 +1143,64 @@ impl App {
         }
         cx.notify();
         true
+    }
+
+    /// Commit a text handle resize: corner handles scale the font (and the
+    /// Area box), Area side handles resize the box only, scale stays 1.
+    fn commit_text_handle_resize(
+        &mut self,
+        layer: &photrez_core::document::content::PtzLayer,
+        handle: Handle,
+        drag: &TransformDrag,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        use photrez_core::document::layer_params::TextBoxMode;
+        let Some(mut data) = layer.text_data.clone() else {
+            return Err("the selected text layer has no text data".to_string());
+        };
+        let ratio = |next: f64, start: f64| {
+            if start.abs() <= f64::EPSILON {
+                1.0
+            } else {
+                (next / start).abs()
+            }
+        };
+        let scale_x = ratio(drag.preview.scale_x, drag.start.scale_x);
+        let scale_y = ratio(drag.preview.scale_y, drag.start.scale_y);
+        let area = data.box_mode == TextBoxMode::Area;
+        if handle.is_corner() {
+            let font_scale = ((scale_x + scale_y) / 2.0).max(0.01);
+            data.font_size = (data.font_size * font_scale).clamp(1.0, 2000.0);
+            if area {
+                data.box_width = (data.box_width * scale_x).max(1.0);
+                data.box_height = (data.box_height * scale_y).max(1.0);
+            }
+        } else if area {
+            match handle {
+                Handle::E | Handle::W => data.box_width = (data.box_width * scale_x).max(1.0),
+                Handle::N | Handle::S => data.box_height = (data.box_height * scale_y).max(1.0),
+                _ => {}
+            }
+        }
+        let doc_id = self.active_doc_id()?;
+        self.apply_core_command(
+            &doc_id,
+            Command::SetTextGeometry {
+                id: layer.id.clone(),
+                text_data: data,
+                transform: TransformPatch {
+                    x: drag.preview.x,
+                    y: drag.preview.y,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    rotation: drag.preview.rotation,
+                    flip_h: Some(drag.preview.flip_h),
+                    flip_v: Some(drag.preview.flip_v),
+                },
+            },
+            true,
+            cx,
+        )
     }
 
     /// Arrow-key nudge of the selected layer; one history entry per key.
@@ -1199,5 +1340,26 @@ mod tests {
         assert!((centre.0 - 250.0).abs() < 1e-6, "centre x {centre:?}");
         assert!((centre.1 - 50.0).abs() < 1e-6, "centre y {centre:?}");
         assert!((rotated.rotation - 90.0).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod snap_tests {
+    use super::best_snap;
+
+    /// Capture starts at 9.5 screen px; an axis already snapped holds to 14.
+    #[test]
+    fn snap_uses_a_wider_release_band_than_capture() {
+        let targets = [100.0];
+        assert_eq!(
+            best_snap([91.0, 0.0, 0.0], &targets, 9.5),
+            Some((9.0, 100.0))
+        );
+        assert_eq!(best_snap([88.0, 0.0, 0.0], &targets, 9.5), None);
+        assert_eq!(
+            best_snap([88.0, 0.0, 0.0], &targets, 14.0),
+            Some((12.0, 100.0))
+        );
+        assert_eq!(best_snap([85.0, 0.0, 0.0], &targets, 14.0), None);
     }
 }

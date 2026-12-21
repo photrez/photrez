@@ -133,7 +133,7 @@ pub(super) fn square_icon_button(
                 cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
             );
     } else {
-        button = button.opacity(0.3);
+        button = button.opacity(0.35);
     }
     button
 }
@@ -161,7 +161,7 @@ pub(super) fn reset_button(enabled: bool, cx: &Context<crate::app::App>) -> impl
         .text_color(ZINC)
         .child(String::from(t!("common.reset")));
     if !enabled {
-        button = button.opacity(0.3);
+        button = button.opacity(0.35);
     } else {
         button = button
             .hover(|s| s.bg(color::FIELD).text_color(color::WHITE))

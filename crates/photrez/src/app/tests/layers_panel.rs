@@ -2018,3 +2018,37 @@ fn keyboard_row_move_reprojects_the_active_layer(cx: &mut gpui_kit::TestAppConte
     })
     .expect("test window remains open");
 }
+
+/// A long layer stack scrolls inside the panel so the footer stays pinned.
+#[gpui_kit::test]
+fn a_long_layer_stack_scrolls_under_the_wheel(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            for _ in 0..12 {
+                app.add_empty_layer(cx);
+            }
+        });
+        window.render_frame(cx);
+        let first = window.find("layer-row-0").bounds();
+        let _ = window.dispatch_event(
+            PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position: first.center(),
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-160.),
+                )),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let scrolled = window.find("layer-row-0").bounds();
+        assert!(
+            scrolled.origin.y < first.origin.y,
+            "the wheel scrolls a long layer stack: {first:?} -> {scrolled:?}"
+        );
+    })
+    .expect("test window remains open");
+}

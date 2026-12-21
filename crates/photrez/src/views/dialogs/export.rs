@@ -134,62 +134,25 @@ pub(super) fn export_body(
     if open {
         // The format list floats over the dialog: deferred paints it above
         // the dialog's own chrome, so the open list never expands the form.
-        let mut list = v_flex().w_full().gap(px(2.0)).py(px(4.0));
-        for candidate in [ExportFormat::Png, ExportFormat::Jpeg, ExportFormat::WebP] {
-            let pick_state = state.clone();
-            let current = candidate == format;
-            list = list.child(
-                div()
-                    .id(format!("export-format-{}", candidate.extension()))
-                    .test_support()
-                    .h(px(28.0))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .rounded(px(3.0))
-                    .when(current, |row| row.bg(hsla(0.0, 0.0, 1.0, 0.04)))
-                    .text_size(px(12.0))
-                    .text_color(if current { color::ACCENT } else { color::TEXT })
-                    .on_click(
-                        cx.listener(move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            pick_state.update(cx, |state, _| {
-                                state.export_format = candidate;
-                                state.export_format_open = false;
-                            });
-                            cx.notify();
-                        }),
-                    )
-                    .child(candidate.label())
-                    .when(current, |row| {
-                        row.child(
-                            Icon::default()
-                                .data(icons::CHEVRON_RIGHT)
-                                .size(px(12.0))
-                                .text_color(color::ACCENT),
-                        )
-                    }),
-            );
-        }
+        let formats = [ExportFormat::Png, ExportFormat::Jpeg, ExportFormat::WebP];
+        let options: Vec<String> = formats
+            .iter()
+            .map(|candidate| candidate.label().to_string())
+            .collect();
+        let active = formats
+            .iter()
+            .position(|candidate| *candidate == format)
+            .unwrap_or(0);
         trigger_wrapper = trigger_wrapper.child(gpui_kit::deferred(
-            div()
-                .id("export-format-panel")
-                .test_support()
-                .absolute()
-                .top(px(34.0))
-                .left(px(0.0))
-                .w_full()
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(color::BORDER)
-                .bg(color::PANEL)
-                .occlude()
-                .shadow(vec![
-                    BoxShadow::new(px(0.0), px(8.0), hsla(0.0, 0.0, 0.0, 0.5))
-                        .blur_radius(px(20.0)),
-                ])
-                .child(list),
+            crate::views::option_bar::controls::floating_options_panel(
+                "export-format",
+                &options,
+                active,
+                34.0,
+                0.0,
+                320.0,
+                cx,
+            ),
         ));
     }
     format_section = format_section.child(trigger_wrapper);

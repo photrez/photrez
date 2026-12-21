@@ -46,6 +46,14 @@ fn canonical_dim_doc() -> PtzDocumentContent {
     }
 }
 
+fn sized_doc(width: f64, height: f64) -> PtzDocumentContent {
+    PtzDocumentContent {
+        width,
+        height,
+        ..canonical_dim_doc()
+    }
+}
+
 const TOL: f64 = 1e-6;
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < TOL
@@ -1141,4 +1149,195 @@ fn apply_crop_zero_target_is_silent_noop() {
     assert_eq!(e.doc_size(), None, "zero target cannot collapse doc size");
     assert_eq!(e.view().layers.len(), 1);
     assert_eq!(e.version(), 1, "silent no-op still bumps DV once");
+}
+
+#[test]
+fn transform_canvas_quarter_turn_orbits_every_layer_and_swaps_dims() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(400.0, 300.0));
+    let mut locked = mk("B", 100.0, 100.0, 40.0, 40.0);
+    locked.locked = true;
+    let mut background = mk("bg", 0.0, 0.0, 400.0, 300.0);
+    background.is_background = Some(true);
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 100.0, 50.0), locked, background], 0);
+
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::Rotate90Cw,
+    }))
+    .unwrap();
+
+    assert_eq!(
+        e.doc_size(),
+        Some((300.0, 400.0)),
+        "dims swap on a quarter turn"
+    );
+    let a = layer_by(&e, "A");
+    // Centre (50, 25) orbits (200, 150) by 90 CW to (275, 50).
+    assert!(close(a.transform.x, 225.0), "x={}", a.transform.x);
+    assert!(close(a.transform.y, 25.0));
+    assert!(close(a.transform.rotation, 90.0));
+    let b = layer_by(&e, "B");
+    assert!(
+        close(b.transform.x, 160.0) && close(b.transform.y, 100.0),
+        "locked layers transform too: {:?}",
+        b.transform
+    );
+    let bg = layer_by(&e, "bg");
+    assert!(
+        close(bg.transform.x, 0.0)
+            && close(bg.transform.y, 0.0)
+            && close(bg.transform.rotation, 0.0)
+            && close(bg.transform.scale_x, 1.0)
+            && !bg.transform.flip_h
+            && !bg.transform.flip_v,
+        "the Background keeps its identity placement: {:?}",
+        bg.transform
+    );
+    assert_eq!((bg.width, bg.height), (300.0, 400.0));
+
+    e.apply(env(Command::Undo)).unwrap();
+    assert_eq!(e.doc_size(), Some((400.0, 300.0)));
+    assert!(close(layer_by(&e, "A").transform.x, 0.0));
+    assert!(close(layer_by(&e, "bg").width, 400.0));
+
+    e.apply(env(Command::Redo)).unwrap();
+    assert_eq!(e.doc_size(), Some((300.0, 400.0)));
+    assert!(close(layer_by(&e, "A").transform.rotation, 90.0));
+}
+
+#[test]
+fn transform_canvas_flip_mirrors_the_centre_and_negates_rotation() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(400.0, 300.0));
+    let mut a = mk("A", 0.0, 0.0, 100.0, 50.0);
+    a.transform.rotation = 30.0;
+    e.seed_test_layers(vec![a], 0);
+
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::FlipHorizontal,
+    }))
+    .unwrap();
+
+    assert_eq!(e.doc_size(), Some((400.0, 300.0)), "flips keep the dims");
+    let a = layer_by(&e, "A");
+    // Centre (50, 25) mirrors about x=200 to (350, 25).
+    assert!(close(a.transform.x, 300.0), "x={}", a.transform.x);
+    assert!(close(a.transform.y, 0.0));
+    assert!(a.transform.flip_h);
+    assert!(close(a.transform.rotation, -30.0), "rotation negates");
+}
+
+#[test]
+fn transform_canvas_180_normalizes_rotation_into_range() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(400.0, 300.0));
+    let mut a = mk("A", 0.0, 0.0, 100.0, 50.0);
+    a.transform.rotation = 150.0;
+    e.seed_test_layers(vec![a], 0);
+
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::Rotate180,
+    }))
+    .unwrap();
+
+    let a = layer_by(&e, "A");
+    assert!(close(a.transform.rotation, -30.0), "150 + 180 -> -30");
+    // Centre (50, 25) maps to (350, 275).
+    assert!(close(a.transform.x, 300.0));
+    assert!(close(a.transform.y, 250.0));
+}
+
+#[test]
+fn transform_canvas_without_document_size_is_a_silent_noop() {
+    let mut e = DocumentCore::new();
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 100.0, 50.0)], 0);
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::Rotate90Ccw,
+    }))
+    .unwrap();
+    assert_eq!(e.entries.len(), 0);
+    assert!(close(layer_by(&e, "A").transform.x, 0.0));
+}
+
+#[test]
+fn destructive_crop_accepts_a_quarter_turn_after_a_canvas_rotate() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(400.0, 300.0));
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 400.0, 300.0)], 0);
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::Rotate90Cw,
+    }))
+    .unwrap();
+
+    e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 300.0,
+        height: 400.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }))
+    .expect("a grid-aligned quarter turn is a valid destructive crop");
+}
+
+#[test]
+fn transform_canvas_after_resize_keeps_a_smaller_background_orbitable() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(400.0, 300.0));
+    let mut background = mk("bg", 0.0, 0.0, 400.0, 300.0);
+    background.is_background = Some(true);
+    e.seed_test_layers(vec![background], 0);
+    e.apply(env(Command::ResizeCanvas {
+        width: 800.0,
+        height: 600.0,
+    }))
+    .unwrap();
+
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::Rotate90Cw,
+    }))
+    .unwrap();
+
+    assert_eq!(e.doc_size(), Some((600.0, 800.0)));
+    let background = layer_by(&e, "bg");
+    assert_eq!(
+        (background.width, background.height),
+        (400.0, 300.0),
+        "a Background that no longer spans the canvas keeps its buffer"
+    );
+    assert!(close(background.transform.rotation, 90.0));
+    assert!(
+        e.pending_canvas_transform.is_none(),
+        "no pixel remap is planned for a non-canonical Background"
+    );
+}
+
+#[test]
+fn destructive_crop_rejects_a_rotated_layer_that_leaves_the_output() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(400.0, 300.0));
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 400.0, 300.0)], 0);
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::Rotate90Cw,
+    }))
+    .unwrap();
+
+    let res = e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }));
+    assert!(
+        res.is_err(),
+        "a rotated layer mostly outside the output must not be destructively cropped"
+    );
 }

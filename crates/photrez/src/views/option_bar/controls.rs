@@ -421,6 +421,31 @@ pub(crate) fn floating_options_panel(
     min_w: f32,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
+    floating_options_panel_with_footer(
+        id,
+        options,
+        active,
+        anchor_top,
+        anchor_left,
+        min_w,
+        None,
+        cx,
+    )
+}
+
+/// [`floating_options_panel`] plus an optional footer kept inside the floating
+/// surface, so extra information never reflows the column under it.
+#[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
+pub(crate) fn floating_options_panel_with_footer(
+    id: &'static str,
+    options: &[String],
+    active: usize,
+    anchor_top: f32,
+    anchor_left: f32,
+    min_w: f32,
+    footer: Option<gpui_kit::AnyElement>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
     let mut panel = div()
         .id(format!("{id}-panel"))
         .test_support()
@@ -474,6 +499,9 @@ pub(crate) fn floating_options_panel(
                     )
                 }),
         );
+    }
+    if let Some(footer) = footer {
+        panel = panel.child(footer);
     }
     panel
 }

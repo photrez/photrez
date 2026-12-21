@@ -643,6 +643,43 @@ fn resize_ignores_shortcut_chords(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+/// The Image menu rotates the whole document as one undoable step.
+#[gpui_kit::test]
+fn image_menu_rotates_the_canvas_as_one_undoable_step(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let dims = |content: &Entity<App>, cx: &mut gpui_kit::App| {
+            content
+                .read(cx)
+                .active_document
+                .as_ref()
+                .map(|document| document.canvas.dimensions())
+                .expect("fixture document")
+        };
+        let before = dims(&content, cx);
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.open_menu = Some(crate::state::MenuId::Image);
+            });
+        });
+        window.render_frame(cx);
+        window.click("menu-rotate-90-cw", cx);
+        window.render_frame(cx);
+        let after = dims(&content, cx);
+        assert_eq!(
+            after,
+            (before.1, before.0),
+            "a quarter turn swaps the canvas dimensions"
+        );
+
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(dims(&content, cx), before, "one undo restores the canvas");
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn new_document_transparent_background_starts_with_an_empty_layer(
     cx: &mut gpui_kit::TestAppContext,
@@ -1441,6 +1478,46 @@ fn trimming_history_from_settings_refreshes_the_history_panel(cx: &mut gpui_kit:
         window.render_frame(cx);
         let rows = content.read(cx).state_for_test().read(cx).history.len();
         assert_eq!(rows, after + 1, "the panel rows follow the trimmed stream");
+    })
+    .expect("test window remains open");
+}
+
+/// The unit list drops from its trigger, not from the row's left edge.
+#[gpui_kit::test]
+fn the_resize_unit_list_anchors_to_its_trigger(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.open_menu = Some(crate::state::MenuId::Image);
+            });
+        });
+        window.render_frame(cx);
+        window.click("menu-resize-canvas", cx);
+        window.render_frame(cx);
+        window.click("resize-unit", cx);
+        window.render_frame(cx);
+        let trigger = window.find("resize-unit").bounds();
+        let panel = window.find("resize-unit-panel").bounds();
+        assert_eq!(
+            panel.origin.x, trigger.origin.x,
+            "the unit list drops from the trigger, not the row: {panel:?} vs {trigger:?}"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// An empty document shows the product name alone, with no separator.
+#[gpui_kit::test]
+fn an_empty_document_title_has_no_separator(cx: &mut gpui_kit::TestAppContext) {
+    let (window, _content) = mount_app(cx, None, None);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("titlebar-document-name").is_none(),
+            "there is no document name to separate from the wordmark"
+        );
     })
     .expect("test window remains open");
 }

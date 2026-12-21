@@ -1,6 +1,6 @@
 use super::canvas_input::{
-    drag_doc, history_cursor, layer_rows, mount_archive_app, page, select_layer, tab_to_canvas,
-    unlock_background_transform,
+    drag_doc, history_cursor, layer_rows, mount_archive_app, page, select_layer, set_tool,
+    tab_to_canvas, unlock_background_transform,
 };
 use super::*;
 use crate::state::ToolId;
@@ -371,7 +371,8 @@ fn move_snaps_to_the_canvas_edge_and_shows_a_guide(cx: &mut gpui_kit::TestAppCon
         window.render_frame(cx);
         let (bounds, placement) = page(window, (200, 150));
         let start = super::canvas_input::window_point(bounds, placement, (200, 150), 60.0, 60.0);
-        let moved = super::canvas_input::window_point(bounds, placement, (200, 150), 63.0, 60.0);
+        // One document pixel stays inside the 9.5 screen-px capture band at fit zoom.
+        let moved = super::canvas_input::window_point(bounds, placement, (200, 150), 61.0, 60.0);
         let _ = window.dispatch_event(
             gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
                 button: gpui_kit::MouseButton::Left,
@@ -1638,6 +1639,158 @@ fn turning_off_snap_to_layers_stops_the_layer_guide(cx: &mut gpui_kit::TestAppCo
             "no vertical guide is published when layer snapping is off"
         );
         release(window, cx, 20.0);
+    })
+    .expect("test window remains open");
+}
+
+/// Active gestures declutter: Move hides the frame, Resize keeps only its
+/// handle, and Rotate keeps the pin only when the press landed on it.
+#[gpui_kit::test]
+fn active_transform_gestures_declutter_the_frame(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        new_doc(&content, cx, 400, 200);
+        window.render_frame(cx);
+
+        assert!(
+            content.update(cx, |app, cx| app.begin_transform_drag(
+                (200.0, 100.0),
+                1.0,
+                cx
+            )),
+            "a press inside the layer starts a Move"
+        );
+        assert!(
+            content
+                .update(cx, |app, cx| app.transform_frame_for_test(cx))
+                .is_none(),
+            "Move hides the box, handles and pin"
+        );
+        content.update(cx, |app, cx| {
+            app.finish_transform_drag(cx);
+        });
+
+        assert!(
+            content.update(cx, |app, cx| app.begin_transform_drag((0.0, 0.0), 1.0, cx)),
+            "a press on the NW corner starts a Resize"
+        );
+        let frame = content
+            .update(cx, |app, cx| app.transform_frame_for_test(cx))
+            .expect("Resize keeps the frame outline");
+        assert_eq!(
+            frame.handles_visible,
+            [true, false, false, false, false, false, false, false],
+            "only the dragged handle paints"
+        );
+        assert!(!frame.show_pin, "Resize hides the rotate pin");
+        content.update(cx, |app, cx| {
+            app.finish_transform_drag(cx);
+        });
+
+        assert!(
+            content.update(cx, |app, cx| app.begin_transform_drag(
+                (-40.0, -10.0),
+                1.0,
+                cx
+            )),
+            "a press in the outer band starts a Rotate"
+        );
+        let frame = content
+            .update(cx, |app, cx| app.transform_frame_for_test(cx))
+            .expect("Rotate keeps the frame");
+        assert!(
+            !frame.handles_visible.iter().any(|visible| *visible),
+            "Rotate hides all eight handles"
+        );
+        assert!(!frame.show_pin, "a band rotate hides the pin");
+        content.update(cx, |app, cx| {
+            app.finish_transform_drag(cx);
+        });
+
+        assert!(
+            content.update(cx, |app, cx| app.begin_transform_drag(
+                (200.0, -20.0),
+                1.0,
+                cx
+            )),
+            "a press on the pin starts a Rotate"
+        );
+        let frame = content
+            .update(cx, |app, cx| app.transform_frame_for_test(cx))
+            .expect("pin Rotate keeps the frame");
+        assert!(frame.show_pin, "a pin rotate keeps the pin visible");
+        assert!(!frame.handles_visible.iter().any(|visible| *visible));
+    })
+    .expect("test window remains open");
+}
+
+/// Resizing Text scales glyphs in one entry and leaves the transform at unit scale.
+#[gpui_kit::test]
+fn resizing_a_text_corner_scales_the_font_in_one_entry(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = super::canvas_input::pixels(&content, cx);
+        drag_doc(window, (w, h), (0.5, 0.5), (0.5, 0.5), cx);
+        window.press("a", cx);
+        content.update(cx, |app, cx| {
+            let _ = app.commit_text_edit(cx);
+        });
+        window.render_frame(cx);
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+
+        let (_, layer) = content
+            .update(cx, |app, cx| app.selected_layer_for_cursor(cx))
+            .expect("the committed text layer is selected");
+        let before_size = layer
+            .text_data
+            .as_ref()
+            .expect("text data exists")
+            .font_size;
+        let entries_before = content.read(cx).state_for_test().read(cx).history.len();
+        let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(&layer);
+        let corner = (layer.transform.x + frame_w, layer.transform.y + frame_h);
+        drag_doc(
+            window,
+            (w, h),
+            (corner.0 as f32, corner.1 as f32),
+            (corner.0 as f32 + 30.0, corner.1 as f32 + 30.0),
+            cx,
+        );
+        window.render_frame(cx);
+
+        let (_, after) = content
+            .update(cx, |app, cx| app.selected_layer_for_cursor(cx))
+            .expect("the text layer is still selected");
+        let after_size = after
+            .text_data
+            .as_ref()
+            .expect("text data survives")
+            .font_size;
+        assert!(
+            after_size > before_size,
+            "a corner drag grows the glyphs: {before_size} -> {after_size}"
+        );
+        assert_eq!(
+            after.transform.scale_x, 1.0,
+            "the transform scale stays unit"
+        );
+        assert_eq!(after.transform.scale_y, 1.0);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(
+            state.history.len(),
+            entries_before + 1,
+            "the font and transform commit together"
+        );
+        assert_eq!(
+            state.history.last().map(|row| row.label.as_str()),
+            Some("Set Text Geometry"),
+            "one combined core command owns the entry"
+        );
     })
     .expect("test window remains open");
 }

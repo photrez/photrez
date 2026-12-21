@@ -174,6 +174,9 @@ fn history_row(
         .px(px(PAD_X))
         .py(px(ROW_PY))
         .when(step == Step::Current, |el| el.bg(WHITE_12))
+        .when(step != Step::Current, |el| {
+            el.hover(|s| s.bg(color::WHITE_10))
+        })
         .on_click(on_click)
         .child(
             Icon::default()

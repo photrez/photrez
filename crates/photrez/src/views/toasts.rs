@@ -10,11 +10,22 @@ use crate::components::ui;
 use crate::state::AppState;
 use crate::tokens::color;
 
-/// 1.5rem from the right: all four recorded baselines end at x=1342.0 = 1366 - 24.
-pub const RIGHT_INSET: f32 = 24.0;
-
-/// Above the 24px status bar and the Navigator zoom readout, with a 24px gap.
-pub const BOTTOM_INSET: f32 = 48.0;
+/// Toast insets relative to the canvas: 16px clear of the dock and status bar.
+pub fn canvas_insets(
+    dock_open: bool,
+    chrome_visible: bool,
+    dock_w: f32,
+    statusbar_h: f32,
+) -> (f32, f32) {
+    (
+        (if dock_open && chrome_visible {
+            dock_w
+        } else {
+            0.0
+        }) + 16.0,
+        (if chrome_visible { statusbar_h } else { 0.0 }) + 16.0,
+    )
+}
 
 /// One toast's border-box height: 1 + 8 + 18.75 + 8 + 1 = 36.75. The manifest
 /// displays 37; the fractional value comes from the 18.75px line box, not rounding.
@@ -52,7 +63,12 @@ const SHADOW_10: Hsla = Hsla {
 /// The production host: the live queue from [`AppState::toasts`] in the
 /// bottom-right stack. Rows carry their queue id as element id for mounted
 /// tests; the recorded status and alert roles have no GPUI surface yet.
-pub fn render_live(state: &gpui_kit::Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
+pub fn render_live(
+    state: &gpui_kit::Entity<AppState>,
+    right_inset: f32,
+    bottom_inset: f32,
+    cx: &Context<crate::app::App>,
+) -> Div {
     let toasts = state.read(cx).toasts.clone();
     let stack: Vec<AnyElement> = toasts
         .into_iter()
@@ -63,10 +79,10 @@ pub fn render_live(state: &gpui_kit::Entity<AppState>, cx: &Context<crate::app::
                 .into_any_element()
         })
         .collect();
-    host(stack)
+    host(stack, right_inset, bottom_inset)
 }
 
-fn host(stack: Vec<AnyElement>) -> Div {
+fn host(stack: Vec<AnyElement>, right_inset: f32, bottom_inset: f32) -> Div {
     // A window-filling layer: .inset(px(0.)) is the fill pattern ui::slider uses,
     // and flex alignment avoids .right()/.bottom() so the stack hugs its width.
     div()
@@ -75,8 +91,8 @@ fn host(stack: Vec<AnyElement>) -> Div {
         .flex()
         .justify_end()
         .items_end()
-        .pr(px(RIGHT_INSET))
-        .pb(px(BOTTOM_INSET))
+        .pr(px(right_inset))
+        .pb(px(bottom_inset))
         // v_flex() defaults to items_center(); stretch so every toast shares the
         // container width (78.281px recorded).
         .child(v_flex().items_stretch().gap(px(TOAST_GAP)).children(stack))

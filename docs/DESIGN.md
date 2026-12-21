@@ -54,6 +54,7 @@ rounded:
   tight: "2px"
   control: "4px"
   elevated: "6px"
+  dialog: "8px"
   circular: "9999px"
 spacing:
   hairline: "1px"
@@ -228,7 +229,7 @@ Components are compact, familiar, and complete across default, hover, focus, act
 
 ### Cards / Containers
 
-- **Corner Style:** Permanent panels use square structural edges. Menus, dialogs, and popovers use 6px corners.
+- **Corner Style:** Permanent panels use square structural edges. Menus, dropdowns, and popovers use 6px corners; modal dialogs and floating pickers use 8px.
 - **Background:** Permanent surfaces use Workbench, Topbar, Panel, and Toolbar layers according to depth.
 - **Shadow Strategy:** Flat for docked panels; overlay shadows only for temporary surfaces.
 - **Border:** One-pixel structural dividers. Avoid boxed subsections when spacing and alignment already communicate grouping.
@@ -269,7 +270,55 @@ Components are compact, familiar, and complete across default, hover, focus, act
 - **Typography:** Use micro or data typography with tabular numerals.
 - **Position:** Keep feedback near the operation without covering handles, artwork details, or the pointer target.
 
-## 6. Do's and Don'ts
+## 6. Desktop Interaction Contract
+
+This contract makes the native desktop behavior enforceable as tokens rather than taste. It applies to every workbench surface.
+
+### 6.1 Pointer and Cursor
+
+- **Arrow everywhere.** Desktop controls use the standard OS arrow cursor: buttons, icon buttons, tabs, menus, dropdown triggers and rows, checkboxes, tool-rail buttons, and dialog close (`x`) buttons. A hand cursor on a button is a web idiom, not a desktop one.
+- **Pointing hand only for external URLs.** Reserve `PointingHand` for hyperlinks that leave the application, such as repository and website links in About.
+- **I-beam only for editable text.** Reserve `IBeam` for active, editable text and numeric inputs. Disabled or locked fields keep the arrow and never show an I-beam.
+- **Canvas cursors.** Canvas surfaces use tool-appropriate cursors (crosshair, brush ring, move, resize, rotate) with dual-tone contrast that stays visible over dark and light artwork.
+
+### 6.2 Interaction States
+
+Every interactive control implements the same six states:
+
+| State | Token |
+|---|---|
+| Rest | Quiet neutral surface (`PANEL`, `FIELD`, `TOOLBAR`). |
+| Hover | One tonal step up. Never jump chroma or scale geometry. |
+| Active / Pressed | Slight tonal deepen or subtle inset. Zero scale or bounce. |
+| Selected / Active tool | Restrained Photon Amber indicator (bar, underline, or tint) or an elevated active row fill. |
+| Focus-visible | Clear Photon Amber inset band (`1.5px`) or outset ring (`1px`) for keyboard navigation, without soft glow. |
+| Disabled / Locked | Keep layout geometry, `35-40%` opacity, no hover or active response, no I-beam, clicks inert. |
+
+Boolean controls are desktop checkboxes across bars and popovers. Do not use web or mobile pill toggle switches.
+
+### 6.3 Surface, Radius and Contrast
+
+- **Radius scale:** `0px` for structural docked panels, `4px` for controls, fields, buttons and toasts, `6px` for menus, dropdowns and popovers, `8px` for modal dialogs and floating pickers.
+- **Elevated overlays** (dialogs, menus, popovers) rely on a crisp `1px` border, a clean drop shadow, and an optional subtle top-edge inner highlight (`rgba(255, 255, 255, 0.05)`). Never blur or glass.
+- **Primary contrast:** Photon Amber `button-primary` fills always pair with dark ink (`#141414`, `#171717`, or 90% black) to clear WCAG AA (`>= 4.5:1`).
+- **Persistent surfaces stay chroma-zero:** Docked workbench chrome remains strictly neutral in the `#0F0F0F` to `#252525` range. Pinned popover and menu tokens are not mutated for decoration.
+
+### 6.4 Motion and Canvas-First Chrome
+
+- **Instant (0 ms):** menus, context menus, dropdowns, tool switches, and toolbar buttons.
+- **Camera jump (`~90-110 ms` ease-out, retargetable):** only discrete zoom jumps (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`, `Ctrl+1`). Repeated presses retarget from the active animation target so rapid taps land on exact steps.
+- **Cancel on interruption:** wheel scroll, pan drag, document or tab switch, window resize, and canvas transforms cancel a zoom animation immediately.
+- **Active-gesture declutter:** suppress non-essential transform chrome during Move, Resize, and Rotate drags, and hide selection marching ants while Crop is active.
+- **Toasts** anchor to the bottom-right of the canvas area: `16px` clear of the open Right Dock and `16px` above the Status Bar. They never overlap the Navigator or dock controls.
+
+### 6.5 Iconography
+
+- `24x24` viewBox with a `20x20` optical live area.
+- Literal `#ffffff` alpha-tinted SVG sources, tinted at render time.
+- Two-tier weight hierarchy: Tier 1 crisp hollow-core tool and editor glyphs; Tier 2 precision outline UI chrome.
+- Zero generic bubbly web styling.
+
+## 7. Do's and Don'ts
 
 ### Do:
 
@@ -281,7 +330,7 @@ Components are compact, familiar, and complete across default, hover, focus, act
 - **Do** meet WCAG 2.1/2.2 Level AA: contrast (1.4.3), visible focus (2.4.7), and a minimum 24×24px desktop pointer target (WCAG2ICT guidance).
 - **Do** keep dialogs concise and desktop-like, with safe destructive defaults.
 - **Do** reuse the same icon, button, input, menu, and focus vocabulary throughout the application.
-- **Do** use 75 to 150ms state transitions only when they clarify feedback.
+- **Do** follow the motion contract: instant for menus, dropdowns, tool switches and toolbar buttons, and 90 to 110ms ease-out for discrete camera zoom jumps.
 
 ### Don't:
 
@@ -294,4 +343,6 @@ Components are compact, familiar, and complete across default, hover, focus, act
 - **Don't** animate layout, bounce controls, scale buttons on click, or choreograph application load.
 - **Don't** make permanent panels float with large shadows or rounded card shells.
 - **Don't** use a modal when inline editing, a menu, or an existing tool surface can complete the task more directly.
+- **Don't** use a pointing-hand cursor on buttons, tabs, menus, or close buttons; reserve it for external links.
+- **Don't** use pill toggle switches where a desktop checkbox is the expected control.
 - **Don't** redesign standard Windows controls or behaviors merely for visual novelty.

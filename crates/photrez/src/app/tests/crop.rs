@@ -149,6 +149,37 @@ fn crop_drag_shows_a_preview_and_escape_clears_it(cx: &mut gpui_kit::TestAppCont
     .expect("test window remains open");
 }
 
+/// The Crop frame replaces the selection chrome: no marching ants under it.
+#[gpui_kit::test]
+fn selection_ants_hide_while_crop_is_active(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        window.render_frame(cx);
+        super::selection::set_selection(&content, cx, 10.0, 10.0, 50.0, 40.0);
+        window.render_frame(cx);
+        assert!(
+            content
+                .update(cx, |app, cx| app.canvas_overlay(cx))
+                .selection
+                .is_some(),
+            "the selection ants paint under the Selection tool"
+        );
+
+        set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        assert!(
+            content
+                .update(cx, |app, cx| app.canvas_overlay(cx))
+                .selection
+                .is_none(),
+            "the Crop frame owns the canvas chrome"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn modern_crop_creation_snaps_the_preview_and_commits_its_geometry(
     cx: &mut gpui_kit::TestAppContext,

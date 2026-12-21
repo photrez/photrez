@@ -108,7 +108,13 @@ fn catalog_matches_reference_plus_named_deltas() {
         "dialogs.recovery.restore",
         "dialogs.recovery.title",
         "locale.name",
+        "menus.items.flipHorizontal",
+        "menus.items.flipVertical",
         "menus.items.openTabs",
+        "menus.items.rasterizeLayer",
+        "menus.items.rotate180",
+        "menus.items.rotate90Ccw",
+        "menus.items.rotate90Cw",
         // The release spelled these three through an inline default call; here
         // they are real entries so the label resolves without a fallback.
         "properties.alignCenter",
@@ -451,7 +457,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            504,
+            510,
             "{} leaf count",
             locale.code()
         );

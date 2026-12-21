@@ -398,6 +398,98 @@ fn escape_and_click_away_close_the_brush_menu(cx: &mut gpui_kit::TestAppContext)
     .expect("test window remains open");
 }
 
+/// A control that stops mouse-down propagation in the bubble phase still
+/// dismisses the menu, because the root listens in the capture phase.
+#[gpui_kit::test]
+fn a_captured_mouse_down_dismisses_the_brush_menu(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        let position = window.find("canvas-hitbox").bounds().center();
+        right_click(window, position, cx);
+        window.render_frame(cx);
+        assert!(content.read(cx).brush_menu_for_test(cx).is_some());
+
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.active_dialog = Some(crate::state::DialogId::About);
+            });
+        });
+        window.render_frame(cx);
+        // The modal curtain stops mouse-down propagation before it reaches the
+        // root, which is exactly the case a bubble-phase listener cannot see.
+        window.click_at(
+            "dialog-overlay",
+            gpui_kit::point(gpui_kit::px(4.0), gpui_kit::px(4.0)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content.read(cx).brush_menu_for_test(cx).is_none(),
+            "the capture-phase listener closes the menu over a propagating control"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The brush ring yields while the pointer is over the menu panel.
+#[gpui_kit::test]
+fn the_brush_ring_hides_over_the_brush_menu(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::MouseMoveEvent;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        let position = window.find("canvas-hitbox").bounds().center();
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .update(cx, |app, cx| app.brush_cursor_for_test(cx))
+                .is_some(),
+            "the ring shows over the canvas"
+        );
+
+        right_click(window, position, cx);
+        window.render_frame(cx);
+        let panel = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .bounds
+            .brush_menu_panel
+            .get()
+            .expect("the open menu measured its panel");
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: panel.center(),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .update(cx, |app, cx| app.brush_cursor_for_test(cx))
+                .is_none(),
+            "hovering the menu hides the ring instead of drawing it underneath"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// The menu's Size and Hardness tracks take a click as a focus, and from there
 /// the keyboard reaches the same ends the pointer path maps to.
 #[gpui_kit::test]

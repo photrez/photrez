@@ -256,8 +256,8 @@ fn new_doc_select(
             .gap(px(2.0))
             .rounded(px(4.0))
             .border_1()
-            .border_color(color::FIELD_BORDER)
-            .bg(color::PANEL)
+            .border_color(color::BORDER)
+            .bg(color::MENU_LIST)
             .occlude()
             .shadow(vec![
                 BoxShadow::new(px(0.0), px(8.0), hsla(0.0, 0.0, 0.0, 0.5)).blur_radius(px(20.0)),
@@ -272,17 +272,9 @@ fn new_doc_select(
                     .px(px(8.0))
                     .flex()
                     .items_center()
+                    .justify_between()
                     .rounded(px(3.0))
-                    .bg(if selected {
-                        Hsla {
-                            h: 0.0,
-                            s: 0.0,
-                            l: 1.0,
-                            a: 0.08,
-                        }
-                    } else {
-                        color::PANEL
-                    })
+                    .hover(|row| row.bg(color::FIELD.opacity(0.6)))
                     .text_size(px(11.5))
                     .text_color(if selected { color::ACCENT } else { color::TEXT })
                     .on_click(
@@ -313,7 +305,15 @@ fn new_doc_select(
                             cx.notify();
                         }),
                     )
-                    .child(text),
+                    .child(text)
+                    .when(selected, |row| {
+                        row.child(
+                            Icon::default()
+                                .data(icons::CHECK)
+                                .size(px(11.0))
+                                .text_color(color::ACCENT),
+                        )
+                    }),
             );
         }
         // The panel floats over the dialog: deferred paints it above the
