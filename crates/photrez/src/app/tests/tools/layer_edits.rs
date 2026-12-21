@@ -962,3 +962,74 @@ fn text_size_default_tracks_the_canvas_until_the_user_overrides_it(
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn lock_transparency_keeps_the_eraser_alpha(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let core_id = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("selected layer")
+            .1
+            .id;
+        content.update(cx, |app, cx| {
+            app.toggle_layer_lock(core_id, photrez_core::protocol::LockKind::Transparency, cx);
+        });
+        let before = pixels(&content, cx).2;
+        set_tool(&content, cx, ToolId::Eraser, 4.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.5, 0.5), (1.5, 0.5), cx);
+        let after = pixels(&content, cx).2;
+        assert!(
+            after.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
+            "the locked layer keeps every alpha"
+        );
+        assert_ne!(after, before, "the eraser still paints the rgb channels");
+    })
+    .expect("test window remains open");
+}
+
+/// A space typed into a rename is a character, not the raw key name.
+#[gpui_kit::test]
+fn a_rename_accepts_a_space(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let layer = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("the fixture selects a layer")
+            .1;
+        content.update(cx, |app, cx| {
+            app.begin_rename_layer(layer.id, window, cx);
+            let event = gpui_kit::KeyDownEvent {
+                keystroke: gpui_kit::Keystroke {
+                    modifiers: Default::default(),
+                    key: "space".to_string(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(app.rename_key(&event, cx), "the space is consumed");
+        });
+        let session = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .rename_layer
+            .clone()
+            .expect("the rename session is open");
+        assert!(
+            session.content.ends_with(' '),
+            "the space reaches the buffer: {:?}",
+            session.content
+        );
+    })
+    .expect("test window remains open");
+}

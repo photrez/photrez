@@ -233,16 +233,27 @@ impl App {
                 return Ok(());
             }
             let next = value / source;
-            scale_x = if axis == 'w' || constrain {
-                next
+            let old = if axis == 'w' {
+                layer.transform.scale_x
             } else {
-                scale_x
+                layer.transform.scale_y
             };
-            scale_y = if axis == 'h' || constrain {
-                next
+            let factor = if old.abs() > f64::EPSILON {
+                next / old.abs()
             } else {
-                scale_y
+                1.0
             };
+            if axis == 'w' {
+                scale_x = next;
+                if constrain {
+                    scale_y *= factor;
+                }
+            } else {
+                scale_y = next;
+                if constrain {
+                    scale_x *= factor;
+                }
+            }
         }
         let transform = TransformPatch {
             x: if axis == 'x' {

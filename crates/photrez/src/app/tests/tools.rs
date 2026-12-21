@@ -1034,18 +1034,12 @@ fn properties_panel_falls_back_to_canvas_properties(cx: &mut gpui_kit::TestAppCo
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).layers.len(),
-            0,
-            "the last layer is gone"
+            1,
+            "the Background is the page and stays"
         );
         assert!(
-            window.try_find("canvas-size").is_some(),
-            "the panel falls back to Canvas Properties"
-        );
-        window.click("canvas-size", cx);
-        assert_eq!(
-            content.read(cx).state_for_test().read(cx).active_dialog,
-            Some(crate::state::DialogId::ResizeCanvas),
-            "the size field opens the Resize Canvas dialog"
+            window.try_find("canvas-size").is_none(),
+            "layer properties stay up for the Background"
         );
     })
     .expect("test window remains open");
@@ -1541,7 +1535,7 @@ fn delete_prefers_the_pixel_selection_then_the_layer(cx: &mut gpui_kit::TestAppC
                 .read(cx)
                 .toasts
                 .iter()
-                .any(|toast| toast.message.contains("background")),
+                .any(|toast| toast.message.contains("Background")),
             "the Background refusal is reported as one toast"
         );
 

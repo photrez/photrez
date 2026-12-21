@@ -103,9 +103,9 @@ pub(crate) fn fit_crop_rect_to_aspect(
     }
 
     let rad = rotation.abs() * std::f64::consts::PI / 180.0;
-    let (cos, sin) = (rad.cos(), rad.sin());
-    let factor_x = (cos - sin / ratio).abs();
-    let factor_y = (sin + cos / ratio).abs();
+    let (cos, sin) = (rad.cos().abs(), rad.sin().abs());
+    let factor_x = cos + sin / ratio;
+    let factor_y = sin + cos / ratio;
     let hw = (cw / 2.0 / factor_x).min(ch / 2.0 / factor_y);
     let w = hw * 2.0;
     let h = w / ratio;
@@ -158,6 +158,23 @@ mod tests {
         assert!((rect[2] / rect[3] - 16.0 / 9.0).abs() < 1e-9);
         assert!(rect[0] >= 0.0 && rect[1] >= 0.0);
         assert!(rect[0] + rect[2] <= 800.0 + 1e-9 && rect[1] + rect[3] <= 600.0 + 1e-9);
+    }
+
+    /// A portrait page at 60 degrees pins the x extent of the rotated frame.
+    #[test]
+    fn fit_uses_both_rotated_extents() {
+        let rect = fit_crop_rect_to_aspect((16, 9), 600.0, 800.0, 60.0);
+        let ratio = 16.0 / 9.0;
+        let rad = 60.0_f64.to_radians();
+        let (cos, sin) = (rad.cos().abs(), rad.sin().abs());
+        let half_width = (600.0 / 2.0 / (cos + sin / ratio)).min(800.0 / 2.0 / (sin + cos / ratio));
+        assert!(
+            (rect[2] - half_width * 2.0).abs() < 1e-9,
+            "width {} vs {}",
+            rect[2],
+            half_width * 2.0
+        );
+        assert!((rect[2] / rect[3] - ratio).abs() < 1e-9);
     }
 
     #[test]

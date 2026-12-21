@@ -316,7 +316,17 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.refresh_smart_text_size(cx);
-        let (color, font_size, font_weight, italic, align, stroke) = {
+        let (
+            color,
+            font_size,
+            font_weight,
+            italic,
+            align,
+            stroke,
+            underline,
+            strikethrough,
+            uppercase,
+        ) = {
             let state = self.state.read(cx);
             (
                 hex_color(state.fg_color),
@@ -329,6 +339,9 @@ impl App {
                     color: crate::palette::to_hex(state.text_stroke_color),
                     align: Some(state.text_stroke_align),
                 },
+                state.text_underline,
+                state.text_strikethrough,
+                state.text_uppercase,
             )
         };
         let mut data = TextData {
@@ -344,6 +357,9 @@ impl App {
             align,
             color,
             stroke,
+            underline: Some(underline),
+            strikethrough: Some(strikethrough),
+            uppercase: Some(uppercase),
             ..Default::default()
         };
         let (origin, layer_width, layer_height) = match box_rect {
@@ -456,7 +472,7 @@ impl App {
         })
     }
 
-    pub(super) fn apply_gradient(
+    pub(crate) fn apply_gradient(
         &mut self,
         start: (f64, f64),
         end: (f64, f64),
@@ -541,10 +557,13 @@ impl App {
                 target.height,
             );
         }
+        if target.lock_transparency {
+            preserve_locked_alpha(&target.base_pixels, &mut filled);
+        }
         self.apply_pixel_region(target, filled, "Gradient", cx)
     }
 
-    pub(super) fn fill_bucket(&mut self, x: f64, y: f64, cx: &mut Context<Self>) {
+    pub(crate) fn fill_bucket(&mut self, x: f64, y: f64, cx: &mut Context<Self>) {
         let result = (|| {
             let target = self
                 .active_paint_target(false, cx)
@@ -584,6 +603,8 @@ impl App {
             if let Some(fill) = &selection_fill
                 && !fill.coverage.covers(sx as i32, sy as i32)
             {
+                let message = crate::i18n::t("status.fillOutsideSelection");
+                self.show_warning_once(message, cx);
                 return Ok(());
             }
             // Exact membership both admits the seed and blocks traversal.
@@ -606,6 +627,10 @@ impl App {
                 allowed,
                 contiguous,
             );
+            let mut filled = filled;
+            if target.lock_transparency {
+                preserve_locked_alpha(&target.base_pixels, &mut filled);
+            }
             self.apply_pixel_region(target, filled, "Fill", cx)
         })();
         if let Err(error) = result {
@@ -682,6 +707,9 @@ impl App {
                     target.height,
                 );
             }
+            if target.lock_transparency {
+                preserve_locked_alpha(&target.base_pixels, &mut filled);
+            }
             self.apply_pixel_region(
                 target,
                 filled,
@@ -754,12 +782,20 @@ impl App {
         if filled == target.base_pixels {
             return Ok(());
         }
+        let width = target.width as usize;
+        let height = target.height as usize;
+        let Some((min_x, min_y, region_w, region_h)) =
+            tight_changed_region(&target.base_pixels, &filled, width, height)
+        else {
+            return Ok(());
+        };
+        let mut region = Vec::with_capacity(region_w * region_h * 4);
+        for y in min_y..min_y + region_h {
+            let start = (y * width + min_x) * 4;
+            region.extend_from_slice(&filled[start..start + region_w * 4]);
+        }
         let PaintTarget {
-            doc_id,
-            layer_id,
-            width,
-            height,
-            ..
+            doc_id, layer_id, ..
         } = target;
         let committed = {
             let session = self
@@ -768,11 +804,11 @@ impl App {
                 .ok_or_else(|| "active session is missing".to_string())?;
             session.loaded_document_mut().document.write_region(
                 &layer_id,
-                0,
-                0,
-                width as usize,
-                height as usize,
-                filled,
+                min_x as i64,
+                min_y as i64,
+                region_w,
+                region_h,
+                region,
             )
         };
         if committed.is_none() {
@@ -793,6 +829,49 @@ impl App {
     }
 }
 
+/// Keep every destination pixel's original alpha while RGB blends.
+pub(super) fn preserve_locked_alpha(base: &[u8], painted: &mut [u8]) {
+    for (dst, src) in painted
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(base.as_chunks::<4>().0)
+    {
+        if src[3] == 0 {
+            dst.fill(0);
+        } else {
+            dst[3] = src[3];
+        }
+    }
+}
+
+/// The tight bounding box of pixels that differ, as (x, y, width, height).
+fn tight_changed_region(
+    base: &[u8],
+    filled: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    let mut min_x = usize::MAX;
+    let mut min_y = usize::MAX;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut changed = false;
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y * width + x) * 4;
+            if filled[at..at + 4] != base[at..at + 4] {
+                changed = true;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    changed.then(|| (min_x, min_y, max_x - min_x + 1, max_y - min_y + 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,6 +885,19 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_partial_fill_reports_only_the_changed_box() {
+        let base = [0u8; 4 * 16];
+        let mut filled = base;
+        let at = (2 * 4 + 1) * 4;
+        filled[at..at + 4].copy_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(
+            tight_changed_region(&base, &filled, 4, 4),
+            Some((1, 2, 1, 1))
+        );
+        assert_eq!(tight_changed_region(&base, &base, 4, 4), None);
     }
 
     #[test]
@@ -851,5 +943,15 @@ mod tests {
         assert_eq!(rect.kind, ShapeFillKind::Gradient);
         assert_eq!(rect.color, "#112233");
         assert!(rect.gradient.is_some());
+    }
+
+    #[test]
+    fn locked_alpha_keeps_transparent_and_semi_transparent_pixels() {
+        let base = [0, 0, 0, 0, 10, 20, 30, 128, 40, 50, 60, 255];
+        let mut painted = [9, 9, 9, 255, 9, 9, 9, 255, 9, 9, 9, 255];
+        preserve_locked_alpha(&base, &mut painted);
+        assert_eq!(&painted[0..4], &[0, 0, 0, 0], "a clear pixel stays clear");
+        assert_eq!(&painted[4..8], &[9, 9, 9, 128], "alpha is preserved");
+        assert_eq!(&painted[8..12], &[9, 9, 9, 255]);
     }
 }

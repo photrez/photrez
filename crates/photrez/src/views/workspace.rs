@@ -18,7 +18,7 @@ use gpui_kit::base::{h_flex, v_flex};
 #[cfg(feature = "agent-bridge")]
 use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, Context, Entity, Pixels, TestSupportExt, Window, div, px};
+use gpui_kit::{AnimationExt, Bounds, Context, Entity, Pixels, TestSupportExt, Window, div, px};
 
 /// Title bar height: 46px.
 const TITLEBAR_H: f32 = 46.0;
@@ -124,6 +124,7 @@ pub(crate) fn render(
     gpu_present: Option<crate::display::gpu_viewport::GpuPresent>,
     camera: Option<Camera>,
     overlay: canvas_bridge::CanvasOverlay,
+    text_transform: Option<photrez_core::document::content::Transform2D>,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     checker: Rc<RefCell<CheckerCache>>,
     navigator_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -257,6 +258,16 @@ pub(crate) fn render(
     v_flex()
         .size_full()
         .bg(color::BG)
+        .on_key_down(
+            cx.listener(|app, event: &gpui_kit::KeyDownEvent, window, cx| {
+                app.workspace_space_down(event, window, cx);
+            }),
+        )
+        .on_key_up(
+            cx.listener(|app, event: &gpui_kit::KeyUpEvent, _window, cx| {
+                app.workspace_space_up(event, cx);
+            }),
+        )
         // Capture phase: a click on a control that stops propagation still
         // dismisses the menu. Canvas presses stay on the bubble path so the
         // canvas can consume the dismissing click without painting.
@@ -403,6 +414,8 @@ pub(crate) fn render(
                                                         canvas_image,
                                                         camera,
                                                         &canvas_bounds,
+                                                        text_transform.as_ref(),
+                                                        cx,
                                                     ))
                                                 })
                                                 .when_some(hud, |el, hud| {
@@ -607,10 +620,32 @@ fn text_editor_overlay(
     canvas: &CanvasImage,
     camera: Option<Camera>,
     bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
+    layer_transform: Option<&photrez_core::document::content::Transform2D>,
+    cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let mut left = 0.0f32;
     let mut top = 0.0f32;
     let mut zoom = 1.0f32;
+    let (scale_x, scale_y) = layer_transform
+        .map(|transform| {
+            (
+                transform.scale_x.abs() as f32,
+                transform.scale_y.abs() as f32,
+            )
+        })
+        .unwrap_or((1.0, 1.0));
+    let origin_doc = layer_transform
+        .map(|transform| {
+            crate::app::transform_geometry::layer_local_to_document(
+                0.0,
+                0.0,
+                transform,
+                f64::from(session.preview.0),
+                f64::from(session.preview.1),
+            )
+        })
+        .map(|point| (point.x, point.y))
+        .unwrap_or((session.doc_x, session.doc_y));
     if let Some(bounds) = bounds.get() {
         let (doc_w, doc_h) = canvas.dimensions();
         if let Some((page_x, page_y, page_w, _)) = canvas_bridge::camera_placement(
@@ -621,14 +656,62 @@ fn text_editor_overlay(
             camera,
         ) {
             zoom = page_w / doc_w as f32;
-            left = page_x + session.doc_x as f32 * zoom;
-            top = page_y + session.doc_y as f32 * zoom;
+            left = page_x + origin_doc.0 as f32 * zoom;
+            top = page_y + origin_doc.1 as f32 * zoom;
         }
     }
-    let font_size = (session.data.font_size as f32) * zoom;
-    let box_w = (session.preview.0 as f32) * zoom;
-    let box_h = (session.preview.1 as f32) * zoom;
-    let _ = font_size;
+    let font_size = (session.data.font_size as f32) * zoom * scale_y;
+    let box_w = (session.preview.0 as f32) * zoom * scale_x;
+    let box_h = (session.preview.1 as f32) * zoom * scale_y;
+    let line_height = (session.data.line_height * session.data.font_size) as f32 * zoom * scale_y;
+    let mut data = session.data.clone();
+    data.content = session.content.clone();
+    let lines = photrez_core::render::layout_text(&data, Some(crate::INTER)).unwrap_or_default();
+    let selection = session
+        .selection_anchor
+        .filter(|anchor| *anchor != session.caret)
+        .map(|anchor| (anchor.min(session.caret), anchor.max(session.caret)));
+    let caret_line = lines
+        .iter()
+        .find(|line| session.caret >= line.start && session.caret <= line.end)
+        .or_else(|| lines.last());
+    let caret_x = caret_line.map_or(0.0, |line| line.caret_x(session.caret));
+    let caret_top = caret_line.map_or(0.0, |line| line.top);
+    let mut editor_children: Vec<gpui_kit::AnyElement> = Vec::new();
+    if let Some((start, end)) = selection {
+        for line in &lines {
+            if end < line.start || start > line.end {
+                continue;
+            }
+            let x0 = line.caret_x(start.clamp(line.start, line.end));
+            let x1 = line.caret_x(end.clamp(line.start, line.end));
+            editor_children.push(
+                div()
+                    .absolute()
+                    .left(px(x0 * zoom * scale_x))
+                    .top(px(line.top * zoom * scale_y))
+                    .w(px((x1 - x0).max(1.0) * zoom * scale_x))
+                    .h(px(line_height.max(1.0)))
+                    .bg(color::ACCENT.opacity(0.3))
+                    .into_any_element(),
+            );
+        }
+    }
+    editor_children.push(
+        div()
+            .absolute()
+            .left(px(caret_x * zoom * scale_x))
+            .top(px(caret_top * zoom * scale_y))
+            .w(px(1.5))
+            .h(px(line_height.max(font_size).max(1.0)))
+            .bg(color::ACCENT)
+            .with_animation(
+                "text-editor-caret",
+                gpui_kit::Animation::new(std::time::Duration::from_millis(1000)).repeat_synced(),
+                |element, progress| element.opacity(if progress < 0.5 { 1.0 } else { 0.0 }),
+            )
+            .into_any_element(),
+    );
     div()
         .id("text-editor")
         .test_support()
@@ -657,11 +740,40 @@ fn text_editor_overlay(
                             div()
                                 .id("text-editor-box")
                                 .test_support()
+                                .relative()
                                 .w(px(box_w.max(24.0)))
                                 .h(px(box_h.max(font_size + 12.0)))
                                 .rounded(px(3.0))
                                 .border_1()
-                                .border_color(color::ACCENT),
+                                .border_color(color::ACCENT)
+                                .cursor(gpui_kit::CursorStyle::IBeam)
+                                .on_mouse_down(
+                                    gpui_kit::MouseButton::Left,
+                                    cx.listener(
+                                        |app, event: &gpui_kit::MouseDownEvent, _window, cx| {
+                                            app.text_edit_pointer_down(
+                                                event.position,
+                                                event.click_count,
+                                                cx,
+                                            );
+                                        },
+                                    ),
+                                )
+                                .on_mouse_move(cx.listener(
+                                    |app, event: &gpui_kit::MouseMoveEvent, _window, cx| {
+                                        if event.pressed_button == Some(gpui_kit::MouseButton::Left)
+                                        {
+                                            app.text_edit_pointer_move(event.position, cx);
+                                        }
+                                    },
+                                ))
+                                .on_mouse_up(
+                                    gpui_kit::MouseButton::Left,
+                                    cx.listener(|app, _: &gpui_kit::MouseUpEvent, _window, _cx| {
+                                        app.text_edit_pointer_up();
+                                    }),
+                                )
+                                .children(editor_children),
                         ),
                 ),
         )

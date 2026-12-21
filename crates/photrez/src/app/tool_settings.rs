@@ -247,6 +247,12 @@ impl App {
         if let Some(value) = arrow {
             self.apply_shape_edit(cx, |params| params.arrow_head = value);
         }
+        if flag == ToolFlag::AutoCopyHex
+            && let Some(settings) = self.settings.as_ref()
+        {
+            let enabled = self.state.read(cx).auto_copy_hex;
+            crate::services::clipboard::set_auto_copy_hex_enabled(settings, enabled);
+        }
         if flag == ToolFlag::GradientReverse && self.state.read(cx).active_tool == ToolId::Shape {
             self.apply_shape_gradient(cx, GradientEdit::Reverse);
         }
@@ -307,6 +313,9 @@ impl App {
         mutate: impl FnOnce(&mut ShapeParams),
     ) -> Result<(), String> {
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
+        if layer.locked {
+            return Err("the selected layer is locked".to_string());
+        }
         let mut params = layer
             .shape_params
             .clone()
@@ -745,6 +754,9 @@ impl App {
         mutate: impl FnOnce(&mut photrez_core::document::layer_params::TextData),
     ) -> Result<(), String> {
         let (doc_id, layer) = self.selected_layer_for_cursor(cx)?;
+        if layer.locked {
+            return Err("the selected layer is locked".to_string());
+        }
         let mut data = layer
             .text_data
             .clone()

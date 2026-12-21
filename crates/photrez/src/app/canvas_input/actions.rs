@@ -71,6 +71,14 @@ impl App {
             cx.notify();
             return;
         }
+        if self.state.read(cx).crop.ratio_open || self.state.read(cx).crop.unit_open {
+            self.state.update(cx, |state, _| {
+                state.crop.ratio_open = false;
+                state.crop.unit_open = false;
+            });
+            cx.notify();
+            return;
+        }
 
         let move_idle = self.state.read(cx).active_tool == ToolId::Move
             && self.transform_drag.is_none()
@@ -194,6 +202,7 @@ impl App {
     }
 
     pub(crate) fn select_canvas_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
+        self.commit_num_field(cx);
         if tool != ToolId::Text && self.state.read(cx).text_edit.is_some() {
             // A refused commit keeps the draft and the Text tool: switching
             // anyway would leave keyboard/canvas input routed to the text
@@ -226,6 +235,7 @@ impl App {
             state.text_stroke_popover_open = false;
             state.crop.ratio_open = false;
             state.crop.unit_open = false;
+            state.crop.edit = None;
             if tool != ToolId::Crop {
                 state.crop.rect = None;
                 state.crop.hidden_preview = None;

@@ -280,11 +280,15 @@ impl App {
                 {
                     return false;
                 }
-                let text = event
-                    .keystroke
-                    .key_char
-                    .clone()
-                    .unwrap_or_else(|| event.keystroke.key.clone());
+                let text = if key == "space" {
+                    " ".to_string()
+                } else {
+                    event
+                        .keystroke
+                        .key_char
+                        .clone()
+                        .unwrap_or_else(|| event.keystroke.key.clone())
+                };
                 if text.chars().count() != 1 || text.chars().any(char::is_control) {
                     return false;
                 }

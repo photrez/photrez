@@ -1219,3 +1219,206 @@ fn the_color_picker_blocks_history_chords_over_a_text_draft(cx: &mut gpui_kit::T
     })
     .expect("test window remains open");
 }
+
+/// Re-editing Point text starts from its real ink, not a 24x24 hit box.
+#[gpui_kit::test]
+fn re_editing_point_text_pre_measures_its_ink(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.5, 0.5), (0.5, 0.5), cx);
+        tab_to_canvas(window, cx);
+        window.press("h", cx);
+        window.press("i", cx);
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            let id = app.text_layer_id_for_test().expect("text layer");
+            let data = app.text_layer_data_for_test().expect("text data");
+            let expected = photrez_core::render::rasterize_text_preview(&data, Some(crate::INTER))
+                .map(|(width, height, _)| (width, height))
+                .expect("the committed text has ink");
+            app.begin_text_edit_existing(id, 0.0, 0.0, data, cx);
+            assert_eq!(
+                app.text_edit_preview_for_test(cx),
+                Some(expected),
+                "the re-edit pre-measures the ink"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
+/// The Text tool forwards the bar's decoration defaults into the new layer.
+#[gpui_kit::test]
+fn new_text_forwards_underline_strikethrough_and_uppercase(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        set_state(&content, cx, |state| {
+            state.text_underline = true;
+            state.text_strikethrough = true;
+            state.text_uppercase = true;
+        });
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.5, 0.5), (0.5, 0.5), cx);
+        tab_to_canvas(window, cx);
+        window.press("h", cx);
+        window.press("i", cx);
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        let data = content
+            .read(cx)
+            .text_layer_data_for_test()
+            .expect("the text layer exists");
+        assert_eq!(data.underline, Some(true));
+        assert_eq!(data.strikethrough, Some(true));
+        assert_eq!(data.uppercase, Some(true));
+    })
+    .expect("test window remains open");
+}
+
+/// Up/Down keep the column, Ctrl+Left/Right jump words, Shift extends.
+#[gpui_kit::test]
+fn the_text_editor_moves_by_line_and_word(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.5, 0.5), (0.5, 0.5), cx);
+        tab_to_canvas(window, cx);
+        for key in ["o", "n", "e", "enter", "t", "w", "o"] {
+            window.press(key, cx);
+        }
+        let caret = |content: &Entity<App>, cx: &gpui_kit::App| {
+            content
+                .read(cx)
+                .text_edit_caret_for_test(cx)
+                .expect("editor open")
+                .0
+        };
+        assert_eq!(caret(&content, cx), 7);
+        window.press("ctrl-left", cx);
+        assert_eq!(caret(&content, cx), 4, "Ctrl+Left jumps to the word start");
+        window.press("ctrl-right", cx);
+        assert_eq!(caret(&content, cx), 7, "Ctrl+Right jumps past the word");
+        window.press("up", cx);
+        assert_eq!(caret(&content, cx), 3, "up lands at the end of line one");
+        window.press("shift-left", cx);
+        let (caret_after, anchor) = content
+            .read(cx)
+            .text_edit_caret_for_test(cx)
+            .expect("editor open");
+        assert_eq!(anchor, Some(3), "Shift extends from the old caret");
+        assert!(caret_after < 3);
+    })
+    .expect("test window remains open");
+}
+
+/// A click inside the editor box places the caret at the nearest boundary.
+#[gpui_kit::test]
+fn clicking_inside_the_text_box_places_the_caret(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.5, 0.5), (0.5, 0.5), cx);
+        tab_to_canvas(window, cx);
+        for key in ["h", "e", "l", "l", "o"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        let bounds = window.find("text-editor-box").bounds();
+        window.click_at(
+            "text-editor-box",
+            gpui_kit::point(gpui_kit::px(1.0), gpui_kit::px(2.0)),
+            cx,
+        );
+        let caret = |content: &Entity<App>, cx: &gpui_kit::App| {
+            content
+                .read(cx)
+                .text_edit_caret_for_test(cx)
+                .expect("editor open")
+                .0
+        };
+        assert_eq!(
+            caret(&content, cx),
+            0,
+            "a left click sits before the first glyph"
+        );
+        // Stay inside the canvas clip: the fitted page is small in the viewport.
+        window.click_at(
+            "text-editor-box",
+            gpui_kit::point(bounds.size.width * 0.6, gpui_kit::px(2.0)),
+            cx,
+        );
+        let caret_after = caret(&content, cx);
+        assert!(
+            (2..=4).contains(&caret_after),
+            "a click 60% across the box lands near the middle glyph: {caret_after}"
+        );
+
+        // A drag selects a block from the press to the pointer.
+        let origin = bounds.origin;
+        window.drag(
+            origin + gpui_kit::point(gpui_kit::px(2.0), gpui_kit::px(2.0)),
+            origin + gpui_kit::point(bounds.size.width * 0.5, gpui_kit::px(2.0)),
+            cx,
+        );
+        let (dragged, anchor) = content
+            .read(cx)
+            .text_edit_caret_for_test(cx)
+            .expect("editor open");
+        assert!(anchor.is_some(), "the drag anchors a selection");
+        assert!(
+            dragged > anchor.unwrap_or(0),
+            "the drag extends past its anchor: anchor={anchor:?} caret={dragged}"
+        );
+
+        // A double click selects the word under the pointer.
+        window.double_click("text-editor-box", cx);
+        let (_, anchor) = content
+            .read(cx)
+            .text_edit_caret_for_test(cx)
+            .expect("editor open");
+        assert!(anchor.is_some(), "the double click selects a word");
+    })
+    .expect("test window remains open");
+}
+
+/// A locked Text layer refuses typography edits at the shared entry point.
+#[gpui_kit::test]
+fn a_locked_text_layer_refuses_typography_edits(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.5, 0.5), (0.5, 0.5), cx);
+        tab_to_canvas(window, cx);
+        window.press("h", cx);
+        window.press("i", cx);
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        let id = content
+            .read(cx)
+            .text_layer_id_for_test()
+            .expect("text layer");
+        content.update(cx, |app, cx| app.toggle_layer_locked(id, cx));
+        content.update(cx, |app, cx| {
+            let result = app.edit_selected_text(cx, |data| data.font_size = 10.0);
+            assert!(result.is_err(), "a locked layer refuses the edit");
+        });
+    })
+    .expect("test window remains open");
+}

@@ -565,6 +565,78 @@ fn the_brush_menu_tracks_answer_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn first_drag_on_the_brush_menu_size_track_after_canvas_focus_drags(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.brush_preset_index = 0);
+        });
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        let position = window.find("canvas-hitbox").bounds().center();
+        right_click(window, position, cx);
+        window.render_frame(cx);
+
+        let size = surface_bounds(&content, cx, |state| state.bounds.brush_menu_size.get());
+        let y = size.origin.y + size.size.height / 2.0;
+        let at = |fraction: f32| gpui_kit::point(size.origin.x + size.size.width * fraction, y);
+        let brush_size = |content: &Entity<App>, cx: &gpui_kit::App| {
+            content.read(cx).state_for_test().read(cx).brush.size
+        };
+
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at(0.3),
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(
+            window.captured_hitbox().is_some(),
+            "the first press captures the brush menu slider"
+        );
+        assert!(
+            content.read(cx).slider_dragging,
+            "the first press starts the drag"
+        );
+        let after_press = brush_size(&content, cx);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: at(0.7),
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        let after_move = brush_size(&content, cx);
+        assert!(
+            after_move > after_press,
+            "the first drag keeps updating, {after_press} -> {after_move}"
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at(0.7),
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(
+            window.captured_hitbox().is_none(),
+            "release drops the capture"
+        );
+        assert!(!content.read(cx).slider_dragging, "release ends the drag");
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn brush_and_eraser_presets_stay_separate(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

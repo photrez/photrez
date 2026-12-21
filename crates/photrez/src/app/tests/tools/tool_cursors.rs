@@ -134,3 +134,34 @@ fn desktop_controls_do_not_use_a_hand_cursor() {
         "external links keep the hand cursor"
     );
 }
+
+/// A quarter-turned frame reads its East handle as a vertical resize.
+#[gpui_kit::test]
+fn a_rotated_layer_turns_its_hover_handle_cursor(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        content.update(cx, |app, cx| {
+            app.set_transform_field("prop-w", 20.0, cx)
+                .expect("the fixture layer widens");
+            app.set_transform_field("prop-h", 10.0, cx)
+                .expect("the fixture layer grows");
+            app.set_transform_field("num-r", 90.0, cx)
+                .expect("the fixture layer rotates");
+            app.state_for_test().update(cx, |state, _| {
+                state.show_transform_controls = true;
+            });
+        });
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (2, 1));
+        // The East edge midpoint of the 20x10 frame turned 90 degrees about its centre.
+        hover_doc(window, cx, bounds, placement, (2, 1), 10.0, 15.0);
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
+            crate::input_policy::CursorPolicy::ResizeNs,
+            "a quarter turn maps the east handle onto the vertical edge"
+        );
+    })
+    .expect("test window remains open");
+}

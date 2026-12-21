@@ -1011,6 +1011,68 @@ fn opening_the_overflow_commits_a_live_numeric_field(cx: &mut gpui_kit::TestAppC
     .expect("test window remains open");
 }
 
+/// A press on the canvas commits and closes an open numeric field.
+#[gpui_kit::test]
+fn canvas_press_commits_a_live_numeric_field(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+        let layer_id = {
+            let state = content.read(cx).state_for_test();
+            let state = state.read(cx);
+            let selected_row = state.selected_layer;
+            state
+                .layers
+                .iter()
+                .find(|row| row.id == selected_row)
+                .and_then(|row| row.core_id.clone())
+                .expect("the fixture selects a projected layer")
+        };
+        window.click("num-x", cx);
+        window.press("1", cx);
+        window.press("2", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .num_field
+                .is_some(),
+            "the field is mid-edit"
+        );
+
+        window.click("canvas-hitbox", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .num_field
+                .is_none(),
+            "the canvas press commits and closes the field"
+        );
+        let layer_x = content
+            .read(cx)
+            .active_content()
+            .expect("the fixture document")
+            .1
+            .layers
+            .iter()
+            .find(|layer| layer.id == layer_id)
+            .map(|layer| layer.transform.x)
+            .expect("the edited layer is still in the document");
+        assert_eq!(layer_x, 12.0, "the typed value reached the layer");
+        content.update(cx, |app, cx| {
+            assert!(!app.shortcut_input_blocked(cx), "shortcuts are free again");
+        });
+    })
+    .expect("test window remains open");
+}
+
 /// What the Move bar's transform cells are showing: the app's own readout for
 /// the layer on screen.
 fn move_bar_readout(

@@ -647,6 +647,7 @@ impl App {
             state.selected_layer = 0;
             state.multi_bounds = None;
             state.crop.rect = None;
+            state.crop.edit = None;
             state.crop.hidden_preview = None;
             state.crop.history.clear();
             state.crop.redo.clear();
@@ -659,6 +660,7 @@ impl App {
         if let Some(document) = self.active_document.as_mut() {
             document.camera = None;
         }
+        self.refresh_smart_text_size(cx);
         cx.notify();
         Ok(())
     }
@@ -732,6 +734,7 @@ impl App {
     pub(crate) fn cancel_crop(&mut self, cx: &mut Context<Self>) {
         self.crop_straighten_document_id = None;
         self.state.update(cx, |state, _| {
+            state.crop.edit = None;
             reset_crop_frame(state);
             clear_crop_history(state);
         });
@@ -907,6 +910,12 @@ impl App {
             }
             return;
         }
+        if tool == ToolId::Selection {
+            if let Err(error) = self.nudge_selection(dx, dy, cx) {
+                self.set_status_error(Some(format!("Nudge: {error}")), cx);
+            }
+            return;
+        }
         if tool != ToolId::Crop {
             return;
         }
@@ -958,7 +967,7 @@ impl App {
         if aspect.0 == 0 || aspect.1 == 0 {
             return;
         }
-        let fitted = self.fitted_crop_rect(aspect);
+        let fitted = self.fitted_crop_rect(aspect, cx);
         self.state.update(cx, |state, _| {
             state.crop.mode = crate::crop_aspect::CropMode::Ratio;
             state.crop.aspect = Some(aspect);
@@ -969,9 +978,10 @@ impl App {
         cx.notify();
     }
 
-    fn fitted_crop_rect(&self, target: (u32, u32)) -> Option<[f64; 4]> {
+    fn fitted_crop_rect(&self, target: (u32, u32), cx: &Context<Self>) -> Option<[f64; 4]> {
+        let rotation = self.state.read(cx).crop.rotation;
         self.active_document_size().ok().map(|(doc_w, doc_h)| {
-            crate::crop_aspect::fit_crop_rect_to_aspect(target, doc_w, doc_h, 0.0)
+            crate::crop_aspect::fit_crop_rect_to_aspect(target, doc_w, doc_h, rotation)
         })
     }
 
@@ -984,7 +994,7 @@ impl App {
                 state.crop.size_unit,
             )
         };
-        let fitted = self.fitted_crop_rect(target);
+        let fitted = self.fitted_crop_rect(target, cx);
         self.state.update(cx, |state, _| {
             state.crop.mode = crate::crop_aspect::CropMode::Size;
             state.crop.size_target = Some(target);
@@ -1023,6 +1033,7 @@ impl App {
     ) {
         self.state.update(cx, |state, _| {
             state.crop.size_unit = unit;
+            state.crop.unit_open = false;
             if let Some((w, h)) = state.crop.size_target {
                 state.crop.size_w = format_unit(w, unit);
                 state.crop.size_h = format_unit(h, unit);
@@ -1054,7 +1065,7 @@ impl App {
         } else {
             target.1 = px;
         }
-        let fitted = self.fitted_crop_rect(target);
+        let fitted = self.fitted_crop_rect(target, cx);
         self.state.update(cx, |state, _| {
             state.crop.size_target = Some(target);
             state.crop.size_field = field.min(1);
@@ -1079,7 +1090,7 @@ impl App {
             )
         };
         target = (target.1, target.0);
-        let fitted = self.fitted_crop_rect(target);
+        let fitted = self.fitted_crop_rect(target, cx);
         self.state.update(cx, |state, _| {
             state.crop.size_target = Some(target);
             state.crop.size_w = h_text;
@@ -1154,7 +1165,7 @@ impl App {
                     .key_char
                     .clone()
                     .unwrap_or_else(|| event.keystroke.key.clone());
-                let decimal = text == "." && (custom || unit.accepts_decimal());
+                let decimal = text == "." && !custom && unit.accepts_decimal();
                 if !text.chars().all(|c| c.is_ascii_digit()) && !decimal {
                     return true;
                 }

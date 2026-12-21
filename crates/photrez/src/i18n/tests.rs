@@ -135,6 +135,7 @@ fn catalog_matches_reference_plus_named_deltas() {
         "settings.viewportAuto",
         "settings.viewportCpu",
         "settings.viewportRenderer",
+        "status.fillOutsideSelection",
         "tools.options.fillGradient",
         "tools.options.fillNone",
         "tools.options.fillSolid",
@@ -457,7 +458,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            510,
+            511,
             "{} leaf count",
             locale.code()
         );

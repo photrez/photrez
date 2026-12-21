@@ -6600,3 +6600,172 @@ fn crop_cancels_a_pending_move_drag(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn switching_tools_after_a_crop_edit_keeps_zoom_and_undo_shortcuts(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 2.0);
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        let (w, h, before) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.5, 0.5), (1.5, 0.5), cx);
+        assert_ne!(pixels(&content, cx).2, before, "the stroke made history");
+
+        set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        window.click("crop-ratio", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("crop-ratio-custom", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .crop
+                .edit
+                .is_some(),
+            "the Custom edit is open"
+        );
+
+        content.update(cx, |app, cx| app.select_canvas_tool(ToolId::Move, cx));
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            assert!(
+                !app.shortcut_input_blocked(cx),
+                "the tool switch cleared the edit"
+            );
+        });
+
+        let zoom = |content: &Entity<App>, cx: &gpui_kit::App| {
+            content
+                .read(cx)
+                .camera_for_test()
+                .map(|camera| camera.zoom)
+                .unwrap_or(0.0)
+        };
+        window.press("ctrl-0", cx);
+        window.render_frame(cx);
+        let fit_zoom = zoom(&content, cx);
+        window.press("ctrl-=", cx);
+        window.render_frame(cx);
+        assert!(
+            zoom(&content, cx) > fit_zoom,
+            "Ctrl+= still zooms after the edit is gone"
+        );
+        window.press("ctrl-0", cx);
+        window.render_frame(cx);
+        assert!(
+            (zoom(&content, cx) - fit_zoom).abs() < 1e-4,
+            "Ctrl+0 still refits"
+        );
+
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            pixels(&content, cx).2,
+            before,
+            "Ctrl+Z still undoes the brush stroke"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn crop_ratio_and_unit_lists_dismiss_on_pick_click_away_and_escape(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::app::canvas_input::CancelCanvasGesture;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+
+        // Pick.
+        window.click("crop-ratio", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(content.read(cx).state_for_test().read(cx).crop.ratio_open);
+        window.click("crop-ratio-free", cx);
+        window.render_frame(cx);
+        assert!(
+            !content.read(cx).state_for_test().read(cx).crop.ratio_open,
+            "picking a row closes the ratio list"
+        );
+
+        // Canvas click-away.
+        window.click("crop-ratio", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(content.read(cx).state_for_test().read(cx).crop.ratio_open);
+        window.click("canvas-hitbox", cx);
+        window.render_frame(cx);
+        assert!(
+            !content.read(cx).state_for_test().read(cx).crop.ratio_open,
+            "a canvas press closes the ratio list"
+        );
+
+        // Escape.
+        window.click("crop-ratio", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(content.read(cx).state_for_test().read(cx).crop.ratio_open);
+        content.update(cx, |app, cx| {
+            app.cancel_canvas_gesture_action(&CancelCanvasGesture, cx);
+        });
+        assert!(
+            !content.read(cx).state_for_test().read(cx).crop.ratio_open,
+            "Escape closes the ratio list"
+        );
+
+        // The Size unit list follows the same three paths.
+        window.click("crop-ratio", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.click("crop-ratio-size", cx);
+        window.render_frame(cx);
+
+        window.click("crop-size-unit", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(content.read(cx).state_for_test().read(cx).crop.unit_open);
+        window.click("crop-size-unit-in", cx);
+        window.render_frame(cx);
+        assert!(
+            !content.read(cx).state_for_test().read(cx).crop.unit_open,
+            "picking a unit closes the unit list"
+        );
+
+        window.click("crop-size-unit", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(content.read(cx).state_for_test().read(cx).crop.unit_open);
+        window.click("canvas-hitbox", cx);
+        window.render_frame(cx);
+        assert!(
+            !content.read(cx).state_for_test().read(cx).crop.unit_open,
+            "a canvas press closes the unit list"
+        );
+
+        window.click("crop-size-unit", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(content.read(cx).state_for_test().read(cx).crop.unit_open);
+        content.update(cx, |app, cx| {
+            app.cancel_canvas_gesture_action(&CancelCanvasGesture, cx);
+        });
+        assert!(
+            !content.read(cx).state_for_test().read(cx).crop.unit_open,
+            "Escape closes the unit list"
+        );
+    })
+    .expect("test window remains open");
+}

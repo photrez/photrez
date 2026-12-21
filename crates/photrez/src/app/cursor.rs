@@ -19,6 +19,8 @@ mod imp {
     #[cfg(not(test))]
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
     #[cfg(not(test))]
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    #[cfg(not(test))]
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, DefWindowProcW, GA_ROOT, GWLP_WNDPROC, GetAncestor, GetCursorPos,
         SetWindowLongPtrW, WindowFromPoint,
@@ -48,6 +50,20 @@ mod imp {
     static CURSORS: OnceLock<[Option<HCURSOR>; DIRECTIONS]> = OnceLock::new();
     static ARROW: OnceLock<Option<HCURSOR>> = OnceLock::new();
 
+    /// RT_CURSOR resources for the pan affordances: open palm and closed fist.
+    const GRAB_COUNT: usize = 2;
+    const GRAB_RESOURCE_LEN: usize = GRAB_COUNT * RECORD_LEN;
+    #[repr(align(8))]
+    struct GrabAligned([u8; GRAB_RESOURCE_LEN]);
+    static GRAB_RESOURCE: GrabAligned =
+        GrabAligned(*include_bytes!("../../assets/cursors/grab_cursors.curres"));
+    const _: () = assert!(
+        include_bytes!("../../assets/cursors/grab_cursors.curres").len() == GRAB_RESOURCE_LEN
+    );
+
+    #[cfg(not(test))]
+    static GRAB_CURSORS: OnceLock<[Option<HCURSOR>; GRAB_COUNT]> = OnceLock::new();
+
     /// RT_CURSOR resources for the eyedropper and bucket tool icons.
     const TOOL_COUNT: usize = 3;
     const TOOL_RESOURCE_LEN: usize = TOOL_COUNT * RECORD_LEN;
@@ -75,6 +91,43 @@ mod imp {
     thread_local! {
         static MODE: Cell<Mode> = const { Cell::new(Mode::Default) };
         static DIRECTION: Cell<u8> = const { Cell::new(0) };
+        static CANVAS_RECT: Cell<Option<(f32, f32, f32, f32)>> = const { Cell::new(None) };
+        static CANVAS_CAPTURE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Store the canvas rect in physical client pixels for the native subclass.
+    pub(super) fn set_canvas_rect(
+        bounds: Option<(f32, f32, f32, f32)>,
+        capture_active: bool,
+        scale: f32,
+    ) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        CANVAS_RECT.with(|cell| {
+            cell.set(bounds.map(|(x, y, w, h)| (x * scale, y * scale, w * scale, h * scale)));
+        });
+        CANVAS_CAPTURE.with(|cell| cell.set(capture_active));
+    }
+
+    #[cfg(not(test))]
+    fn pointer_over_canvas(hwnd: isize) -> bool {
+        if CANVAS_CAPTURE.with(Cell::get) {
+            return true;
+        }
+        let Some(rect) = CANVAS_RECT.with(Cell::get) else {
+            return false;
+        };
+        let mut cursor = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut cursor) } == 0 {
+            return false;
+        }
+        if unsafe { ScreenToClient(hwnd, &mut cursor) } == 0 {
+            return false;
+        }
+        super::canvas_rect_contains(rect, (cursor.x as f32, cursor.y as f32))
     }
 
     fn build_all() -> [Option<HCURSOR>; DIRECTIONS] {
@@ -123,17 +176,44 @@ mod imp {
         build_tools()
     }
 
+    fn build_grabs() -> [Option<HCURSOR>; GRAB_COUNT] {
+        std::array::from_fn(|index| {
+            let start = index * RECORD_LEN;
+            let handle = unsafe {
+                CreateIconFromResourceEx(
+                    GRAB_RESOURCE.0[start..].as_ptr(),
+                    RECORD_LEN as u32,
+                    0,
+                    0x0003_0000,
+                    0,
+                    0,
+                    LR_DEFAULTCOLOR | LR_DEFAULTSIZE,
+                )
+            };
+            (handle != 0).then_some(handle as HCURSOR)
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn build_grabs_for_test() -> [Option<HCURSOR>; GRAB_COUNT] {
+        build_grabs()
+    }
+
     fn cursor_for(direction: u8) -> Option<HCURSOR> {
         CURSORS.get_or_init(build_all)[usize::from(direction % DIRECTIONS as u8)]
     }
 
     #[cfg(not(test))]
     fn tool_cursor_for(index: u8) -> Option<HCURSOR> {
+        if index == super::CURSOR_OPEN_HAND {
+            return GRAB_CURSORS.get_or_init(build_grabs)[0];
+        }
+        if index == super::CURSOR_GRABBING {
+            return GRAB_CURSORS.get_or_init(build_grabs)[1];
+        }
         let system = match index {
             super::CURSOR_CROSSHAIR => Some(32515),   // IDC_CROSS
             super::CURSOR_IBEAM => Some(32513),       // IDC_IBEAM
-            super::CURSOR_OPEN_HAND => Some(32649),   // IDC_HAND
-            super::CURSOR_GRABBING => Some(32649),    // IDC_HAND
             super::CURSOR_NOT_ALLOWED => Some(32648), // IDC_NO
             super::CURSOR_RESIZE_NS => Some(32645),   // IDC_SIZENS
             super::CURSOR_RESIZE_EW => Some(32644),   // IDC_SIZEWE
@@ -299,7 +379,7 @@ mod imp {
     ) -> LRESULT {
         let hit_test = (lparam as u32) & 0xFFFF;
         let mode = MODE.with(Cell::get);
-        if wants_custom(message, hit_test, mode != Mode::Default) {
+        if wants_custom(message, hit_test, mode != Mode::Default) && pointer_over_canvas(hwnd) {
             match mode {
                 Mode::Rotate => {
                     if let Some(cursor) = cursor_for(DIRECTION.with(Cell::get)) {
@@ -384,6 +464,13 @@ mod imp {
 
     pub(super) fn set_tool_cursor(_index: Option<u8>) {}
 
+    pub(super) fn set_canvas_rect(
+        _bounds: Option<(f32, f32, f32, f32)>,
+        _capture_active: bool,
+        _scale: f32,
+    ) {
+    }
+
     pub(super) fn available() -> bool {
         false
     }
@@ -411,6 +498,13 @@ mod imp {
     pub(super) fn set_brush_hidden(_active: bool) {}
 
     pub(super) fn set_tool_cursor(_index: Option<u8>) {}
+
+    pub(super) fn set_canvas_rect(
+        _bounds: Option<(f32, f32, f32, f32)>,
+        _capture_active: bool,
+        _scale: f32,
+    ) {
+    }
 
     pub(super) fn available() -> bool {
         false
@@ -530,6 +624,24 @@ pub(crate) fn tool_cursor_index(
 /// Hide or show the platform pointer while Photrez paints the only cursor.
 pub(crate) fn set_photrez_pointer_active(active: bool) {
     imp::set_photrez_pointer_active(active);
+}
+
+/// Publish the canvas client rect and whether a canvas drag owns the pointer.
+pub(crate) fn set_canvas_rect(
+    bounds: Option<(f32, f32, f32, f32)>,
+    capture_active: bool,
+    scale: f32,
+) {
+    imp::set_canvas_rect(bounds, capture_active, scale);
+}
+
+/// Whether a client-area point lies inside the canvas rect.
+#[cfg_attr(not(windows), allow(dead_code))] // Only the Win32 cursor subclass consumes it.
+fn canvas_rect_contains(rect: (f32, f32, f32, f32), point: (f32, f32)) -> bool {
+    point.0 >= rect.0
+        && point.1 >= rect.1
+        && point.0 <= rect.0 + rect.2
+        && point.1 <= rect.1 + rect.3
 }
 
 /// The top-level window under the pointer, for the ring overlay's owner.
@@ -756,5 +868,44 @@ mod tests {
         assert_eq!(super::direction_bucket(center, (100.0, 65.0)), 12, "top");
         assert_eq!(super::direction_bucket(center, (90.0, 75.0)), 8, "left");
         assert_eq!(super::direction_bucket(center, (100.0, 85.0)), 4, "bottom");
+    }
+
+    const GRAB_RESOURCE: &[u8] = include_bytes!("../../assets/cursors/grab_cursors.curres");
+
+    /// The pan cursors are two 32x32 32bpp records with the palm hotspot.
+    #[test]
+    fn grab_cursor_resources_are_two_32px_hands() {
+        assert_eq!(GRAB_RESOURCE.len(), 8536);
+        for record in GRAB_RESOURCE.as_chunks::<4268>().0.iter() {
+            assert_eq!(u16::from_le_bytes([record[0], record[1]]), 12);
+            assert_eq!(u16::from_le_bytes([record[2], record[3]]), 12);
+            let dib = &record[4..];
+            assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
+            assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 32);
+            assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 64);
+            assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 32);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_grab_cursor_resource_creates_a_cursor_handle() {
+        let cursors = super::imp::build_grabs_for_test();
+        for cursor in cursors.into_iter() {
+            let cursor = cursor.expect("the grab cursor resource builds");
+            unsafe {
+                DestroyCursor(cursor);
+            }
+        }
+    }
+
+    #[test]
+    fn the_canvas_rect_guard_rejects_points_outside() {
+        let rect = (10.0, 20.0, 100.0, 50.0);
+        assert!(super::canvas_rect_contains(rect, (10.0, 20.0)));
+        assert!(super::canvas_rect_contains(rect, (110.0, 70.0)));
+        assert!(super::canvas_rect_contains(rect, (60.0, 45.0)));
+        assert!(!super::canvas_rect_contains(rect, (9.9, 45.0)));
+        assert!(!super::canvas_rect_contains(rect, (60.0, 70.1)));
     }
 }

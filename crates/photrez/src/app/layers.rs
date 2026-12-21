@@ -883,7 +883,7 @@ impl App {
         let result = (|| {
             let ids = self.selected_core_ids(cx);
             if ids.is_empty() {
-                return Err("no layer is selected".to_string());
+                return Err(crate::i18n::t("adjustments.noLayerSelected"));
             }
             let (doc_id, _) = self.selected_layer(cx)?;
             let backgrounds = self
@@ -905,19 +905,8 @@ impl App {
                 .cloned()
                 .collect();
             if targets.is_empty() {
-                // A single remaining layer may be deleted: the document becomes
-                // empty and the panels fall back to Canvas. The row/footer controls
-                // stay disabled for this case; only a requested delete reaches here.
-                let count = self
-                    .sessions
-                    .get(&doc_id)
-                    .map(|session| session.loaded_document().content_snapshot())
-                    .map(|content| content.layers.len())
-                    .unwrap_or(usize::MAX);
-                if count != 1 {
-                    return Err("the background layer cannot be deleted".to_string());
-                }
-                return self.apply_core_command(&doc_id, Command::DeleteLayers { ids }, true, cx);
+                // The Background is the page itself and is never deleted.
+                return Err(crate::i18n::t("layers.cannotDeleteBackground"));
             }
             self.apply_core_command(&doc_id, Command::DeleteLayers { ids: targets }, true, cx)
         })();

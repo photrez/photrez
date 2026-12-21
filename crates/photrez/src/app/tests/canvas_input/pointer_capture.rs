@@ -295,3 +295,79 @@ fn identical_pointer_sequences_produce_identical_pixels(cx: &mut gpui_kit::TestA
         "event batching must not change the committed pixels"
     );
 }
+
+#[gpui_kit::test]
+fn first_drag_on_the_properties_opacity_slider_after_canvas_focus_drags(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Properties;
+            });
+        });
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+
+        let bounds = window.find("prop-opacity-track").bounds();
+        let width = f32::from(bounds.size.width);
+        let mid_y = gpui_kit::px(f32::from(bounds.size.height) * 0.5);
+        let at =
+            |fraction: f32| bounds.origin + gpui_kit::point(gpui_kit::px(width * fraction), mid_y);
+        let opacity = |content: &Entity<App>, cx: &gpui_kit::App| {
+            content.read(cx).state_for_test().read(cx).layer_opacity
+        };
+
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at(0.3),
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(
+            window.captured_hitbox().is_some(),
+            "the first press captures the slider"
+        );
+        assert!(
+            content.read(cx).slider_dragging,
+            "the first press starts the drag"
+        );
+        let after_press = opacity(&content, cx);
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at(0.7),
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        // Opacity coalesces through the next frame; pump that frame.
+        let _ = window.simulate_next_frame(cx);
+        let after_move = opacity(&content, cx);
+        assert!(
+            after_move > after_press + 0.1,
+            "the first drag keeps updating, {after_press} -> {after_move}"
+        );
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at(0.7),
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(
+            window.captured_hitbox().is_none(),
+            "release drops the capture"
+        );
+        assert!(!content.read(cx).slider_dragging, "release ends the drag");
+    })
+    .expect("test window remains open");
+}

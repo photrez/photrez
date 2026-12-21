@@ -210,19 +210,15 @@ impl Element for CanvasPointerSurface {
                 return;
             }
             up_capture.set(None);
+            window.release_pointer();
             if let Some(app) = up_app.upgrade() {
-                let cancelled = app.update(cx, |app, cx| {
+                app.update(cx, |app, cx| {
                     if app.modal_input_active(cx) {
                         app.cancel_canvas_gesture(cx);
-                        true
                     } else {
                         app.canvas_pointer_up(event, &up_bounds, up_doc, cx);
-                        false
                     }
                 });
-                if cancelled {
-                    window.release_pointer();
-                }
             }
         });
 

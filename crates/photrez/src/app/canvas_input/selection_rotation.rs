@@ -190,6 +190,14 @@ pub(crate) fn selection_handle_at(
 }
 
 /// Resizes from the pointer delta in the selection's rotated frame, clamped to 1 px.
+fn moved_selection(drag: &SelectionMoveDrag) -> SelectionState {
+    SelectionState {
+        x: drag.selection.x + drag.current_doc.0 - drag.start_doc.0,
+        y: drag.selection.y + drag.current_doc.1 - drag.start_doc.1,
+        ..drag.selection.clone()
+    }
+}
+
 fn resized_selection(
     selection: &SelectionState,
     handle: crate::app::transform_geometry::Handle,
@@ -245,11 +253,94 @@ fn resized_selection(
         height,
         angle: selection.angle,
         shape: selection.shape.clone(),
-        inverted: None,
+        inverted: selection.inverted,
     }
 }
 
 impl App {
+    /// Start translating a committed, non-inverted selection from a press inside it.
+    pub(super) fn selection_move_start(
+        &mut self,
+        point: (f64, f64),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.state.read(cx).active_tool != ToolId::Selection {
+            return false;
+        }
+        let Some(selection) = self.committed_selection() else {
+            return false;
+        };
+        if selection.inverted == Some(true)
+            || !crate::app::selection::selection_contains(&selection, point.0, point.1)
+        {
+            return false;
+        }
+        self.selection_move_drag = Some(SelectionMoveDrag {
+            start_doc: point,
+            current_doc: point,
+            selection,
+            moved: false,
+        });
+        true
+    }
+
+    pub(super) fn selection_move_update(&mut self, point: (f64, f64), cx: &mut Context<Self>) {
+        let Some(drag) = self.selection_move_drag.as_mut() else {
+            return;
+        };
+        drag.current_doc = point;
+        drag.moved = drag.moved
+            || (point.0 - drag.start_doc.0).abs() > 0.0
+            || (point.1 - drag.start_doc.1).abs() > 0.0;
+        let next = moved_selection(drag);
+        self.state.update(cx, |state, _| {
+            state.selection_drag = Some(crate::state::SelectionDragPreview {
+                rect: [next.x, next.y, next.width, next.height],
+                angle: next.angle,
+                ellipse: matches!(next.shape, Some(CoreSelectionShape::Ellipse)),
+            });
+        });
+        cx.notify();
+    }
+
+    /// Release: one `SetSelection` for the whole translation, or nothing for a click.
+    pub(super) fn selection_move_finish(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.selection_move_drag.take() else {
+            return;
+        };
+        self.state
+            .update(cx, |state, _| state.selection_drag = None);
+        if !drag.moved {
+            cx.notify();
+            return;
+        }
+        // A live edit (Ctrl+D, a tool switch) may have replaced the selection.
+        let changed = self
+            .committed_selection()
+            .is_none_or(|current| selection_changed_during_drag(&current, &drag.selection));
+        if changed {
+            cx.notify();
+            return;
+        }
+        let next = moved_selection(&drag);
+        if let Err(error) = self.apply_selection_command(
+            photrez_core::protocol::Command::SetSelection { selection: next },
+            cx,
+        ) {
+            self.set_status_error(Some(format!("Selection: {error}")), cx);
+        }
+        cx.notify();
+    }
+
+    /// Drop a live selection translation without committing it.
+    pub(crate) fn cancel_selection_move(&mut self, cx: &mut Context<Self>) {
+        if self.selection_move_drag.take().is_some() {
+            self.state
+                .update(cx, |state, _| state.selection_drag = None);
+            cx.notify();
+        }
+    }
+
     /// Start a resize when the press lands on one of the eight Ctrl+T handles.
     pub(super) fn selection_resize_start(
         &mut self,

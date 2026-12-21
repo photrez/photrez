@@ -315,6 +315,38 @@ fn apply_basic_adjustment_rejects_a_length_mismatch_buffer() {
 }
 
 #[test]
+fn apply_basic_adjustment_rejects_a_locked_layer() {
+    let mut e = engine_two();
+    e.apply(env(Command::SetAdjustment {
+        id: "L1".into(),
+        adjustment: Some(BasicAdjustment {
+            brightness: 25.0,
+            contrast: 0.0,
+            saturation: 0.0,
+        }),
+    }))
+    .unwrap();
+    e.apply(env(Command::SetLocked {
+        id: "L1".into(),
+        kind: LockKind::Base,
+        locked: true,
+    }))
+    .unwrap();
+    let cursor = e.cursor();
+    let result = e.apply(env(Command::ApplyBasicAdjustment {
+        id: "L1".into(),
+        pixels: Some(RasterizePixels {
+            width: 2.0,
+            height: 2.0,
+            rgba: vec![128; 16],
+        }),
+    }));
+    assert!(result.is_err(), "a locked layer rejects the bake");
+    assert_eq!(e.cursor(), cursor, "rejection adds no history");
+    assert!(find(&e, "L1").basic_adjustment.is_some());
+}
+
+#[test]
 fn apply_basic_adjustment_bakes_into_the_buffer_in_one_entry() {
     let mut e = engine_two();
     e.apply(env(Command::SetAdjustment {

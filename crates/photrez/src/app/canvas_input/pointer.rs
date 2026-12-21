@@ -74,6 +74,31 @@ impl App {
     ) {
         #[cfg(feature = "input-measurement")]
         let down_at = std::time::Instant::now();
+        self.commit_num_field(cx);
+        self.state.update(cx, |state, _| state.crop.edit = None);
+        let (ratio_open, unit_open) = {
+            let state = self.state.read(cx);
+            (state.crop.ratio_open, state.crop.unit_open)
+        };
+        if ratio_open || unit_open {
+            let inside = {
+                let state = self.state.read(cx);
+                let panel = if ratio_open {
+                    state.bounds.crop_ratio.get()
+                } else {
+                    state.bounds.crop_unit.get()
+                };
+                panel.is_some_and(|bounds| bounds.contains(&event.position))
+            };
+            if !inside {
+                self.state.update(cx, |state, _| {
+                    state.crop.ratio_open = false;
+                    state.crop.unit_open = false;
+                });
+                cx.notify();
+            }
+            return;
+        }
         if self.state.read(cx).open_select.is_some() {
             let inside = self
                 .state
@@ -117,8 +142,7 @@ impl App {
             return;
         }
         if self.state.read(cx).more_open {
-            // The panel publishes its own rect: a press outside dismisses it and
-            // stops, a press inside belongs to its rows; with no rect, fall through.
+            // A press outside the panel dismisses it; inside belongs to its rows.
             let published = self.state.read(cx).bounds.more_panel.get();
             if let Some(bounds) = published {
                 if !bounds.contains(&event.position) {
@@ -140,7 +164,8 @@ impl App {
             let camera = self.active_camera();
             if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera)
                 && (self.selection_resize_start(point, cx)
-                    || self.selection_rotate_start(point, cx))
+                    || self.selection_rotate_start(point, cx)
+                    || (event.click_count < 2 && self.selection_move_start(point, cx)))
             {
                 return;
             }
@@ -212,12 +237,18 @@ impl App {
         } else {
             None
         };
-        let mapped = if tool == ToolId::Move {
-            free_mapped
-        } else if tool == ToolId::Crop {
-            contained_mapped.or(crop_free_hit)
-        } else {
-            contained_mapped
+        let mapped = match tool {
+            ToolId::Move => free_mapped,
+            ToolId::Crop => contained_mapped.or(crop_free_hit),
+            // Gradient and Selection may start on the pasteboard.
+            ToolId::Gradient => free_mapped,
+            ToolId::Selection => free_mapped.map(|(x, y)| {
+                (
+                    x.clamp(0.0, f64::from(doc_size.0.saturating_sub(1))),
+                    y.clamp(0.0, f64::from(doc_size.1.saturating_sub(1))),
+                )
+            }),
+            _ => contained_mapped,
         };
         if tool == ToolId::Crop
             && contained_mapped.is_none()
@@ -419,12 +450,6 @@ impl App {
             ToolId::PaintBucket => self.fill_bucket(x, y, cx),
             ToolId::Eyedropper => self.sample_eyedropper(x, y, cx),
             ToolId::Move => {
-                if event.modifiers.alt
-                    && let Err(error) = self.duplicate_selected_layer_id(cx)
-                {
-                    self.set_status_error(Some(format!("Alt-copy: {error}")), cx);
-                    return;
-                }
                 let modify = event.modifiers.shift || event.modifiers.control;
                 // The live zoom drives both the priority query and the drag start.
                 let handle_zoom = self
@@ -436,6 +461,18 @@ impl App {
                 } else {
                     None
                 };
+                // Alt duplicates only a move press over a layer.
+                let on_move_handle = match active_handle {
+                    Some(handle) => handle == crate::app::transform_geometry::Handle::Move,
+                    None => self.layer_hit_at(x, y).is_some(),
+                };
+                if event.modifiers.alt
+                    && on_move_handle
+                    && let Err(error) = self.duplicate_selected_layer_id(cx)
+                {
+                    self.set_status_error(Some(format!("Alt-copy: {error}")), cx);
+                    return;
+                }
                 if active_handle
                     .is_some_and(|handle| handle != crate::app::transform_geometry::Handle::Move)
                     && self.begin_transform_drag((x, y), handle_zoom, cx)
@@ -450,9 +487,11 @@ impl App {
                 if self.begin_transform_drag((x, y), handle_zoom, cx) {
                     return;
                 }
-                // A press that misses every layer starts the layer marquee;
-                // the transform drag above owns presses inside the selection.
-                if self.layer_hit_at(x, y).is_none() {
+                // A miss starts the marquee; a Background-only page keeps its selection.
+                let on_pasteboard = contained_mapped.is_none();
+                if self.layer_hit_at(x, y).is_none()
+                    && (on_pasteboard || self.has_selectable_layer())
+                {
                     let screen = (f32::from(event.position.x), f32::from(event.position.y));
                     self.begin_move_marquee((x, y), screen, modify, cx);
                 }
@@ -506,6 +545,18 @@ impl App {
         self.pointer_alt = event.modifiers.alt;
         self.pointer_modify = event.modifiers.shift || event.modifiers.control;
         if self.update_pan(event, cx) {
+            return;
+        }
+        if self.text_edit_drag_anchor.is_some() {
+            // The drag keeps extending after the pointer leaves the editor box.
+            self.text_edit_pointer_move(event.position, cx);
+            return;
+        }
+        if self.selection_move_drag.is_some() {
+            let camera = self.active_camera();
+            if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
+                self.selection_move_update(point, cx);
+            }
             return;
         }
         if self.selection_resize_drag.is_some() {
@@ -774,8 +825,13 @@ impl App {
             };
             match pending.tool {
                 ToolId::Selection => {
-                    self.state
-                        .update(cx, |state, _| state.selection_drag = Some(preview));
+                    self.state.update(cx, |state, _| {
+                        state.selection_drag = Some(crate::state::SelectionDragPreview {
+                            rect: preview,
+                            angle: 0.0,
+                            ellipse: state.selection_shape == crate::state::SelectionShape::Ellipse,
+                        });
+                    });
                     cx.notify();
                 }
                 ToolId::Crop => {
@@ -1074,6 +1130,10 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.stop_edge_scroll();
+        if self.text_edit_drag_anchor.is_some() {
+            self.text_edit_pointer_up();
+            return;
+        }
         if self.selection_resize_drag.is_some() {
             let camera = self.active_camera();
             if let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
@@ -1083,9 +1143,7 @@ impl App {
             return;
         }
         if self.selection_rotation_drag.is_some() {
-            // Apply the mouse-up coordinate before the commit, like the transform
-            // drag: a fast rotation released between two move samples must not
-            // lose its final movement.
+            // Apply the release coordinate before the commit, like the transform drag.
             let camera = self.active_camera();
             if let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
                 self.selection_rotate_update((x, y), event.modifiers.shift, cx);
@@ -1120,6 +1178,14 @@ impl App {
             }
         }
         if self.finish_transform_drag(cx) {
+            return;
+        }
+        if self.selection_move_drag.is_some() {
+            let camera = self.active_camera();
+            if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
+                self.selection_move_update(point, cx);
+            }
+            self.selection_move_finish(cx);
             return;
         }
         if self.move_marquee.is_some() {
@@ -1203,9 +1269,7 @@ impl App {
             }
         }
         if let Some(pending) = self.pending_gesture.take() {
-            // A release outside the canvas surface (a toolbar click while the
-            // gesture was live) must not apply the old gesture. A release
-            // inside the surface but off the page keeps its last page point.
+            // A release outside the surface must not apply the old gesture.
             if inside_surface {
                 self.finish_pointer_gesture(pending, cx);
             } else {

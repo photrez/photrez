@@ -625,6 +625,7 @@ pub(super) fn numeric_field(
     let mut field = toolbar_field(id)
         .test_support()
         .w(px(width))
+        .flex_shrink_0()
         .gap(px(ITEM_GAP))
         .shadow(ui::ring_cue(active))
         .overflow_hidden()

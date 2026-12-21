@@ -838,6 +838,7 @@ impl App {
 
     /// The Print dialog's Print button.
     pub(crate) fn print_now(&mut self, cx: &mut Context<Self>) {
+        self.commit_num_field(cx);
         self.state.update(cx, |state, _| {
             state.active_dialog = None;
             state.clear_dialog_transient_selectors();
@@ -971,6 +972,7 @@ impl App {
 
     /// Clear the active dialog ID; each caller owns any session cleanup.
     pub(crate) fn close_active_dialog(&mut self, cx: &mut Context<Self>) {
+        self.commit_num_field(cx);
         self.state.update(cx, |state, _| {
             if state.active_dialog == Some(DialogId::Recovery) {
                 state.recovery_entries.clear();

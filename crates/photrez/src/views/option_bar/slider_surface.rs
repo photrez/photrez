@@ -140,14 +140,15 @@ impl Element for BarSliderSurface {
                 }
                 return;
             }
+            // Focus first: the canvas focus-out handler must not cancel this drag.
+            if let Some(handle) = down_focus.as_ref() {
+                window.focus(handle, cx);
+            }
             window.capture_pointer(down_hitbox.id);
             down_capture.set(Some(crate::state::SliderCapture {
                 target: down_target,
                 hitbox_id: down_hitbox.id,
             }));
-            if let Some(handle) = down_focus.as_ref() {
-                window.focus(handle, cx);
-            }
             if let Some(app) = down_app.upgrade() {
                 app.update(cx, |app, cx| {
                     app.slider_pointer_down_for(
@@ -203,6 +204,7 @@ impl Element for BarSliderSurface {
                 return;
             }
             up_capture.set(None);
+            window.release_pointer();
             if let Some(app) = up_app.upgrade() {
                 let _ = event;
                 app.update(cx, |app, cx| app.slider_pointer_up(cx));

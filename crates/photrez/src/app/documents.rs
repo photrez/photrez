@@ -162,6 +162,7 @@ impl App {
     /// document coordinates. Crop is re-seeded for the new page, and a stale
     /// frame or undo stack never crosses documents.
     pub(crate) fn reset_transient_for_active_document(&mut self, cx: &mut Context<Self>) {
+        self.commit_num_field(cx);
         self.crop_drag = None;
         self.crop_straighten_document_id = None;
         self.selection_edit_mode = false;
@@ -169,6 +170,7 @@ impl App {
         // A rotation drag captures the old document's selection. Committing it
         // after a switch could rotate the wrong document.
         self.cancel_selection_rotation(cx);
+        self.cancel_selection_move(cx);
         self.cancel_slider_preview(cx);
         let Some((width, height)) = self
             .active_document
@@ -177,6 +179,7 @@ impl App {
         else {
             self.state.update(cx, |state, _| {
                 state.clear_transient_popovers();
+                state.crop.edit = None;
                 state.crop.hidden_preview = None;
             });
             return;
@@ -186,6 +189,7 @@ impl App {
             state.clear_transient_popovers();
             state.crop.rect =
                 crop_active.then_some([0.0, 0.0, f64::from(width), f64::from(height)]);
+            state.crop.edit = None;
             state.crop.hidden_preview = None;
             state.crop.history.clear();
             state.crop.redo.clear();

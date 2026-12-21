@@ -132,6 +132,8 @@ impl App {
                     state.selected_layer = row_id;
                 }
             });
+            self.clear_brush_anchor();
+            self.project_layers(cx);
             cx.notify();
             return true;
         }
@@ -147,6 +149,8 @@ impl App {
             // A member of the existing selection keeps the multi selection;
             // the primary row still moves to it. Only a new member narrows.
         });
+        self.clear_brush_anchor();
+        self.project_layers(cx);
         cx.notify();
         // The click was consumed only when it narrowed the selection to one
         // layer; a member of the standing selection keeps it and starts the

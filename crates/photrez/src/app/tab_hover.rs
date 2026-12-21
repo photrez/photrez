@@ -87,6 +87,15 @@ impl App {
     pub(crate) fn finish_tab_hover_switch(&mut self, tab_id: &str, cx: &mut Context<Self>) {
         self.tab_hover_task = None;
         self.tab_hover_doc = None;
+        let (drag_active, hover_tab) = {
+            let state = self.state.read(cx);
+            (state.layer_drag_active, state.layer_drag_hover_tab.clone())
+        };
+        // The pointer left the tab, or the drag ended, before the timer fired.
+        if drag_active && hover_tab.as_deref() != Some(tab_id) {
+            cx.notify();
+            return;
+        }
         let _ = self.activate_document(tab_id, cx);
         cx.notify();
     }

@@ -36,12 +36,12 @@ impl App {
         let state = self.state.read(cx);
         if let Some(drag) = state.selection_drag {
             overlay.selection = Some(crate::display::canvas_bridge::SelectionOverlay {
-                x: drag[0],
-                y: drag[1],
-                w: drag[2],
-                h: drag[3],
-                ellipse: state.selection_shape == crate::state::SelectionShape::Ellipse,
-                angle: 0.0,
+                x: drag.rect[0],
+                y: drag.rect[1],
+                w: drag.rect[2],
+                h: drag.rect[3],
+                ellipse: drag.ellipse,
+                angle: drag.angle,
                 edit_mode: false,
             });
         }
@@ -527,7 +527,7 @@ impl App {
                 (
                     layer.transform.scale_x,
                     layer.transform.scale_y,
-                    layer.transform.rotation,
+                    layer.transform.rotation.to_radians(),
                 )
             })
             .unwrap_or((1.0, 1.0, 0.0));
@@ -545,7 +545,7 @@ impl App {
         let cursor = self.brush_cursor_shape(cx)?;
         let position = self.hover_pos?;
         let (doc_w, doc_h) = self.active_canvas_dimensions()?;
-        let scale = crate::app::canvas_input::display_scale(
+        let scale = crate::app::canvas_input::display_scale_unclamped(
             &self.canvas_bounds,
             (doc_w, doc_h),
             self.active_camera(),

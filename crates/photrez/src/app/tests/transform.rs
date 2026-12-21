@@ -715,16 +715,28 @@ fn move_drag_on_empty_canvas_marquees_the_overlapping_layers(cx: &mut gpui_kit::
         );
         assert_eq!(
             content.read(cx).state_for_test().read(cx).selected_layer,
-            b,
-            "the marquee does not move the primary row"
+            a,
+            "the marquee syncs the primary row to its selection"
         );
         assert!(
             content.read(cx).move_marquee_for_test().is_none(),
             "release ends the session"
         );
-        drag_doc(window, (200, 150), (5.0, 5.0), (190.0, 90.0), cx);
+        // Clear the selection so the next press cannot land on a handle.
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers.clear();
+                state.selected_layer = 0;
+            });
+        });
+        window.render_frame(cx);
+        drag_doc(window, (200, 150), (2.0, 2.0), (190.0, 90.0), cx);
         let selected = selected_rows(&content, cx);
-        assert_eq!(selected.len(), 2, "a wider marquee covers both boxes");
+        assert_eq!(
+            selected.len(),
+            2,
+            "a wider marquee covers both boxes: selected={selected:?} a={a} b={b}"
+        );
         assert!(selected.contains(&a) && selected.contains(&b));
         assert!(
             content

@@ -731,9 +731,7 @@ fn save_after_move_persists_the_live_transform(cx: &mut gpui_kit::TestAppContext
     );
 }
 
-/// The Move tool clears its transform selection on an empty click, but the
-/// paint target survives. A brush stroke must still land on the last active
-/// layer.
+/// A Move click on a Background-only page keeps the Background paint target.
 #[gpui_kit::test]
 fn paint_still_targets_the_last_layer_after_a_move_deselect(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -747,13 +745,13 @@ fn paint_still_targets_the_last_layer_after_a_move_deselect(cx: &mut gpui_kit::T
         let before = pixels(&content, cx).2;
         click_doc(window, (400, 300), (200.0, 150.0), cx);
         assert!(
-            content
+            !content
                 .read(cx)
                 .state_for_test()
                 .read(cx)
                 .selected_layers
                 .is_empty(),
-            "the empty click clears the transform selection"
+            "a Background-only page keeps its selection"
         );
 
         set_tool(&content, cx, ToolId::Brush, 8.0);

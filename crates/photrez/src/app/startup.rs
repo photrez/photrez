@@ -112,6 +112,9 @@ impl App {
                 .and_then(|store| store.read(services::autosave::INTERVAL_KEY))
                 .as_deref(),
         );
+        let auto_copy_hex = settings
+            .as_ref()
+            .is_some_and(|settings| services::clipboard::auto_copy_hex_enabled(settings));
 
         cx.bind_keys([
             KeyBinding::new("ctrl-n", NewDocumentAction, None),
@@ -348,6 +351,7 @@ impl App {
         let mut app = Self {
             state: cx.new(|_| {
                 let mut state = state;
+                state.auto_copy_hex = auto_copy_hex;
                 state.focus.num_fields = num_field_foci;
                 state.focus.sliders = slider_foci;
                 state.focus.move_snap = Some(move_snap_focus);
@@ -383,6 +387,8 @@ impl App {
             transform_drag: None,
             selection_rotation_drag: None,
             selection_resize_drag: None,
+            selection_move_drag: None,
+            text_edit_drag_anchor: None,
             selection_edit_mode: false,
             group_transform_drag: None,
             zoom_anim: None,
@@ -507,17 +513,32 @@ impl App {
         #[cfg(feature = "input-measurement")]
         app.measurement.share_bounds(Rc::clone(&app.canvas_bounds));
         let focus_out = cx.on_focus_out(&app.canvas_focus_handle, window, |this, _, window, cx| {
+            let slider_owns_capture = {
+                let state = this.state.read(cx);
+                [
+                    &state.bounds.slider_capture,
+                    &state.bounds.brush_menu_capture,
+                ]
+                .iter()
+                .any(|capture| {
+                    capture
+                        .get()
+                        .is_some_and(|held| window.captured_hitbox() == Some(held.hitbox_id))
+                })
+            };
             this.release_canvas_pointer(window);
-            let crop_gesture = this.state.read(cx).active_tool == ToolId::Crop
-                && (this.crop_drag.is_some()
-                    || this
-                        .pending_gesture
-                        .as_ref()
-                        .is_some_and(|gesture| gesture.tool == ToolId::Crop));
-            if crop_gesture {
-                this.cancel_crop_gesture(cx);
-            } else {
-                this.cancel_canvas_gesture(cx);
+            if !slider_owns_capture {
+                let crop_gesture = this.state.read(cx).active_tool == ToolId::Crop
+                    && (this.crop_drag.is_some()
+                        || this
+                            .pending_gesture
+                            .as_ref()
+                            .is_some_and(|gesture| gesture.tool == ToolId::Crop));
+                if crop_gesture {
+                    this.cancel_crop_gesture(cx);
+                } else {
+                    this.cancel_canvas_gesture(cx);
+                }
             }
             this.release_navigation(cx);
         });

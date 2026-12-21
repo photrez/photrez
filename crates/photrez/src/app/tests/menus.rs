@@ -654,7 +654,7 @@ fn edit_menu_open_frame_latency(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
-/// The Move bar's numeric fields keep pinned widths: 62 px
+/// The Move bar's numeric fields keep pinned widths: 74 px
 /// for X/Y and 58 px for rotation, rather than being squeezed by the
 /// flex row.
 #[gpui_kit::test]
@@ -667,7 +667,7 @@ fn move_field_widths_match_the_pinned_px(cx: &mut gpui_kit::TestAppContext) {
         });
         set_tool(&content, cx, crate::state::ToolId::Move, 1.0);
         window.render_frame(cx);
-        for (id, expected) in [("num-x", 62.0), ("num-y", 62.0), ("num-r", 58.0)] {
+        for (id, expected) in [("num-x", 74.0), ("num-y", 74.0), ("num-r", 58.0)] {
             let width = window
                 .try_find(id)
                 .unwrap_or_else(|| panic!("{id} mounts in the Move bar"))

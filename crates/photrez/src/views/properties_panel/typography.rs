@@ -51,6 +51,14 @@ pub(super) fn typography_section(
         |id: &'static str| crate::views::option_bar::editing_value(num_session.as_ref(), id);
     let focus_for = |id: &'static str| state.read(cx).num_field_focus_for(id);
     let area_active = box_mode == photrez_core::document::layer_params::TextBoxMode::Area;
+    let locked = {
+        let s = state.read(cx);
+        s.layers
+            .iter()
+            .position(|row| row.id == s.selected_layer)
+            .and_then(|index| s.layer_flags.get(index))
+            .is_some_and(|flags| flags.locked)
+    };
     let weight_index = crate::app::tool_settings::text_weight_index(font_weight);
     let align_button = |id: &'static str,
                         icon: &'static [u8],
@@ -98,6 +106,7 @@ pub(super) fn typography_section(
         .py(px(PAD_Y))
         .border_b(px(1.0))
         .border_color(color::DIVIDER)
+        .when(locked, |el| el.opacity(0.5))
         .child(section_header(
             icons::TYPE,
             &String::from(t!("properties.typography")),

@@ -508,3 +508,4 @@
 "welcome.openImage": "Open Image"
 "welcome.quickPresets": "Quick Presets"
 "welcome.title": "Start a Photrez document"
+"status.fillOutsideSelection": "The fill point is outside the selection"

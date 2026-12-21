@@ -58,6 +58,21 @@ impl App {
         .detach();
     }
 
+    /// Push a warning unless the same message is already on screen.
+    pub(crate) fn show_warning_once(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        let message = message.into();
+        if self
+            .state
+            .read(cx)
+            .toasts
+            .iter()
+            .any(|toast| toast.message == message)
+        {
+            return;
+        }
+        self.show_toast(message, ToastSeverity::Warn, cx);
+    }
+
     /// Drop the toast with `id`; a no-op when it was already evicted.
     pub(crate) fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
         let changed = {

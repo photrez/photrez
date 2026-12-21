@@ -14,6 +14,9 @@ impl App {
     /// adjustment flag is set.
     pub(crate) fn apply_basic_adjustment(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let (doc_id, layer) = self.selected_layer(cx)?;
+        if layer.locked {
+            return Err("the selected layer is locked".to_string());
+        }
         let Some(adjustment) = layer.basic_adjustment.clone() else {
             return Ok(());
         };

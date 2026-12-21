@@ -298,6 +298,11 @@ impl DocumentCore {
         let Some(layer) = self.layers.get(pos).cloned() else {
             return Ok(());
         };
+        if layer.locked {
+            return Err(e_invalid(
+                "applyBasicAdjustment cannot bake into a locked layer",
+            ));
+        }
         let Some(adjustment) = layer.basic_adjustment.clone() else {
             return Ok(());
         };

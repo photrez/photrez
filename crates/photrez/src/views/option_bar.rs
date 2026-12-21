@@ -68,7 +68,7 @@ const TEXT_MD: f32 = 12.0;
 
 const TEXT_13: f32 = 13.0;
 
-const FIELD_W_XY: f32 = 62.0;
+const FIELD_W_XY: f32 = 74.0;
 
 const FIELD_W_WH: f32 = 70.0;
 
