@@ -296,7 +296,6 @@ fn identical_pointer_sequences_produce_identical_pixels(cx: &mut gpui_kit::TestA
     );
 }
 
-/// The first drag on a properties slider works right after canvas focus.
 #[gpui_kit::test]
 fn first_drag_on_the_properties_opacity_slider_after_canvas_focus_drags(
     cx: &mut gpui_kit::TestAppContext,

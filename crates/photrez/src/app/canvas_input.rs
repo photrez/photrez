@@ -173,6 +173,7 @@ impl App {
         self.state.update(cx, |state, _| state.hud = None);
         self.cancel_transform_drag(cx);
         self.cancel_selection_rotation(cx);
+        self.cancel_selection_move(cx);
         self.cancel_slider_preview(cx);
         let had_crop_drag = self.crop_drag.take().is_some();
         let had_brush = self.input.has_active_brush();
@@ -593,11 +594,8 @@ impl App {
                 self.group_transform_drag.as_ref(),
             ) {
                 (Some(drag), _) => drag.start.rotation,
-                (None, Some(drag)) => drag
-                    .members
-                    .first()
-                    .map(|member| member.start.rotation)
-                    .unwrap_or(0.0),
+                // Group hit testing and resizing use the unrotated group frame.
+                (None, Some(_)) => 0.0,
                 (None, None) => 0.0,
             };
             return match mode {

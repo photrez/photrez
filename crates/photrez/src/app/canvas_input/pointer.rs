@@ -142,8 +142,7 @@ impl App {
             return;
         }
         if self.state.read(cx).more_open {
-            // The panel publishes its own rect: a press outside dismisses it and
-            // stops, a press inside belongs to its rows; with no rect, fall through.
+            // A press outside the panel dismisses it; inside belongs to its rows.
             let published = self.state.read(cx).bounds.more_panel.get();
             if let Some(bounds) = published {
                 if !bounds.contains(&event.position) {
@@ -166,7 +165,7 @@ impl App {
             if let Some(point) = canvas_doc_coords_free(event.position, bounds, doc_size, camera)
                 && (self.selection_resize_start(point, cx)
                     || self.selection_rotate_start(point, cx)
-                    || self.selection_move_start(point, cx))
+                    || (event.click_count < 2 && self.selection_move_start(point, cx)))
             {
                 return;
             }
@@ -488,9 +487,7 @@ impl App {
                 if self.begin_transform_drag((x, y), handle_zoom, cx) {
                     return;
                 }
-                // A press that misses every layer starts the layer marquee;
-                // the transform drag above owns presses inside the selection.
-                // A Background-only page keeps its selection instead.
+                // A miss starts the marquee; a Background-only page keeps its selection.
                 let on_pasteboard = contained_mapped.is_none();
                 if self.layer_hit_at(x, y).is_none()
                     && (on_pasteboard || self.has_selectable_layer())
@@ -548,6 +545,11 @@ impl App {
         self.pointer_alt = event.modifiers.alt;
         self.pointer_modify = event.modifiers.shift || event.modifiers.control;
         if self.update_pan(event, cx) {
+            return;
+        }
+        if self.text_edit_drag_anchor.is_some() {
+            // The drag keeps extending after the pointer leaves the editor box.
+            self.text_edit_pointer_move(event.position, cx);
             return;
         }
         if self.selection_move_drag.is_some() {
@@ -823,8 +825,13 @@ impl App {
             };
             match pending.tool {
                 ToolId::Selection => {
-                    self.state
-                        .update(cx, |state, _| state.selection_drag = Some(preview));
+                    self.state.update(cx, |state, _| {
+                        state.selection_drag = Some(crate::state::SelectionDragPreview {
+                            rect: preview,
+                            angle: 0.0,
+                            ellipse: state.selection_shape == crate::state::SelectionShape::Ellipse,
+                        });
+                    });
                     cx.notify();
                 }
                 ToolId::Crop => {
@@ -1123,6 +1130,10 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.stop_edge_scroll();
+        if self.text_edit_drag_anchor.is_some() {
+            self.text_edit_pointer_up();
+            return;
+        }
         if self.selection_resize_drag.is_some() {
             let camera = self.active_camera();
             if let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
@@ -1132,9 +1143,7 @@ impl App {
             return;
         }
         if self.selection_rotation_drag.is_some() {
-            // Apply the mouse-up coordinate before the commit, like the transform
-            // drag: a fast rotation released between two move samples must not
-            // lose its final movement.
+            // Apply the release coordinate before the commit, like the transform drag.
             let camera = self.active_camera();
             if let Some((x, y)) = canvas_doc_coords_free(event.position, bounds, doc_size, camera) {
                 self.selection_rotate_update((x, y), event.modifiers.shift, cx);
@@ -1260,9 +1269,7 @@ impl App {
             }
         }
         if let Some(pending) = self.pending_gesture.take() {
-            // A release outside the canvas surface (a toolbar click while the
-            // gesture was live) must not apply the old gesture. A release
-            // inside the surface but off the page keeps its last page point.
+            // A release outside the surface must not apply the old gesture.
             if inside_surface {
                 self.finish_pointer_gesture(pending, cx);
             } else {

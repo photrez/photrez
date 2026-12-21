@@ -564,7 +564,6 @@ fn the_brush_menu_tracks_answer_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
-/// The first drag on the menu's Size track works right after canvas focus.
 #[gpui_kit::test]
 fn first_drag_on_the_brush_menu_size_track_after_canvas_focus_drags(
     cx: &mut gpui_kit::TestAppContext,

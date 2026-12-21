@@ -2053,7 +2053,6 @@ fn a_long_layer_stack_scrolls_under_the_wheel(cx: &mut gpui_kit::TestAppContext)
     .expect("test window remains open");
 }
 
-/// The Background is the page itself: delete never removes it, even alone.
 #[gpui_kit::test]
 fn the_background_layer_is_never_deleted(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -2101,7 +2100,6 @@ fn the_background_layer_is_never_deleted(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
-/// Deleting a selection on the Background fills the swatch, not a hole.
 #[gpui_kit::test]
 fn deleting_a_selection_on_the_background_fills_its_swatch(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

@@ -294,7 +294,11 @@ impl App {
             || (point.1 - drag.start_doc.1).abs() > 0.0;
         let next = moved_selection(drag);
         self.state.update(cx, |state, _| {
-            state.selection_drag = Some([next.x, next.y, next.width, next.height]);
+            state.selection_drag = Some(crate::state::SelectionDragPreview {
+                rect: [next.x, next.y, next.width, next.height],
+                angle: next.angle,
+                ellipse: matches!(next.shape, Some(CoreSelectionShape::Ellipse)),
+            });
         });
         cx.notify();
     }
@@ -310,6 +314,14 @@ impl App {
             cx.notify();
             return;
         }
+        // A live edit (Ctrl+D, a tool switch) may have replaced the selection.
+        let changed = self
+            .committed_selection()
+            .is_none_or(|current| selection_changed_during_drag(&current, &drag.selection));
+        if changed {
+            cx.notify();
+            return;
+        }
         let next = moved_selection(&drag);
         if let Err(error) = self.apply_selection_command(
             photrez_core::protocol::Command::SetSelection { selection: next },
@@ -318,6 +330,15 @@ impl App {
             self.set_status_error(Some(format!("Selection: {error}")), cx);
         }
         cx.notify();
+    }
+
+    /// Drop a live selection translation without committing it.
+    pub(crate) fn cancel_selection_move(&mut self, cx: &mut Context<Self>) {
+        if self.selection_move_drag.take().is_some() {
+            self.state
+                .update(cx, |state, _| state.selection_drag = None);
+            cx.notify();
+        }
     }
 
     /// Start a resize when the press lands on one of the eight Ctrl+T handles.

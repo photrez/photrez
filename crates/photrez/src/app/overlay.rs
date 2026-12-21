@@ -36,12 +36,12 @@ impl App {
         let state = self.state.read(cx);
         if let Some(drag) = state.selection_drag {
             overlay.selection = Some(crate::display::canvas_bridge::SelectionOverlay {
-                x: drag[0],
-                y: drag[1],
-                w: drag[2],
-                h: drag[3],
-                ellipse: state.selection_shape == crate::state::SelectionShape::Ellipse,
-                angle: 0.0,
+                x: drag.rect[0],
+                y: drag.rect[1],
+                w: drag.rect[2],
+                h: drag.rect[3],
+                ellipse: drag.ellipse,
+                angle: drag.angle,
                 edit_mode: false,
             });
         }

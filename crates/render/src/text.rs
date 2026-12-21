@@ -1981,10 +1981,13 @@ pub fn layout_text_scaled(
     if data.letter_spacing != 0.0 {
         attrs = attrs.letter_spacing((data.letter_spacing / data.font_size) as f32);
     }
-    let text = if data.uppercase == Some(true) {
-        data.content.to_uppercase()
-    } else {
-        data.content.clone()
+    let (text, source_offsets) =
+        uppercase_with_source_offsets(&data.content, data.uppercase == Some(true));
+    let map_offset = |display: usize| -> usize {
+        source_offsets
+            .as_ref()
+            .and_then(|offsets| offsets.get(display).copied())
+            .unwrap_or(display)
     };
     let mut buffer = Buffer::new(&mut *font_system, Metrics::new(font_px, line_height_px));
     if area {
@@ -1993,7 +1996,13 @@ pub fn layout_text_scaled(
         if !box_width_px.is_finite() || box_width_px <= 0.0 {
             return None;
         }
-        buffer.set_size(Some(box_width_px.max(1.0)), Some(box_height_px.max(1.0)));
+        // Mirror the rasterizer's padded inner width so wrapping matches.
+        let stroke_pad = StrokeSpec::from_data(data, scale)
+            .ok()
+            .flatten()
+            .map_or(0.0, |stroke| stroke.pad);
+        let layout_box_width = (box_width_px - 2.0 * (PADDING + stroke_pad)).max(1.0);
+        buffer.set_size(Some(layout_box_width), Some(box_height_px.max(1.0)));
         buffer.set_text(&text, &attrs, Shaping::Advanced, Some(align));
         buffer.shape_until_scroll(&mut *font_system, false);
     } else {
@@ -2014,11 +2023,11 @@ pub fn layout_text_scaled(
         let mut carets = Vec::with_capacity(run.glyphs.len() + 1);
         let (start, end) = match (run.glyphs.first(), run.glyphs.last()) {
             (Some(first), Some(last)) => {
-                carets.push((first.start, first.x));
+                carets.push((map_offset(first.start), leading_edge(first)));
                 for glyph in run.glyphs {
-                    carets.push((glyph.end, glyph.x + glyph.w));
+                    carets.push((map_offset(glyph.end), trailing_edge(glyph)));
                 }
-                (first.start, last.end)
+                (map_offset(first.start), map_offset(last.end))
             }
             _ => {
                 carets.push((next_start, 0.0));
@@ -2026,7 +2035,7 @@ pub fn layout_text_scaled(
             }
         };
         // A wrapped run keeps its logical line; only a newline advances one.
-        next_start = end + usize::from(text.as_bytes().get(end) == Some(&b'\n'));
+        next_start = end + usize::from(data.content.as_bytes().get(end) == Some(&b'\n'));
         lines.push(TextLineMetrics {
             start,
             end,
@@ -2036,4 +2045,44 @@ pub fn layout_text_scaled(
         });
     }
     Some(lines)
+}
+
+/// Display text plus a display-byte to source-byte map for the uppercase transform.
+fn uppercase_with_source_offsets(content: &str, uppercase: bool) -> (String, Option<Vec<usize>>) {
+    if !uppercase {
+        return (content.to_string(), None);
+    }
+    let mut text = String::with_capacity(content.len());
+    let mut spans = Vec::new();
+    for (index, character) in content.char_indices() {
+        let upper = character.to_uppercase().to_string();
+        spans.push((text.len(), upper.len(), index, character.len_utf8()));
+        text.push_str(&upper);
+    }
+    let mut offsets = vec![0usize; text.len() + 1];
+    for (display_start, display_len, source_start, source_len) in spans {
+        for byte in 0..display_len {
+            offsets[display_start + byte] = source_start;
+        }
+        offsets[display_start + display_len] = source_start + source_len;
+    }
+    (text, Some(offsets))
+}
+
+/// The physical left edge of a glyph's logical start.
+fn leading_edge(glyph: &cosmic_text::LayoutGlyph) -> f32 {
+    if glyph.level.is_rtl() {
+        glyph.x + glyph.w
+    } else {
+        glyph.x
+    }
+}
+
+/// The physical x of a glyph's logical end.
+fn trailing_edge(glyph: &cosmic_text::LayoutGlyph) -> f32 {
+    if glyph.level.is_rtl() {
+        glyph.x
+    } else {
+        glyph.x + glyph.w
+    }
 }

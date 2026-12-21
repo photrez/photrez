@@ -229,6 +229,20 @@ impl App {
             }
         });
         if changed {
+            self.state.update(cx, |state, _| {
+                if let Some(session) = state.text_edit.as_mut() {
+                    session.selection_anchor = session
+                        .selection_anchor
+                        .map(|anchor| anchor.min(session.content.len()));
+                }
+            });
+            let len = self
+                .state
+                .read(cx)
+                .text_edit
+                .as_ref()
+                .map_or(0, |session| session.content.len());
+            self.text_edit_drag_anchor = self.text_edit_drag_anchor.map(|anchor| anchor.min(len));
             self.refresh_text_preview(cx);
         }
         cx.notify();
@@ -329,11 +343,39 @@ impl App {
             return None;
         }
         let zoom = page_w / doc_w as f32;
+        let transform = self
+            .selected_layer_for_cursor(cx)
+            .ok()
+            .map(|(_, layer)| layer.transform);
+        let (scale_x, scale_y) = transform
+            .as_ref()
+            .map(|transform| {
+                (
+                    transform.scale_x.abs() as f32,
+                    transform.scale_y.abs() as f32,
+                )
+            })
+            .unwrap_or((1.0, 1.0));
+        let origin = transform
+            .as_ref()
+            .map(|transform| {
+                crate::app::transform_geometry::layer_local_to_document(
+                    0.0,
+                    0.0,
+                    transform,
+                    f64::from(session.preview.0),
+                    f64::from(session.preview.1),
+                )
+            })
+            .map(|point| (point.x, point.y))
+            .unwrap_or((session.doc_x, session.doc_y));
         Some((
-            (f32::from(position.x) - f32::from(bounds.origin.x) - page_x) / zoom
-                - session.doc_x as f32,
-            (f32::from(position.y) - f32::from(bounds.origin.y) - page_y) / zoom
-                - session.doc_y as f32,
+            ((f32::from(position.x) - f32::from(bounds.origin.x) - page_x) / zoom
+                - origin.0 as f32)
+                / scale_x.max(f32::EPSILON),
+            ((f32::from(position.y) - f32::from(bounds.origin.y) - page_y) / zoom
+                - origin.1 as f32)
+                / scale_y.max(f32::EPSILON),
         ))
     }
 
@@ -475,6 +517,13 @@ impl App {
             }
         });
         if changed {
+            let len = self
+                .state
+                .read(cx)
+                .text_edit
+                .as_ref()
+                .map_or(0, |session| session.content.len());
+            self.text_edit_drag_anchor = self.text_edit_drag_anchor.map(|anchor| anchor.min(len));
             self.refresh_text_preview(cx);
         }
         changed
@@ -483,6 +532,7 @@ impl App {
     /// Commit the editor buffer to the layer as one history entry and close.
     /// An empty buffer is discarded together with the temporary layer.
     pub(crate) fn commit_text_edit(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.text_edit_drag_anchor = None;
         let Some(session) = self.state.read(cx).text_edit.clone() else {
             return Ok(());
         };
@@ -527,6 +577,7 @@ impl App {
 
     /// Escape / cancel: drop the session and remove the temporary layer.
     pub(crate) fn cancel_text_edit(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.text_edit_drag_anchor = None;
         let Some(session) = self.state.read(cx).text_edit.clone() else {
             return Ok(());
         };

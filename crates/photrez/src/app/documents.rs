@@ -170,6 +170,7 @@ impl App {
         // A rotation drag captures the old document's selection. Committing it
         // after a switch could rotate the wrong document.
         self.cancel_selection_rotation(cx);
+        self.cancel_selection_move(cx);
         self.cancel_slider_preview(cx);
         let Some((width, height)) = self
             .active_document

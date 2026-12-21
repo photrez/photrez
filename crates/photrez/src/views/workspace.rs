@@ -124,6 +124,7 @@ pub(crate) fn render(
     gpu_present: Option<crate::display::gpu_viewport::GpuPresent>,
     camera: Option<Camera>,
     overlay: canvas_bridge::CanvasOverlay,
+    text_transform: Option<photrez_core::document::content::Transform2D>,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     checker: Rc<RefCell<CheckerCache>>,
     navigator_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -413,6 +414,7 @@ pub(crate) fn render(
                                                         canvas_image,
                                                         camera,
                                                         &canvas_bounds,
+                                                        text_transform.as_ref(),
                                                         cx,
                                                     ))
                                                 })
@@ -618,11 +620,32 @@ fn text_editor_overlay(
     canvas: &CanvasImage,
     camera: Option<Camera>,
     bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
+    layer_transform: Option<&photrez_core::document::content::Transform2D>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let mut left = 0.0f32;
     let mut top = 0.0f32;
     let mut zoom = 1.0f32;
+    let (scale_x, scale_y) = layer_transform
+        .map(|transform| {
+            (
+                transform.scale_x.abs() as f32,
+                transform.scale_y.abs() as f32,
+            )
+        })
+        .unwrap_or((1.0, 1.0));
+    let origin_doc = layer_transform
+        .map(|transform| {
+            crate::app::transform_geometry::layer_local_to_document(
+                0.0,
+                0.0,
+                transform,
+                f64::from(session.preview.0),
+                f64::from(session.preview.1),
+            )
+        })
+        .map(|point| (point.x, point.y))
+        .unwrap_or((session.doc_x, session.doc_y));
     if let Some(bounds) = bounds.get() {
         let (doc_w, doc_h) = canvas.dimensions();
         if let Some((page_x, page_y, page_w, _)) = canvas_bridge::camera_placement(
@@ -633,14 +656,14 @@ fn text_editor_overlay(
             camera,
         ) {
             zoom = page_w / doc_w as f32;
-            left = page_x + session.doc_x as f32 * zoom;
-            top = page_y + session.doc_y as f32 * zoom;
+            left = page_x + origin_doc.0 as f32 * zoom;
+            top = page_y + origin_doc.1 as f32 * zoom;
         }
     }
-    let font_size = (session.data.font_size as f32) * zoom;
-    let box_w = (session.preview.0 as f32) * zoom;
-    let box_h = (session.preview.1 as f32) * zoom;
-    let line_height = (session.data.line_height * session.data.font_size) as f32 * zoom;
+    let font_size = (session.data.font_size as f32) * zoom * scale_y;
+    let box_w = (session.preview.0 as f32) * zoom * scale_x;
+    let box_h = (session.preview.1 as f32) * zoom * scale_y;
+    let line_height = (session.data.line_height * session.data.font_size) as f32 * zoom * scale_y;
     let mut data = session.data.clone();
     data.content = session.content.clone();
     let lines = photrez_core::render::layout_text(&data, Some(crate::INTER)).unwrap_or_default();
@@ -665,9 +688,9 @@ fn text_editor_overlay(
             editor_children.push(
                 div()
                     .absolute()
-                    .left(px(x0 * zoom))
-                    .top(px(line.top * zoom))
-                    .w(px((x1 - x0).max(1.0) * zoom))
+                    .left(px(x0 * zoom * scale_x))
+                    .top(px(line.top * zoom * scale_y))
+                    .w(px((x1 - x0).max(1.0) * zoom * scale_x))
                     .h(px(line_height.max(1.0)))
                     .bg(color::ACCENT.opacity(0.3))
                     .into_any_element(),
@@ -677,8 +700,8 @@ fn text_editor_overlay(
     editor_children.push(
         div()
             .absolute()
-            .left(px(caret_x * zoom))
-            .top(px(caret_top * zoom))
+            .left(px(caret_x * zoom * scale_x))
+            .top(px(caret_top * zoom * scale_y))
             .w(px(1.5))
             .h(px(line_height.max(font_size).max(1.0)))
             .bg(color::ACCENT)

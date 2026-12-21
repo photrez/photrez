@@ -68,6 +68,12 @@ impl App {
                 true
             }
             "space" => {
+                if event.keystroke.modifiers.control
+                    || event.keystroke.modifiers.alt
+                    || event.keystroke.modifiers.platform
+                {
+                    return false;
+                }
                 self.state.update(cx, |state, _| {
                     if let Some(session) = state.rename_layer.as_mut() {
                         session.content.push(' ');

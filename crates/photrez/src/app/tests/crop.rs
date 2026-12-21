@@ -6601,7 +6601,6 @@ fn crop_cancels_a_pending_move_drag(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
-/// An open Crop Custom edit must not swallow window shortcuts.
 #[gpui_kit::test]
 fn switching_tools_after_a_crop_edit_keeps_zoom_and_undo_shortcuts(
     cx: &mut gpui_kit::TestAppContext,
@@ -6677,7 +6676,6 @@ fn switching_tools_after_a_crop_edit_keeps_zoom_and_undo_shortcuts(
     .expect("test window remains open");
 }
 
-/// The Ratio and Unit lists dismiss on a pick, a canvas click-away, and Escape.
 #[gpui_kit::test]
 fn crop_ratio_and_unit_lists_dismiss_on_pick_click_away_and_escape(
     cx: &mut gpui_kit::TestAppContext,

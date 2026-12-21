@@ -736,7 +736,6 @@ fn a_mid_loop_duplicate_failure_removes_seeded_buffers(cx: &mut gpui_kit::TestAp
     .expect("test window remains open");
 }
 
-/// A projected document with no selected layer refuses every pixel write.
 #[gpui_kit::test]
 fn pixel_writes_refuse_without_a_selected_layer(cx: &mut gpui_kit::TestAppContext) {
     use photrez_core::document::content::{SelectionShape, SelectionState};

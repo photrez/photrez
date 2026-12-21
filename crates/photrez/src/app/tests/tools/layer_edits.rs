@@ -963,7 +963,6 @@ fn text_size_default_tracks_the_canvas_until_the_user_overrides_it(
     .expect("test window remains open");
 }
 
-/// Lock Transparency keeps every destination alpha through an eraser stroke.
 #[gpui_kit::test]
 fn lock_transparency_keeps_the_eraser_alpha(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

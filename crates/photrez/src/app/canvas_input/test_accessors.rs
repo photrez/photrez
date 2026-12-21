@@ -142,7 +142,10 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn selection_drag_for_test(&self, cx: &gpui_kit::App) -> Option<[f64; 4]> {
-        self.state.read(cx).selection_drag
+        self.state
+            .read(cx)
+            .selection_drag
+            .map(|preview| preview.rect)
     }
 
     #[cfg(test)]

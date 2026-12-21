@@ -157,6 +157,14 @@ pub struct LayerFlags {
     pub is_text: bool,
 }
 
+/// The live selection preview: rect, rotation and shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectionDragPreview {
+    pub rect: [f64; 4],
+    pub angle: f64,
+    pub ellipse: bool,
+}
+
 /// What the transform rows show for the selected layer: position, rotation, its
 /// size in document pixels and the scale that produced that size. The size is
 /// the scaled frame, so a layer at half scale reads half its source width.
@@ -733,7 +741,7 @@ pub struct AppState {
     pub crop: CropState,
     /// The live selection marquee while a drag is in flight; the committed
     /// selection lives in core and is projected through the overlay builder.
-    pub selection_drag: Option<[f64; 4]>,
+    pub selection_drag: Option<SelectionDragPreview>,
     /// The open text editor, if any.
     pub text_edit: Option<TextEditSession>,
     /// The open layer-rename prompt, if any.

@@ -1179,6 +1179,16 @@ impl Render for App {
         let can_redo = self.can_redo_document(cx);
         let committed_selection = self.committed_selection();
         let transform_readout = self.transform_readout(cx);
+        let text_transform = self
+            .selected_layer_for_cursor(cx)
+            .ok()
+            .filter(|(_, layer)| {
+                matches!(
+                    layer.layer_type,
+                    photrez_core::document::content::LayerType::Text
+                )
+            })
+            .map(|(_, layer)| layer.transform);
         // One consent observation feeds both bars: sampling granted and
         // expired separately could mount Revoke and Renew together if the
         // deadline passes between the two calls.
@@ -1211,6 +1221,7 @@ impl Render for App {
             gpu_present,
             camera,
             overlay,
+            text_transform,
             Rc::clone(&self.canvas_bounds),
             Rc::clone(&self.checker_cache),
             Rc::clone(&self.navigator_bounds),
