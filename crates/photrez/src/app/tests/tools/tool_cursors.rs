@@ -1,9 +1,10 @@
 //! The native tool cursors: custom glyphs for Eyedropper and Bucket, system cursors elsewhere.
 
 use super::*;
+#[cfg(windows)]
+use crate::app::cursor::CURSOR_NOT_ALLOWED;
 use crate::app::cursor::{
-    CURSOR_CROSSHAIR, CURSOR_IBEAM, CURSOR_NOT_ALLOWED, TOOL_BUCKET, TOOL_EYEDROPPER,
-    take_tool_cursor_request_for_test,
+    CURSOR_CROSSHAIR, CURSOR_IBEAM, TOOL_BUCKET, TOOL_EYEDROPPER, take_tool_cursor_request_for_test,
 };
 
 fn hover_doc(
@@ -82,10 +83,18 @@ fn a_locked_layer_releases_the_bucket_cursor(cx: &mut gpui_kit::TestAppContext) 
         let (bounds, placement) = page(window, (400, 200));
         let _ = take_tool_cursor_request_for_test();
         hover_doc(window, cx, bounds, placement, (400, 200), 100.0, 50.0);
+        #[cfg(windows)]
         assert_eq!(
             take_tool_cursor_request_for_test(),
             Some(Some(CURSOR_NOT_ALLOWED)),
             "a locked layer keeps the not-allowed cursor"
+        );
+        // Other platforms have no native record for it and leave the fallback.
+        #[cfg(not(windows))]
+        assert_eq!(
+            take_tool_cursor_request_for_test(),
+            Some(None),
+            "a locked layer keeps the platform fallback"
         );
     })
     .expect("test window remains open");

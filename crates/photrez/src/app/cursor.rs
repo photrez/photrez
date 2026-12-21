@@ -425,12 +425,19 @@ pub(crate) const TOOL_BUCKET: u8 = 1;
 /// System cursors served through the same SetCursor path.
 pub(crate) const CURSOR_CROSSHAIR: u8 = 3;
 pub(crate) const CURSOR_IBEAM: u8 = 4;
+#[cfg(windows)]
 pub(crate) const CURSOR_OPEN_HAND: u8 = 5;
+#[cfg(windows)]
 pub(crate) const CURSOR_GRABBING: u8 = 6;
+#[cfg(windows)]
 pub(crate) const CURSOR_NOT_ALLOWED: u8 = 7;
+#[cfg(windows)]
 pub(crate) const CURSOR_RESIZE_NS: u8 = 8;
+#[cfg(windows)]
 pub(crate) const CURSOR_RESIZE_EW: u8 = 9;
+#[cfg(windows)]
 pub(crate) const CURSOR_RESIZE_NWSE: u8 = 10;
+#[cfg(windows)]
 pub(crate) const CURSOR_RESIZE_NESW: u8 = 11;
 #[cfg(windows)]
 pub(crate) const CURSOR_COUNT: usize = 12;
