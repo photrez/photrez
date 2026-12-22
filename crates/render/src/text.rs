@@ -875,6 +875,19 @@ mod tests {
             bitmap.width,
             bitmap.height
         );
+        // A right-to-left run puts its last caret at the left edge; the bound
+        // must still use the full shaped width.
+        let mut rtl = base_text();
+        rtl.content = format!("\u{202E}{}", "Ag ".repeat(20));
+        let bitmap = rasterize_text(&rtl, Some(TEST_FONT), 1.0).expect("rtl text rasterizes");
+        let (bound_w, bound_h) =
+            text_bitmap_dimensions_bound(&rtl, Some(TEST_FONT)).expect("bound");
+        assert!(
+            bound_w >= bitmap.width && bound_h >= bitmap.height,
+            "rtl: bound {bound_w}x{bound_h} must cover {}x{}",
+            bitmap.width,
+            bitmap.height
+        );
     }
 
     fn advanced_params(name: &str) -> (TextData, f64) {
@@ -2147,7 +2160,7 @@ pub(crate) fn text_bitmap_dimensions_bound(
     let line_height_px = (data.line_height * data.font_size) as f32;
     let mut layout_width = lines
         .iter()
-        .filter_map(|line| line.carets.last())
+        .flat_map(|line| line.carets.iter())
         .map(|(_, x)| *x)
         .fold(0.0f32, f32::max);
     if data.box_mode == TextBoxMode::Area {

@@ -552,70 +552,74 @@ impl App {
     }
 
     fn clear_selection_pixels(&mut self, cut: bool, cx: &mut Context<Self>) -> Result<(), String> {
-        // Read the fill colour and version before the target borrow.
+        // Read the fill colour before `selection_target` takes its mutable borrow.
         let background = self.state.read(cx).bg_color;
-        let version = self
-            .active_document
-            .as_ref()
-            .and_then(|active| self.sessions.get(&active.doc_id))
-            .map(|session| session.loaded_document().document.history_version())
-            .unwrap_or_default();
-        let (snapshot, mask, x0, y0, region_w, region_h, replacement) = {
-            let SelectionTarget {
-                doc_id,
-                layer,
-                canonical,
-                mask,
-            } = self.selection_target(false, cx)?;
-            if layer.lock_transparency == Some(true) {
-                return Err(crate::i18n::t("status.toolTips.transparencyProtected"));
-            }
-            // The Background has no transparency to cut: deleting fills the swatch.
-            let replacement = if layer.is_background == Some(true) {
-                [background[0], background[1], background[2], 255]
-            } else {
-                [0, 0, 0, 0]
-            };
-            let (x0, y0, x1, y1) = mask.window(canonical.width, canonical.height);
-            let snapshot = crate::app::heavy_ops::PaintSnapshot {
-                doc_id,
-                layer_id: layer.id.clone(),
-                version,
-                epoch: canonical.epoch(),
-                state: canonical.current_state(),
-                width: canonical.width,
-                height: canonical.height,
-                transform: layer.transform.clone(),
-                lock_transparency: false,
-            };
-            (snapshot, mask, x0, y0, x1 - x0, y1 - y0, replacement)
+        let SelectionTarget {
+            doc_id,
+            layer,
+            canonical,
+            mask,
+        } = self.selection_target(false, cx)?;
+        if layer.lock_transparency == Some(true) {
+            return Err(crate::i18n::t("status.toolTips.transparencyProtected"));
+        }
+        // The Background has no transparency to cut: deleting fills the swatch.
+        let replacement = if layer.is_background == Some(true) {
+            [background[0], background[1], background[2], 255]
+        } else {
+            [0, 0, 0, 0]
         };
-        let label = if cut { "Cut" } else { "Delete Selection" };
-        self.apply_paint_snapshot(
-            snapshot,
-            label,
-            move |snapshot, base| {
-                let width = snapshot.width as usize;
-                let mut filled = base.to_vec();
+        let (x0, y0, x1, y1) = mask.window(canonical.width, canonical.height);
+        let region_w = (x1 - x0) as usize;
+        let region_h = (y1 - y0) as usize;
+        let mut pixels = canonical.read_region(x0, y0, x1 - x0, y1 - y0);
+        let changed = photrez_core::raster::parallel::map_row_bands(
+            &mut pixels,
+            region_w * 4,
+            |first_row, band| {
                 let mut changed = false;
-                for row in 0..region_h {
-                    let gy = y0 + row;
+                for (row, row_data) in band.chunks_mut(region_w * 4).enumerate() {
+                    let gy = y0 + (first_row + row) as u32;
                     for col in 0..region_w {
-                        let gx = x0 + col;
+                        let gx = x0 + col as u32;
                         if !mask.covers(gx, gy) {
                             continue;
                         }
-                        let index = (gy as usize * width + gx as usize) * 4;
-                        if filled[index..index + 4] != replacement {
-                            filled[index..index + 4].copy_from_slice(&replacement);
+                        let index = col * 4;
+                        if row_data[index..index + 4] != replacement {
+                            row_data[index..index + 4].copy_from_slice(&replacement);
                             changed = true;
                         }
                     }
                 }
-                changed.then_some(filled)
+                changed
             },
-            cx,
-        )
+        );
+        let changed = changed.into_iter().any(|changed| changed);
+        if !changed {
+            return Err("the selection contains no opaque pixels".to_string());
+        }
+        let written = self
+            .sessions
+            .get_mut(&doc_id)
+            .ok_or_else(|| "active session is missing".to_string())?
+            .loaded_document_mut()
+            .document
+            .write_region(&layer.id, x0 as i64, y0 as i64, region_w, region_h, pixels)
+            .ok_or_else(|| "pixel region write was refused".to_string())?;
+        let _ = written;
+        self.sessions
+            .mark_history_dirty(&doc_id)
+            .map_err(|error| format!("dirty state failed: {error:?}"))?;
+        if let Some(session) = self.sessions.get_mut(&doc_id) {
+            session
+                .loaded_document_mut()
+                .document
+                .set_history_label(if cut { "Cut" } else { "Delete Selection" });
+        }
+        self.refresh_after_edit(cx)?;
+        self.refresh_layer_thumbs(&doc_id);
+        Ok(())
     }
 
     pub(crate) fn paste_selection(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
