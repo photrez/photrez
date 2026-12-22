@@ -102,6 +102,10 @@ impl App {
         _: &LayersPanelSelectAll,
         cx: &mut Context<Self>,
     ) {
+        if self.state.read(cx).rename_layer.is_some() {
+            cx.stop_propagation();
+            return;
+        }
         if self.state.read(cx).layer_tab != LayerTab::Layers {
             return;
         }
@@ -121,6 +125,10 @@ impl App {
     }
 
     fn move_row_focus(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        if self.state.read(cx).rename_layer.is_some() {
+            cx.stop_propagation();
+            return;
+        }
         if self.state.read(cx).layer_tab != LayerTab::Layers {
             return;
         }
@@ -175,6 +183,11 @@ impl App {
     }
 
     fn toggle_active_row_visibility(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).rename_layer.is_some() {
+            cx.stop_propagation();
+            self.commit_rename_layer_reporting(cx);
+            return;
+        }
         if self.state.read(cx).layer_tab != LayerTab::Layers {
             return;
         }
@@ -185,6 +198,11 @@ impl App {
     }
 
     fn toggle_active_row_lock(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).rename_layer.is_some() {
+            cx.stop_propagation();
+            self.rename_type(" ", cx);
+            return;
+        }
         if self.state.read(cx).layer_tab != LayerTab::Layers {
             return;
         }

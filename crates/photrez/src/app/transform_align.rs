@@ -50,16 +50,16 @@ impl App {
             }
             // Frame size covers shape rectangles and text ink, not the bitmap size.
             let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(layer);
-            let layer_w = (frame_w * layer.transform.scale_x).round();
-            let layer_h = (frame_h * layer.transform.scale_y).round();
+            let (aabb_x, aabb_y, aabb_w, aabb_h) =
+                crate::app::transform_geometry::layer_aabb(&layer.transform, frame_w, frame_h);
             let (mut x, mut y) = (layer.transform.x, layer.transform.y);
             match mode {
-                0 => x = 0.0,
-                1 => x = ((doc_w - layer_w) / 2.0).round(),
-                2 => x = doc_w - layer_w,
-                3 => y = 0.0,
-                4 => y = ((doc_h - layer_h) / 2.0).round(),
-                5 => y = doc_h - layer_h,
+                0 => x -= aabb_x,
+                1 => x += ((doc_w - aabb_w) / 2.0 - aabb_x).round(),
+                2 => x += doc_w - (aabb_x + aabb_w),
+                3 => y -= aabb_y,
+                4 => y += ((doc_h - aabb_h) / 2.0 - aabb_y).round(),
+                5 => y += doc_h - (aabb_y + aabb_h),
                 _ => {}
             }
             if x != layer.transform.x || y != layer.transform.y {

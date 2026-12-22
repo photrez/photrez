@@ -6,8 +6,7 @@ use super::*;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
-/// Resting crop bar: `cropMode="free"` → ratio reads "Free"; both `Delete` and
-/// `Fill BG` ship checked; the fill colour block is visible (`fill_enabled`).
+/// Resting crop bar: ratio Free, `Delete` and `Fill BG` checked, fill swatch visible.
 pub fn crop_params() -> CropParams {
     CropParams {
         pill_label: PILL_LABEL_CROP_KEY,
@@ -25,16 +24,7 @@ pub fn crop_params() -> CropParams {
     }
 }
 
-/// The `Crop` variant — at the resting 781px capture.
-///
-/// The ratio mode rests on `"free"`, the ratio dropdown is closed, and
-/// `fill_enabled` is true. Straighten, rotation, guide, and Classic controls move
-/// into More when the bar overflows.
-/// Element order reads, line-for-line:
-///
-/// `pill` ⟵ `Divider` ⟵ `Aspect Ratio: Free` ⟵ `Divider` ⟵ `Delete` ⟵
-/// `Fill BG` ⟵ `white swatch + Use BG` ⟵ `Divider` ⟵ straighten, rotation,
-/// guides, and Classic controls (inline or in More) ⟵ `Divider` ⟵ `Cancel` ⟵ `Apply`.
+/// The `Crop` variant at rest: pill, ratio, Delete/Fill, straighten group, pinned actions.
 pub(super) fn crop_items(
     state: &gpui_kit::Entity<AppState>,
     row: Div,
@@ -59,6 +49,7 @@ pub(super) fn crop_items(
         edit,
         edit_custom,
         field,
+        has_frame,
     ) = {
         let s = state.read(cx);
         (
@@ -79,6 +70,7 @@ pub(super) fn crop_items(
             s.crop.edit.clone(),
             s.crop.edit_field == crate::crop_geometry::CropField::Custom,
             s.crop.size_field,
+            s.crop.rect.is_some(),
         )
     };
     let custom_active = mode == crate::crop_aspect::CropMode::Ratio
@@ -91,8 +83,12 @@ pub(super) fn crop_items(
         let s = state.read(cx);
         (s.bounds.crop_ratio.clone(), s.bounds.crop_unit.clone())
     };
+    // The main crop group needs 880px, Classic joins at 960 and Angle at 1000.
+    let inline_controls = show_main_controls();
+    let classic_inline = bar_fits(960.0);
+    let angle_inline = bar_fits(1000.0);
     let p = crop_params();
-    let row = row
+    let mut row = row
         .child(tool_pill(
             icons::with_stroke(icons::CROP, STROKE_PILL),
             String::from(t!(p.pill_label)),
@@ -100,10 +96,13 @@ pub(super) fn crop_items(
         .child(divider())
         .child(crop_ratio_control(
             &String::from(t!(p.ratio_prefix)),
-            mode,
-            aspect,
-            &recents,
-            ratio_open,
+            RatioMenu {
+                mode,
+                aspect,
+                recents: recents.clone(),
+                open: ratio_open,
+                has_frame,
+            },
             ratio_bounds,
             cx,
         ))
@@ -126,13 +125,14 @@ pub(super) fn crop_items(
                 !edit_custom,
                 field,
                 unit_bounds,
+                state.read(cx).focus.crop_unit.clone(),
                 cx,
             ))
         })
         .child(divider())
         .child(option_checkbox_action(
             p.delete_id,
-            p.delete_label,
+            p.delete_label.to_string(),
             delete_checked,
             None,
             cx,
@@ -140,7 +140,7 @@ pub(super) fn crop_items(
         ))
         .child(option_checkbox_action(
             p.fill_id,
-            p.fill_label,
+            p.fill_label.to_string(),
             fill_checked,
             None,
             cx,
@@ -148,36 +148,47 @@ pub(super) fn crop_items(
         ))
         .child(crop_fill_swatch_group(fill_checked, bg_color, cx))
         .child(divider())
-        .when(show_main_controls(), |row| {
+        .when(inline_controls, |row| {
             row.child(crop_straighten_control(state, false, cx))
                 .child(crop_rotation_control(false, cx))
                 .child(divider())
                 .child(crop_guide_control(state, guides, false, cx))
-                .child(divider())
-                .child(crop_classic_toggle(
-                    interaction == crate::crop_geometry::CropInteraction::Classic,
-                    cx,
-                ))
         })
-        .child(divider())
-        .child(cancel_button(cx))
-        .child(apply_button(cx));
-    if show_more_dropdown() && !show_main_controls() {
-        *more = Some(more_dropdown_overflow(
-            more_open,
-            state,
-            cx,
-            gpui_kit::base::v_flex()
-                .gap(px(ITEM_GAP))
+        .when(classic_inline, |row| {
+            row.child(divider()).child(crop_classic_toggle(
+                state,
+                interaction == crate::crop_geometry::CropInteraction::Classic,
+                cx,
+            ))
+        })
+        .when(angle_inline, |row| {
+            row.child(divider()).child(crop_angle_field(state, cx))
+        });
+    if !inline_controls || !classic_inline || !angle_inline {
+        let mut body = gpui_kit::base::v_flex().gap(px(ITEM_GAP));
+        if !inline_controls {
+            body = body
                 .child(crop_straighten_control(state, true, cx))
-                .child(crop_angle_field(state, cx))
                 .child(crop_rotation_control(true, cx))
-                .child(crop_guide_control(state, guides, true, cx))
-                .child(crop_classic_toggle(
-                    interaction == crate::crop_geometry::CropInteraction::Classic,
-                    cx,
-                )),
-        ));
+                .child(crop_guide_control(state, guides, true, cx));
+        }
+        if !classic_inline {
+            body = body.child(crop_classic_toggle(
+                state,
+                interaction == crate::crop_geometry::CropInteraction::Classic,
+                cx,
+            ));
+        }
+        if !angle_inline {
+            body = body.child(crop_angle_field(state, cx));
+        }
+        *more = Some(more_dropdown_overflow(more_open, state, cx, body));
+    }
+    if !crop_actions_pinned(state.read(cx)) {
+        row = row
+            .child(divider())
+            .child(cancel_button(cx))
+            .child(apply_button(cx));
     }
     row
 }
@@ -205,30 +216,72 @@ fn crop_guide_control(
         .iter()
         .position(|guide| *guide == selected)
         .unwrap_or(0);
-    let trigger = Button::new("crop-guide")
-        .xsmall()
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .color(color::FIELD)
-                .foreground(ZINC)
-                .hover(color::FIELD)
-                .active(color::FIELD),
-        )
+    let trigger = h_flex()
+        .id("crop-guide")
+        .test_support()
         .h(px(CTRL_H))
-        .px(px(PILL_PX))
-        .rounded(px(RADIUS_SM))
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(GAP))
+        .rounded(px(RADIUS))
         .border_1()
         .border_color(color::BORDER)
         .bg(color::FIELD)
-        .text_color(ZINC)
-        .label(label.clone())
-        .accessibility_label(label)
-        .when(full_width, |button| button.w_full())
+        .px(px(PILL_PX))
+        .text_size(px(TEXT_SM))
+        .font_weight(FontWeight(600.))
+        .text_color(color::TEXT)
+        .hover(|style| style.bg(crate::components::ui::HOVER_FILL))
+        .when(full_width, |el| el.w_full().justify_between())
+        .aria_label(label.clone())
+        .tab_index(0)
+        .on_key_down(
+            cx.listener(move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if open {
+                    match key {
+                        "down" => {
+                            cx.stop_propagation();
+                            app.select_arrow(1, cx);
+                        }
+                        "up" => {
+                            cx.stop_propagation();
+                            app.select_arrow(-1, cx);
+                        }
+                        "enter" => {
+                            cx.stop_propagation();
+                            app.select_confirm(cx);
+                        }
+                        "escape" => {
+                            cx.stop_propagation();
+                            app.close_select(cx);
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                if matches!(key, "enter" | "space") {
+                    cx.stop_propagation();
+                    app.toggle_select("crop-guide", active, CropGuides::ALL.len(), window, cx);
+                }
+            }),
+        )
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
                 app.toggle_select("crop-guide", active, CropGuides::ALL.len(), window, cx);
             }),
+        )
+        .child(label)
+        .child(
+            Icon::default()
+                .data(icons::with_stroke(icons::CHEVRON_DOWN, 1.75))
+                .size(px(ICON_SM))
+                .text_color(color::TEXT_DIM),
         );
+    let trigger = match state.read(cx).focus.crop_guide.clone() {
+        Some(handle) => ui::tabbable_focus(trigger, &handle),
+        None => trigger,
+    };
     let mut wrapper = div().relative().flex_shrink_0().child(trigger);
     if open {
         let options: Vec<String> = CropGuides::ALL
@@ -262,24 +315,29 @@ fn crop_guide_label_key(guide: crate::crop_geometry::CropGuides) -> &'static str
 }
 
 fn crop_classic_toggle(
+    state: &gpui_kit::Entity<AppState>,
     checked: bool,
     cx: &Context<crate::app::App>,
-) -> gpui_kit::component::checkbox::Checkbox {
-    gpui_kit::component::checkbox::Checkbox::new("crop-classic")
-        .small()
-        .checked(checked)
-        .label(String::from(t!("crop.classicCrop")))
-        .tooltip(String::from(t!("tools.options.classicCropTip")))
-        .on_change(cx.listener(|app, checked, _window, cx| {
+) -> impl IntoElement {
+    let label = String::from(t!("crop.classicCrop"));
+    let focus = state.read(cx).focus.crop_classic.clone();
+    tooltip(
+        state,
+        "crop-classic",
+        String::from(t!("tools.options.classicCropTip")),
+        None,
+        cx,
+        option_checkbox_action("crop-classic", label, checked, focus, cx, move |app, cx| {
             app.set_crop_interaction(
-                if *checked {
-                    crate::crop_geometry::CropInteraction::Classic
-                } else {
+                if checked {
                     crate::crop_geometry::CropInteraction::Modern
+                } else {
+                    crate::crop_geometry::CropInteraction::Classic
                 },
                 cx,
             );
-        }))
+        }),
+    )
 }
 
 fn crop_straighten_control(
@@ -297,7 +355,7 @@ fn crop_straighten_control(
         )
     };
     let position = (((rotation + 45.0) / 90.0).clamp(0.0, 1.0) * 100.0) as f32;
-    let fill = (rotation / 45.0 * 100.0) as f32;
+    let fill = (rotation / 45.0 * 100.0).clamp(-100.0, 100.0) as f32;
     let app = cx.entity().downgrade();
     let track = h_flex()
         .id("opt-crop-straighten")
@@ -353,7 +411,7 @@ fn crop_straighten_control(
         .id("opt-crop-straighten-value")
         .w(px(34.0))
         .text_size(px(TEXT_XS))
-        .text_color(ZINC)
+        .text_color(color::TEXT_DIM)
         .child(format!("{rotation:.1}°"));
 
     if full_width {
@@ -375,7 +433,7 @@ fn crop_straighten_control(
             .child(
                 div()
                     .text_size(px(TEXT_XS))
-                    .text_color(ZINC)
+                    .text_color(color::TEXT_DIM)
                     .child(String::from(t!("crop.straighten"))),
             )
             .child(slider)
@@ -457,17 +515,17 @@ fn crop_rotation_button(
         .xsmall()
         .custom(
             ButtonCustomVariant::new(cx)
-                .color(color::FIELD)
-                .foreground(ZINC)
-                .hover(color::FIELD)
-                .active(color::FIELD),
+                .color(hsla(0.0, 0.0, 0.0, 0.0))
+                .foreground(color::TEXT_DIM)
+                .hover(color::WHITE_5)
+                .active(color::WHITE_10),
         )
         .h(px(if full_width { 26.0 } else { CTRL_H }))
         .child(
             Icon::default()
                 .data(icons::with_stroke(icon, STROKE_PILL))
                 .size(px(ICON_MD))
-                .text_color(ZINC),
+                .text_color(color::TEXT_DIM),
         )
         .accessibility_label(label.clone())
         .tooltip(label)
@@ -484,18 +542,24 @@ fn crop_rotation_button(
     button
 }
 
-/// The `Aspect Ratio` button plus its inline list: lock the current
-/// shape, the three recents, Free / Custom / Size, then the preset list.
+/// The ratio menu's live state.
+pub(super) struct RatioMenu {
+    pub mode: crate::crop_aspect::CropMode,
+    pub aspect: Option<(u32, u32)>,
+    pub recents: Vec<(u32, u32)>,
+    pub open: bool,
+    pub has_frame: bool,
+}
+
+/// The `Aspect Ratio` trigger plus its list: lock, recents, Free/Custom/Size, presets.
 pub(super) fn crop_ratio_control(
     prefix: &str,
-    mode: crate::crop_aspect::CropMode,
-    aspect: Option<(u32, u32)>,
-    recents: &[(u32, u32)],
-    open: bool,
+    menu: RatioMenu,
     bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     use crate::crop_aspect::ratio_label;
+    let (mode, aspect, open) = (menu.mode, menu.aspect, menu.open);
 
     let trigger = h_flex()
         .id("crop-ratio")
@@ -517,7 +581,11 @@ pub(super) fn crop_ratio_control(
         }))
         .child(
             h_flex()
-                .child(div().text_color(ZINC).child(format!("{prefix}: ")))
+                .child(
+                    div()
+                        .text_color(color::TEXT_DIM)
+                        .child(format!("{prefix}: ")),
+                )
                 .child(
                     div()
                         .font_weight(FontWeight(600.))
@@ -528,11 +596,11 @@ pub(super) fn crop_ratio_control(
                     Icon::default()
                         .data(icons::with_stroke(icons::CHEVRON_DOWN, 1.75))
                         .size(px(ICON_SM))
-                        .text_color(ZINC),
+                        .text_color(color::TEXT_DIM),
                 ),
         );
 
-    let panel = crop_ratio_list(mode, aspect, recents, cx);
+    let panel = crop_ratio_list(menu, cx);
 
     div()
         .relative()
@@ -549,13 +617,15 @@ pub(super) fn crop_ratio_control(
         })
 }
 
-pub(super) fn crop_ratio_list(
-    mode: crate::crop_aspect::CropMode,
-    aspect: Option<(u32, u32)>,
-    recents: &[(u32, u32)],
-    cx: &Context<crate::app::App>,
-) -> impl IntoElement {
+pub(super) fn crop_ratio_list(menu: RatioMenu, cx: &Context<crate::app::App>) -> impl IntoElement {
     use crate::crop_aspect::{CROP_PRESETS, CropMode};
+    let RatioMenu {
+        mode,
+        aspect,
+        recents,
+        has_frame,
+        ..
+    } = menu;
     let custom_active = mode == CropMode::Ratio
         && aspect.is_some_and(|a| !CROP_PRESETS.iter().any(|(p, _)| *p == a));
     let mut panel = gpui_kit::base::v_flex()
@@ -575,7 +645,7 @@ pub(super) fn crop_ratio_list(
             Some(icons::LOCK),
             "Lock Current Shape",
             false,
-            mode == CropMode::Free,
+            mode == CropMode::Free && has_frame,
             cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
                 app.crop_lock_shape(cx);
@@ -683,7 +753,11 @@ pub(super) fn crop_ratio_action_row(
         .px(px(12.0))
         .py(px(6.0))
         .text_size(px(11.5))
-        .text_color(if active { color::WHITE } else { ZINC })
+        .text_color(if active {
+            color::WHITE
+        } else {
+            color::TEXT_DIM
+        })
         .font_weight(if active {
             FontWeight(600.)
         } else {
@@ -699,7 +773,11 @@ pub(super) fn crop_ratio_action_row(
             Icon::default()
                 .data(icon)
                 .size(px(ICON_SM))
-                .text_color(if active { color::ACCENT } else { ZINC }),
+                .text_color(if active {
+                    color::ACCENT
+                } else {
+                    color::TEXT_DIM
+                }),
         );
     }
     row = row.child(div().child(label.to_string()));
@@ -789,9 +867,7 @@ pub(super) fn crop_custom_fields(
         ))
 }
 
-/// The Size fields: W/H with the unit as suffix, a swap button and the unit
-/// list (expanded inline, like the language list in Settings).
-// Separate field and geometry inputs mirror the two rendered size fields.
+/// The Size fields: W/H with the unit suffix, a swap button and the unit list.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn crop_size_fields(
     w: &str,
@@ -802,6 +878,7 @@ pub(super) fn crop_size_fields(
     editing_size: bool,
     field: usize,
     bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    unit_focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let w_text = if editing_size && edit.is_some() && field == 0 {
@@ -861,8 +938,8 @@ pub(super) fn crop_size_fields(
                 div()
                     .relative()
                     .flex_shrink_0()
-                    .child(
-                        h_flex()
+                    .child({
+                        let trigger = h_flex()
                             .id("crop-size-unit")
                             .test_support()
                             .h(px(CTRL_H))
@@ -876,13 +953,33 @@ pub(super) fn crop_size_fields(
                             .px(px(PILL_PX))
                             .text_size(px(TEXT_SM))
                             .font_weight(FontWeight(600.))
-                            .text_color(color::WHITE)
+                            .text_color(color::TEXT)
+                            .hover(|style| style.bg(crate::components::ui::HOVER_FILL))
+                            .tab_index(0)
+                            .on_key_down(cx.listener(
+                                |app, event: &gpui_kit::KeyDownEvent, _window, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        cx.stop_propagation();
+                                        app.toggle_crop_unit(cx);
+                                    }
+                                },
+                            ))
                             .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                                 cx.stop_propagation();
                                 app.toggle_crop_unit(cx);
                             }))
-                            .child(unit.label().to_string()),
-                    )
+                            .child(unit.label().to_string())
+                            .child(
+                                Icon::default()
+                                    .data(icons::with_stroke(icons::CHEVRON_DOWN, 1.75))
+                                    .size(px(ICON_SM))
+                                    .text_color(color::TEXT_DIM),
+                            );
+                        match unit_focus {
+                            Some(handle) => ui::tabbable_focus(trigger, &handle),
+                            None => trigger,
+                        }
+                    })
                     .when(unit_open, |el| {
                         el.child(gpui_kit::deferred(
                             div()
@@ -897,44 +994,27 @@ pub(super) fn crop_size_fields(
 }
 
 pub(super) fn crop_edit_field(
-    id: &str,
+    id: &'static str,
     label: &str,
     value: &str,
-    suffix: &str,
+    suffix: &'static str,
     cx: &Context<crate::app::App>,
     field: usize,
     custom: bool,
 ) -> impl IntoElement {
-    let mut el = h_flex()
-        .id(id.to_string())
-        .test_support()
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(GAP))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::FIELD)
-        .px(px(PILL_PX))
-        .text_size(px(TEXT_SM))
-        .on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                cx.stop_propagation();
-                app.crop_begin_edit(field, custom, cx);
-            }),
-        )
-        .child(div().text_color(ZINC).child(label.to_string()))
-        .child(
-            div()
-                .font_weight(FontWeight(600.))
-                .text_color(color::WHITE)
-                .child(value.to_string()),
-        );
-    if !suffix.is_empty() {
-        el = el.child(div().text_color(ZINC).child(suffix.to_string()));
-    }
-    el
+    numeric_field(
+        id,
+        label.to_string(),
+        FieldWidth::Whole(FIELD_W_WH),
+        value.to_string(),
+        suffix,
+        None,
+        None,
+        move |app, _id, _window, cx| {
+            app.crop_begin_edit(field, custom, cx);
+        },
+        cx,
+    )
 }
 
 pub(super) fn crop_unit_list(

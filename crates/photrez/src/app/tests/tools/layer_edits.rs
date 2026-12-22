@@ -505,7 +505,8 @@ fn properties_reset_ignores_a_locked_layer(cx: &mut gpui_kit::TestAppContext) {
 #[gpui_kit::test]
 fn text_option_bar_edits_the_selected_layer_and_syncs_defaults(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    // Wide enough that the text bar keeps every control inline.
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1600.0);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Text, 1.0);
         window.render_frame(cx);
@@ -695,10 +696,8 @@ fn text_stroke_popover_edits_the_layer_and_the_next_text_defaults(
     use photrez_core::document::layer_params::TextStrokeAlign;
 
     let directory = TestDirectory::new();
-    // The 1920x1080 client at 125% scaling gives a 1536 px layout width: the
-    // only width at which the option-bar geometry lays every text control in
-    // reach.
-    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1536.0);
+    // Wide enough that the option bar lays every text control in reach.
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1600.0);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Text, 1.0);
         window.render_frame(cx);

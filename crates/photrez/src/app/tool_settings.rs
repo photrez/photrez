@@ -744,7 +744,8 @@ impl App {
 
     /// The text bar's edit mode: a text layer is selected.
     fn is_text_layer_selected(&self, cx: &Context<Self>) -> bool {
-        self.state.read(cx).selected_layer_type.as_deref() == Some("text")
+        let state = self.state.read(cx);
+        !state.selected_layers.is_empty() && state.selected_layer_type.as_deref() == Some("text")
     }
 
     /// Edits the selected text layer and syncs the next-text defaults.
@@ -805,6 +806,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |state, _| {
+            state.text_font_family = data.font_family.clone();
             state.text_font_size = data.font_size;
             state.text_font_weight = data.font_weight;
             state.text_italic =
@@ -971,6 +973,28 @@ impl App {
         });
         self.refresh_text_preview(cx);
         cx.notify();
+    }
+
+    /// Font family from the bar or inspector: defaults, live session and committed layer.
+    pub(crate) fn set_text_font_family(
+        &mut self,
+        family: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.state.update(cx, |state, _| {
+            state.text_font_family = family.clone();
+        });
+        if self.is_text_layer_selected(cx) {
+            return self.edit_selected_text(cx, |data| data.font_family = family);
+        }
+        self.state.update(cx, |state, _| {
+            if let Some(session) = state.text_edit.as_mut() {
+                session.data.font_family = family.clone();
+            }
+        });
+        self.refresh_text_preview(cx);
+        cx.notify();
+        Ok(())
     }
 
     pub(crate) fn toggle_text_italic(&mut self, cx: &mut Context<Self>) -> Result<(), String> {

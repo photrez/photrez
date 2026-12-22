@@ -19,7 +19,9 @@ mod test_input;
 pub use input::{RenderInput, RenderLayerPixels, RenderLayerRegion, RenderLayerTiles};
 #[doc(hidden)]
 pub use text::reset_font_cache_for_test;
-pub use text::{MAX_GLYPH_FONT_PX, TextLineMetrics, layout_text, layout_text_scaled};
+pub use text::{
+    MAX_GLYPH_FONT_PX, TextLineMetrics, available_font_families, layout_text, layout_text_scaled,
+};
 
 /// Rasterize one text layer for the editor's live typing preview.
 ///

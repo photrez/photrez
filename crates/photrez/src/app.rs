@@ -79,7 +79,7 @@ mod startup;
 mod status;
 mod tab_hover;
 mod test_accessors;
-mod text;
+pub(crate) mod text;
 mod toasts;
 pub(crate) mod tool_settings;
 mod tooltips;
@@ -218,8 +218,6 @@ pub fn load_fonts(cx: &mut gpui_kit::App) {
 pub struct App {
     pub(crate) state: Entity<AppState>,
     canvas_focus_handle: gpui_kit::FocusHandle,
-    /// Focus target for the layer-rename prompt.
-    rename_focus: gpui_kit::FocusHandle,
     /// Focus target for the Resize Canvas prompt.
     resize_focus: gpui_kit::FocusHandle,
     /// Focus target for the New Document dialog's form keys.
@@ -477,6 +475,8 @@ pub struct App {
     /// property; a pending brightness drag must still commit on release.
     slider_drag_opacity: bool,
     crop_straighten_document_id: Option<String>,
+    /// A straighten drag already pushed its one history snapshot.
+    crop_straighten_history_taken: bool,
     #[cfg(feature = "input-measurement")]
     measurement: measurement::InputMeasurement,
     /// A non-brush pointer drag waiting for pointer-up.
@@ -1247,7 +1247,6 @@ impl Render for App {
             &self.canvas_focus_handle,
             &self.layers_tab_focus,
             &self.history_tab_focus,
-            &self.rename_focus,
             &self.resize_focus,
             &self.new_document_focus,
             &self.dialog_focus,

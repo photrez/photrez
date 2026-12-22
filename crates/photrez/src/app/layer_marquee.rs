@@ -93,28 +93,39 @@ impl App {
             state.selected_layers = selected;
             state.multi_bounds = multi_bounds;
         });
+        self.commit_text_edit_if_selection_left(cx);
         cx.notify();
     }
 
-    /// Release handler: a sub-threshold, non-additive press counts as a
-    /// "click on empty canvas" and deselects every layer row.
+    /// Release: a sub-threshold press with nothing selected falls back to the locked Background, else deselects.
     pub(crate) fn finish_move_marquee(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.move_marquee.take() else {
             return;
         };
         if !session.exceeded && !session.additive {
-            self.state.update(cx, |state, _| {
-                let paint_target = state
-                    .layers
-                    .iter()
-                    .find(|row| row.id == state.selected_layer)
-                    .and_then(|row| row.core_id.clone());
-                state.paint_target_core_id = paint_target.or(state.paint_target_core_id.clone());
-                state.selected_layers.clear();
-                state.selected_layer = 0;
-                state.multi_bounds = None;
-            });
-            cx.notify();
+            let background_row = if session.initial_selection.is_empty() {
+                self.background_layer_id().and_then(|core_id| {
+                    self.state
+                        .read(cx)
+                        .layers
+                        .iter()
+                        .find(|row| row.core_id.as_deref() == Some(core_id.as_str()))
+                        .map(|row| row.id)
+                })
+            } else {
+                None
+            };
+            if let Some(row) = background_row {
+                self.state.update(cx, |state, _| {
+                    state.selected_layers = vec![row];
+                    state.selected_layer = row;
+                    state.multi_bounds = None;
+                });
+                self.project_layers(cx);
+                cx.notify();
+            } else {
+                self.deselect_all_layers(cx);
+            }
         }
         self.sync_marquee_primary(cx);
     }
@@ -133,6 +144,7 @@ impl App {
             state.selected_layers = session.initial_selection;
             state.multi_bounds = multi_bounds;
         });
+        self.commit_text_edit_if_selection_left(cx);
         self.sync_marquee_primary(cx);
         cx.notify();
     }

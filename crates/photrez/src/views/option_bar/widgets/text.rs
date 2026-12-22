@@ -5,97 +5,70 @@ const BOX_MODE_AREA: &str = "Fixed Box"; // i18n-exempt: not in catalog
 
 // ── Text ───────────────────────────────────────────────────────────────────────
 
-/// The text bar's font-family trigger; the stack is fixed, so it is read-only.
-pub(in super::super) fn font_family_button() -> impl IntoElement {
-    div()
-        .id("opt-font-family")
-        .test_support()
-        .h(px(CTRL_H))
+/// The text bar's font-family trigger over the system plus bundled families.
+pub(in super::super) fn font_family_button(
+    state: &gpui_kit::Entity<AppState>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let families = crate::app::text::font_families();
+    let (family, open, cursor) = {
+        let s = state.read(cx);
+        let projected = if s.selected_layers.is_empty() {
+            None
+        } else {
+            s.selected_text_font_family.clone()
+        };
+        (
+            projected.unwrap_or_else(|| s.text_font_family.clone()),
+            s.open_select == Some("opt-font-family"),
+            s.select_cursor,
+        )
+    };
+    let active = families
+        .iter()
+        .position(|candidate| candidate == &family)
+        .unwrap_or(0);
+    let select = live_select_owned(
+        "opt-font-family",
+        family,
+        families.to_vec(),
+        if open { cursor } else { active },
+        open,
+        state.read(cx).bounds.select_panel.clone(),
+        cx,
+    );
+    h_flex()
         .flex_shrink_0()
-        .h_flex()
         .items_center()
         .gap(px(GAP))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::FIELD)
-        .px(px(PILL_PX))
-        .text_size(px(TEXT_SM))
-        .font_weight(FontWeight(500.))
-        .opacity(0.55)
         .child(
             div()
                 .text_size(px(TEXT_13))
                 .font_weight(FontWeight(700.))
                 .text_color(color::ACCENT)
-                .font_family("Arial") // i18n-exempt: technical token
                 .child("Aa"), // i18n-exempt: glyph or symbol
         )
-        .child(
-            div()
-                .font_family("Arial") // i18n-exempt: technical token
-                .text_color(color::WHITE)
-                .child("Arial"), // i18n-exempt: technical token
-        )
+        .child(select)
 }
 
-/// The text bar's font-size field. Clicking starts an inline edit; valid
-/// keystrokes commit live, Enter ends, Escape restores the value.
+/// The text bar's font-size field: click to edit, live commit, Enter, Escape restores.
 pub(in super::super) fn font_size_field(
     size: f64,
     editing: Option<String>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
-    let active = editing.is_some();
-    let text = match editing {
-        Some(buffer) if buffer.is_empty() => "|".to_string(),
-        Some(buffer) => format!("{buffer}|"),
-        None => format!("{size:.0}"),
-    };
-    let mut field = h_flex()
-        .id("opt-text-size")
-        .test_support()
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .items_center()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .shadow(ui::ring_cue(active))
-        .bg(color::FIELD)
-        .px(px(FIELD_PX))
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
-            app.begin_text_size_field(window, cx);
-        }))
-        .child(
-            div()
-                .w(px(SIZE_INPUT_W))
-                .flex_none()
-                .text_center()
-                .font_family(ui::FONT_MONO)
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight(600.))
-                .text_color(color::WHITE)
-                .child(text),
-        )
-        .child(dim_span("px")); // i18n-exempt: technical token (unit)
-    if let Some(handle) = focus {
-        field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(
-            |app, event: &gpui_kit::KeyDownEvent, window, cx| {
-                app.num_field_key_in_row(
-                    "opt-text-size",
-                    event,
-                    window,
-                    move |app, window, cx| {
-                        app.begin_text_size_field(window, cx);
-                    },
-                    cx,
-                );
-            },
-        ));
-    }
-    field
+    numeric_field(
+        "opt-text-size",
+        String::new(),
+        FieldWidth::Value(SIZE_INPUT_W),
+        format!("{size:.0}"),
+        "px", // i18n-exempt: technical token (unit)
+        editing,
+        focus,
+        |app, _id, window, cx| app.begin_text_size_field(window, cx),
+        cx,
+    )
 }
 
 /// A text bar toggle button with live state and a click handler.
@@ -116,51 +89,28 @@ pub(in super::super) fn text_toggle_action(
         .items_center()
         .justify_center()
         .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(if active { ACCENT_20 } else { FIELD_40 })
-        .hover(|s| s.bg(if active { ACCENT_20 } else { color::FIELD }))
-        .text_color(if active { color::WHITE } else { ZINC })
+        .when(active, |el| {
+            el.bg(color::ACCENT_15)
+                .border_1()
+                .border_color(color::ACCENT.opacity(0.45))
+        })
+        .hover(|s| {
+            s.bg(if active {
+                color::ACCENT_15
+            } else {
+                color::WHITE_5
+            })
+        })
+        .text_color(if active {
+            color::ACCENT
+        } else {
+            color::TEXT_DIM
+        })
         .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)))
         .child(glyph)
 }
 
-/// A text-align icon button with live state and a click handler.
-pub(in super::super) fn text_icon_action(
-    id: &'static str,
-    icon: &'static [u8],
-    active: bool,
-    cx: &gpui_kit::Context<crate::app::App>,
-    on_click: impl Fn(&mut crate::app::App, &mut gpui_kit::Context<crate::app::App>) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .test_support()
-        .h(px(BTN))
-        .w(px(BTN))
-        .flex_shrink_0()
-        .h_flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(if active { ACCENT_20 } else { FIELD_40 })
-        .hover(|s| s.bg(if active { ACCENT_20 } else { color::FIELD }))
-        .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)))
-        .child(
-            Icon::default()
-                .data(icons::with_stroke(icon, STROKE_DROPDOWN))
-                .size(px(ICON_MD))
-                .text_color(if active { color::ACCENT } else { ZINC }),
-        )
-}
-
-/// The text bar's box-mode control: the trigger plus a two-item list.
-/// Opening routes through the bar's single-open select slot, so Escape and
-/// an outside click dismiss it like the other dropdowns. The current mode is
-/// read from the live text-edit session; with no session the resting point
-/// mode is shown.
+/// The text bar's box-mode control: trigger plus a two-item list in the select slot.
 pub(in super::super) fn box_mode_control(
     state: &gpui_kit::Entity<AppState>,
     cx: &gpui_kit::Context<crate::app::App>,
@@ -225,8 +175,7 @@ fn box_mode_highlight(open: bool, cursor: usize, area_active: bool) -> usize {
     }
 }
 
-/// The list itself: a popover on the `#1D2026` panel fill, with Auto Width and
-/// Fixed Box; the current mode carries the accent tint and check.
+/// The list itself: Auto Width and Fixed Box on the panel fill, accented when current.
 fn box_mode_list(highlighted: usize, cx: &gpui_kit::Context<crate::app::App>) -> impl IntoElement {
     gpui_kit::base::v_flex()
         .id("opt-box-mode-panel")
@@ -278,7 +227,11 @@ fn box_mode_row(
         .justify_between()
         .px(px(10.0))
         .text_size(px(11.5))
-        .text_color(if active { color::ACCENT } else { ZINC })
+        .text_color(if active {
+            color::ACCENT
+        } else {
+            color::TEXT_DIM
+        })
         .font_weight(if active {
             FontWeight(600.)
         } else {
@@ -303,9 +256,7 @@ fn box_mode_row(
         })
 }
 
-/// The text bar's colour swatch: the selected text layer's colour in edit
-/// mode, the paint foreground in draw mode. Clicking opens the picker on the
-/// colour it shows.
+/// The text bar's colour swatch; clicking opens the picker on the colour it shows.
 pub(in super::super) fn text_color_swatch(
     state: &gpui_kit::Entity<AppState>,
     cx: &gpui_kit::Context<crate::app::App>,

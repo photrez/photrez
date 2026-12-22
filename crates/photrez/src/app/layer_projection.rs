@@ -203,6 +203,10 @@ impl App {
                     .text_data
                     .as_ref()
                     .and_then(|data| crate::palette::parse_hex(&data.color));
+                state.selected_text_font_family = layer
+                    .text_data
+                    .as_ref()
+                    .map(|data| data.font_family.clone());
                 state.selected_shape = layer.shape_params.clone();
                 state.selected_text_box_mode = layer
                     .text_data

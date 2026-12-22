@@ -450,10 +450,31 @@ impl App {
                 state.selected_layer = first.id;
             }
         });
+        self.commit_text_edit_if_selection_left(cx);
         if !self.state.read(cx).layers.is_empty() {
             self.project_layers(cx);
             self.clear_brush_anchor();
         }
+        cx.notify();
+    }
+
+    /// Clear the row selection from the panel's empty area, keeping the paint target.
+    pub(crate) fn deselect_all_layers(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).selected_layers.is_empty() {
+            return;
+        }
+        self.state.update(cx, |state, _| {
+            let paint_target = state
+                .layers
+                .iter()
+                .find(|row| row.id == state.selected_layer)
+                .and_then(|row| row.core_id.clone());
+            state.paint_target_core_id = paint_target.or(state.paint_target_core_id.clone());
+            state.selected_layers.clear();
+            state.selected_layer = 0;
+            state.multi_bounds = None;
+        });
+        self.commit_text_edit_if_selection_left(cx);
         cx.notify();
     }
 
@@ -870,6 +891,7 @@ impl App {
                 Some(false),
                 cx,
             )?;
+            self.commit_text_edit_if_selection_left(cx);
             Ok(())
         })();
         self.report_layer_op(result, cx);

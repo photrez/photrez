@@ -132,7 +132,6 @@ pub(crate) fn render(
     focus_handle: &gpui_kit::FocusHandle,
     layers_tab_focus: &gpui_kit::FocusHandle,
     history_tab_focus: &gpui_kit::FocusHandle,
-    rename_focus: &gpui_kit::FocusHandle,
     resize_focus: &gpui_kit::FocusHandle,
     new_document_focus: &gpui_kit::FocusHandle,
     dialog_focus: &gpui_kit::FocusHandle,
@@ -275,6 +274,7 @@ pub(crate) fn render(
         .on_key_down(
             cx.listener(|app, event: &gpui_kit::KeyDownEvent, window, cx| {
                 app.workspace_space_down(event, window, cx);
+                app.workspace_rename_shortcut(event, window, cx);
             }),
         )
         .on_key_up(
@@ -288,6 +288,22 @@ pub(crate) fn render(
         .capture_any_mouse_down(cx.listener(
             move |app, event: &gpui_kit::MouseDownEvent, _window, cx| {
                 app.note_floating_panels_at_press(cx);
+                // Commit an inline rename on a press outside its field; the canvas consumes its own.
+                if app.state.read(cx).rename_layer.is_some() {
+                    let inside = app
+                        .state
+                        .read(cx)
+                        .bounds
+                        .rename_field
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&event.position));
+                    let on_canvas = brush_away_canvas
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&event.position));
+                    if !inside && !on_canvas {
+                        app.commit_rename_layer_reporting(cx);
+                    }
+                }
                 if brush_away_capture.read(cx).brush_menu.is_none() {
                     return;
                 }
@@ -608,7 +624,6 @@ pub(crate) fn render(
                 state,
                 dialog,
                 document_size,
-                rename_focus,
                 resize_focus,
                 new_document_focus,
                 dialog_focus,

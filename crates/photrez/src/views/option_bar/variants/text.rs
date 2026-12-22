@@ -8,7 +8,7 @@ pub(super) fn text_items(
     state: &gpui_kit::Entity<AppState>,
     row: Div,
     cx: &Context<crate::app::App>,
-    _more: &mut Option<Div>,
+    more: &mut Option<Div>,
 ) -> Div {
     let (
         _text_layer,
@@ -103,221 +103,251 @@ pub(super) fn text_items(
             s.slider_focus_for(crate::state::SliderTarget::TextStrokeWidth),
         )
     };
-    row.child(tool_pill(
-        icons::with_stroke(icons::TYPE, STROKE_PILL),
-        String::from(t!(PILL_LABEL_TEXT_KEY)),
-    ))
-    .child(divider())
-    .child(font_family_button())
-    .child(divider())
-    .child(font_size_field(
-        size,
-        editing,
-        state.read(cx).num_field_focus_for("opt-text-size"),
-        cx,
-    ))
-    .child(tooltip(
-        state,
-        "opt-weight",
-        String::from(t!("tools.options.fontWeight")),
-        None,
-        cx,
-        live_select(
-            "opt-weight",
-            None,
-            None,
-            TEXT_WEIGHT_LABELS[text_weight_index(weight)].to_string(),
-            &TEXT_WEIGHT_LABELS,
-            if open == Some("opt-weight") {
-                cursor
-            } else {
-                text_weight_index(weight)
-            },
-            open == Some("opt-weight"),
-            state.read(cx).bounds.select_panel.clone(),
-            cx,
-        ),
-    ))
-    .child(tooltip(
-        state,
-        "opt-italic",
-        String::from(t!("tools.options.italic")),
-        None,
-        cx,
-        text_toggle_action(
-            "opt-italic",
-            div()
-                .font_family("Georgia")
-                .italic()
-                .font_weight(FontWeight(700.))
-                .text_size(px(TEXT_MD))
-                .child("I"), // i18n-exempt: glyph or symbol
-            italic,
-            cx,
-            |app, cx| {
-                let _ = app.toggle_text_italic(cx);
-            },
-        ),
-    ))
-    .child(tooltip(
-        state,
-        "opt-underline",
-        String::from(t!("tools.options.underline")),
-        None,
-        cx,
-        text_toggle_action(
-            "opt-underline",
-            div()
-                .underline()
-                .font_weight(FontWeight(700.))
-                .text_size(px(TEXT_MD))
-                .child("U"), // i18n-exempt: glyph or symbol
-            underline,
-            cx,
-            |app, cx| {
-                let _ = app.toggle_text_underline(cx);
-            },
-        ),
-    ))
-    .child(tooltip(
-        state,
-        "opt-strikethrough",
-        String::from(t!("tools.options.strikethrough")),
-        None,
-        cx,
-        text_toggle_action(
-            "opt-strikethrough",
-            div()
-                .line_through()
-                .font_weight(FontWeight(700.))
-                .text_size(px(TEXT_MD))
-                .child("S"), // i18n-exempt: glyph or symbol
-            strikethrough,
-            cx,
-            |app, cx| {
-                let _ = app.toggle_text_strikethrough(cx);
-            },
-        ),
-    ))
-    .child(tooltip(
-        state,
-        "opt-uppercase",
-        String::from(t!("tools.options.uppercase")),
-        None,
-        cx,
-        text_toggle_action(
-            "opt-uppercase",
-            div()
-                .font_weight(FontWeight(700.))
-                .text_size(px(TEXT_XS))
-                .child("TT"), // i18n-exempt: glyph or symbol
-            uppercase,
-            cx,
-            |app, cx| {
-                let _ = app.toggle_text_uppercase(cx);
-            },
-        ),
-    ))
-    .child(divider())
-    .child(
-        h_flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(ICON_GAP))
-            .child(tooltip(
+    // Below 880px the style toggles, Box and Stroke fold into More.
+    let overflow = !bar_fits(880.0);
+    let secondary = || -> Vec<gpui_kit::AnyElement> {
+        vec![
+            tooltip(
                 state,
+                "opt-strikethrough",
+                String::from(t!("tools.options.strikethrough")),
+                None,
+                cx,
+                text_toggle_action(
+                    "opt-strikethrough",
+                    div()
+                        .line_through()
+                        .font_weight(FontWeight(700.))
+                        .text_size(px(TEXT_MD))
+                        .child("S"), // i18n-exempt: glyph or symbol
+                    strikethrough,
+                    cx,
+                    |app, cx| {
+                        let _ = app.toggle_text_strikethrough(cx);
+                    },
+                ),
+            )
+            .into_any_element(),
+            tooltip(
+                state,
+                "opt-uppercase",
+                String::from(t!("tools.options.uppercase")),
+                None,
+                cx,
+                text_toggle_action(
+                    "opt-uppercase",
+                    div()
+                        .font_weight(FontWeight(700.))
+                        .text_size(px(TEXT_XS))
+                        .child("TT"), // i18n-exempt: glyph or symbol
+                    uppercase,
+                    cx,
+                    |app, cx| {
+                        let _ = app.toggle_text_uppercase(cx);
+                    },
+                ),
+            )
+            .into_any_element(),
+            tooltip(
+                state,
+                "opt-box-mode",
+                String::from(t!("tools.options.boxModeDesc")),
+                None,
+                cx,
+                box_mode_control(state, cx),
+            )
+            .into_any_element(),
+            tooltip(
+                state,
+                "opt-text-stroke",
+                String::from(t!("tools.options.strokeOptions")),
+                None,
+                cx,
+                text_stroke_control(
+                    stroke_width,
+                    stroke_color,
+                    stroke_align,
+                    stroke_open,
+                    stroke_editing,
+                    state.read(cx).num_field_focus_for("opt-text-stroke-width"),
+                    stroke_slider_focus,
+                    stroke_panel_bounds,
+                    stroke_slider_bounds,
+                    stroke_capture,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+        ]
+    };
+    let align_group = bar_segmented(vec![
+        tooltip(
+            state,
+            "opt-align-left",
+            String::from(t!("properties.alignLeft")),
+            None,
+            cx,
+            bar_segment(
                 "opt-align-left",
-                String::from(t!("properties.alignLeft")),
                 None,
+                Some(icons::ALIGN_TEXT_LEFT),
+                align == photrez_core::document::layer_params::TextAlign::Left,
                 cx,
-                text_icon_action(
-                    "opt-align-left",
-                    icons::ALIGN_TEXT_LEFT,
-                    align == photrez_core::document::layer_params::TextAlign::Left,
-                    cx,
-                    |app, cx| {
-                        let _ = app.set_text_align(
-                            photrez_core::document::layer_params::TextAlign::Left,
-                            cx,
-                        );
-                    },
-                ),
-            ))
-            .child(tooltip(
-                state,
-                "opt-align-center",
-                String::from(t!("properties.alignCenter")),
-                None,
-                cx,
-                text_icon_action(
-                    "opt-align-center",
-                    icons::ALIGN_TEXT_CENTER,
-                    align == photrez_core::document::layer_params::TextAlign::Center,
-                    cx,
-                    |app, cx| {
-                        let _ = app.set_text_align(
-                            photrez_core::document::layer_params::TextAlign::Center,
-                            cx,
-                        );
-                    },
-                ),
-            ))
-            .child(tooltip(
-                state,
-                "opt-align-right",
-                String::from(t!("properties.alignRight")),
-                None,
-                cx,
-                text_icon_action(
-                    "opt-align-right",
-                    icons::ALIGN_TEXT_RIGHT,
-                    align == photrez_core::document::layer_params::TextAlign::Right,
-                    cx,
-                    |app, cx| {
-                        let _ = app.set_text_align(
-                            photrez_core::document::layer_params::TextAlign::Right,
-                            cx,
-                        );
-                    },
-                ),
-            )),
-    )
-    .child(divider())
-    .child(tooltip(
-        state,
-        "opt-box-mode",
-        String::from(t!("tools.options.boxModeDesc")),
-        None,
-        cx,
-        box_mode_control(state, cx),
-    ))
-    .child(tooltip(
-        state,
-        "opt-text-color",
-        String::from(t!("tools.options.textColor")),
-        None,
-        cx,
-        text_color_swatch(state, cx),
-    ))
-    .child(divider())
-    .child(tooltip(
-        state,
-        "opt-text-stroke",
-        String::from(t!("tools.options.strokeOptions")),
-        None,
-        cx,
-        text_stroke_control(
-            stroke_width,
-            stroke_color,
-            stroke_align,
-            stroke_open,
-            stroke_editing,
-            state.read(cx).num_field_focus_for("opt-text-stroke-width"),
-            stroke_slider_focus,
-            stroke_panel_bounds,
-            stroke_slider_bounds,
-            stroke_capture,
+                |app, cx| {
+                    let _ = app
+                        .set_text_align(photrez_core::document::layer_params::TextAlign::Left, cx);
+                },
+            ),
+        )
+        .into_any_element(),
+        tooltip(
+            state,
+            "opt-align-center",
+            String::from(t!("properties.alignCenter")),
+            None,
             cx,
-        ),
-    ))
+            bar_segment(
+                "opt-align-center",
+                None,
+                Some(icons::ALIGN_TEXT_CENTER),
+                align == photrez_core::document::layer_params::TextAlign::Center,
+                cx,
+                |app, cx| {
+                    let _ = app.set_text_align(
+                        photrez_core::document::layer_params::TextAlign::Center,
+                        cx,
+                    );
+                },
+            ),
+        )
+        .into_any_element(),
+        tooltip(
+            state,
+            "opt-align-right",
+            String::from(t!("properties.alignRight")),
+            None,
+            cx,
+            bar_segment(
+                "opt-align-right",
+                None,
+                Some(icons::ALIGN_TEXT_RIGHT),
+                align == photrez_core::document::layer_params::TextAlign::Right,
+                cx,
+                |app, cx| {
+                    let _ = app
+                        .set_text_align(photrez_core::document::layer_params::TextAlign::Right, cx);
+                },
+            ),
+        )
+        .into_any_element(),
+    ]);
+    let mut row = row
+        .child(tool_pill(
+            icons::with_stroke(icons::TYPE, STROKE_PILL),
+            String::from(t!(PILL_LABEL_TEXT_KEY)),
+        ))
+        .child(divider())
+        .child(font_family_button(state, cx))
+        .child(divider())
+        .child(font_size_field(
+            size,
+            editing,
+            state.read(cx).num_field_focus_for("opt-text-size"),
+            cx,
+        ))
+        .child(tooltip(
+            state,
+            "opt-weight",
+            String::from(t!("tools.options.fontWeight")),
+            None,
+            cx,
+            live_select(
+                "opt-weight",
+                None,
+                None,
+                TEXT_WEIGHT_LABELS[text_weight_index(weight)].to_string(),
+                &TEXT_WEIGHT_LABELS,
+                if open == Some("opt-weight") {
+                    cursor
+                } else {
+                    text_weight_index(weight)
+                },
+                open == Some("opt-weight"),
+                state.read(cx).bounds.select_panel.clone(),
+                cx,
+            ),
+        ))
+        .child(tooltip(
+            state,
+            "opt-italic",
+            String::from(t!("tools.options.italic")),
+            None,
+            cx,
+            text_toggle_action(
+                "opt-italic",
+                div()
+                    .font_family("Georgia")
+                    .italic()
+                    .font_weight(FontWeight(700.))
+                    .text_size(px(TEXT_MD))
+                    .child("I"), // i18n-exempt: glyph or symbol
+                italic,
+                cx,
+                |app, cx| {
+                    let _ = app.toggle_text_italic(cx);
+                },
+            ),
+        ))
+        .child(tooltip(
+            state,
+            "opt-underline",
+            String::from(t!("tools.options.underline")),
+            None,
+            cx,
+            text_toggle_action(
+                "opt-underline",
+                div()
+                    .underline()
+                    .font_weight(FontWeight(700.))
+                    .text_size(px(TEXT_MD))
+                    .child("U"), // i18n-exempt: glyph or symbol
+                underline,
+                cx,
+                |app, cx| {
+                    let _ = app.toggle_text_underline(cx);
+                },
+            ),
+        ));
+    if overflow {
+        *more = Some(text_more_dropdown(state, secondary(), cx));
+    } else {
+        for control in secondary() {
+            row = row.child(control);
+        }
+    }
+    row.child(divider())
+        .child(align_group)
+        .child(divider())
+        .child(tooltip(
+            state,
+            "opt-text-color",
+            String::from(t!("tools.options.textColor")),
+            None,
+            cx,
+            text_color_swatch(state, cx),
+        ))
+}
+
+/// Narrow-bar overflow for the text bar: style toggles, Box and Stroke.
+fn text_more_dropdown(
+    state: &gpui_kit::Entity<AppState>,
+    controls: Vec<gpui_kit::AnyElement>,
+    cx: &Context<crate::app::App>,
+) -> Div {
+    let open = state.read(cx).more_open;
+    let body = gpui_kit::base::v_flex()
+        .w(px(200.0))
+        .gap(px(GAP))
+        .children(controls);
+    more_dropdown_overflow(open, state, cx, body)
 }

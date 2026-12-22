@@ -108,9 +108,7 @@ fn shape_kind_line_drops_a_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
         });
         window.render_frame(cx);
 
-        window.click("opt-fill-mode", cx);
-        window.render_frame(cx);
-        window.click("opt-fill-mode-option-1", cx);
+        window.click("opt-fill-gradient", cx);
         window.render_frame(cx);
         assert_eq!(
             content
@@ -157,9 +155,7 @@ fn shape_fill_stroke_radius_and_arrow_are_live(cx: &mut gpui_kit::TestAppContext
 
         // The pill opens the popover; its header checkbox toggles the outline,
         // and the last-paint guard keeps fill or stroke on.
-        window.click("opt-fill-mode", cx);
-        window.render_frame(cx);
-        window.click("opt-fill-mode-option-2", cx);
+        window.click("opt-fill-none", cx);
         window.render_frame(cx);
         assert!(
             content.read(cx).state_for_test().read(cx).shape_fill,
@@ -181,9 +177,7 @@ fn shape_fill_stroke_radius_and_arrow_are_live(cx: &mut gpui_kit::TestAppContext
             content.read(cx).state_for_test().read(cx).shape_stroke,
             "the popover checkbox turns the outline on"
         );
-        window.click("opt-fill-mode", cx);
-        window.render_frame(cx);
-        window.click("opt-fill-mode-option-2", cx);
+        window.click("opt-fill-none", cx);
         window.render_frame(cx);
         assert!(
             !content.read(cx).state_for_test().read(cx).shape_fill,
@@ -319,9 +313,7 @@ fn shape_bar_edits_the_selected_shape_layer(cx: &mut gpui_kit::TestAppContext) {
         assert!(params.stroke.enabled);
 
         // Fill off is legal while the outline is on, and undo restores it.
-        window.click("opt-fill-mode", cx);
-        window.render_frame(cx);
-        window.click("opt-fill-mode-option-2", cx);
+        window.click("opt-fill-none", cx);
         window.render_frame(cx);
         let params = content
             .read(cx)
@@ -536,9 +528,7 @@ fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         let cursor_start = content.read(cx).active_core_history_cursor_for_test();
 
-        window.click("opt-fill-mode", cx);
-        window.render_frame(cx);
-        window.click("opt-fill-mode-option-1", cx);
+        window.click("opt-fill-gradient", cx);
         window.render_frame(cx);
         let params = content
             .read(cx)
@@ -563,9 +553,7 @@ fn shape_bar_edits_gradient_fill(cx: &mut gpui_kit::TestAppContext) {
             "changing fill mode is one history entry"
         );
 
-        window.click("opt-gradient-type", cx);
-        window.render_frame(cx);
-        window.click("opt-gradient-type-option-1", cx);
+        window.click("opt-gradient-radial", cx);
         window.render_frame(cx);
         let params = content
             .read(cx)
@@ -724,13 +712,7 @@ fn gradient_bar_selects_and_reverse_are_live(cx: &mut gpui_kit::TestAppContext) 
             "the Gradient option bar offers no live strip"
         );
 
-        window.click("opt-gradient-type", cx);
-        window.render_frame(cx);
-        assert_eq!(
-            content.read(cx).state_for_test().read(cx).open_select,
-            Some("opt-gradient-type")
-        );
-        window.click("opt-gradient-type-option-1", cx);
+        window.click("opt-gradient-radial", cx);
         window.render_frame(cx);
         assert!(
             content.read(cx).state_for_test().read(cx).gradient_radial,
@@ -757,14 +739,6 @@ fn gradient_bar_selects_and_reverse_are_live(cx: &mut gpui_kit::TestAppContext) 
             "the chrome Reverse button drives the setting"
         );
 
-        window.click("opt-gradient-type", cx);
-        window.render_frame(cx);
-        window.press("escape", cx);
-        assert_eq!(
-            content.read(cx).state_for_test().read(cx).open_select,
-            None,
-            "Escape closes the dropdown without choosing"
-        );
         assert!(content.read(cx).state_for_test().read(cx).gradient_radial);
     })
     .expect("test window remains open");

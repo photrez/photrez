@@ -303,7 +303,7 @@ fn workflow_2_rename_switch_hide_lock_attempt_move_undo(cx: &mut gpui_kit::TestA
         let top = rows[0].id;
         let base = rows[1].id;
 
-        // Rename a layer, then cancel with Escape; nothing is committed.
+        // Rename a layer through the inline field; Enter commits it.
         double_click_row_name(window, top, cx);
         assert!(
             content.read(cx).rename_content_for_test(cx).is_some(),
@@ -315,7 +315,7 @@ fn workflow_2_rename_switch_hide_lock_attempt_move_undo(cx: &mut gpui_kit::TestA
         let renamed = content.read(cx).state_for_test().read(cx).layers[0]
             .name
             .clone();
-        assert_eq!(renamed, "topx", "the rename commits once via Enter");
+        assert_eq!(renamed, "x", "the rename commits once via Enter");
         let history_after_rename = super::canvas_input::history_cursor(&content, cx);
 
         // Switch the selection to the other row, hide it, then lock it.

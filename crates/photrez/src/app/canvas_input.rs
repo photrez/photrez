@@ -119,6 +119,7 @@ impl App {
             || state.num_field.is_some()
             || state.crop.edit.is_some()
             || state.color_picker.is_some()
+            || state.rename_layer.is_some()
             || state.active_dialog.is_some()
             || state.loading.is_some()
     }
@@ -417,32 +418,13 @@ impl App {
             cx.notify();
             return;
         };
-        let clamped_position = if is_background_after_target == Some(true)
-            && target_index + 1 == length
-            && matches!(position, crate::app::cross_doc::InsertPosition::Below)
-        {
-            crate::app::cross_doc::InsertPosition::Above
-        } else {
-            position
-        };
-        // The math the 0.1 build's panel applies: decide against the pre-removal
-        // stack, then lean on the core's remove-then-insert contract.
-        let to_index = if source_index < target_index {
-            match clamped_position {
-                crate::app::cross_doc::InsertPosition::Above => target_index - 1,
-                crate::app::cross_doc::InsertPosition::Below => target_index,
-            }
-        } else if source_index > target_index {
-            match clamped_position {
-                crate::app::cross_doc::InsertPosition::Above => target_index,
-                crate::app::cross_doc::InsertPosition::Below => (target_index + 1).min(length - 1),
-            }
-        } else {
-            match clamped_position {
-                crate::app::cross_doc::InsertPosition::Above => source_index,
-                crate::app::cross_doc::InsertPosition::Below => (source_index + 1).min(length - 1),
-            }
-        };
+        let (_, to_index) = crate::app::cross_doc::resolve_row_drop(
+            source_index,
+            target_index,
+            position,
+            is_background_after_target == Some(true) && target_index + 1 == length,
+            length,
+        );
         if to_index == source_index {
             cx.notify();
             return;
@@ -753,15 +735,7 @@ impl App {
             .iter()
             .find(|row| row.id == state.selected_layer)
             .and_then(|row| row.core_id.clone());
-        // The Move box may clear its selection without taking the paint target
-        // with it. Paint owns the target, so the last active layer stays
-        // paintable until another layer is selected or deleted.
-        let target = if state.selected_layers.is_empty() {
-            state.paint_target_core_id.clone().or(primary_core)
-        } else {
-            primary_core
-        };
-        let layer = target
+        let layer = primary_core
             .as_deref()
             .and_then(|id| content.layers.iter().find(|layer| layer.id == id))
             .or_else(|| {
@@ -783,7 +757,7 @@ impl App {
     }
 
     /// Whether the active document has a layer the Move marquee could select.
-    fn has_selectable_layer(&self) -> bool {
+    pub(crate) fn has_selectable_layer(&self) -> bool {
         let Some(doc_id) = self
             .active_document
             .as_ref()

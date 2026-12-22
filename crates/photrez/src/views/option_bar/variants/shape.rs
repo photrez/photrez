@@ -121,22 +121,6 @@ fn fill_mode_option_labels(locale: crate::i18n::Locale) -> &'static [&'static st
     })
 }
 
-fn fill_mode_index(mode: ShapeFillKind) -> usize {
-    match mode {
-        ShapeFillKind::Solid => 0,
-        ShapeFillKind::Gradient => 1,
-        ShapeFillKind::None => 2,
-    }
-}
-
-fn fill_mode_label(mode: ShapeFillKind) -> String {
-    match mode {
-        ShapeFillKind::Solid => String::from(t!("tools.fill")),
-        ShapeFillKind::Gradient => String::from(t!("tools.gradient")),
-        ShapeFillKind::None => String::from(t!("tools.options.none")),
-    }
-}
-
 /// The type selector follows the selected shape's stored gradient kind. Only
 /// a shape without a stored gradient uses the tool's radial flag.
 fn selected_gradient_radial(params: Option<&ShapeParams>, default_radial: bool) -> bool {
@@ -314,7 +298,6 @@ pub(super) fn shape_items(
         fg_transparent,
         reverse,
     );
-    let gradient_type_prefix = format!("{}: ", t!("tools.options.gradientType"));
     let gradient_preset_prefix = format!("{}: ", t!("tools.options.gradientPreset"));
     let (gradient_type_options, gradient_preset_options) =
         gradient_option_labels(crate::i18n::locale());
@@ -328,7 +311,7 @@ pub(super) fn shape_items(
     let row = row
         .child(tool_pill(
             icons::with_stroke(icons::RECTANGLE, STROKE_PILL),
-            PILL_LABEL_SHAPE.to_string(),
+            String::from(t!("tools.shape")),
         ))
         .child(divider())
         .child(tooltip(
@@ -364,21 +347,39 @@ pub(super) fn shape_items(
             String::from(t!("tools.options.fillMode")),
             None,
             cx,
-            live_select(
-                "opt-fill-mode",
-                None,
-                None,
-                fill_mode_label(fill_mode),
-                fill_mode_option_labels(crate::i18n::locale()),
-                if open == Some("opt-fill-mode") {
-                    cursor
-                } else {
-                    fill_mode_index(fill_mode)
-                },
-                open == Some("opt-fill-mode"),
-                state.read(cx).bounds.select_panel.clone(),
-                cx,
-            ),
+            {
+                let labels = fill_mode_option_labels(crate::i18n::locale());
+                div()
+                    .id("opt-fill-mode")
+                    .test_support()
+                    .flex_shrink_0()
+                    .child(bar_segmented(vec![
+                        bar_segment(
+                            "opt-fill-solid",
+                            labels.first().map(|label| label.to_string()),
+                            None,
+                            fill_mode == ShapeFillKind::Solid,
+                            cx,
+                            |app, cx| app.choose_select("opt-fill-mode", 0, cx),
+                        ),
+                        bar_segment(
+                            "opt-fill-gradient",
+                            labels.get(1).map(|label| label.to_string()),
+                            None,
+                            fill_mode == ShapeFillKind::Gradient,
+                            cx,
+                            |app, cx| app.choose_select("opt-fill-mode", 1, cx),
+                        ),
+                        bar_segment(
+                            "opt-fill-none",
+                            labels.get(2).map(|label| label.to_string()),
+                            None,
+                            fill_mode == ShapeFillKind::None,
+                            cx,
+                            |app, cx| app.choose_select("opt-fill-mode", 2, cx),
+                        ),
+                    ]))
+            },
         ))
         .when(fill_mode == ShapeFillKind::Solid, |el| {
             el.child(tooltip(
@@ -392,27 +393,30 @@ pub(super) fn shape_items(
         })
         .when(fill_mode == ShapeFillKind::Gradient, |el| {
             el.child(divider())
-                .child(live_select(
-                    "opt-gradient-type",
-                    None,
-                    Some(gradient_type_prefix.as_str()),
-                    if radial {
-                        String::from(t!("tools.options.radial"))
-                    } else {
-                        String::from(t!("tools.options.linear"))
-                    },
-                    gradient_type_options,
-                    if open == Some("opt-gradient-type") {
-                        cursor
-                    } else if radial {
-                        1
-                    } else {
-                        0
-                    },
-                    open == Some("opt-gradient-type"),
-                    state.read(cx).bounds.select_panel.clone(),
-                    cx,
-                ))
+                .child(
+                    div()
+                        .id("opt-gradient-type")
+                        .test_support()
+                        .flex_shrink_0()
+                        .child(bar_segmented(vec![
+                            bar_segment(
+                                "opt-gradient-linear",
+                                gradient_type_options.first().map(|label| label.to_string()),
+                                None,
+                                !radial,
+                                cx,
+                                |app, cx| app.choose_select("opt-gradient-type", 0, cx),
+                            ),
+                            bar_segment(
+                                "opt-gradient-radial",
+                                gradient_type_options.get(1).map(|label| label.to_string()),
+                                None,
+                                radial,
+                                cx,
+                                |app, cx| app.choose_select("opt-gradient-type", 1, cx),
+                            ),
+                        ])),
+                )
                 .child(live_select(
                     "opt-gradient-preset",
                     None,

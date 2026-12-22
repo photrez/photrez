@@ -115,7 +115,7 @@ fn move_items(
             cx,
             option_checkbox_action(
                 "opt-auto-select",
-                &String::from(t!("tools.options.autoSelect")),
+                String::from(t!("tools.options.autoSelect")),
                 state.read(cx).move_auto_select,
                 auto_select_focus,
                 cx,
@@ -130,7 +130,7 @@ fn move_items(
             cx,
             option_checkbox_action(
                 "opt-snap",
-                &String::from(t!("tools.options.snap")),
+                String::from(t!("tools.options.snap")),
                 state.read(cx).snap_enabled,
                 snap_focus,
                 cx,
@@ -146,7 +146,7 @@ fn move_items(
             cx,
             option_checkbox_action(
                 "opt-transform",
-                &String::from(t!("properties.transform")),
+                String::from(t!("properties.transform")),
                 state.read(cx).show_transform_controls,
                 transform_focus,
                 cx,
@@ -360,14 +360,9 @@ fn selection_items(
     cx: &Context<crate::app::App>,
     more: &mut Option<Div>,
 ) -> Div {
-    let (shape, open, cursor, more_open) = {
+    let (shape, more_open) = {
         let s = state.read(cx);
-        (
-            s.selection_shape,
-            s.open_select,
-            s.select_cursor,
-            s.more_open,
-        )
+        (s.selection_shape, s.more_open)
     };
     let elliptical = shape == crate::state::SelectionShape::Ellipse;
     let editing = |id: &'static str| editing_value(state.read(cx).num_field.as_ref(), id);
@@ -399,38 +394,50 @@ fn selection_items(
             String::from(t!(pill_label)),
         ))
         .child(divider())
-        .child(live_select(
-            "opt-select-shape",
-            Some(if elliptical {
-                icons::CIRCLE_DASHED
-            } else {
-                icons::SQUARE_DASHED
-            }),
-            None,
-            if elliptical {
-                String::from(t!("tools.ellipseSelect"))
-            } else {
-                String::from(t!("tools.rectSelect"))
-            },
-            &["Rectangular", "Elliptical"], // i18n-exempt: not in catalog
-            if open == Some("opt-select-shape") {
-                cursor
-            } else if elliptical {
-                1
-            } else {
-                0
-            },
-            open == Some("opt-select-shape"),
-            state.read(cx).bounds.select_panel.clone(),
-            cx,
-        ))
-        .child(divider())
-        .child(select_dropdown(
-            None,
-            Some(format!("{}: ", String::from(t!("tools.options.style"))).as_str()),
-            String::from(t!("tools.options.normal")),
-            false,
-        ))
+        .child(
+            div()
+                .id("opt-select-shape")
+                .test_support()
+                .flex_shrink_0()
+                .child(bar_segmented(vec![
+                    tooltip(
+                        state,
+                        "opt-select-rect",
+                        String::from(t!("tools.rectSelect")),
+                        None,
+                        cx,
+                        bar_segment(
+                            "opt-select-rect",
+                            None,
+                            Some(icons::SQUARE_DASHED),
+                            !elliptical,
+                            cx,
+                            |app, cx| {
+                                app.set_selection_shape(crate::state::SelectionShape::Rect, cx);
+                            },
+                        ),
+                    )
+                    .into_any_element(),
+                    tooltip(
+                        state,
+                        "opt-select-ellipse",
+                        String::from(t!("tools.ellipseSelect")),
+                        None,
+                        cx,
+                        bar_segment(
+                            "opt-select-ellipse",
+                            None,
+                            Some(icons::CIRCLE_DASHED),
+                            elliptical,
+                            cx,
+                            |app, cx| {
+                                app.set_selection_shape(crate::state::SelectionShape::Ellipse, cx);
+                            },
+                        ),
+                    )
+                    .into_any_element(),
+                ])),
+        )
         .child(divider())
         .when(show_group_labels_960(), |el| {
             el.child(caps_label(&String::from(t!("properties.position"))))

@@ -91,6 +91,11 @@ impl App {
             cx.notify();
             return;
         }
+        if self.state.read(cx).crop.edit.is_some() {
+            self.state.update(cx, |state, _| state.crop.edit = None);
+            cx.notify();
+            return;
+        }
 
         let move_idle = self.state.read(cx).active_tool == ToolId::Move
             && self.transform_drag.is_none()
@@ -130,12 +135,19 @@ impl App {
         _: &ToggleSelectionShape,
         cx: &mut Context<Self>,
     ) {
-        self.state.update(cx, |state, _| {
-            state.selection_shape = match state.selection_shape {
-                SelectionShape::Rect => SelectionShape::Ellipse,
-                SelectionShape::Ellipse => SelectionShape::Rect,
-            };
-        });
+        let next = match self.state.read(cx).selection_shape {
+            SelectionShape::Rect => SelectionShape::Ellipse,
+            SelectionShape::Ellipse => SelectionShape::Rect,
+        };
+        self.set_selection_shape(next, cx);
+    }
+
+    pub(crate) fn set_selection_shape(&mut self, shape: SelectionShape, cx: &mut Context<Self>) {
+        if self.state.read(cx).selection_shape == shape {
+            return;
+        }
+        self.state
+            .update(cx, |state, _| state.selection_shape = shape);
         cx.notify();
     }
 
@@ -186,6 +198,11 @@ impl App {
         }
         self.state.update(cx, |state, _| {
             let eraser = tool == ToolId::Eraser;
+            if eraser {
+                state.eraser_preset_index = usize::MAX;
+            } else {
+                state.brush_preset_index = usize::MAX;
+            }
             if size_direction != 0.0 {
                 let current = if eraser {
                     state.eraser.size
@@ -210,6 +227,7 @@ impl App {
                 }
             }
         });
+        self.refresh_brush_ring(cx);
         cx.notify();
     }
 

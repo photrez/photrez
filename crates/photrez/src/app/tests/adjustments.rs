@@ -712,6 +712,32 @@ fn adjustments_panel_shows_the_no_image_state_without_a_document(
     .expect("test window remains open");
 }
 
+/// With a document but no selected layer, the panel shows its empty-selection state.
+#[gpui_kit::test]
+fn adjustments_panel_shows_the_no_selection_state(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Adjustments;
+            });
+            app.deselect_all_layers(cx);
+        });
+        window.render_frame(cx);
+
+        assert!(
+            window.try_find("adjustments-no-selection").is_some(),
+            "the panel mounts its empty-selection state"
+        );
+        assert!(
+            window.try_find("adj-reset").is_none(),
+            "the Basic section stays off without a selected layer"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// Opening accordions past the panel's height makes the column scroll: a wheel
 /// over the panel moves the sections up while their x positions stay put, so
 /// the scrollbar never shifts the layout sideways.

@@ -50,7 +50,7 @@ const FIELD_PX: f32 = 6.0;
 
 const MR_LABEL: f32 = 4.0;
 
-const DIV_H: f32 = 20.0;
+const DIV_H: f32 = 14.0;
 
 const DIV_W: f32 = 1.0;
 
@@ -110,22 +110,6 @@ const STROKE_DROPDOWN: f32 = 1.6;
 #[allow(dead_code)] // reserved for icon buttons the option bar does not use yet
 const STROKE_ICON: f32 = 1.5;
 
-/// The dim caption color is oklch(0.666 0 0), or #A1A1AA.
-const ZINC: Hsla = Hsla {
-    h: 0.666667,
-    s: 0.050279,
-    l: 0.649020,
-    a: 1.0,
-};
-
-/// The Divider helper background is #2D323C.
-const DIVIDER_LINE: Hsla = Hsla {
-    h: 0.611111,
-    s: 0.142857,
-    l: 0.205882,
-    a: 1.0,
-};
-
 /// Inactive button backgrounds.
 const FIELD_40: Hsla = Hsla {
     h: color::FIELD.h,
@@ -158,14 +142,6 @@ const ACCENT_20: Hsla = Hsla {
     a: 0.20,
 };
 
-/// The stroke pill's off-state dot is #2A2E37.
-const STROKE_DOT: Hsla = Hsla {
-    h: 0.615384,
-    s: 0.134021,
-    l: 0.190196,
-    a: 1.0,
-};
-
 /// The gradient strip's background is #1A1A1A.
 const STRIP_BG: Hsla = Hsla {
     h: 0.0,
@@ -187,7 +163,6 @@ const PILL_LABEL_BRUSH_KEY: &str = "tools.brush";
 const PILL_LABEL_ERASER_KEY: &str = "tools.eraser";
 const PILL_LABEL_EYEDROPPER_KEY: &str = "tools.eyedropper";
 const PILL_LABEL_GRADIENT_KEY: &str = "tools.gradient";
-const PILL_LABEL_SHAPE: &str = "Shape"; // i18n-exempt: not in catalog
 const PILL_LABEL_TEXT_KEY: &str = "tools.text";
 const PILL_LABEL_CROP_KEY: &str = "tools.crop";
 
@@ -232,6 +207,11 @@ pub(super) fn show_main_controls() -> bool {
     bar_content_width() >= 880.0
 }
 
+/// Whether the bar can afford a group that needs `min_width` content pixels.
+pub(super) fn bar_fits(min_width: f32) -> bool {
+    bar_content_width() >= min_width
+}
+
 /// Show overflow below 880px content; exactly 880px stays inline (viewports 1489px and 1555px).
 pub(super) fn show_more_dropdown() -> bool {
     bar_content_width() < 880.0
@@ -250,6 +230,12 @@ pub(super) fn show_group_labels_960() -> bool {
 /// Show the brush size slider at content widths of 900px or more.
 pub(super) fn show_paint_size_slider() -> bool {
     bar_content_width() >= 900.0
+}
+
+/// Whether the Crop bar's Cancel/Apply sit in the pinned right zone.
+pub(super) fn crop_actions_pinned(state: &AppState) -> bool {
+    state.active_tool == ToolId::Crop
+        && (state.crop.mode == crate::crop_aspect::CropMode::Size || !show_main_controls())
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -311,9 +297,20 @@ pub fn render(
         .bg(color::TOOLBAR)
         .px(px(BAR_PX))
         .font_family(ui::FONT_UI)
-        .child(row);
+        // The controls zone gives way first; More and the pinned actions stay.
+        .child(div().flex_1().min_w(px(0.0)).overflow_hidden().child(row));
     if let Some(trigger) = more {
         bar = bar.child(trigger);
+    }
+    if active_tool == ToolId::Crop && crop_actions_pinned(state.read(cx)) {
+        bar = bar.child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(GAP))
+                .child(cancel_button(cx))
+                .child(apply_button(cx)),
+        );
     }
     bar
 }

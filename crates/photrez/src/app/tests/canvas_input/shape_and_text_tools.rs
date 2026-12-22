@@ -489,11 +489,13 @@ fn committing_text_and_its_name_is_one_undo_step(cx: &mut gpui_kit::TestAppConte
 #[gpui_kit::test]
 fn the_box_mode_control_projects_and_refreshes_the_live_box(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    // Wide enough that the text bar keeps the box-mode trigger inline.
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1600.0);
     cx.update_window(window.into(), |_, window, cx| {
         blank_document(&content, cx);
         open_committed_text(window, &content, cx, "a");
         window.click("opt-box-mode", cx);
+        window.render_frame(cx);
         window.click("opt-box-mode-area", cx);
         window.render_frame(cx);
         let session = content
@@ -528,7 +530,7 @@ fn the_box_mode_control_projects_and_refreshes_the_live_box(cx: &mut gpui_kit::T
 }
 
 #[gpui_kit::test]
-fn typography_controls_are_wired_and_font_is_honest(cx: &mut gpui_kit::TestAppContext) {
+fn typography_controls_are_wired_and_font_selects(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
@@ -595,10 +597,25 @@ fn typography_controls_are_wired_and_font_is_honest(cx: &mut gpui_kit::TestAppCo
         );
 
         window.click("prop-text-font", cx);
+        window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).open_select,
-            None,
-            "the font row is read-only, not a fake dropdown"
+            Some("prop-text-font"),
+            "the font row opens the family list"
+        );
+        let family = crate::app::text::font_families()
+            .first()
+            .cloned()
+            .expect("the font database lists a family");
+        window.click("prop-text-font-option-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .text_layer_data_for_test()
+                .map(|data| data.font_family),
+            Some(family),
+            "the family select edits the layer"
         );
     })
     .expect("test window remains open");
@@ -870,6 +887,8 @@ fn menu_navigation_wins_over_live_text_editing(cx: &mut gpui_kit::TestAppContext
     cx.update_window(window.into(), |_, window, cx| {
         blank_document(&content, cx);
         open_committed_text(window, &content, cx, "a");
+        window.click("opt-more", cx);
+        window.render_frame(cx);
         window.click("opt-box-mode", cx);
         window.render_frame(cx);
         assert_eq!(

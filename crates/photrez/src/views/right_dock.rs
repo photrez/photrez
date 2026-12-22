@@ -415,7 +415,7 @@ fn navigator(
                 .size(px(14.0))
                 .text_color(color::TEXT_DIM),
         );
-    let fit = crate::views::option_bar::controls::tooltip(
+    let fit = crate::views::option_bar::controls::tooltip_right(
         state,
         "navigator-fit",
         t("canvasProps.fitToScreen"),

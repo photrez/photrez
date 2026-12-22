@@ -4841,6 +4841,7 @@ fn size_mode_applies_the_requested_output_dimensions(cx: &mut gpui_kit::TestAppC
         tab_to_canvas(window, cx);
         assert_no_pending(cx, "focusing the canvas must not start a pointer gesture");
         window.press("3", cx);
+        window.press("enter", cx);
         assert_no_pending(cx, "typing the width must not start a pointer gesture");
         window.render_frame(cx);
         window.click("crop-size-h", cx);
@@ -4852,6 +4853,7 @@ fn size_mode_applies_the_requested_output_dimensions(cx: &mut gpui_kit::TestAppC
         tab_to_canvas(window, cx);
         assert_no_pending(cx, "refocusing the canvas must not start a pointer gesture");
         window.press("2", cx);
+        window.press("enter", cx);
         assert_no_pending(cx, "typing the height must not start a pointer gesture");
         window.render_frame(cx);
         content.update(cx, |app, cx| {
@@ -5125,8 +5127,9 @@ fn crop_size_mode_converts_at_300_ppi_and_swaps(cx: &mut gpui_kit::TestAppContex
         window.click("crop-size-w", cx);
         window.render_frame(cx);
         tab_to_canvas(window, cx);
-        // The field selects its value on focus, so the first digit replaces it.
+        // The field selects its value on focus; Enter commits the buffer.
         window.press("4", cx);
+        window.press("enter", cx);
         window.render_frame(cx);
         {
             let state = content.read(cx).state_for_test().read(cx);
@@ -5188,7 +5191,7 @@ fn crop_bar_keeps_every_control_at_the_reference_width(cx: &mut gpui_kit::TestAp
 #[gpui_kit::test]
 fn crop_bar_places_classic_toggle_inline_at_wide_width(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1600.0);
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1800.0);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Crop, 1.0);
         window.render_frame(cx);
@@ -5626,7 +5629,11 @@ fn crop_guide_menu_accepts_pointer_selection(cx: &mut gpui_kit::TestAppContext) 
         window.render_frame(cx);
         window.click("crop-guide", cx);
         window.render_frame(cx);
-        assert!(window.try_find("crop-guide-panel").is_some());
+        assert!(
+            window.try_find("crop-guide-panel").is_some(),
+            "open_select={:?}",
+            content.read(cx).state_for_test().read(cx).open_select
+        );
         window.click("crop-guide-option-4", cx);
         window.render_frame(cx);
 
@@ -5872,17 +5879,11 @@ fn crop_straighten_pointer_changes_and_double_click_reset_are_undoable(
 
         let state = content.read(cx).state_for_test().clone();
         assert_eq!(state.read(cx).crop.rotation, 45.0);
-        assert_eq!(state.read(cx).crop.history.len(), 3);
+        assert_eq!(state.read(cx).crop.history.len(), 1);
         assert_eq!(
-            state
-                .read(cx)
-                .crop
-                .history
-                .iter()
-                .map(|snapshot| snapshot.rotation)
-                .collect::<Vec<_>>(),
-            [0.0, 9.0, 18.0],
-            "each distinct slider input records the preceding rotation"
+            state.read(cx).crop.history[0].rotation,
+            0.0,
+            "one snapshot per drag records the pre-drag rotation"
         );
 
         for click_count in [1, 2] {
@@ -5909,7 +5910,7 @@ fn crop_straighten_pointer_changes_and_double_click_reset_are_undoable(
             );
         }
         assert_eq!(state.read(cx).crop.rotation, 0.0);
-        assert_eq!(state.read(cx).crop.history.len(), 4);
+        assert_eq!(state.read(cx).crop.history.len(), 2);
         assert!(content.update(cx, |app, cx| app.crop_undo(cx)));
         assert_eq!(state.read(cx).crop.rotation, 45.0);
     })

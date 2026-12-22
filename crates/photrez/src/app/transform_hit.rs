@@ -87,6 +87,21 @@ impl App {
         None
     }
 
+    /// The visible Background layer's core id, the last hit-test fallback.
+    pub(crate) fn background_layer_id(&self) -> Option<String> {
+        let doc_id = self.active_document.as_ref()?.doc_id.clone();
+        let content = self
+            .sessions
+            .get(&doc_id)?
+            .loaded_document()
+            .content_snapshot();
+        content
+            .layers
+            .iter()
+            .find(|layer| layer.is_background == Some(true) && layer.visible)
+            .map(|layer| layer.id.clone())
+    }
+
     /// Move-tool auto-select click. Returns
     /// true when the click changed the selection, in which case no transform
     /// drag starts; clicking the already-active layer keeps the native
@@ -98,8 +113,19 @@ impl App {
         modify: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(core_id) = self.layer_hit_at(doc_x, doc_y) else {
-            return false;
+        let core_id = match self.layer_hit_at(doc_x, doc_y) {
+            Some(id) => id,
+            // With nothing selectable, an empty selection may fall back to the locked Background.
+            None if !modify
+                && self.state.read(cx).selected_layers.is_empty()
+                && !self.has_selectable_layer() =>
+            {
+                match self.background_layer_id() {
+                    Some(id) => id,
+                    None => return false,
+                }
+            }
+            None => return false,
         };
         let (row_id, already_selected, already_active) = {
             let state = self.state.read(cx);

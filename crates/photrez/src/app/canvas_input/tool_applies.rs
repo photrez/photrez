@@ -326,6 +326,7 @@ impl App {
             underline,
             strikethrough,
             uppercase,
+            font_family,
         ) = {
             let state = self.state.read(cx);
             (
@@ -342,11 +343,12 @@ impl App {
                 state.text_underline,
                 state.text_strikethrough,
                 state.text_uppercase,
+                state.text_font_family.clone(),
             )
         };
         let mut data = TextData {
             content: String::new(),
-            font_family: "Arial".to_string(), // i18n-exempt: technical token
+            font_family,
             font_size,
             font_weight,
             font_style: if italic {

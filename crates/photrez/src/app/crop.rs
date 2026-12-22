@@ -433,19 +433,25 @@ impl App {
         if !rotation.is_finite() {
             return;
         }
+        let rotation = rotation.clamp(-45.0, 45.0);
+        let straighten_drag = self.slider_dragging && self.crop_straighten_document_id.is_some();
+        let snapshot_taken = straighten_drag && self.crop_straighten_history_taken;
         let changed = self.state.update(cx, |state, _| {
             if state.crop.rotation == rotation {
                 return false;
             }
-            if state.crop.rect.is_some() {
+            if state.crop.rect.is_some() && !snapshot_taken {
                 push_crop_history(state);
-            } else {
+            } else if state.crop.rect.is_none() {
                 state.crop.redo.clear();
             }
             state.crop.rotation = rotation;
             true
         });
         if changed {
+            if straighten_drag {
+                self.crop_straighten_history_taken = true;
+            }
             cx.notify();
         }
     }
@@ -498,6 +504,10 @@ impl App {
     }
 
     pub(crate) fn apply_crop_action(&mut self, _: &ApplyCropAction, cx: &mut Context<Self>) {
+        if self.state.read(cx).crop.edit.is_some() {
+            self.crop_commit_edit(cx);
+            return;
+        }
         if self.state.read(cx).open_select.is_some() {
             self.select_confirm(cx);
             return;
@@ -514,6 +524,7 @@ impl App {
     }
 
     pub(crate) fn apply_crop(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.crop_commit_edit(cx);
         let tool = self.state.read(cx).active_tool;
         if tool != ToolId::Crop {
             return Err("the crop tool is not active".to_string());
@@ -738,6 +749,8 @@ impl App {
     }
 
     fn crop_step(&mut self, direction: CropStep, cx: &mut Context<Self>) -> bool {
+        // A step outside the drag ends its snapshot group.
+        self.crop_straighten_history_taken = false;
         let updated = self.state.update(cx, |state, _| {
             let snapshot = match direction {
                 CropStep::Undo => state.crop.history.pop(),
@@ -1018,6 +1031,7 @@ impl App {
         unit: crate::crop_aspect::CropSizeUnit,
         cx: &mut Context<Self>,
     ) {
+        self.crop_commit_edit(cx);
         self.state.update(cx, |state, _| {
             state.crop.size_unit = unit;
             state.crop.unit_open = false;
@@ -1068,6 +1082,7 @@ impl App {
 
     /// Swap in Size mode: exchange the two target dimensions.
     pub(crate) fn crop_swap_size(&mut self, cx: &mut Context<Self>) {
+        self.crop_commit_edit(cx);
         let (mut target, w_text, h_text) = {
             let state = self.state.read(cx);
             (
@@ -1091,6 +1106,9 @@ impl App {
 impl App {
     /// Start editing one of the Size or Custom fields (click on the field).
     pub(crate) fn crop_begin_edit(&mut self, field: usize, custom: bool, cx: &mut Context<Self>) {
+        if self.state.read(cx).crop.edit.is_some() {
+            self.crop_commit_edit(cx);
+        }
         // The edit buffer starts empty, so the first typed digit replaces the
         // shown value rather than appending to it.
         self.state.update(cx, |state, _| {
@@ -1102,6 +1120,32 @@ impl App {
             };
             state.crop.size_field = field.min(1);
         });
+        cx.notify();
+    }
+
+    /// Apply the open buffer once (Enter, Tab, blur); invalid or empty just closes.
+    pub(crate) fn crop_commit_edit(&mut self, cx: &mut Context<Self>) {
+        let (buffer, field, custom) = {
+            let state = self.state.read(cx);
+            (
+                state.crop.edit.clone(),
+                state.crop.size_field.min(1),
+                state.crop.edit_field == crate::crop_geometry::CropField::Custom,
+            )
+        };
+        let Some(buffer) = buffer else {
+            return;
+        };
+        self.state.update(cx, |state, _| state.crop.edit = None);
+        if buffer.trim().is_empty() {
+            cx.notify();
+            return;
+        }
+        if custom {
+            self.crop_set_custom_value(field, &buffer, cx);
+        } else {
+            self.crop_set_size_value(field, &buffer, cx);
+        }
         cx.notify();
     }
 
@@ -1125,8 +1169,7 @@ impl App {
         };
         match key {
             "enter" => {
-                self.state.update(cx, |state, _| state.crop.edit = None);
-                cx.notify();
+                self.crop_commit_edit(cx);
                 true
             }
             "escape" => {
@@ -1143,6 +1186,7 @@ impl App {
             }
             "tab" => {
                 let next = 1 - self.state.read(cx).crop.size_field.min(1);
+                self.crop_commit_edit(cx);
                 self.crop_begin_edit(next, custom, cx);
                 true
             }
@@ -1161,13 +1205,7 @@ impl App {
                 }
                 buffer.push_str(&text);
                 self.state
-                    .update(cx, |state, _| state.crop.edit = Some(buffer.clone()));
-                let field = self.state.read(cx).crop.size_field;
-                if custom {
-                    self.crop_set_custom_value(field, &buffer, cx);
-                } else {
-                    self.crop_set_size_value(field, &buffer, cx);
-                }
+                    .update(cx, |state, _| state.crop.edit = Some(buffer));
                 cx.notify();
                 true
             }

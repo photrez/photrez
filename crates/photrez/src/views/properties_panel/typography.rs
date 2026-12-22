@@ -13,6 +13,7 @@ pub(super) fn typography_section(
     use photrez_core::document::layer_params::TextAlign;
 
     let (
+        font_family,
         font_size,
         font_weight,
         italic,
@@ -26,6 +27,9 @@ pub(super) fn typography_section(
     ) = {
         let s = state.read(cx);
         (
+            s.selected_text_font_family
+                .clone()
+                .unwrap_or_else(|| s.text_font_family.clone()),
             s.selected_text_font_size,
             s.selected_text_font_weight,
             s.selected_text_italic,
@@ -115,17 +119,26 @@ pub(super) fn typography_section(
         ))
         .child(
             v_flex().mt(px(HEADER_GAP)).gap(px(8.0)).w_full().children([
-                ui::prop_row(
-                    &String::from(t!("properties.font")),
-                    // The font stack is fixed to the bundled face: read-only.
-                    div()
-                        .id("prop-text-font")
-                        .test_support()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .opacity(0.5)
-                        .child(ui::num_field(None, None, "Arial", None)), // i18n-exempt: technical token
-                )
+                ui::prop_row(&String::from(t!("properties.font")), {
+                    let families = crate::app::text::font_families();
+                    let active = families
+                        .iter()
+                        .position(|candidate| candidate == &font_family)
+                        .unwrap_or(0);
+                    crate::views::option_bar::controls::live_select_owned_full_width(
+                        "prop-text-font",
+                        font_family.clone(),
+                        families.to_vec(),
+                        if open == Some("prop-text-font") {
+                            cursor
+                        } else {
+                            active
+                        },
+                        open == Some("prop-text-font"),
+                        panel_bounds.clone(),
+                        cx,
+                    )
+                })
                 .into_any_element(),
                 ui::prop_row(
                     &String::from(t!("properties.sizeAndWeight")),

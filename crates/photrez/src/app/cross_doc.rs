@@ -60,6 +60,38 @@ pub(crate) enum InsertPosition {
     Below,
 }
 
+/// Resolve a row drop to the post-removal index, clamping a Below drop under the pinned Background above it.
+pub(crate) fn resolve_row_drop(
+    source_index: usize,
+    target_index: usize,
+    position: InsertPosition,
+    clamp_above: bool,
+    length: usize,
+) -> (InsertPosition, usize) {
+    let position = if clamp_above && matches!(position, InsertPosition::Below) {
+        InsertPosition::Above
+    } else {
+        position
+    };
+    let to_index = if source_index < target_index {
+        match position {
+            InsertPosition::Above => target_index - 1,
+            InsertPosition::Below => target_index,
+        }
+    } else if source_index > target_index {
+        match position {
+            InsertPosition::Above => target_index,
+            InsertPosition::Below => (target_index + 1).min(length.saturating_sub(1)),
+        }
+    } else {
+        match position {
+            InsertPosition::Above => source_index,
+            InsertPosition::Below => (source_index + 1).min(length.saturating_sub(1)),
+        }
+    };
+    (position, to_index)
+}
+
 impl App {
     /// Production entry point: run the drop and surface guard failures the way
     /// the drop path does (error toast), clearing the status bar on success.
@@ -413,5 +445,39 @@ impl App {
             .map(|session| session.loaded_document().content_snapshot())
             .map(|content| (content.width, content.height))
             .ok_or_else(|| "the document is not open".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InsertPosition, resolve_row_drop};
+
+    #[test]
+    fn row_drop_resolves_the_post_removal_index() {
+        assert_eq!(
+            resolve_row_drop(3, 1, InsertPosition::Above, false, 5),
+            (InsertPosition::Above, 1),
+            "moving a lower row above a higher one lands on the target index"
+        );
+        assert_eq!(
+            resolve_row_drop(1, 3, InsertPosition::Below, false, 5),
+            (InsertPosition::Below, 3),
+            "moving a higher row below a lower one lands after the target"
+        );
+        assert_eq!(
+            resolve_row_drop(1, 4, InsertPosition::Below, true, 5),
+            (InsertPosition::Above, 3),
+            "a drop under the pinned Background clamps above it"
+        );
+        assert_eq!(
+            resolve_row_drop(2, 3, InsertPosition::Above, false, 5).1,
+            2,
+            "dropping above the row just below is a no-op"
+        );
+        assert_eq!(
+            resolve_row_drop(2, 1, InsertPosition::Below, false, 5).1,
+            2,
+            "dropping below the row just above is a no-op"
+        );
     }
 }
