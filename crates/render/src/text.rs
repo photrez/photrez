@@ -114,6 +114,20 @@ pub fn reset_font_cache_for_test() {
     *guard = (FontSystem::new(), None);
 }
 
+/// Sorted unique family names from the font database, the faces `cosmic-text` resolves.
+pub fn available_font_families(font_data: Option<&[u8]>) -> Vec<String> {
+    let guard = cached_font_system(font_data);
+    let mut families: Vec<String> = guard
+        .0
+        .db()
+        .faces()
+        .flat_map(|face| face.families.iter().map(|(family, _)| family.clone()))
+        .collect();
+    families.sort();
+    families.dedup();
+    families
+}
+
 pub(crate) fn rasterize_text(
     data: &TextData,
     font_data: Option<&[u8]>,
@@ -1296,6 +1310,19 @@ mod tests {
                 Err(TextError::InvalidSize)
             ),
             "a glyph image past the defined bound must be refused"
+        );
+    }
+
+    #[test]
+    fn available_families_are_sorted_unique_and_include_the_pinned_face() {
+        let families = available_font_families(Some(TEST_FONT));
+        assert!(
+            families.windows(2).all(|pair| pair[0] < pair[1]),
+            "families are sorted and unique"
+        );
+        assert!(
+            families.iter().any(|family| family == "Inter"),
+            "the pinned face is listed: {families:?}"
         );
     }
 

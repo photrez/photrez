@@ -1,9 +1,6 @@
 use super::*;
 use rust_i18n::t;
 
-/// The text stroke popover's 240px width.
-const TEXT_STROKE_POPOVER_W: f32 = 240.0;
-
 /// The text bar's stroke pill; clicking toggles the
 /// stroke popover, not the outline.
 pub(super) fn text_stroke_pill(
@@ -11,63 +8,14 @@ pub(super) fn text_stroke_pill(
     color_value: [u8; 4],
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let active = width > 0.0;
-    div()
-        .id("opt-text-stroke")
-        .test_support()
-        .h(px(CTRL_H))
-        .w(px(STROKE_PILL_W))
-        .flex_shrink_0()
-        .h_flex()
-        .items_center()
-        .justify_between()
-        .gap(px(GAP))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(if active { color::ACCENT } else { color::BORDER })
-        .bg(if active { ACCENT_20 } else { color::FIELD })
-        .px(px(PILL_PX))
-        .text_size(px(TEXT_SM))
-        .font_weight(if active {
-            FontWeight(600.)
-        } else {
-            FontWeight(500.)
-        })
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
-            app.toggle_text_stroke_popover(window, cx);
-        }))
-        .child(ui::clip(
-            h_flex()
-                .items_center()
-                .gap(px(GAP))
-                .child(
-                    div()
-                        .size(px(DOT))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(color::BORDER)
-                        .bg(if active {
-                            crate::palette::hsla(color_value)
-                        } else {
-                            STROKE_DOT
-                        }),
-                )
-                .child(div().text_color(ZINC).child("Stroke:")) // i18n-exempt: not in catalog (catalog has "Stroke" without colon)
-                .child(
-                    div()
-                        .w(px(STROKE_VAL_W))
-                        .flex_none()
-                        .font_family(ui::FONT_MONO)
-                        .text_color(if active { color::WHITE } else { ZINC })
-                        .child(if active {
-                            format!("{width:.0}px")
-                        } else {
-                            String::from(t!("common.off"))
-                        }),
-                ),
-        ))
-        .child(ui::pin(div().child(chevron_175())))
+    stroke_pill(
+        "opt-text-stroke",
+        width > 0.0,
+        width,
+        color_value,
+        cx,
+        crate::app::App::toggle_text_stroke_popover,
+    )
 }
 
 /// The text bar's stroke pill plus, when open, its popover.
@@ -112,6 +60,18 @@ pub(in super::super) fn text_stroke_control(
     wrapper
 }
 
+fn begin_text_stroke_width(
+    app: &mut crate::app::App,
+    window: &mut gpui_kit::Window,
+    cx: &mut Context<crate::app::App>,
+) {
+    if app.effective_text_stroke_width(cx) > 0.0 {
+        app.begin_text_stroke_width_field(window, cx);
+    } else {
+        app.toggle_text_stroke(cx);
+    }
+}
+
 // The popover consumes each text-stroke control's state and interaction target directly.
 #[allow(clippy::too_many_arguments)]
 fn text_stroke_popover(
@@ -126,24 +86,6 @@ fn text_stroke_popover(
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let enabled = width > 0.0;
-    // Desktop checkbox, not a web pill switch; the id stays for mounted tests.
-    let switch = div()
-        .id("opt-text-stroke-toggle")
-        .test_support()
-        .size(px(24.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-            app.toggle_text_stroke(cx);
-        }))
-        .child(if enabled {
-            crate::views::option_bar::controls::checked_box()
-        } else {
-            crate::views::option_bar::controls::unchecked_box()
-        });
-
     let width_row = h_flex()
         .items_center()
         .justify_between()
@@ -154,7 +96,14 @@ fn text_stroke_popover(
                 .items_center()
                 .gap(px(GAP))
                 .child(text_stroke_stepper("opt-text-stroke-dec", "-", -1.0, cx))
-                .child(text_stroke_width_field(width, editing, field_focus, cx))
+                .child(stroke_width_field(
+                    "opt-text-stroke-width",
+                    width,
+                    editing,
+                    field_focus,
+                    begin_text_stroke_width,
+                    cx,
+                ))
                 .child(text_stroke_stepper("opt-text-stroke-inc", "+", 1.0, cx)),
         );
 
@@ -195,67 +144,45 @@ fn text_stroke_popover(
                 )),
         );
 
-    div()
-        .id("opt-text-stroke-popover")
-        .test_support()
-        .absolute()
-        .top(px(CTRL_H + 6.0))
-        .right(px(0.0))
-        .w(px(TEXT_STROKE_POPOVER_W))
+    let body = div()
+        .id("opt-text-stroke-body")
+        .relative()
         .flex()
         .flex_col()
         .gap(px(GAP))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::PANEL)
-        .p(px(PILL_PX))
-        .occlude()
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(6.), SHADOW_XS).blur_radius(px(18.)),
-        ])
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .gap(px(GAP))
-                .pb(px(GAP))
-                .border_b_1()
-                .border_color(color::BORDER)
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight(600.))
-                        .text_color(color::WHITE)
-                        .child(String::from(t!("tools.options.strokeOutline"))),
-                )
-                .child(switch),
-        )
-        .child(
-            div()
-                .id("opt-text-stroke-body")
-                .relative()
-                .flex()
-                .flex_col()
-                .gap(px(GAP))
-                .when(!enabled, |el| el.opacity(0.4))
-                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    if app.effective_text_stroke_width(cx) == 0.0 {
-                        app.toggle_text_stroke(cx);
-                    }
-                }))
-                .child(width_row)
-                .child(text_stroke_width_slider(
-                    width,
-                    slider_focus,
-                    slider_bounds,
-                    capture,
-                    cx,
-                ))
-                .child(text_stroke_color_row(color_value, cx))
-                .child(position_row),
-        )
+        .when(!enabled, |el| el.opacity(0.4))
+        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+            if app.effective_text_stroke_width(cx) == 0.0 {
+                app.toggle_text_stroke(cx);
+            }
+        }))
+        .child(width_row)
+        .child(text_stroke_width_slider(
+            width,
+            slider_focus,
+            slider_bounds,
+            capture,
+            cx,
+        ))
+        .child(stroke_color_row(
+            "opt-text-stroke-color",
+            color_value,
+            enabled,
+            crate::state::ColorTarget::TextStroke,
+            crate::app::App::toggle_text_stroke,
+            cx,
+        ))
+        .child(position_row);
+
+    stroke_popover_shell(
+        "opt-text-stroke-popover",
+        true,
+        String::from(t!("tools.options.strokeOutline")),
+        stroke_toggle("opt-text-stroke-toggle", enabled, cx, |app, cx| {
+            app.toggle_text_stroke(cx);
+        }),
+        body,
+    )
 }
 
 fn text_stroke_stepper(
@@ -278,7 +205,8 @@ fn text_stroke_stepper(
         .bg(color::FIELD)
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(700.))
-        .text_color(color::WHITE)
+        .text_color(color::TEXT)
+        .hover(|el| el.bg(ui::HOVER_FILL))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 if app.effective_text_stroke_width(cx) > 0.0 {
@@ -289,70 +217,6 @@ fn text_stroke_stepper(
             }),
         )
         .child(label)
-}
-
-fn text_stroke_width_field(
-    width: f64,
-    editing: Option<String>,
-    focus: Option<gpui_kit::FocusHandle>,
-    cx: &Context<crate::app::App>,
-) -> impl IntoElement {
-    let active = editing.is_some();
-    let text = match editing {
-        Some(buffer) if buffer.is_empty() => "|".to_string(),
-        Some(buffer) => format!("{buffer}|"),
-        None => format!("{width:.0}"),
-    };
-    let mut field = h_flex()
-        .id("opt-text-stroke-width")
-        .test_support()
-        .h(px(20.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(px(3.0))
-        .border_1()
-        .border_color(color::BORDER)
-        .shadow(ui::outline_cue(active))
-        .bg(color::FIELD)
-        .px(px(FIELD_PX))
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
-            if app.effective_text_stroke_width(cx) > 0.0 {
-                app.begin_text_stroke_width_field(window, cx);
-            } else {
-                app.toggle_text_stroke(cx);
-            }
-        }))
-        .child(
-            div()
-                .w(px(40.0))
-                .text_center()
-                .font_family(ui::FONT_MONO)
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight(600.))
-                .text_color(color::WHITE)
-                .child(text),
-        );
-    if let Some(handle) = focus {
-        field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(
-            |app, event: &gpui_kit::KeyDownEvent, window, cx| {
-                app.num_field_key_in_row(
-                    "opt-text-stroke-width",
-                    event,
-                    window,
-                    move |app, window, cx| {
-                        if app.effective_text_stroke_width(cx) > 0.0 {
-                            app.begin_text_stroke_width_field(window, cx);
-                        } else {
-                            app.toggle_text_stroke(cx);
-                        }
-                    },
-                    cx,
-                );
-            },
-        ));
-    }
-    field
 }
 
 fn text_stroke_width_slider(
@@ -386,53 +250,6 @@ fn text_stroke_width_slider(
     )
 }
 
-fn text_stroke_color_row(color_value: [u8; 4], cx: &Context<crate::app::App>) -> impl IntoElement {
-    let hex = crate::palette::to_hex(color_value).to_uppercase();
-    h_flex()
-        .items_center()
-        .justify_between()
-        .gap(px(GAP))
-        .child(dim_span(&String::from(t!("common.color"))))
-        .child(
-            div()
-                .id("opt-text-stroke-color")
-                .test_support()
-                .h(px(CTRL_H))
-                .h_flex()
-                .items_center()
-                .gap(px(GAP))
-                .rounded(px(RADIUS))
-                .border_1()
-                .border_color(color::BORDER)
-                .bg(color::FIELD)
-                .px(px(FIELD_PX))
-                .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
-                    if app.effective_text_stroke_width(cx) > 0.0 {
-                        app.open_color_picker(crate::state::ColorTarget::TextStroke, window, cx);
-                    } else {
-                        app.toggle_text_stroke(cx);
-                    }
-                }))
-                .child(
-                    div()
-                        .font_family(ui::FONT_MONO)
-                        .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight(600.))
-                        .text_color(color::WHITE)
-                        .child(hex),
-                )
-                .child(
-                    div()
-                        .size(px(12.0))
-                        .flex_shrink_0()
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(color::BORDER)
-                        .bg(crate::palette::hsla(color_value)),
-                ),
-        )
-}
-
 fn text_stroke_position_segment(
     id: &'static str,
     label: String,
@@ -455,8 +272,12 @@ fn text_stroke_position_segment(
         } else {
             FontWeight(600.)
         })
-        .text_color(if active { color::WHITE } else { ZINC })
-        .when(active, |el| el.bg(color::ACCENT))
+        .text_color(if active {
+            color::ACCENT
+        } else {
+            color::TEXT_DIM
+        })
+        .when(active, |el| el.bg(color::FIELD))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 if app.effective_text_stroke_width(cx) > 0.0 {

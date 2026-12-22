@@ -13,7 +13,7 @@ use crate::state::DialogId;
 const SLOT_COUNT: usize = 12;
 
 /// The color picker panel reuses the dialog drag state under its own slot.
-pub(crate) const COLOR_PICKER_SLOT: usize = 10;
+pub(crate) const COLOR_PICKER_SLOT: usize = 9;
 
 thread_local! {
     static DIALOG_OFFSETS: RefCell<[(f32, f32); SLOT_COUNT]> =
@@ -37,10 +37,9 @@ fn slot(dialog: DialogId) -> usize {
         DialogId::Recovery => 4,
         DialogId::Export => 5,
         DialogId::Print => 6,
-        DialogId::Rename => 7,
-        DialogId::ResizeCanvas => 8,
+        DialogId::ResizeCanvas => 7,
         #[cfg(feature = "agent-bridge")]
-        DialogId::AgentConsent => 9,
+        DialogId::AgentConsent => 8,
     }
 }
 

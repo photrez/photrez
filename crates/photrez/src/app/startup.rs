@@ -348,6 +348,9 @@ impl App {
             .map(|_| cx.focus_handle().tab_stop(true))
             .collect();
         let rename_field_focus = cx.focus_handle().tab_stop(true);
+        let crop_guide_focus = cx.focus_handle().tab_stop(true);
+        let crop_unit_focus = cx.focus_handle().tab_stop(true);
+        let crop_classic_focus = cx.focus_handle().tab_stop(true);
         let layers_tab_focus = cx.focus_handle().tab_stop(true);
         let history_tab_focus = cx.focus_handle().tab_stop(true);
         let dialog_trap_focus = cx.focus_handle();
@@ -363,13 +366,15 @@ impl App {
                 state.focus.new_document_fields = new_document_field_foci;
                 state.focus.resize_fields = resize_field_foci;
                 state.focus.rename_field = Some(rename_field_focus);
+                state.focus.crop_guide = Some(crop_guide_focus);
+                state.focus.crop_unit = Some(crop_unit_focus);
+                state.focus.crop_classic = Some(crop_classic_focus);
                 state.focus.dialog_trap = Some(dialog_trap_focus);
                 state
             }),
             canvas_focus_handle: cx.focus_handle().tab_stop(true),
             layers_tab_focus,
             history_tab_focus,
-            rename_focus: cx.focus_handle(),
             resize_focus: cx.focus_handle(),
             new_document_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
@@ -492,6 +497,7 @@ impl App {
             shape_radius_before_edit: None,
             slider_drag_opacity: false,
             crop_straighten_document_id: None,
+            crop_straighten_history_taken: false,
             #[cfg(feature = "input-measurement")]
             measurement: measurement::InputMeasurement::default(),
             pending_gesture: None,

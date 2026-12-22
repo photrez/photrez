@@ -23,7 +23,7 @@ pub(super) fn eyedropper_items(
         h_flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(GAP))
             .child(fg_swatch_square(fg_color))
             .child(tooltip(
                 state,
@@ -37,7 +37,7 @@ pub(super) fn eyedropper_items(
     .child(divider())
     .child(option_checkbox_action(
         "opt-auto-copy",
-        &String::from(t!("tools.options.autoCopyHex")),
+        String::from(t!("tools.options.autoCopyHex")),
         auto_copy,
         None,
         cx,
@@ -52,7 +52,7 @@ pub(super) fn paint_bucket_items(
     state: &gpui_kit::Entity<AppState>,
     row: Div,
     cx: &Context<crate::app::App>,
-    _more: &mut Option<Div>,
+    more: &mut Option<Div>,
 ) -> Div {
     let (tolerance, contiguous, editing, focus) = {
         let s = state.read(cx);
@@ -66,57 +66,83 @@ pub(super) fn paint_bucket_items(
             s.num_field_focus_for("opt-tolerance"),
         )
     };
-    row.child(
+    // Below 720px the quick presets fold into More instead of clipping.
+    let overflow = !bar_fits(720.0);
+    let presets = || {
         h_flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(10.0))
-            .child(tool_pill(
-                icons::with_stroke(icons::PAINT_BUCKET, STROKE_PILL),
-                String::from(t!("tools.paintBucket")),
-            ))
-            .child(divider())
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(dim_span(&format!(
-                        "{}:",
-                        String::from(t!("tools.options.tolerance"))
-                    )))
-                    .child(tolerance_slider(state, cx))
-                    .child(tolerance_num_field(tolerance, editing, focus, cx)),
+            .gap(px(ITEM_GAP))
+            .children(
+                TOLERANCE_IDS
+                    .into_iter()
+                    .zip(TOLERANCE_PRESETS)
+                    .map(|(id, value)| {
+                        let active = value
+                            .parse::<u32>()
+                            .map(|preset| preset == tolerance)
+                            .unwrap_or(false);
+                        tolerance_preset(id, value, active, cx, move |app, cx| {
+                            if let Ok(preset) = value.parse::<f64>() {
+                                let _ = app.set_fill_tolerance(preset, cx);
+                            }
+                        })
+                    }),
             )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(ITEM_GAP))
-                    .children(TOLERANCE_IDS.into_iter().zip(TOLERANCE_PRESETS).map(
-                        |(id, value)| {
-                            let active = value
-                                .parse::<u32>()
-                                .map(|preset| preset == tolerance)
-                                .unwrap_or(false);
-                            tolerance_preset(id, value, active, cx, move |app, cx| {
-                                if let Ok(preset) = value.parse::<f64>() {
-                                    let _ = app.set_fill_tolerance(preset, cx);
-                                }
-                            })
-                        },
-                    )),
-            )
-            .child(divider())
-            .child(option_checkbox_action(
-                "opt-contiguous",
-                &String::from(t!("tools.options.contiguous")),
-                contiguous,
-                None,
-                cx,
-                |app, cx| app.toggle_tool_flag(ToolFlag::FillContiguous, cx),
-            )),
-    )
+    };
+    let contiguous_label = String::from(t!("tools.options.contiguous"));
+    let contiguous = option_checkbox_action(
+        "opt-contiguous",
+        contiguous_label,
+        contiguous,
+        None,
+        cx,
+        |app, cx| app.toggle_tool_flag(ToolFlag::FillContiguous, cx),
+    );
+    let mut group = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(GAP))
+        .child(tool_pill(
+            icons::with_stroke(icons::PAINT_BUCKET, STROKE_PILL),
+            String::from(t!("tools.paintBucket")),
+        ))
+        .child(divider())
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(GAP))
+                .child(dim_span(&format!(
+                    "{}:",
+                    String::from(t!("tools.options.tolerance"))
+                )))
+                .child(tolerance_slider(state, cx))
+                .child(tolerance_num_field(tolerance, editing, focus, cx)),
+        );
+    if overflow {
+        *more = Some(paint_more_dropdown(state, presets(), cx));
+        group = group.child(divider()).child(contiguous);
+    } else {
+        group = group.child(presets()).child(divider()).child(contiguous);
+    }
+    row.child(group)
+}
+
+/// Narrow-bar overflow for the paint bucket: the tolerance quick presets.
+fn paint_more_dropdown(
+    state: &gpui_kit::Entity<AppState>,
+    presets: impl IntoElement,
+    cx: &Context<crate::app::App>,
+) -> Div {
+    let open = state.read(cx).more_open;
+    let body = gpui_kit::base::v_flex()
+        .gap(px(GAP))
+        .child(overflow_caption(&String::from(t!(
+            "tools.options.tolerance"
+        ))))
+        .child(presets);
+    more_dropdown_overflow(open, state, cx, body)
 }
 
 // ── Gradient ───────────────────────────────────────────────────────────────────
@@ -126,7 +152,7 @@ pub(super) fn gradient_items(
     state: &gpui_kit::Entity<AppState>,
     row: Div,
     cx: &Context<crate::app::App>,
-    _more: &mut Option<Div>,
+    more: &mut Option<Div>,
 ) -> Div {
     let (fg_color, bg_color, radial, fg_transparent, reverse, open, cursor) = {
         let s = state.read(cx);
@@ -143,13 +169,6 @@ pub(super) fn gradient_items(
     let (from, to) = gradient_preview(fg_color, bg_color, fg_transparent, reverse);
     let (gradient_type_options, gradient_preset_options) =
         super::shape::gradient_option_labels(crate::i18n::locale());
-    let type_active = if open == Some("opt-gradient-type") {
-        cursor
-    } else if radial {
-        1
-    } else {
-        0
-    };
     let preset_active = if open == Some("opt-gradient-preset") {
         cursor
     } else if fg_transparent {
@@ -157,57 +176,98 @@ pub(super) fn gradient_items(
     } else {
         0
     };
-    row.child(
-        h_flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(10.0))
-            .child(tool_pill(
-                icons::with_stroke(icons::SWATCH, STROKE_PILL),
-                String::from(t!(PILL_LABEL_GRADIENT_KEY)),
-            ))
+    // Below 680px the preset list and Reverse fold into More.
+    let overflow = !bar_fits(680.0);
+    let preset_select = || {
+        live_select(
+            "opt-gradient-preset",
+            None,
+            Some(format!("{}: ", String::from(t!("tools.options.gradientPreset"))).as_str()),
+            if fg_transparent {
+                String::from(t!("tools.options.fgTransparent"))
+            } else {
+                String::from(t!(GRADIENT_PRESET_KEY))
+            },
+            gradient_preset_options,
+            preset_active,
+            open == Some("opt-gradient-preset"),
+            state.read(cx).bounds.select_panel.clone(),
+            cx,
+        )
+        .into_any_element()
+    };
+    let reverse_toggle = || reverse_button(reverse, cx).into_any_element();
+    let mut group = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(GAP))
+        .child(tool_pill(
+            icons::with_stroke(icons::SWATCH, STROKE_PILL),
+            String::from(t!(PILL_LABEL_GRADIENT_KEY)),
+        ))
+        .child(divider())
+        .child(
+            div()
+                .id("opt-gradient-type")
+                .test_support()
+                .flex_shrink_0()
+                .child(bar_segmented(vec![
+                    bar_segment(
+                        "opt-gradient-linear",
+                        gradient_type_options.first().map(|label| label.to_string()),
+                        None,
+                        !radial,
+                        cx,
+                        |app, cx| app.choose_select("opt-gradient-type", 0, cx),
+                    ),
+                    bar_segment(
+                        "opt-gradient-radial",
+                        gradient_type_options.get(1).map(|label| label.to_string()),
+                        None,
+                        radial,
+                        cx,
+                        |app, cx| app.choose_select("opt-gradient-type", 1, cx),
+                    ),
+                ])),
+        )
+        .child(divider())
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(GAP))
+                .child(round_swatch(from))
+                .child(gradient_strip(from, to))
+                .child(round_swatch(to)),
+        );
+    if overflow {
+        *more = Some(gradient_more_dropdown(
+            state,
+            preset_select(),
+            reverse_toggle(),
+            cx,
+        ));
+    } else {
+        group = group
             .child(divider())
-            .child(live_select(
-                "opt-gradient-type",
-                None,
-                Some(format!("{}: ", String::from(t!("tools.options.gradientType"))).as_str()),
-                if radial {
-                    String::from(t!("tools.options.radial"))
-                } else {
-                    String::from(t!("tools.options.linear"))
-                },
-                gradient_type_options,
-                type_active,
-                open == Some("opt-gradient-type"),
-                state.read(cx).bounds.select_panel.clone(),
-                cx,
-            ))
+            .child(preset_select())
             .child(divider())
-            .child(live_select(
-                "opt-gradient-preset",
-                None,
-                Some(format!("{}: ", String::from(t!("tools.options.gradientPreset"))).as_str()),
-                if fg_transparent {
-                    String::from(t!("tools.options.fgTransparent"))
-                } else {
-                    String::from(t!(GRADIENT_PRESET_KEY))
-                },
-                gradient_preset_options,
-                preset_active,
-                open == Some("opt-gradient-preset"),
-                state.read(cx).bounds.select_panel.clone(),
-                cx,
-            ))
-            .child(divider())
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(px(GAP))
-                    .child(round_swatch(from))
-                    .child(gradient_strip(from, to))
-                    .child(round_swatch(to)),
-            )
-            .child(reverse_button(reverse, cx)),
-    )
+            .child(reverse_toggle());
+    }
+    row.child(group)
+}
+
+/// Narrow-bar overflow for the gradient: its preset list and Reverse toggle.
+fn gradient_more_dropdown(
+    state: &gpui_kit::Entity<AppState>,
+    preset_select: gpui_kit::AnyElement,
+    reverse_toggle: gpui_kit::AnyElement,
+    cx: &Context<crate::app::App>,
+) -> Div {
+    let open = state.read(cx).more_open;
+    let body = gpui_kit::base::v_flex()
+        .gap(px(GAP))
+        .child(preset_select)
+        .child(reverse_toggle);
+    more_dropdown_overflow(open, state, cx, body)
 }

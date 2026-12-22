@@ -1755,7 +1755,7 @@ mod tests {
     /// A replaced consent prompt returns when the dialog closes.
     #[cfg(feature = "agent-bridge")]
     #[gpui_kit::test]
-    fn resize_and_rename_restore_a_displaced_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
+    fn resize_restores_a_displaced_consent_prompt(cx: &mut gpui_kit::TestAppContext) {
         let (window, content) = mount_commands_test_app(cx);
         cx.update_window(window.into(), |_, window, cx| {
             content.update(cx, |app, cx| {
@@ -1770,20 +1770,6 @@ mod tests {
                     app.state.read(cx).active_dialog,
                     Some(DialogId::AgentConsent),
                     "cancelling Resize restores the displaced consent prompt"
-                );
-
-                app.state.update(cx, |state, cx| {
-                    state.open_dialog(DialogId::AgentConsent);
-                    cx.notify();
-                });
-                let layer_id = app.active_core_layer_ids_for_test()[0].clone();
-                app.begin_rename_layer(layer_id, window, cx);
-                assert_eq!(app.state.read(cx).active_dialog, Some(DialogId::Rename));
-                app.cancel_rename_layer(cx);
-                assert_eq!(
-                    app.state.read(cx).active_dialog,
-                    Some(DialogId::AgentConsent),
-                    "cancelling Rename restores the displaced consent prompt"
                 );
             });
         })

@@ -13,9 +13,6 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, Entity, FontWeight, Hsla, Point, TestSupportExt, Window, div, px};
 
-/// Baseline dock column width; the drag ghost sizes its 254px row from this value.
-const PANEL_W: f32 = 260.0;
-
 /// Measured baseline height above the Navigator at 1366x820: 527px.
 #[expect(
     dead_code,

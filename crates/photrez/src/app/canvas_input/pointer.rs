@@ -75,7 +75,7 @@ impl App {
         #[cfg(feature = "input-measurement")]
         let down_at = std::time::Instant::now();
         self.commit_num_field(cx);
-        self.state.update(cx, |state, _| state.crop.edit = None);
+        self.crop_commit_edit(cx);
         let overlay_owns_canvas = {
             let state = self.state.read(cx);
             state.open_menu.is_some()
@@ -92,6 +92,14 @@ impl App {
         let picker_was_open = self
             .panels_at_press
             .is_some_and(|panels| panels.picker_was_open());
+        // An inline rename dismisses on this press and the press paints nothing.
+        if self
+            .panels_at_press
+            .is_some_and(|panels| panels.rename_was_open())
+        {
+            let _ = self.commit_rename_layer(cx);
+            return;
+        }
         if picker_was_open
             && !event.modifiers.alt
             && matches!(
@@ -215,6 +223,13 @@ impl App {
                 start_size: size,
                 start_hardness: hardness,
                 start_screen: (f32::from(event.position.x), f32::from(event.position.y)),
+            });
+            self.state.update(cx, |state, _| {
+                if eraser {
+                    state.eraser_preset_index = usize::MAX;
+                } else {
+                    state.brush_preset_index = usize::MAX;
+                }
             });
             return;
         }
@@ -486,6 +501,10 @@ impl App {
                 } else {
                     None
                 };
+                // Alt duplicates the layer under the press, so auto-select runs first.
+                if event.modifiers.alt && self.state.read(cx).move_auto_select {
+                    self.move_auto_select_click(x, y, false, cx);
+                }
                 // Alt duplicates only a move press over a layer.
                 let on_move_handle = match active_handle {
                     Some(handle) => handle == crate::app::transform_geometry::Handle::Move,
@@ -905,6 +924,31 @@ impl App {
         self.track_edge_scroll(event.position, cx);
     }
 
+    /// Re-derive the brush ring after a size or hover change without a pointer move.
+    pub(crate) fn refresh_brush_ring(&mut self, cx: &mut Context<Self>) {
+        let tool = self.state.read(cx).active_tool;
+        if !matches!(tool, ToolId::Brush | ToolId::Eraser) {
+            return;
+        }
+        let policy = self.canvas_cursor_policy(cx);
+        let ring = self.brush_ring_for_overlay(cx);
+        let visible = ring.is_some();
+        let hide = visible && policy == CursorPolicy::SystemDefault;
+        crate::app::cursor::set_brush_hidden(hide);
+        let native =
+            ring.is_some_and(|ring| crate::app::ring_overlay::show(ring, self.window_scale));
+        if native != self.native_ring_active {
+            self.native_ring_active = native;
+            cx.notify();
+        } else if !native && visible {
+            cx.notify();
+        }
+        if !visible {
+            crate::app::ring_overlay::hide();
+            self.native_ring_active = false;
+        }
+    }
+
     pub(crate) fn canvas_hover(
         &mut self,
         event: &MouseMoveEvent,
@@ -928,24 +972,7 @@ impl App {
         }
         let policy = self.canvas_cursor_policy(cx);
         crate::app::cursor::set_tool_cursor(crate::app::cursor::tool_cursor_index(tool, policy));
-        if matches!(tool, ToolId::Brush | ToolId::Eraser) {
-            let ring = self.brush_ring_for_overlay(cx);
-            let visible = ring.is_some();
-            let hide = visible && policy == CursorPolicy::SystemDefault;
-            crate::app::cursor::set_brush_hidden(hide);
-            let native =
-                ring.is_some_and(|ring| crate::app::ring_overlay::show(ring, self.window_scale));
-            if native != self.native_ring_active {
-                self.native_ring_active = native;
-                cx.notify();
-            } else if !native && visible {
-                cx.notify();
-            }
-            if !visible {
-                crate::app::ring_overlay::hide();
-                self.native_ring_active = false;
-            }
-        }
+        self.refresh_brush_ring(cx);
         let shape_rotates = tool == ToolId::Shape
             && self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
                 matches!(
@@ -1095,7 +1122,8 @@ impl App {
             cx.notify();
         }
         let policy = self.canvas_cursor_policy(cx);
-        let rotate = matches!(tool, ToolId::Crop | ToolId::Move) && policy == CursorPolicy::Rotate;
+        let rotate = matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
+            && policy == CursorPolicy::Rotate;
         let direction = if rotate {
             self.rotate_cursor_direction(cx).unwrap_or(0)
         } else {
@@ -1207,6 +1235,7 @@ impl App {
         }
         if self.brush_adjust.take().is_some() {
             self.state.update(cx, |state, _| state.hud = None);
+            cx.notify();
             return;
         }
         if self.transform_drag.is_some() || self.group_transform_drag.is_some() {

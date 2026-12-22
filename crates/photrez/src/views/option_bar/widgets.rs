@@ -36,8 +36,8 @@ enum BarActionTone {
 
 fn bar_action_button(id: &'static str, label: String, tone: BarActionTone) -> Stateful<Div> {
     let (weight, text) = match tone {
-        BarActionTone::Primary => (FontWeight(700.), color::WHITE),
-        BarActionTone::Secondary => (FontWeight(600.), ZINC),
+        BarActionTone::Primary => (FontWeight(600.), color::TOPBAR),
+        BarActionTone::Secondary => (FontWeight(600.), color::TEXT),
     };
     let button = div()
         .id(id)
@@ -46,24 +46,24 @@ fn bar_action_button(id: &'static str, label: String, tone: BarActionTone) -> St
         .h_flex()
         .items_center()
         .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
         .px(px(ACTION_PX))
         .text_size(px(TEXT_SM))
         .font_weight(weight)
         .text_color(text);
     let button = match tone {
-        BarActionTone::Primary => button.bg(color::ACCENT_15).shadow(vec![
-            BoxShadow::new(px(0.), px(1.), SHADOW_XS).blur_radius(px(2.)),
-        ]),
-        BarActionTone::Secondary => button,
+        BarActionTone::Primary => button
+            .bg(color::ACCENT)
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(1.), SHADOW_XS).blur_radius(px(2.)),
+            ])
+            .hover(|el| el.opacity(0.9)),
+        BarActionTone::Secondary => button
+            .border_1()
+            .border_color(color::BORDER)
+            .bg(color::FIELD)
+            .hover(|el| el.bg(ui::HOVER_FILL)),
     };
-    button
-        .hover(move |el| match tone {
-            BarActionTone::Primary => el.bg(ACCENT_20),
-            BarActionTone::Secondary => el.bg(color::FIELD),
-        })
-        .child(label)
+    button.child(label)
 }
 
 /// One Move-bar transform cell: editable for X/Y/R, read-only for the size pair.
@@ -223,13 +223,19 @@ pub(super) fn fg_swatch_square(fg: [u8; 4]) -> Div {
 pub(super) fn hex_badge(fg: [u8; 4], cx: &Context<crate::app::App>) -> impl IntoElement {
     let hex = hex_upper(fg);
     let copy_hex = hex.clone();
-    toolbar_field("opt-copy-hex", Some(ui::HOVER_FILL))
+    div()
+        .id("opt-copy-hex")
         .test_support()
+        .h(px(CTRL_H))
+        .h_flex()
+        .items_center()
         .gap(px(GAP))
+        .rounded(px(RADIUS))
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(600.))
-        .text_color(color::WHITE)
+        .text_color(color::TEXT)
+        .hover(|s| s.bg(ui::HOVER_FILL))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_hex.clone()));
@@ -245,7 +251,7 @@ pub(super) fn hex_badge(fg: [u8; 4], cx: &Context<crate::app::App>) -> impl Into
             Icon::default()
                 .data(icons::with_stroke(icons::COPY, 2.0))
                 .size(px(ICON_SM))
-                .text_color(ZINC),
+                .text_color(color::TEXT_DIM),
         )
 }
 
@@ -256,27 +262,35 @@ pub(super) fn tolerance_preset(
     cx: &gpui_kit::Context<crate::app::App>,
     on_click: impl Fn(&mut crate::app::App, &mut gpui_kit::Context<crate::app::App>) + 'static,
 ) -> impl IntoElement {
-    let chip = toolbar_field(id, Some(ui::HOVER_FILL))
+    let chip = div()
+        .id(id)
         .test_support()
+        .h(px(CTRL_H))
+        .flex_shrink_0()
+        .h_flex()
+        .items_center()
+        .rounded(px(RADIUS))
+        .px(px(FIELD_PX))
         .font_family(ui::FONT_MONO)
         .text_size(px(TEXT_XS))
-        .bg(if active { ACCENT_20 } else { FIELD_40 })
-        .text_color(if active { color::WHITE } else { ZINC })
+        .when(active, |el| {
+            el.bg(color::ACCENT_15)
+                .border_1()
+                .border_color(color::ACCENT.opacity(0.45))
+        })
+        .hover(move |el| if active { el } else { el.bg(color::WHITE_5) })
+        .text_color(if active {
+            color::ACCENT
+        } else {
+            color::TEXT_DIM
+        })
         .font_weight(if active {
             FontWeight(700.)
         } else {
             FontWeight(500.)
         })
         .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)));
-
-    if active {
-        chip.shadow(vec![
-            BoxShadow::new(px(0.), px(1.), SHADOW_XS).blur_radius(px(2.)),
-        ])
-    } else {
-        chip
-    }
-    .child(value)
+    chip.child(value)
 }
 
 pub(super) fn tolerance_num_field(
@@ -285,44 +299,17 @@ pub(super) fn tolerance_num_field(
     focus: Option<gpui_kit::FocusHandle>,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
-    let active = editing.is_some();
-    let text = match editing {
-        Some(buffer) if buffer.is_empty() => "|".to_string(),
-        Some(buffer) => format!("{buffer}|"),
-        None => value.to_string(),
-    };
-    let mut field = toolbar_field("opt-tolerance", Some(ui::HOVER_FILL))
-        .test_support()
-        .w(px(TOLERANCE_FIELD_W))
-        .justify_end()
-        .shadow(ui::outline_cue(active))
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
-            app.begin_fill_tolerance_field(window, cx);
-        }))
-        .child(
-            div()
-                .font_family(ui::FONT_MONO)
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight(600.))
-                .text_color(color::WHITE)
-                .child(text),
-        );
-    if let Some(handle) = focus {
-        field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(
-            |app, event: &gpui_kit::KeyDownEvent, window, cx| {
-                app.num_field_key_in_row(
-                    "opt-tolerance",
-                    event,
-                    window,
-                    move |app, window, cx| {
-                        app.begin_fill_tolerance_field(window, cx);
-                    },
-                    cx,
-                );
-            },
-        ));
-    }
-    field
+    numeric_field(
+        "opt-tolerance",
+        String::new(),
+        TOLERANCE_FIELD_W,
+        value.to_string(),
+        "",
+        editing,
+        focus,
+        |app, _id, window, cx| app.begin_fill_tolerance_field(window, cx),
+        cx,
+    )
 }
 
 pub(super) fn tolerance_slider(
@@ -440,13 +427,26 @@ pub(super) fn reverse_button(
         .items_center()
         .gap(px(GAP))
         .rounded(px(RADIUS))
-        .border_1()
-        .border_color(if active { color::ACCENT } else { color::BORDER })
-        .bg(if active { ACCENT_20 } else { FIELD_40 })
+        .when(active, |el| {
+            el.bg(color::ACCENT_15)
+                .border_1()
+                .border_color(color::ACCENT.opacity(0.45))
+        })
+        .hover(move |s| {
+            if active {
+                s
+            } else {
+                s.bg(color::WHITE_5).text_color(color::TEXT)
+            }
+        })
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(600.))
-        .text_color(if active { color::WHITE } else { ZINC })
+        .text_color(if active {
+            color::ACCENT
+        } else {
+            color::TEXT_DIM
+        })
         .child(div().text_size(px(TEXT_MD)).child("\u{21c4}")) // i18n-exempt: glyph or symbol
         .child(div().child(String::from(t!("tools.options.reverse"))))
 }
@@ -476,9 +476,18 @@ pub(super) fn shape_arrow_toggle(enabled: bool, cx: &Context<crate::app::App>) -
         .h_flex()
         .items_center()
         .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(if enabled { ACCENT_20 } else { color::FIELD })
+        .when(enabled, |el| {
+            el.bg(color::ACCENT_15)
+                .border_1()
+                .border_color(color::ACCENT.opacity(0.45))
+        })
+        .hover(move |s| {
+            if enabled {
+                s
+            } else {
+                s.bg(color::WHITE_5).text_color(color::TEXT)
+            }
+        })
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
         .font_weight(if enabled {
@@ -486,7 +495,11 @@ pub(super) fn shape_arrow_toggle(enabled: bool, cx: &Context<crate::app::App>) -
         } else {
             FontWeight(500.)
         })
-        .text_color(if enabled { color::WHITE } else { ZINC })
+        .text_color(if enabled {
+            color::ACCENT
+        } else {
+            color::TEXT_DIM
+        })
         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
             app.toggle_tool_flag(crate::app::tool_settings::ToolFlag::ShapeArrowHead, cx);
         }))
@@ -500,57 +513,17 @@ pub(super) fn radius_field(
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let active = editing.is_some();
-    let text = match editing {
-        Some(buffer) if buffer.is_empty() => "|".to_string(),
-        Some(buffer) => format!("{buffer}|"),
-        None => format!("{radius:.0}"),
-    };
-    let mut field = h_flex()
-        .id("opt-shape-radius")
-        .test_support()
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(ITEM_GAP))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .shadow(ui::ring_cue(active))
-        .bg(color::FIELD)
-        .px(px(FIELD_PX))
-        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
-            app.begin_shape_radius_field(window, cx);
-        }))
-        .child(dim_span(&String::from(t!("properties.cornerRadius"))))
-        .child(
-            div()
-                .w(px(RADIUS_INPUT_W))
-                .flex_none()
-                .text_center()
-                .font_family(ui::FONT_MONO)
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight(600.))
-                .text_color(color::WHITE)
-                .child(text),
-        )
-        .child(dim_span("px")); // i18n-exempt: technical token (unit)
-    if let Some(handle) = focus {
-        field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(
-            |app, event: &gpui_kit::KeyDownEvent, window, cx| {
-                app.num_field_key_in_row(
-                    "opt-shape-radius",
-                    event,
-                    window,
-                    move |app, window, cx| {
-                        app.begin_shape_radius_field(window, cx);
-                    },
-                    cx,
-                );
-            },
-        ));
-    }
-    field
+    numeric_field(
+        "opt-shape-radius",
+        String::from(t!("properties.cornerRadius")),
+        RADIUS_INPUT_W,
+        format!("{radius:.0}"),
+        "px", // i18n-exempt: technical token (unit)
+        editing,
+        focus,
+        |app, _id, window, cx| app.begin_shape_radius_field(window, cx),
+        cx,
+    )
 }
 
 /// Enabled only while a pixel selection is committed; a commit rewrites one dimension through core history.
@@ -567,7 +540,7 @@ pub(super) fn selection_field(
 ) -> impl IntoElement {
     numeric_field(
         id,
-        label,
+        label.to_string(),
         width,
         value,
         suffix,
@@ -591,7 +564,7 @@ pub(super) fn transform_field(
 ) -> impl IntoElement {
     numeric_field(
         id,
-        label,
+        label.to_string(),
         width,
         value,
         suffix,
@@ -605,21 +578,23 @@ pub(super) fn transform_field(
 #[allow(clippy::too_many_arguments)] // geometry, value, session and opener of one box
 pub(super) fn numeric_field(
     id: &'static str,
-    label: &str,
+    label: String,
     width: f32,
     value: String,
     suffix: &'static str,
     editing: Option<String>,
     focus: Option<gpui_kit::FocusHandle>,
-    open: fn(
+    open: impl Fn(
         &mut crate::app::App,
         &'static str,
         &mut gpui_kit::Window,
         &mut gpui_kit::Context<crate::app::App>,
-    ),
+    ) + Copy
+    + 'static,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let active = editing.is_some();
+    let editable = focus.is_some();
     let text = match editing {
         Some(buffer) if buffer.is_empty() => "|".to_string(),
         Some(buffer) => format!("{buffer}|"),
@@ -632,12 +607,17 @@ pub(super) fn numeric_field(
         .gap(px(ITEM_GAP))
         .shadow(ui::ring_cue(active))
         .overflow_hidden()
+        .cursor(if editable {
+            gpui_kit::CursorStyle::IBeam
+        } else {
+            gpui_kit::CursorStyle::Arrow
+        })
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
                 open(app, id, window, cx);
             }),
         )
-        .child(dim_span(label))
+        .when(!label.is_empty(), |el| el.child(dim_span(&label)))
         .child(
             div()
                 .flex_1()
@@ -647,10 +627,10 @@ pub(super) fn numeric_field(
                 .font_family(ui::FONT_MONO)
                 .text_size(px(TEXT_SM))
                 .font_weight(FontWeight(600.))
-                .text_color(color::WHITE)
+                .text_color(color::TEXT)
                 .child(text),
         )
-        .child(dim_span(suffix));
+        .when(!suffix.is_empty(), |el| el.child(dim_span(suffix)));
     if let Some(handle) = focus {
         field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(
             move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
@@ -702,7 +682,7 @@ pub(super) fn crop_fill_swatch_group(
             div()
                 .flex_shrink_0()
                 .text_size(px(TEXT_XS))
-                .text_color(ZINC)
+                .text_color(color::TEXT_DIM)
                 .font_weight(FontWeight(500.))
                 .child("Use BG"), // i18n-exempt: not in catalog
         );

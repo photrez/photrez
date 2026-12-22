@@ -124,7 +124,7 @@ pub(super) fn square_icon_button(
             Icon::default()
                 .data(icon)
                 .size(px(ICON_MD))
-                .text_color(ZINC),
+                .text_color(color::TEXT_DIM),
         );
     if enabled {
         button = button
@@ -158,7 +158,7 @@ pub(super) fn reset_button(enabled: bool, cx: &Context<crate::app::App>) -> impl
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(600.))
-        .text_color(ZINC)
+        .text_color(color::TEXT_DIM)
         .child(String::from(t!("common.reset")));
     if !enabled {
         button = button.opacity(0.35);

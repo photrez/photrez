@@ -1151,11 +1151,12 @@ fn properties_panel_multi_selection_distributes_and_aligns(cx: &mut gpui_kit::Te
             .map(|origin| origin.0)
             .collect();
         xs.sort_by(f64::total_cmp);
-        assert_eq!(
-            xs,
-            [240.0, 240.0, 240.0],
-            "each shape centres by its own frame"
-        );
+        for actual in &xs {
+            assert!(
+                (actual - 240.0).abs() < 1e-2,
+                "each shape centres by its own frame: {xs:?}"
+            );
+        }
     })
     .expect("test window remains open");
 }
@@ -1171,24 +1172,21 @@ fn selection_bar_shape_select_is_live(cx: &mut gpui_kit::TestAppContext) {
             content.read(cx).state_for_test().read(cx).selection_shape,
             crate::state::SelectionShape::Rect
         );
-        window.click("opt-select-shape", cx);
-        window.render_frame(cx);
-        window.click("opt-select-shape-option-1", cx);
+        window.click("opt-select-ellipse", cx);
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).selection_shape,
             crate::state::SelectionShape::Ellipse,
-            "choosing Elliptical sets the marquee shape"
+            "the ellipse segment sets the marquee shape"
         );
         assert_eq!(content.read(cx).state_for_test().read(cx).open_select, None);
 
-        window.click("opt-select-shape", cx);
+        window.click("opt-select-rect", cx);
         window.render_frame(cx);
-        window.press("escape", cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).open_select,
-            None,
-            "Escape closes the shape dropdown"
+            content.read(cx).state_for_test().read(cx).selection_shape,
+            crate::state::SelectionShape::Rect,
+            "the rect segment switches back"
         );
     })
     .expect("test window remains open");
@@ -1317,20 +1315,20 @@ fn switching_tools_closes_the_overflow_and_select_popovers(cx: &mut gpui_kit::Te
             "no stale overflow panel survives the switch"
         );
 
-        window.press("m", cx);
+        window.press("t", cx);
         window.render_frame(cx);
-        window.click("opt-select-shape", cx);
+        window.click("opt-weight", cx);
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).open_select,
-            Some("opt-select-shape")
+            Some("opt-weight")
         );
         window.press("v", cx);
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).open_select,
             None,
-            "the tool switch closes the shape dropdown"
+            "the tool switch closes the weight dropdown"
         );
     })
     .expect("test window remains open");

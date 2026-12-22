@@ -17,6 +17,12 @@ use crate::state::{TextEditSession, ToolId};
 
 use super::App;
 
+/// Sorted system plus bundled font families, loaded once.
+pub(crate) fn font_families() -> &'static [String] {
+    static FAMILIES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FAMILIES.get_or_init(|| photrez_core::render::available_font_families(Some(crate::INTER)))
+}
+
 const TEXT_UNDO_LIMIT: usize = 100;
 
 impl App {
@@ -527,6 +533,27 @@ impl App {
             self.refresh_text_preview(cx);
         }
         changed
+    }
+
+    /// Commit an open text session once the primary selection leaves its layer.
+    pub(crate) fn commit_text_edit_if_selection_left(&mut self, cx: &mut Context<Self>) {
+        let left = {
+            let state = self.state.read(cx);
+            state.text_edit.as_ref().is_some_and(|session| {
+                let text_row = state
+                    .layers
+                    .iter()
+                    .find(|row| row.core_id.as_deref() == Some(session.layer_id.as_str()))
+                    .map(|row| row.id);
+                let Some(text_row) = text_row else {
+                    return true;
+                };
+                state.selected_layer != text_row || !state.selected_layers.contains(&text_row)
+            })
+        };
+        if left {
+            let _ = self.commit_text_edit(cx);
+        }
     }
 
     /// Commit the editor buffer to the layer as one history entry and close.

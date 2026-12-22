@@ -54,6 +54,7 @@ const STATUS_COLOR: Hsla = Hsla {
 };
 
 /// Measured tail peak is ~94 at 40%; the 60% labels peak ~122 and full text 202.
+#[cfg(any(test, feature = "input-measurement"))]
 const FRAME_TAIL_COLOR: Hsla = Hsla {
     h: color::TEXT.h,
     s: color::TEXT.s,
@@ -77,6 +78,7 @@ const FRAME: FrameMetrics = FrameMetrics {
     frames: 1,
 };
 
+#[cfg(any(test, feature = "input-measurement"))]
 impl FrameMetrics {
     fn p50_str(&self) -> String {
         format!("{:.1}", self.p50_ms)
@@ -162,6 +164,7 @@ pub fn render(
 }
 
 /// With Inter at 1366px, separators land at x=125, 204, 314, 608 and ~760.
+#[cfg_attr(not(feature = "input-measurement"), allow(unused_variables))]
 fn left_group(
     zoom_percent: Option<u32>,
     doc_size: Option<(u32, u32)>,
@@ -181,7 +184,7 @@ fn left_group(
     let layer = layer_name
         .map(str::to_string)
         .unwrap_or_else(|| t("status.noActiveLayer"));
-    h_flex()
+    let group = h_flex()
         .gap(px(GROUP_GAP))
         .child(field(&format!("{}: ", t("status.canvas")), &doc))
         .child(divided_field(&format!("{}: ", t("status.zoom")), &zoom))
@@ -193,8 +196,10 @@ fn left_group(
         .child(divided_field(
             &format!("{}: ", t("status.selectedLayer")),
             &layer,
-        ))
-        .child(divided_frame(frame))
+        ));
+    #[cfg(feature = "input-measurement")]
+    let group = group.child(divided_frame(frame));
+    group
 }
 
 fn tool_key(
@@ -227,16 +232,19 @@ fn divided_field(label: &str, value: &str) -> impl IntoElement {
     ruled(labeled(label, value))
 }
 
+#[cfg(feature = "input-measurement")]
 fn divided_frame(frame: FrameMetrics) -> impl IntoElement {
     ruled(frame_text(&frame, STATUS_COLOR))
 }
 
+#[cfg(any(test, feature = "input-measurement"))]
 struct FrameRun {
     text: String,
     color: Hsla,
     bold: bool,
 }
 
+#[cfg(any(test, feature = "input-measurement"))]
 fn frame_run_specs(metrics: &FrameMetrics, status_color: Hsla) -> Vec<FrameRun> {
     // Avoid showing fixed values as measurements when there are no samples.
     let measured = metrics.frames > 0;
@@ -265,6 +273,7 @@ fn frame_run_specs(metrics: &FrameMetrics, status_color: Hsla) -> Vec<FrameRun> 
 }
 
 /// Keep the three differently styled runs in one line because GPUI stacks text children.
+#[cfg(feature = "input-measurement")]
 fn frame_text(metrics: &FrameMetrics, status_color: Hsla) -> StyledText {
     let specs = frame_run_specs(metrics, status_color);
     let joined: String = specs.iter().map(|r| r.text.as_str()).collect();

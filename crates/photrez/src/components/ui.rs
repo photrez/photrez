@@ -136,15 +136,6 @@ where
         })
 }
 
-/// The layers a bare numeric field carries while it is being edited.
-pub fn outline_cue(active: bool) -> Vec<gpui_kit::BoxShadow> {
-    if active {
-        vec![focus_band(color::ACCENT.opacity(0.7))]
-    } else {
-        Vec::new()
-    }
-}
-
 /// The layers a labelled number field carries while it is being edited; the
 /// band is inset so a clipping row never slices it.
 pub fn ring_cue(active: bool) -> Vec<gpui_kit::BoxShadow> {
@@ -429,22 +420,18 @@ mod tests {
         assert_eq!(band.blur_radius, px(0.));
     }
 
-    /// Both field cues are the accent at 70% and only exist while the field is
-    /// being edited; the edge they replace is a colour the site keeps itself.
+    /// The field cue is the accent at 70% and only exists while the field is edited.
     #[test]
     fn field_cues_are_accent_seventy_and_only_while_active() {
         use crate::tokens::color;
 
-        for cue in [super::ring_cue(false), super::outline_cue(false)] {
-            assert!(cue.is_empty(), "an idle field carries no accent layer");
-        }
+        assert!(
+            super::ring_cue(false).is_empty(),
+            "an idle field carries no accent layer"
+        );
 
         let ring = &super::ring_cue(true)[0];
         assert_eq!(ring.color, color::ACCENT.opacity(0.7));
         assert!(ring.inset, "the editing band stays inside a clipping row");
-
-        let band = &super::outline_cue(true)[0];
-        assert_eq!(band.color, color::ACCENT.opacity(0.7));
-        assert!(band.inset, "the input's outline sits inside its edge");
     }
 }

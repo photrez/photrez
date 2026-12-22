@@ -97,7 +97,6 @@ pub enum DialogId {
     Recovery,
     Export,
     Print,
-    Rename,
     ResizeCanvas,
     #[cfg(feature = "agent-bridge")]
     AgentConsent,
@@ -253,6 +252,8 @@ pub struct ResizeSession {
 pub struct RenameSession {
     pub layer_id: String,
     pub content: String,
+    /// The opening buffer is fully selected, so the first keystroke replaces it.
+    pub select_all: bool,
 }
 
 /// The New Document dialog's category tabs, in display order.
@@ -471,8 +472,12 @@ pub struct FocusHandles {
     pub new_document_fields: Vec<gpui_kit::FocusHandle>,
     /// One handle per Resize Canvas size field (0 width, 1 height).
     pub resize_fields: Vec<gpui_kit::FocusHandle>,
-    /// The Rename prompt's text field.
+    /// The inline layer-rename field.
     pub rename_field: Option<gpui_kit::FocusHandle>,
+    /// Crop bar keyboard targets: guide, size unit and the Classic toggle.
+    pub crop_guide: Option<gpui_kit::FocusHandle>,
+    pub crop_unit: Option<gpui_kit::FocusHandle>,
+    pub crop_classic: Option<gpui_kit::FocusHandle>,
     /// Holds the open dialog's subtree in the keyboard cycle, so Tab cannot
     /// reach the shell behind a modal.
     pub dialog_trap: Option<gpui_kit::FocusHandle>,
@@ -526,6 +531,8 @@ pub struct MeasuredBounds {
     pub brush_menu_strength: BoundsCell,
     /// The brush/eraser right-click menu panel (click-away).
     pub brush_menu_panel: BoundsCell,
+    /// The inline layer-rename field (outside-click commit).
+    pub rename_field: BoundsCell,
     /// Pointer capture held by a brush-menu slider while dragging.
     pub brush_menu_capture: SliderCaptureCell,
     /// Each top-level menu trigger's laid-out box, indexed by `MenuId`.
@@ -559,6 +566,7 @@ impl Default for MeasuredBounds {
             brush_menu_hardness: BoundsCell::default(),
             brush_menu_strength: BoundsCell::default(),
             brush_menu_panel: BoundsCell::default(),
+            rename_field: BoundsCell::default(),
             brush_menu_capture: SliderCaptureCell::default(),
             menu_trigger: std::array::from_fn(|_| BoundsCell::default()),
         }
@@ -664,6 +672,7 @@ pub struct AppState {
     pub gradient_reverse: bool,
     pub gradient_fg_transparent: bool,
     /// Text tool defaults used when a text layer is created.
+    pub text_font_family: String,
     pub text_font_size: f64,
     /// True once the user edits the size field, so the smart default stops.
     pub text_font_size_custom: bool,
@@ -694,6 +703,8 @@ pub struct AppState {
     /// The selected layer's type and text parameters (projected).
     pub selected_layer_type: Option<String>,
     pub selected_text_font_size: f64,
+    /// The selected text layer's family, `None` when it carries no text data.
+    pub selected_text_font_family: Option<String>,
     pub selected_text_line_height: f64,
     pub selected_text_letter_spacing: f64,
     pub selected_text_font_weight: f64,

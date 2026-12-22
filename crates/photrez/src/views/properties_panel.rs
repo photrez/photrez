@@ -735,14 +735,11 @@ fn quick_action_button(
         .px(px(8.0))
         .aria_label(tooltip.clone())
         .on_hover(cx.listener(move |app, hovered: &bool, _window, cx| {
-            app.set_tooltip(
-                if *hovered {
-                    Some(hover_id.clone())
-                } else {
-                    None
-                },
-                cx,
-            );
+            if *hovered {
+                app.set_tooltip(Some(hover_id.clone()), cx);
+            } else {
+                app.clear_tooltip(&hover_id, cx);
+            }
         }))
         .child(
             Icon::default()
@@ -772,14 +769,14 @@ fn quick_action_button(
         .items_center()
         .child(button);
     if shown {
-        wrapper = wrapper.child(
+        wrapper = wrapper.child(gpui_kit::deferred(
             crate::views::tooltips::tooltip(&tip, None)
                 .id(format!("{id}-tooltip"))
                 .test_support()
                 .absolute()
                 .bottom(px(BTN + 6.0))
-                .left(px(0.0)),
-        );
+                .right(px(0.0)),
+        ));
     }
     wrapper
 }

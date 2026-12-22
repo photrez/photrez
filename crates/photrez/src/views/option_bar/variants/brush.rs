@@ -67,11 +67,13 @@ pub(super) fn brush_items(
         ))
         .child(divider())
         .child(brush_field(
-            "opt-brush-size",
-            &String::from(t!("tools.options.size")),
-            PAINT_INPUT_W,
+            FieldLook {
+                id: "opt-brush-size",
+                label: String::from(t!("tools.options.size")),
+                width: PAINT_INPUT_W,
+                suffix: "px",
+            },
             format!("{size:.0}"),
-            "px",
             editing("opt-brush-size"),
             focus("opt-brush-size"),
             cx,
@@ -82,21 +84,25 @@ pub(super) fn brush_items(
         })
         .child(divider())
         .child(brush_field(
-            "opt-brush-hardness",
-            &String::from(t!("tools.options.hard")),
-            PAINT_INPUT_W_SM,
+            FieldLook {
+                id: "opt-brush-hardness",
+                label: String::from(t!("tools.options.hard")),
+                width: PAINT_INPUT_W_SM,
+                suffix: "%",
+            },
             format!("{:.0}", hardness * 100.0),
-            "%",
             editing("opt-brush-hardness"),
             focus("opt-brush-hardness"),
             cx,
         ))
         .child(brush_field(
-            "opt-brush-opacity",
-            &String::from(t!("tools.options.strength")),
-            PAINT_INPUT_W_SM,
+            FieldLook {
+                id: "opt-brush-opacity",
+                label: String::from(t!("tools.options.strength")),
+                width: PAINT_INPUT_W_SM,
+                suffix: "%",
+            },
             format!("{:.0}", opacity * 100.0),
-            "%",
             editing("opt-brush-opacity"),
             focus("opt-brush-opacity"),
             cx,
@@ -104,21 +110,25 @@ pub(super) fn brush_items(
         .when(show_main_controls(), |el| {
             el.child(divider())
                 .child(brush_field(
-                    "opt-brush-flow",
-                    &String::from(t!("tools.options.flow")),
-                    PAINT_INPUT_W_SM,
+                    FieldLook {
+                        id: "opt-brush-flow",
+                        label: String::from(t!("tools.options.flow")),
+                        width: PAINT_INPUT_W_SM,
+                        suffix: "%",
+                    },
                     format!("{:.0}", flow * 100.0),
-                    "%",
                     editing("opt-brush-flow"),
                     focus("opt-brush-flow"),
                     cx,
                 ))
                 .child(brush_field(
-                    "opt-brush-smoothing",
-                    &String::from(t!("tools.options.smooth")),
-                    PAINT_INPUT_W_SM,
+                    FieldLook {
+                        id: "opt-brush-smoothing",
+                        label: String::from(t!("tools.options.smooth")),
+                        width: PAINT_INPUT_W_SM,
+                        suffix: "%",
+                    },
                     format!("{smoothing:.0}"),
-                    "%",
                     editing("opt-brush-smoothing"),
                     focus("opt-brush-smoothing"),
                     cx,
@@ -189,21 +199,25 @@ pub(super) fn brush_more_dropdown(
         .w(px(200.0))
         .gap(px(GAP))
         .child(brush_field(
-            "opt-brush-flow",
-            &String::from(t!("tools.options.flow")),
-            PAINT_INPUT_W_SM,
+            FieldLook {
+                id: "opt-brush-flow",
+                label: String::from(t!("tools.options.flow")),
+                width: PAINT_INPUT_W_SM,
+                suffix: "%",
+            },
             format!("{:.0}", flow * 100.0),
-            "%",
             editing("opt-brush-flow"),
             state.read(cx).num_field_focus_for("opt-brush-flow"),
             cx,
         ))
         .child(brush_field(
-            "opt-brush-smoothing",
-            &String::from(t!("tools.options.smooth")),
-            PAINT_INPUT_W_SM,
+            FieldLook {
+                id: "opt-brush-smoothing",
+                label: String::from(t!("tools.options.smooth")),
+                width: PAINT_INPUT_W_SM,
+                suffix: "%",
+            },
             format!("{smoothing:.0}"),
-            "%",
             editing("opt-brush-smoothing"),
             state.read(cx).num_field_focus_for("opt-brush-smoothing"),
             cx,

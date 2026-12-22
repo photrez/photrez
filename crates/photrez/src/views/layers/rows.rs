@@ -1,4 +1,6 @@
 use super::*;
+use crate::app::cross_doc::InsertPosition;
+use gpui_kit::BoxShadow;
 use rust_i18n::t;
 
 use gpui_kit::component::scroll::ScrollableElement;
@@ -26,10 +28,14 @@ const ADJUST_GAP: f32 = 4.0;
 /// A 1.75 stroke width on the indicator's icon.
 const ADJUST_STROKE: f32 = 1.75;
 
-/// 20px square with a 2px corner and a 12px glyph � the drag ghost's icon tile.
-const GHOST_TILE: f32 = 20.0;
-const GHOST_TILE_RADIUS: f32 = 2.0;
-const GHOST_TILE_ICON: f32 = 12.0;
+/// 36px tall and at most 220px wide: the compact floating drag pill.
+const GHOST_H: f32 = 36.0;
+const GHOST_MAX_W: f32 = 220.0;
+
+/// 22px thumbnail inside the pill.
+const GHOST_THUMB: f32 = 22.0;
+const GHOST_THUMB_RADIUS: f32 = 3.0;
+const GHOST_THUMB_ICON: f32 = 13.0;
 
 /// The colour of the 1px rule closing every layer row: [`color::BORDER`],
 /// rgb(51,51,51), a 21/255 step over the rgb(30,30,30) panel.
@@ -68,21 +74,23 @@ pub(super) fn row_hover_fill() -> Hsla {
     }
 }
 
-/// The tile the drag ghost leads with, so a floating chip still reads as the
-/// layer it came from. Non-text layers get a 20px dark tile with the layers
-/// glyph; the adjustment and text variants are unreachable because projected
-/// rows do not carry the layer type.
-fn ghost_tile() -> impl IntoElement {
-    div()
+/// The drag pill's leading tile: the real 22px preview, a "T" for text, or the layers glyph.
+fn ghost_tile(
+    thumb: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    is_text: bool,
+) -> impl IntoElement {
+    let mut tile = div()
         .id("layer-drag-ghost-tile")
         .test_support()
-        .w(px(GHOST_TILE))
-        .h(px(GHOST_TILE))
+        .relative()
+        .w(px(GHOST_THUMB))
+        .h(px(GHOST_THUMB))
         .flex()
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .rounded(px(GHOST_TILE_RADIUS))
+        .overflow_hidden()
+        .rounded(px(GHOST_THUMB_RADIUS))
         .border_1()
         .border_color(color::WHITE_10)
         // Black at 50% has no token (`BLACK_40` and `BLACK_55` flank it).
@@ -91,13 +99,42 @@ fn ghost_tile() -> impl IntoElement {
             s: 0.0,
             l: 0.0,
             a: 0.5,
-        })
-        .child(
+        });
+    if let Some(image) = thumb {
+        tile = tile.child(
+            gpui_kit::canvas(
+                move |bounds, _window, _cx| bounds,
+                move |bounds, _paint_bounds, window, _cx| {
+                    let _ = window.paint_image(
+                        bounds,
+                        bounds,
+                        gpui_kit::Corners::default(),
+                        image.clone(),
+                        0,
+                        false,
+                    );
+                },
+            )
+            .absolute()
+            .inset(px(0.0)),
+        );
+    } else if is_text {
+        tile = tile.child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight(700.))
+                .text_color(color::ACCENT)
+                .child("T"), // i18n-exempt: single-letter type glyph on a text-layer badge
+        );
+    } else {
+        tile = tile.child(
             Icon::default()
                 .data(icons::LAYERS)
-                .size(px(GHOST_TILE_ICON))
+                .size(px(GHOST_THUMB_ICON))
                 .text_color(color::TEXT_DIM),
-        )
+        );
+    }
+    tile
 }
 
 /// The layer stack: a scrollable column with a 6px reserved gutter, bordered
@@ -164,14 +201,27 @@ pub(super) fn layer_list(
             )
             .into_any_element();
     }
+    let rows_bottom = Rc::new(Cell::new(None::<Pixels>));
+    let rows_bottom_for_click = Rc::clone(&rows_bottom);
     v_flex()
         .id("layers-list-scroll")
         .key_context("LayersPanel")
         .w_full()
         .flex_1()
         .min_h(px(0.0))
-        .overflow_y_scrollbar()
         .pr(px(6.0))
+        // A press below the last row deselects; a press on a row keeps it.
+        .on_click(cx.listener(
+            move |app: &mut crate::app::App, event: &gpui_kit::ClickEvent, _window, cx| {
+                let below_last_row = rows_bottom_for_click
+                    .get()
+                    .is_none_or(|bottom| event.position().y > bottom);
+                if below_last_row {
+                    app.deselect_all_layers(cx);
+                }
+            },
+        ))
+        .overflow_y_scrollbar()
         .border_y(px(1.0))
         .border_color(color::BORDER)
         .children(layers.iter().enumerate().map(|(index, layer)| {
@@ -186,6 +236,7 @@ pub(super) fn layer_list(
                     down_target: layers.get(index + 1).map(|down| down.id),
                     thumb: thumbs.get(index).and_then(|thumb| thumb.as_ref()),
                     bounds: Rc::clone(&bounds),
+                    rows_bottom: Rc::clone(&rows_bottom),
                 },
                 state,
                 cx,
@@ -204,6 +255,66 @@ struct RowView<'a> {
     /// The row's window bounds, tracked by an invisible canvas child. The drop
     /// handler reads it to decide between `Above` and `Below`.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The bottom edge of the last laid-out row, for the empty-area deselect.
+    rows_bottom: Rc<Cell<Option<Pixels>>>,
+}
+
+/// The inline rename field: a focused row input over the live buffer.
+fn rename_field(
+    id: u64,
+    session: &crate::state::RenameSession,
+    bounds: crate::state::BoundsCell,
+    focus: Option<gpui_kit::FocusHandle>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let content = session.content.clone();
+    let select_all = session.select_all;
+    let mut field = div()
+        .id(format!("layer-rename-{id}"))
+        .test_support()
+        .relative()
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(24.0))
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .px(px(4.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(color::ACCENT)
+        .bg(color::FIELD)
+        .text_size(px(ROW_TEXT))
+        .font_family(ui::FONT_UI)
+        .text_color(color::TEXT)
+        .on_key_down(
+            cx.listener(|app, event: &gpui_kit::KeyDownEvent, _window, cx| {
+                cx.stop_propagation();
+                app.rename_key(event, cx);
+            }),
+        )
+        .child(
+            div()
+                .truncate()
+                .when(select_all, |el| el.bg(color::ACCENT_15))
+                .child(if select_all {
+                    content
+                } else {
+                    format!("{content}|")
+                }),
+        )
+        .child(
+            gpui_kit::canvas(
+                move |row_bounds, _window, _cx| bounds.set(Some(row_bounds)),
+                |_bounds, _state, _window, _cx| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+    if let Some(focus) = focus {
+        field = field.track_focus(&focus);
+    }
+    field
 }
 
 /// A 50px row with a 10px child gap and 14px side inset. The ring is an overlay
@@ -225,6 +336,7 @@ fn layer_row(
         down_target,
         thumb,
         bounds,
+        rows_bottom,
     } = view;
     let id = layer.id;
     let name = layer.name.clone();
@@ -298,8 +410,48 @@ fn layer_row(
         },
     );
 
-    let ghost_name = layer.name.clone();
+    let rename_session = state
+        .read(cx)
+        .rename_layer
+        .clone()
+        .filter(|session| layer.core_id.as_deref() == Some(session.layer_id.as_str()));
+    let rename_bounds = state.read(cx).bounds.rename_field.clone();
+    let rename_focus = state.read(cx).focus.rename_field.clone();
     let rename_core = layer.core_id.clone();
+    let name_core = rename_core.clone();
+
+    let name_element: gpui_kit::AnyElement = match rename_session {
+        Some(session) => {
+            rename_field(id, &session, rename_bounds, rename_focus, cx).into_any_element()
+        }
+        None => div()
+            .id(format!("layer-name-{id}"))
+            .test_support()
+            .flex_1()
+            .min_w(px(0.0))
+            .truncate()
+            .text_size(px(ROW_TEXT))
+            .font_family(ui::FONT_UI)
+            .text_color(if locked { color::TEXT_DIM } else { color::TEXT })
+            // A double click renames from the name; a single click selects the row.
+            .on_click(
+                cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
+                    if is_double_click(event) {
+                        cx.stop_propagation();
+                        if let Some(core_id) = name_core.clone() {
+                            app.begin_rename_layer(core_id, window, cx);
+                        }
+                    }
+                }),
+            )
+            .child(name)
+            .into_any_element(),
+    };
+
+    let ghost_name = layer.name.clone();
+    let ghost_thumb = thumb.cloned();
+    let ghost_is_text = flags.is_some_and(|flags| flags.is_text);
+    let ghost_count = state.read(cx).selected_layers.len();
     let drag_payload = {
         let source_doc_id = state.read(cx).document_id.clone().unwrap_or_default();
         crate::app::cross_doc::LayerDragPayload {
@@ -322,12 +474,16 @@ fn layer_row(
             // The ghost is a fixed row-sized chip and does not track the pointer.
             cx.new(|_| LayerDragGhost {
                 name: ghost_name.clone(),
+                thumb: ghost_thumb.clone(),
+                is_text: ghost_is_text,
+                count: ghost_count,
             })
         }
     };
 
     let bounds_for_drop = Rc::clone(&bounds);
     let bounds_for_hint = Rc::clone(&bounds);
+    let state_for_hint = state.clone();
     let on_drop = cx.listener(
         move |app,
               payload: &crate::app::cross_doc::LayerDragPayload,
@@ -400,26 +556,69 @@ fn layer_row(
                 let _ = weak.update(cx, |app, cx| app.clear_layer_drag_and_hover(cx));
             }
         })
-        .when(!locked || background, |el| {
+        .when(!locked && !background, |el| {
             el.on_drag(drag_payload, on_drag)
         })
         .on_drop::<crate::app::cross_doc::LayerDragPayload>(on_drop)
-        .drag_over::<crate::app::cross_doc::LayerDragPayload>(
-            move |style, _payload, window, _cx| {
-                let top_half = bounds_for_hint
-                    .get()
-                    .map(|row| {
-                        f32::from(window.mouse_position().y) - f32::from(row.origin.y)
-                            < f32::from(row.size.height) / 2.0
+        .drag_over::<crate::app::cross_doc::LayerDragPayload>(move |style, payload, window, cx| {
+            let above = bounds_for_hint
+                .get()
+                .map(|row| {
+                    f32::from(window.mouse_position().y) - f32::from(row.origin.y)
+                        < f32::from(row.size.height) / 2.0
+                })
+                .unwrap_or(true);
+            let shows_line = {
+                let app_state = state_for_hint.read(cx);
+                let source_index = payload
+                    .core_id
+                    .as_ref()
+                    .and_then(|core_id| {
+                        app_state
+                            .layers
+                            .iter()
+                            .position(|row| row.core_id.as_deref() == Some(core_id.as_str()))
                     })
-                    .unwrap_or(true);
-                if top_half {
-                    style.border_t_2().border_color(color::ACCENT)
-                } else {
-                    style.border_b_2().border_color(color::ACCENT)
+                    .or_else(|| {
+                        app_state
+                            .layers
+                            .iter()
+                            .position(|row| row.id == payload.row_id)
+                    });
+                let target_index = app_state.layers.iter().position(|row| row.id == id);
+                match (source_index, target_index) {
+                    (Some(source), Some(target)) => {
+                        let clamp_above = target + 1 == app_state.layers.len()
+                            && app_state
+                                .layer_flags
+                                .get(target)
+                                .is_some_and(|flags| flags.is_background);
+                        let (position, to_index) = crate::app::cross_doc::resolve_row_drop(
+                            source,
+                            target,
+                            if above {
+                                InsertPosition::Above
+                            } else {
+                                InsertPosition::Below
+                            },
+                            clamp_above,
+                            app_state.layers.len(),
+                        );
+                        (to_index != source).then_some(matches!(position, InsertPosition::Above))
+                    }
+                    _ => None,
                 }
-            },
-        )
+            };
+            let Some(above) = shows_line else {
+                return style;
+            };
+            // One side only: the opposite border drops to zero.
+            if above {
+                style.border_t_2().border_b_0().border_color(color::ACCENT)
+            } else {
+                style.border_b_2().border_t_0().border_color(color::ACCENT)
+            }
+        })
         .when_some(layer.core_id.clone(), |el, core_id| {
             let open_layer_menu = cx.listener(
                 move |app,
@@ -462,7 +661,7 @@ fn layer_row(
             ))
         })
         .child({
-            let is_text = flags.is_some_and(|flags| flags.is_text);
+            let is_text = ghost_is_text;
             let thumb = layer_thumb_with_badge(thumb, is_text, format!("layer-text-badge-{id}"));
             if !is_text {
                 thumb.into_any_element()
@@ -487,30 +686,7 @@ fn layer_row(
                     .into_any_element()
             }
         })
-        .child(
-            div()
-                .id(format!("layer-name-{id}"))
-                .test_support()
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .text_size(px(ROW_TEXT))
-                .font_family(ui::FONT_UI)
-                .text_color(if locked { color::TEXT_DIM } else { color::TEXT })
-                // A double click opens the rename prompt from the name;
-                // a single click falls through to the row's select.
-                .on_click(
-                    cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
-                        if is_double_click(event) {
-                            cx.stop_propagation();
-                            if let Some(core_id) = rename_core.clone() {
-                                app.open_layer_row_double_click(core_id.clone(), window, cx);
-                            }
-                        }
-                    }),
-                )
-                .child(name),
-        )
+        .child(name_element)
         .child(
             h_flex()
                 .items_center()
@@ -602,6 +778,7 @@ fn layer_row(
             gpui_kit::canvas(
                 move |row_bounds, _window, _cx| {
                     bounds.set(Some(row_bounds));
+                    rows_bottom.set(Some(row_bounds.origin.y + row_bounds.size.height));
                 },
                 |_bounds, _state, _window, _cx| {},
             )
@@ -678,36 +855,65 @@ const ROW_BTN: f32 = 24.0;
 const ROW_EYE_ICON: f32 = 16.0;
 const ROW_LOCK_ICON: f32 = 14.0;
 
-/// The chip GPUI paints under the pointer while a row is dragged: the same
-/// 50px row minus the bitmap, drawn only mid-drag so the resting tree matches
-/// the baseline. [`ghost_tile`] stands in for the thumbnail.
+/// The compact drag pill: thumbnail or text badge, truncated name and a count.
 struct LayerDragGhost {
     name: String,
+    thumb: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    is_text: bool,
+    count: usize,
 }
 
 impl Render for LayerDragGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .w(px(PANEL_W - 6.0))
-            .h(px(ROW_H))
+            .h(px(GHOST_H))
+            .max_w(px(GHOST_MAX_W))
             .items_center()
-            .gap(px(ROW_GAP))
-            .px(px(PAD_X))
-            .bg(color::ROW_ACTIVE)
-            // A dragged row asks a dashed accent border and an inset accent
-            // ring. The global border override paints that border grey, so only
-            // the ring carries the accent here.
-            .border_b_1()
-            .border_color(row_hairline_colour())
-            .shadow(vec![ui::inset_ring(color::ACCENT.opacity(0.6))])
-            .child(ghost_tile())
+            .gap(px(8.0))
+            .px(px(8.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(color::BORDER)
+            .bg(color::PANEL)
+            .shadow(vec![
+                BoxShadow::new(
+                    px(0.),
+                    px(8.),
+                    Hsla {
+                        h: 0.0,
+                        s: 0.0,
+                        l: 0.0,
+                        a: 0.45,
+                    },
+                )
+                .blur_radius(px(24.)),
+            ])
+            .child(ghost_tile(self.thumb.clone(), self.is_text))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
                     .text_size(px(ROW_TEXT))
                     .font_family(ui::FONT_UI)
                     .text_color(color::TEXT)
                     .child(self.name.clone()),
             )
+            .when(self.count > 1, |pill| {
+                pill.child(
+                    div()
+                        .h(px(16.0))
+                        .px(px(5.0))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(color::ACCENT_15)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color::ACCENT)
+                        .child(self.count.to_string()),
+                )
+            })
     }
 }
 

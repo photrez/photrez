@@ -41,14 +41,20 @@ impl App {
             .detach();
         }
     }
+
+    /// Clear the tooltip only when it still belongs to `id`, so a stale leave cannot hide it.
+    pub(crate) fn clear_tooltip(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.state.read(cx).tooltip.as_deref() == Some(id) {
+            self.set_tooltip(None, cx);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::TOOLTIP_DELAY;
 
-    /// RED proof: change the delay to zero and this fails at the assert, which
-    /// is the instant-show behaviour the overlay no longer has.
+    /// Pins the recorded hover delay.
     #[test]
     fn tooltip_delay_matches_the_recorded_hover_timer() {
         assert_eq!(TOOLTIP_DELAY.as_millis(), 400);

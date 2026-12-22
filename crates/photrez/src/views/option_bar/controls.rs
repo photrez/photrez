@@ -5,28 +5,24 @@ const PANEL_MAX_H: f32 = 320.0;
 
 // ── Shared parts ───────────────────────────────────────────────────────────────
 
-/// A pill button: an icon plus a label, at the control height.
+/// A quiet tool context: icon plus short title, no border and no fill.
 pub(super) fn tool_pill(icon: &'static [u8], label: String) -> impl IntoElement {
     h_flex()
         .h(px(CTRL_H))
         .flex_shrink_0()
         .items_center()
         .gap(px(GAP))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::FIELD)
-        .px(px(PILL_PX))
-        .text_size(px(TEXT_SM))
+        .px(px(4.0))
+        .text_size(px(11.5))
         .font_weight(FontWeight(600.))
-        .text_color(ZINC)
+        .text_color(color::TEXT)
         .child(
             Icon::default()
                 .data(icon)
-                .size(px(ICON_SM))
-                .text_color(ZINC),
+                .size(px(ICON_MD))
+                .text_color(color::TEXT_DIM),
         )
-        .child(div().text_color(color::WHITE).child(label))
+        .child(div().child(label))
 }
 
 /// A thin vertical divider between control groups.
@@ -35,14 +31,13 @@ pub(super) fn divider() -> impl IntoElement {
         .h(px(DIV_H))
         .w(px(DIV_W))
         .flex_shrink_0()
-        .bg(DIVIDER_LINE)
+        .bg(color::DIVIDER)
 }
 
-/// Option checkbox row: the Move bar's three are all checked.
-/// A checkbox drawn from an explicit `checked` flag.
+/// Option checkbox row: a borderless desktop checkbox plus its label.
 pub(super) fn option_checkbox_action(
     id: &'static str,
-    label: &str,
+    label: String,
     checked: bool,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
@@ -51,17 +46,16 @@ pub(super) fn option_checkbox_action(
     let mut el = div()
         .id(id)
         .test_support()
+        .aria_label(label.clone())
         .h_flex()
         .h(px(CTRL_H))
         .items_center()
         .gap(px(GAP))
         .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
         .px(px(FIELD_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(500.))
-        .hover(|s| s.bg(ui::HOVER_FILL))
+        .hover(|s| s.bg(color::WHITE_5))
         .active(|s| s.bg(ui::PRESS_FILL))
         .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)))
         .child(if checked {
@@ -72,10 +66,10 @@ pub(super) fn option_checkbox_action(
         .child(if checked {
             div()
                 .font_weight(FontWeight(600.))
-                .text_color(color::WHITE)
+                .text_color(color::TEXT)
                 .child(label.to_string())
         } else {
-            div().text_color(ZINC).child(label.to_string())
+            div().text_color(color::TEXT_DIM).child(label.to_string())
         });
     if let Some(handle) = focus {
         el = ui::tabbable_focus(el, &handle);
@@ -83,7 +77,7 @@ pub(super) fn option_checkbox_action(
     el
 }
 
-/// The checked square: accent fill, 1px shadow, tick at stroke 3.5.
+/// The checked square: accent fill with dark ink and a 1px shadow.
 pub(super) fn checked_box() -> Div {
     div()
         .h_flex()
@@ -92,8 +86,6 @@ pub(super) fn checked_box() -> Div {
         .items_center()
         .justify_center()
         .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(color::BORDER)
         .bg(color::ACCENT)
         .shadow(vec![
             BoxShadow::new(px(0.), px(1.), SHADOW_XS).blur_radius(px(2.)),
@@ -102,12 +94,11 @@ pub(super) fn checked_box() -> Div {
             Icon::default()
                 .data(icons::with_stroke(icons::CHECK, STROKE_CHECK))
                 .size(px(ICON_SM))
-                .text_color(color::WHITE),
+                .text_color(color::TOPBAR),
         )
 }
 
-/// The unchecked square: field fill, recessed by the same inset well the
-/// other fields use, no tick.
+/// The unchecked square: field fill with a control border, no tick.
 pub(super) fn unchecked_box() -> Div {
     div()
         .h_flex()
@@ -117,9 +108,8 @@ pub(super) fn unchecked_box() -> Div {
         .justify_center()
         .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(color::BORDER)
-        .bg(FIELD_80)
-        .shadow(vec![ui::inset_well()])
+        .border_color(color::FIELD_BORDER)
+        .bg(color::FIELD)
 }
 
 /// An editable numeric field drawn at rest.
@@ -154,14 +144,13 @@ pub(super) fn editable_field_text(
         .border_color(color::BORDER)
         .bg(color::FIELD)
         .px(px(FIELD_PX))
-        // No hover edge: under the pointer these fields keep the
-        // border colour they had at rest.
+        // These fields keep their resting border under the pointer.
         .when(show_field_labels(), |el| el.child(dim_span(label)))
         .child(div().flex_1().min_w(px(0.)).child(value_text(value)))
         .child(suffix_span(suffix))
 }
 
-/// A read-only W/H field: value and suffix packed left.
+/// A read-only W/H field: value and suffix packed left, no interactive border.
 pub(super) fn num_field(
     label: &str,
     width: f32,
@@ -174,12 +163,17 @@ pub(super) fn num_field(
         .items_center()
         .gap(px(ITEM_GAP))
         .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::FIELD)
+        .bg(color::FIELD.opacity(0.5))
         .px(px(FIELD_PX))
         .when(show_field_labels(), |el| el.child(dim_span(label)))
-        .child(value_text(value))
+        .child(
+            div()
+                .font_family(ui::FONT_MONO)
+                .text_size(px(TEXT_SM))
+                .font_weight(FontWeight(600.))
+                .text_color(color::TEXT_DIM)
+                .child(value),
+        )
         .child(suffix_span(suffix))
 }
 
@@ -198,7 +192,7 @@ pub(super) fn dim_span(text: &str) -> impl IntoElement {
     div()
         .text_size(px(TEXT_XS))
         .font_weight(FontWeight(500.))
-        .text_color(ZINC)
+        .text_color(color::TEXT_DIM)
         .child(text.to_string())
 }
 
@@ -206,74 +200,36 @@ pub(super) fn suffix_span(s: &'static str) -> impl IntoElement {
     dim_span(s)
 }
 
-/// A closed select; a disabled one drops the chevron and dims.
-pub(super) fn select_dropdown(
-    icon: Option<&'static [u8]>,
-    prefix: Option<&str>,
-    value: String,
-    enabled: bool,
-) -> Div {
-    let mut btn = div()
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .h_flex()
-        .items_center()
-        .gap(px(GAP))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::FIELD)
-        .px(px(PILL_PX))
-        .text_size(px(TEXT_SM))
-        .font_weight(FontWeight(500.));
-    if !enabled {
-        btn = btn.opacity(0.4);
-    }
-
-    if let Some(data) = icon {
-        btn = btn.child(
-            Icon::default()
-                .data(icons::with_stroke(data, STROKE_DROPDOWN))
-                .size(px(ICON_MD))
-                .text_color(color::ACCENT),
-        );
-    }
-
-    let label = match prefix {
-        Some(p) => h_flex()
-            .child(div().text_color(ZINC).child(p.to_string()))
-            .child(
-                div()
-                    .font_weight(FontWeight(600.))
-                    .text_color(color::WHITE)
-                    .child(value),
-            ),
-        None => div()
-            .font_weight(FontWeight(600.))
-            .text_color(color::WHITE)
-            .child(value),
-    };
-
-    btn.child(label).when(enabled, |el| {
-        el.child(
-            Icon::default()
-                .data(icons::with_stroke(icons::CHEVRON_DOWN, STROKE_DROPDOWN))
-                .size(px(ICON_SM))
-                .text_color(ZINC),
-        )
-    })
-}
-
-/// Hover tooltip: the control publishes its id on hover and a
-/// deferred panel paints above it; leaving clears the id.
-///
-/// The id is owned rather than `&'static str` so callers whose rows carry a
-/// per-row id (the layer list) can key both the hover state and the element.
+/// Hover tooltip: the control publishes its id on hover and a deferred panel paints it.
 pub(crate) fn tooltip(
     state: &gpui_kit::Entity<AppState>,
     id: impl Into<String>,
     text: impl Into<String>,
     shortcut: Option<&'static str>,
+    cx: &Context<crate::app::App>,
+    child: impl IntoElement,
+) -> impl IntoElement {
+    tooltip_anchored(state, id, text, shortcut, PanelAnchor::Left, cx, child)
+}
+
+/// Right-anchored tooltip for controls near the window's right edge.
+pub(crate) fn tooltip_right(
+    state: &gpui_kit::Entity<AppState>,
+    id: impl Into<String>,
+    text: impl Into<String>,
+    shortcut: Option<&'static str>,
+    cx: &Context<crate::app::App>,
+    child: impl IntoElement,
+) -> impl IntoElement {
+    tooltip_anchored(state, id, text, shortcut, PanelAnchor::Right, cx, child)
+}
+
+fn tooltip_anchored(
+    state: &gpui_kit::Entity<AppState>,
+    id: impl Into<String>,
+    text: impl Into<String>,
+    shortcut: Option<&'static str>,
+    anchor: PanelAnchor,
     cx: &Context<crate::app::App>,
     child: impl IntoElement,
 ) -> impl IntoElement {
@@ -293,14 +249,11 @@ pub(crate) fn tooltip(
         .flex_shrink_0()
         .items_center()
         .on_hover(cx.listener(move |app, hovered: &bool, _window, cx| {
-            app.set_tooltip(
-                if *hovered {
-                    Some(hover_id.clone())
-                } else {
-                    None
-                },
-                cx,
-            );
+            if *hovered {
+                app.set_tooltip(Some(hover_id.clone()), cx);
+            } else {
+                app.clear_tooltip(&hover_id, cx);
+            }
         }))
         .child(child);
     if shown {
@@ -309,7 +262,8 @@ pub(crate) fn tooltip(
             .test_support()
             .absolute()
             .bottom(px(CTRL_H + 6.0))
-            .left(px(0.0))
+            .when(anchor == PanelAnchor::Left, |panel| panel.left(px(0.0)))
+            .when(anchor == PanelAnchor::Right, |panel| panel.right(px(0.0)))
             .flex()
             .items_center()
             .gap(px(GAP))
@@ -353,10 +307,36 @@ pub(crate) fn live_select(
     panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
+    let owned: Vec<String> = options.iter().map(|option| option.to_string()).collect();
     live_select_sized(
         id,
         icon,
         prefix,
+        value,
+        owned,
+        active,
+        open,
+        panel_bounds,
+        false,
+        cx,
+    )
+}
+
+/// [`live_select`] over a runtime-built option list, e.g. the font families.
+#[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
+pub(crate) fn live_select_owned(
+    id: &'static str,
+    value: String,
+    options: Vec<String>,
+    active: usize,
+    open: bool,
+    panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    live_select_sized(
+        id,
+        None,
+        None,
         value,
         options,
         active,
@@ -367,12 +347,11 @@ pub(crate) fn live_select(
     )
 }
 
-/// [`live_select`] stretched to its slot, for inspector rows with no sibling.
-#[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
-pub(crate) fn live_select_full_width(
+/// [`live_select_owned`] stretched to its slot, for inspector rows.
+pub(crate) fn live_select_owned_full_width(
     id: &'static str,
     value: String,
-    options: &'static [&'static str],
+    options: Vec<String>,
     active: usize,
     open: bool,
     panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
@@ -392,13 +371,39 @@ pub(crate) fn live_select_full_width(
     )
 }
 
+/// [`live_select`] stretched to its slot, for inspector rows with no sibling.
+#[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
+pub(crate) fn live_select_full_width(
+    id: &'static str,
+    value: String,
+    options: &'static [&'static str],
+    active: usize,
+    open: bool,
+    panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let owned: Vec<String> = options.iter().map(|option| option.to_string()).collect();
+    live_select_sized(
+        id,
+        None,
+        None,
+        value,
+        owned,
+        active,
+        open,
+        panel_bounds,
+        true,
+        cx,
+    )
+}
+
 #[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
 fn live_select_sized(
     id: &'static str,
     icon: Option<&'static [u8]>,
     prefix: Option<&str>,
     value: String,
-    options: &'static [&'static str],
+    options: Vec<String>,
     active: usize,
     open: bool,
     panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
@@ -423,7 +428,7 @@ fn live_select_sized(
         .when(full_width, |el| el.w_full().justify_between());
     let label = match prefix {
         Some(p) => h_flex()
-            .child(div().text_color(ZINC).child(p.to_string()))
+            .child(div().text_color(color::TEXT_DIM).child(p.to_string()))
             .child(
                 div()
                     .font_weight(FontWeight(600.))
@@ -447,11 +452,12 @@ fn live_select_sized(
         Icon::default()
             .data(icons::with_stroke(icons::CHEVRON_DOWN, STROKE_DROPDOWN))
             .size(px(ICON_SM))
-            .text_color(ZINC),
+            .text_color(color::TEXT_DIM),
     );
+    let option_count = options.len();
     let trigger = trigger.on_click(cx.listener(
         move |app, _: &gpui_kit::ClickEvent, window, cx| {
-            app.toggle_select(id, active, options.len(), window, cx);
+            app.toggle_select(id, active, option_count, window, cx);
         },
     ));
     let mut wrapper = div()
@@ -460,9 +466,7 @@ fn live_select_sized(
         .when(full_width, |el| el.flex_1().min_w(px(0.0)))
         .child(trigger);
     if open {
-        let owned_options: Vec<String> = options.iter().map(|option| option.to_string()).collect();
-        let panel =
-            floating_options_panel(id, &owned_options, active, CTRL_H + 4.0, 0.0, 140.0, cx);
+        let panel = floating_options_panel(id, &options, active, CTRL_H + 4.0, 0.0, 140.0, cx);
         wrapper = wrapper.child(gpui_kit::deferred(SelectPanelSurface::new(
             panel,
             panel_bounds,
@@ -471,12 +475,76 @@ fn live_select_sized(
     wrapper
 }
 
-/// The shared floating options panel: one dropdown body for every select in
-/// the app — option-bar controls, the layer blend modes, the export menu and
-/// dialog fields. Positioned under the trigger in the trigger's own
-/// coordinate space, it highlights on hover, marks the active option with the
-/// accent and a check, and choosing one routes through
-/// [`crate::app::App::choose_select`].
+/// One segment of a segmented control: icon or text, active on the field fill.
+pub(super) fn bar_segment(
+    id: &'static str,
+    label: Option<String>,
+    icon: Option<&'static [u8]>,
+    active: bool,
+    cx: &Context<crate::app::App>,
+    on_click: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
+) -> gpui_kit::AnyElement {
+    let mut segment = div()
+        .id(id)
+        .test_support()
+        .h(px(18.0))
+        .px(px(6.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(ICON_GAP))
+        .rounded(px(RADIUS_SM))
+        .text_size(px(TEXT_SM))
+        .font_weight(FontWeight(500.))
+        .text_color(if active { color::TEXT } else { color::TEXT_DIM })
+        .hover(move |s| {
+            if active {
+                s
+            } else {
+                s.bg(color::WHITE_5).text_color(color::TEXT)
+            }
+        })
+        .on_click(
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                on_click(app, cx);
+            }),
+        );
+    if active {
+        segment = segment.bg(color::FIELD).shadow(vec![
+            BoxShadow::new(px(0.), px(1.), SHADOW_XS).blur_radius(px(2.)),
+        ]);
+    }
+    if let Some(icon) = icon {
+        segment = segment.child(Icon::default().data(icon).size(px(ICON_MD)).text_color(
+            if active {
+                color::ACCENT
+            } else {
+                color::TEXT_DIM
+            },
+        ));
+    }
+    if let Some(label) = label {
+        segment = segment.child(label);
+    }
+    segment.into_any_element()
+}
+
+/// The segmented track: a recessed 24px row of mutually exclusive segments.
+pub(super) fn bar_segmented(segments: Vec<gpui_kit::AnyElement>) -> Div {
+    h_flex()
+        .h(px(CTRL_H))
+        .flex_shrink_0()
+        .p(px(2.0))
+        .gap(px(2.0))
+        .items_center()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::BG)
+        .children(segments)
+}
+
+/// The shared floating options panel for every select in the app.
 pub(crate) fn floating_options_panel(
     id: &'static str,
     options: &[String],
@@ -498,8 +566,7 @@ pub(crate) fn floating_options_panel(
     )
 }
 
-/// [`floating_options_panel`] plus an optional footer kept inside the floating
-/// surface, so extra information never reflows the column under it.
+/// [`floating_options_panel`] plus an optional footer kept inside the surface.
 #[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
 pub(crate) fn floating_options_panel_with_footer(
     id: &'static str,
@@ -628,7 +695,7 @@ pub(super) fn chevron_175() -> impl IntoElement {
     Icon::default()
         .data(icons::with_stroke(icons::CHEVRON_DOWN, STROKE_PILL))
         .size(px(ICON_SM))
-        .text_color(ZINC)
+        .text_color(color::TEXT_DIM)
 }
 
 /// A subtle drop shadow as two layered shadows.
@@ -648,74 +715,33 @@ pub(super) fn ring_white_20() -> BoxShadow {
 
 // ── Brush bar ────────────────────────────────────────────────────────────────
 
-/// A brush-bar numeric field. Clicking starts an inline edit; valid keystrokes
-/// commit live, Enter ends, Escape restores the value.
-///
-/// An accent focus outline is the target here, but its
-/// compiled result and pointer-focus behaviour are not verified.
-#[allow(clippy::too_many_arguments)] // flat args mirror the paint field's many props
+/// The shared look of one option-bar numeric field.
+pub(super) struct FieldLook {
+    pub id: &'static str,
+    pub label: String,
+    pub width: f32,
+    pub suffix: &'static str,
+}
+
+/// A brush-bar numeric field: click to edit, live commit, Enter ends, Escape restores.
 pub(super) fn brush_field(
-    id: &'static str,
-    label: &str,
-    input_w: f32,
+    look: FieldLook,
     value: String,
-    suffix: &'static str,
     editing: Option<String>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let active = editing.is_some();
-    let text = match editing {
-        Some(buffer) if buffer.is_empty() => "|".to_string(),
-        Some(buffer) => format!("{buffer}|"),
-        None => value,
-    };
-    let mut field = h_flex()
-        .id(id)
-        .test_support()
-        .h(px(CTRL_H))
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(ITEM_GAP))
-        .rounded(px(RADIUS))
-        .border_1()
-        .border_color(color::BORDER)
-        .shadow(ui::outline_cue(active))
-        .bg(color::FIELD)
-        .px(px(FIELD_PX))
-        .on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
-                app.begin_brush_field(id, window, cx);
-            }),
-        )
-        .child(dim_span(label))
-        .child(
-            div()
-                .w(px(input_w))
-                .flex_none()
-                .font_family(ui::FONT_MONO)
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight(600.))
-                .text_color(color::WHITE)
-                .child(text),
-        )
-        .child(dim_span(suffix));
-    if let Some(handle) = focus {
-        field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(
-            move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
-                app.num_field_key_in_row(
-                    id,
-                    event,
-                    window,
-                    move |app, window, cx| {
-                        app.begin_brush_field(id, window, cx);
-                    },
-                    cx,
-                );
-            },
-        ));
-    }
-    field
+    numeric_field(
+        look.id,
+        look.label,
+        look.width,
+        value,
+        look.suffix,
+        editing,
+        focus,
+        crate::app::App::begin_brush_field,
+        cx,
+    )
 }
 
 /// A 40%-opacity wrapper for the selection bar's disabled fields.

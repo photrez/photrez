@@ -163,7 +163,7 @@ pub fn render(
     layer_thumbs: &[Option<std::sync::Arc<gpui_kit::RenderImage>>],
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let (has_document, layer_name, layer_type, layer_w, layer_h, thumb, is_text) = {
+    let (has_document, no_selection, layer_name, layer_type, layer_w, layer_h, thumb, is_text) = {
         let s = state.read(cx);
         let thumb_index = s
             .layers
@@ -172,6 +172,7 @@ pub fn render(
             .unwrap_or(0);
         (
             s.has_document,
+            s.selected_layers.is_empty(),
             s.active_layer_name.clone(),
             match s.selected_layer_type.as_deref() {
                 Some("shape") => "Shape",
@@ -195,6 +196,39 @@ pub fn render(
             .flex_1()
             .min_h(px(0.0))
             .child(properties_panel::no_image_open("adjustments-no-image"))
+            .into_any_element()
+    } else if no_selection {
+        v_flex()
+            .id("adjustments-no-selection")
+            .test_support()
+            .flex_1()
+            .min_h(px(0.0))
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .px(px(24.0))
+            .text_center()
+            .child(
+                Icon::default()
+                    .data(icons::SLIDERS)
+                    .size(px(24.0))
+                    .text_color(color::TEXT_DIM),
+            )
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_family(ui::FONT_UI)
+                    .font_weight(FontWeight(500.))
+                    .text_color(color::TEXT)
+                    .child(t("adjustments.noLayerSelected")),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_family(ui::FONT_UI)
+                    .text_color(color::TEXT_DIM)
+                    .child(t("adjustments.selectLayerToAdjust")),
+            )
             .into_any_element()
     } else {
         v_flex()

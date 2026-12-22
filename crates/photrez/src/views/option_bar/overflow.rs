@@ -3,29 +3,25 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use rust_i18n::t;
 
-/// The overflow button: a 24px square with a 3px corner radius.
+/// The overflow trigger: a ghost 24px icon button in the pinned right zone.
 pub(super) fn more_dropdown_button(cx: &Context<crate::app::App>) -> Button {
     Button::new("opt-more")
         .xsmall()
         .custom(
             ButtonCustomVariant::new(cx)
-                .color(color::FIELD)
-                .foreground(ZINC)
-                .hover(color::FIELD)
-                .active(color::FIELD),
+                .color(hsla(0.0, 0.0, 0.0, 0.0))
+                .foreground(color::TEXT_DIM)
+                .hover(color::WHITE_5)
+                .active(color::WHITE_10),
         )
         .w(px(BTN))
         .h(px(BTN))
         .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(color::BORDER)
-        .bg(color::FIELD)
-        .text_color(ZINC)
         .child(
             div()
                 .size(px(ICON_LG))
-                .text_color(ZINC)
-                .hover(|style| style.text_color(color::WHITE))
+                .text_color(color::TEXT_DIM)
+                .hover(|style| style.text_color(color::TEXT))
                 .child(Icon::default().data(icons::MORE).size(px(ICON_LG))),
         )
         .accessibility_label(String::from(t!("tools.options.moreOptions")))
@@ -150,12 +146,12 @@ pub(super) fn overflow_icon_button(
         .items_center()
         .justify_center()
         .rounded(px(RADIUS_SM))
-        .text_color(ZINC)
+        .text_color(color::TEXT_DIM)
         .child(
             Icon::default()
                 .data(icons::with_stroke(icon, STROKE_ICON))
                 .size(px(ICON_LG))
-                .text_color(ZINC),
+                .text_color(color::TEXT_DIM),
         );
     if enabled {
         button = button.hover(|s| s.text_color(color::WHITE)).on_click(
@@ -192,7 +188,11 @@ pub(super) fn overflow_action_button(
         .px(px(FIELD_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(500.))
-        .text_color(if enabled { color::TEXT } else { ZINC })
+        .text_color(if enabled {
+            color::TEXT
+        } else {
+            color::TEXT_DIM
+        })
         .when(full_width, |el| el.w_full());
     if enabled {
         button = button
@@ -211,7 +211,11 @@ pub(super) fn overflow_action_button(
             Icon::default()
                 .data(icons::with_stroke(data, STROKE_ICON))
                 .size(px(ICON_SM))
-                .text_color(if enabled { color::TEXT } else { ZINC }),
+                .text_color(if enabled {
+                    color::TEXT
+                } else {
+                    color::TEXT_DIM
+                }),
         );
     }
     button.child(
@@ -245,7 +249,7 @@ pub(super) fn hard100_button(id: &'static str, cx: &Context<crate::app::App>) ->
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(600.))
-        .text_color(ZINC)
+        .text_color(color::TEXT_DIM)
         .hover(|s| s.bg(color::FIELD).text_color(color::WHITE))
         .child("Hard 100") // i18n-exempt: fixed control label, not in catalog
         .on_click(

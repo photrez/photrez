@@ -167,7 +167,6 @@ pub fn render_dialog(
     state: &Entity<AppState>,
     dialog: DialogId,
     document_size: Option<(u32, u32)>,
-    rename_focus: &gpui_kit::FocusHandle,
     resize_focus: &gpui_kit::FocusHandle,
     new_document_focus: &gpui_kit::FocusHandle,
     dialog_focus: &gpui_kit::FocusHandle,
@@ -218,42 +217,6 @@ pub fn render_dialog(
                         .into_any_element(),
                     ],
                     close,
-                    Some((cx, dialog)),
-                ),
-            )
-        }
-        DialogId::Rename => {
-            let cancel = dialog_action_button(
-                &t("common.cancel"),
-                false,
-                "rename-cancel",
-                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    app.cancel_rename_layer(cx);
-                }),
-            )
-            .into_any_element();
-            let confirm = dialog_action_button(
-                &t("layers.renameLayer"),
-                true,
-                "rename-confirm",
-                cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    match app.commit_rename_layer(cx) {
-                        Ok(()) => app.set_status_error(None, cx),
-                        Err(error) => app.set_status_error(Some(format!("Rename: {error}")), cx),
-                    }
-                }),
-            )
-            .into_any_element();
-            dialog_frame(
-                "dialog-rename",
-                chrome::dialog_shell_auto_actions(
-                    &t("layers.renameLayer"),
-                    360.0,
-                    rename_body(state, cx),
-                    vec![cancel, confirm],
-                    close_button(cx, crate::app::App::cancel_rename_layer),
                     Some((cx, dialog)),
                 ),
             )
@@ -428,13 +391,6 @@ pub fn render_dialog(
                 cx.notify();
             }),
         )
-        .when(dialog == DialogId::Rename, |overlay| {
-            overlay.track_focus(rename_focus).on_key_down(cx.listener(
-                |app, event: &gpui_kit::KeyDownEvent, _window, cx| {
-                    app.rename_key(event, cx);
-                },
-            ))
-        })
         .when(dialog == DialogId::ResizeCanvas, |overlay| {
             overlay.track_focus(resize_focus).on_key_down(cx.listener(
                 |app, event: &gpui_kit::KeyDownEvent, window, cx| {
@@ -649,7 +605,6 @@ mod export;
 mod new_document;
 mod print;
 mod recovery;
-mod rename;
 mod resize;
 mod settings;
 #[cfg(test)]
@@ -662,7 +617,6 @@ use chrome::{dialog_action_button, dialog_close_button, dialog_shell_with_action
 use export::export_body;
 use new_document::new_document_shell;
 use recovery::{recovery_actions, recovery_body};
-use rename::rename_body;
 use resize::resize_canvas_body;
 #[cfg(test)]
 use resize::resize_pill_colours;

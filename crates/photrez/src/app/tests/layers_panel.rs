@@ -1,4 +1,6 @@
-use super::canvas_input::{history_cursor, mount_archive_app, select_layer, set_tool};
+use super::canvas_input::{
+    drag_doc, history_cursor, mount_archive_app, select_layer, set_tool, tab_to_canvas,
+};
 use super::*;
 use crate::state::{LayerTab, ToolId};
 use gpui_kit::test::TestWindowExt as _;
@@ -205,6 +207,54 @@ fn properties_transform_status_follows_the_layer_locks(cx: &mut gpui_kit::TestAp
         assert!(
             window.try_find("properties-status-pos-rot").is_some(),
             "unlocking the base lock returns to the partial hint"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn canvas_click_reselects_the_background_when_the_selection_is_empty(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with_background(),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+        let (rows, _) = super::canvas_input::layer_rows(&content, cx);
+        let background = rows
+            .iter()
+            .find(|row| row.core_id.as_deref() == Some("bottom"))
+            .expect("bottom row")
+            .id;
+
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.move_auto_select = true;
+            });
+            app.deselect_all_layers(cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selected_layers
+                .is_empty(),
+            "the selection starts empty"
+        );
+
+        // The top 1x1 layer misses this point; only the Background is under it.
+        drag_doc(window, (2, 1), (1.5, 0.5), (1.5, 0.5), cx);
+        let (_, selected) = super::canvas_input::layer_rows(&content, cx);
+        assert_eq!(
+            selected, background,
+            "an empty selection falls back to the locked Background"
         );
     })
     .expect("test window remains open");
@@ -623,9 +673,7 @@ fn blend_menu_picks_difference_and_undoes_in_one_step(cx: &mut gpui_kit::TestApp
     .expect("test window remains open");
 }
 
-/// A double click on the row's name opens a focused rename prompt and Enter
-/// commits it - the 0.1 build starts a rename from the name, so the row
-/// carries no pen button.
+/// A double click on the row's name opens the focused inline rename field.
 fn double_click_name(window: &mut gpui_kit::Window, row: u64, cx: &mut gpui_kit::App) {
     let at = window.find(format!("layer-name-{row}")).bounds().center();
     for click_count in [1usize, 2] {
@@ -658,7 +706,7 @@ fn rename_button_opens_a_focused_prompt_and_enter_commits(cx: &mut gpui_kit::Tes
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         double_click_name(window, 0, cx);
-        assert!(window.find("rename-value").bounds().size.width > gpui_kit::px(0.0));
+        assert!(window.find("layer-rename-0").bounds().size.width > gpui_kit::px(0.0));
         assert_eq!(
             content.read(cx).rename_content_for_test(cx).as_deref(),
             Some("Raster")
@@ -668,7 +716,7 @@ fn rename_button_opens_a_focused_prompt_and_enter_commits(cx: &mut gpui_kit::Tes
         window.render_frame(cx);
         assert!(content.read(cx).rename_content_for_test(cx).is_none());
         let state = content.read(cx).state_for_test().read(cx);
-        assert_eq!(state.layers[0].name, "Rasterx");
+        assert_eq!(state.layers[0].name, "x");
         assert_eq!(state.active_dialog, None);
     })
     .expect("test window remains open");
@@ -695,7 +743,7 @@ fn rename_ignores_shortcut_chords(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).rename_content_for_test(cx).as_deref(),
-            Some("Rasterz"),
+            Some("z"),
             "a bare key still types"
         );
         window.press("escape", cx);
@@ -704,32 +752,51 @@ fn rename_ignores_shortcut_chords(cx: &mut gpui_kit::TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn tab_reaches_the_rename_field_and_types_into_it(cx: &mut gpui_kit::TestAppContext) {
+fn double_click_name_focuses_the_inline_rename_field(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         double_click_name(window, 0, cx);
+        window.render_frame(cx);
 
-        let mut reached = false;
-        for _ in 0..40 {
-            window.press("tab", cx);
-            window.render_frame(cx);
-            if window.find("rename-value").focused() == Some(true) {
-                reached = true;
-                break;
-            }
-        }
-        assert!(reached, "Tab must reach the Rename dialog's field");
+        assert_eq!(
+            window.find("layer-rename-0").focused(),
+            Some(true),
+            "the inline field takes focus directly"
+        );
 
         window.press("y", cx);
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).rename_content_for_test(cx).as_deref(),
-            Some("Rastery"),
-            "the keystroke followed the focused field"
+            Some("y"),
+            "the first keystroke replaces the selected buffer"
         );
         window.press("escape", cx);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn f2_opens_the_inline_rename_for_the_selected_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        tab_to_canvas(window, cx);
+        window.press("f2", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("layer-rename-0").focused(),
+            Some(true),
+            "F2 starts the inline rename with focus"
+        );
+        assert_eq!(
+            content.read(cx).rename_content_for_test(cx).as_deref(),
+            Some("Raster"),
+            "the buffer starts at the layer name"
+        );
     })
     .expect("test window remains open");
 }

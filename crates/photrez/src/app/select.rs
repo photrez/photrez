@@ -16,6 +16,7 @@ pub(crate) struct OpenPanelsAtPress {
     crop_ratio: bool,
     crop_unit: bool,
     color_picker: bool,
+    rename: bool,
 }
 
 impl OpenPanelsAtPress {
@@ -28,12 +29,18 @@ impl OpenPanelsAtPress {
             crop_ratio: state.crop.ratio_open,
             crop_unit: state.crop.unit_open,
             color_picker: state.color_picker.is_some(),
+            rename: state.rename_layer.is_some(),
         }
     }
 
     /// Whether the Color Picker was open when this press began.
     pub(crate) fn picker_was_open(&self) -> bool {
         self.color_picker
+    }
+
+    /// Whether an inline layer rename was open when this press began.
+    pub(crate) fn rename_was_open(&self) -> bool {
+        self.rename
     }
 }
 
@@ -321,6 +328,12 @@ impl App {
             if let Err(error) = self.set_text_font_weight(weight, cx) {
                 self.set_status_error(Some(format!("Text: {error}")), cx);
             }
+        }
+        if matches!(id, "opt-font-family" | "prop-text-font")
+            && let Some(family) = crate::app::text::font_families().get(index).cloned()
+            && let Err(error) = self.set_text_font_family(family, cx)
+        {
+            self.set_status_error(Some(format!("Text: {error}")), cx);
         }
         if matches!(id, "opt-box-mode" | "prop-text-box-mode") {
             self.set_text_box_mode(index == 1, cx);

@@ -464,15 +464,21 @@ fn double_clicking_a_text_layer_row_opens_its_editor(cx: &mut gpui_kit::TestAppC
 
         window.double_click(format!("layer-name-{row_id}"), cx);
         window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .rename_layer
+                .is_some(),
+            "the name double-click opens the inline rename"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).active_tool,
-            ToolId::Text,
-            "the row double-click selects the Text tool"
-        );
-        assert_eq!(
-            content.read(cx).text_edit_content_for_test(cx).as_deref(),
-            Some("a"),
-            "the row double-click opens the text layer's editor"
+            ToolId::Move,
+            "renaming from the row leaves the tool alone"
         );
         content.update(cx, |app, cx| {
             let _ = app.commit_text_edit(cx);

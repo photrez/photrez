@@ -302,17 +302,13 @@ fn option_bar_controls_show_hover_tooltips(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         window.click("opt-stroke-enable", cx);
         window.render_frame(cx);
-        window.click("opt-fill-mode", cx);
-        window.render_frame(cx);
-        window.click("opt-fill-mode-option-2", cx);
+        window.click("opt-fill-none", cx);
         window.render_frame(cx);
         assert!(
             window.try_find("opt-fill-color").is_none(),
             "the fill swatch unmounts once Fill is off"
         );
-        window.click("opt-fill-mode", cx);
-        window.render_frame(cx);
-        window.click("opt-fill-mode-option-0", cx);
+        window.click("opt-fill-solid", cx);
         window.render_frame(cx);
         assert!(
             window.try_find("opt-fill-color").is_some(),
@@ -720,7 +716,8 @@ fn move_overflow_panel_aligns_and_resets_the_layer(cx: &mut gpui_kit::TestAppCon
 fn text_box_mode_list_switches_the_layer_between_modes(cx: &mut gpui_kit::TestAppContext) {
     use photrez_core::document::layer_params::TextBoxMode;
     let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    // Wide enough that the text bar keeps every control inline.
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1600.0);
     cx.update_window(window.into(), |_, window, cx| {
         create_typed_text_layer(window, &content, cx);
         assert!(
@@ -1356,4 +1353,36 @@ fn selection_inline_actions_carry_tooltips(cx: &mut gpui_kit::TestAppContext) {
             "hovering an inline action shows its tooltip"
         );
     });
+}
+
+/// The Text bar's font selector lists real families and writes the layer and defaults.
+#[gpui_kit::test]
+fn text_font_family_select_lists_families_and_updates_the_layer(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        create_typed_text_layer(window, &content, cx);
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+
+        window.click("opt-font-family", cx);
+        window.render_frame(cx);
+        let families = crate::app::text::font_families();
+        let family = families
+            .first()
+            .expect("the database lists a family")
+            .clone();
+        window.click("opt-font-family-option-0", cx);
+        window.render_frame(cx);
+
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(state.text_font_family, family, "the draw default follows");
+        assert_eq!(
+            state.selected_text_font_family.as_deref(),
+            Some(family.as_str()),
+            "the projection carries the committed layer's family"
+        );
+        assert_eq!(state.open_select, None, "choosing closes the dropdown");
+    })
+    .expect("test window remains open");
 }
