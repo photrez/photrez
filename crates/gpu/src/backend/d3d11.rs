@@ -205,6 +205,8 @@ pub struct GpuBackend {
     pool: TilePool,
     /// Last slice proven resident for one tile address; a deferred upload reuses it.
     last_resident: HashMap<(u64, u32, u32, u32), TileKey>,
+    /// Dimensions each layer had on its last frame: a resize drops its fallbacks.
+    layer_dims: HashMap<u64, (u32, u32)>,
     /// The live Crop preview's inverse transform applied to every fragment.
     crop_preview: CropPreview,
 
@@ -282,6 +284,7 @@ impl GpuBackend {
             indirection_hashes: HashMap::new(),
             pool: TilePool::new(capacity),
             last_resident: HashMap::new(),
+            layer_dims: HashMap::new(),
             crop_preview: CropPreview::default(),
             composite_buffer,
             color_buffer,
@@ -366,6 +369,15 @@ impl GpuBackend {
             });
         }
         let lod = select_lod(viewport.scale());
+        // A layer whose dimensions changed cannot reuse slices from the old size.
+        for index in 0..layers {
+            let layer = source.layer(index);
+            let dims = (layer.width, layer.height);
+            let previous = self.layer_dims.insert(layer.uid, dims);
+            if previous.is_some_and(|previous| previous != dims) {
+                self.last_resident.retain(|(uid, ..), _| *uid != layer.uid);
+            }
+        }
         self.ensure_targets(viewport.texture_width, viewport.texture_height)?;
         self.stats = FrameStats::default();
         let start = Instant::now();

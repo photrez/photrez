@@ -115,6 +115,19 @@ fn destructive_crop_discards_pixels_outside_the_new_document() {
     );
     assert_eq!(alpha_at(&reg, 4, 0), 0, "first column outside is discarded");
     assert_eq!(alpha_at(&reg, 0, 4), 0, "first row outside is discarded");
+
+    let grid = reg.layers.get("bg").expect("layer").grid();
+    for ty in 0..grid.tiles_h() {
+        for tx in 0..grid.tiles_w() {
+            let block = grid.tile_block(tx, ty).expect("tile");
+            for lod in 1..=3 {
+                assert!(
+                    block.mip_initialized(lod),
+                    "the crop bake warms tile ({tx},{ty}) lod {lod}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

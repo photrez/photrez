@@ -463,7 +463,7 @@ fn layer_row(
         })
         .child({
             let is_text = flags.is_some_and(|flags| flags.is_text);
-            let thumb = layer_thumb(thumb, is_text);
+            let thumb = layer_thumb_with_badge(thumb, is_text, format!("layer-text-badge-{id}"));
             if !is_text {
                 thumb.into_any_element()
             } else {
@@ -471,7 +471,7 @@ fn layer_row(
                 // text edit, not just a double-click on its name.
                 let thumb_core = rename_core.clone();
                 div()
-                    .id("layer-text-thumb")
+                    .id(format!("layer-text-thumb-{id}"))
                     .test_support()
                     .on_click(
                         cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
@@ -724,7 +724,7 @@ pub(crate) fn layer_thumb(
 pub(crate) fn layer_thumb_with_badge(
     thumb: Option<&std::sync::Arc<gpui_kit::RenderImage>>,
     is_text: bool,
-    badge_id: &'static str,
+    badge_id: impl Into<gpui_kit::ElementId>,
 ) -> Div {
     // A row without a core layer is the seeded display-only Background, whose
     // document image is the white 800x600 canvas; that is the swatch the

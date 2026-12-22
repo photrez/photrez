@@ -338,6 +338,7 @@ impl DocumentCore {
             Some((width, height, pixels.rgba))
         };
         let entry = self.begin_forward("Apply Adjustment", &[id.to_string()]);
+        let entry_seq = self.entries[entry].seq;
         let mut nl = layer;
         nl.basic_adjustment = None;
         nl.has_adjustments = Some(false);
@@ -346,7 +347,7 @@ impl DocumentCore {
             nl.height = f64::from(height);
             self.pending_adjustment_bake =
                 Some(crate::engine::adjustment_bake::ApplyAdjustmentPlan {
-                    entry_index: entry,
+                    entry_seq,
                     layer_id: id.to_string(),
                     width,
                     height,

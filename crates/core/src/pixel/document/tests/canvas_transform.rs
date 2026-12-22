@@ -66,6 +66,18 @@ fn rotating_the_canvas_remaps_the_background_losslessly_and_undoes() {
     // CW maps old (x, y) to (H - 1 - y, x): old (1, 0) lands at (1, 1).
     assert_eq!(pixel_at(&reg, 1, 1), [10, 0, 7, 255]);
     assert_eq!(pixel_at(&reg, 0, 0), [0, 10, 7, 255]);
+    let grid = layer.grid();
+    for ty in 0..grid.tiles_h() {
+        for tx in 0..grid.tiles_w() {
+            let block = grid.tile_block(tx, ty).expect("tile");
+            for lod in 1..=3 {
+                assert!(
+                    block.mip_initialized(lod),
+                    "the rotate bake warms tile ({tx},{ty}) lod {lod}"
+                );
+            }
+        }
+    }
 
     reg.apply_command(envelope(Command::Undo)).expect("undo");
     assert_eq!(reg.history.doc_size, Some((4.0, 2.0)));

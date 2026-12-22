@@ -21,6 +21,9 @@ pub(crate) struct PrintSettings {
     pub(super) margin_right_mm: f64,
     pub(super) margin_top_mm: f64,
     pub(super) margin_bottom_mm: f64,
+    pub(super) center_on_page: bool,
+    pub(super) scale_to_fit: bool,
+    pub(super) scale_percent: u32,
 }
 
 impl Default for PrintSettings {
@@ -36,6 +39,9 @@ impl Default for PrintSettings {
             margin_right_mm: 5.0,
             margin_top_mm: 5.0,
             margin_bottom_mm: 5.0,
+            center_on_page: true,
+            scale_to_fit: true,
+            scale_percent: 100,
         }
     }
 }
@@ -66,6 +72,23 @@ impl PrintSettings {
 
     pub(crate) fn set_selected_printer(&mut self, printer: Option<String>) {
         self.selected_printer = printer;
+    }
+
+    /// Symmetric page margins plus the dialog's placement options.
+    pub(crate) fn set_layout(
+        &mut self,
+        margins_mm: f64,
+        center_on_page: bool,
+        scale_to_fit: bool,
+        scale_percent: u32,
+    ) {
+        self.margin_left_mm = margins_mm;
+        self.margin_right_mm = margins_mm;
+        self.margin_top_mm = margins_mm;
+        self.margin_bottom_mm = margins_mm;
+        self.center_on_page = center_on_page;
+        self.scale_to_fit = scale_to_fit;
+        self.scale_percent = scale_percent.clamp(10, 400);
     }
 
     pub(super) fn validate(&self) -> Result<(), PrintError> {

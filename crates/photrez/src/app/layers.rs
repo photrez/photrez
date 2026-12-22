@@ -670,22 +670,6 @@ impl App {
         }
     }
 
-    fn select_row_by_core_id(&mut self, core_id: &str, multi: bool, cx: &mut Context<Self>) {
-        self.clear_brush_anchor();
-        self.state.update(cx, |state, _| {
-            if let Some(row) = state
-                .layers
-                .iter()
-                .find(|row| row.core_id.as_deref() == Some(core_id))
-            {
-                state.selected_layer = row.id;
-                if multi {
-                    state.selected_layers = vec![row.id];
-                }
-            }
-        });
-    }
-
     fn commit_new_layer(
         &mut self,
         doc_id: &str,
@@ -702,6 +686,13 @@ impl App {
             composite.height,
             composite.pixels,
         )?;
+        if let Some(pixels) = self
+            .sessions
+            .get(doc_id)
+            .and_then(|session| session.loaded_document().document.get_layer(layer_id))
+        {
+            pixels.grid().prewarm_mips();
+        }
         if let Err(error) = self.apply_structural(doc_id, command, cx) {
             // A refused command leaves no layer behind, so neither may its
             // seeded buffer: undo would otherwise restore unreachable pixels.
@@ -716,8 +707,9 @@ impl App {
             }
             return Err(error.into_message());
         }
-        if let Some(multi) = select {
-            self.select_row_by_core_id(layer_id, multi, cx);
+        if select.is_some() {
+            self.clear_brush_anchor();
+            self.project_layers_with_selection(Some(layer_id), cx);
         }
         Ok(())
     }

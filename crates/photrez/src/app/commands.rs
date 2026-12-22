@@ -49,6 +49,20 @@ impl App {
         }
     }
 
+    /// Commit a live text draft before an action reads the document; false aborts it.
+    fn commit_text_before_io(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
+        if self.state.read(cx).text_edit.is_none() {
+            return true;
+        }
+        match self.commit_text_edit(cx) {
+            Ok(()) => true,
+            Err(error) => {
+                self.set_status_error(Some(format!("{action} failed: {error}")), cx);
+                false
+            }
+        }
+    }
+
     fn save_active_document(&mut self) -> Result<(), ServiceError> {
         let doc_id = self
             .active_document
@@ -338,6 +352,9 @@ impl App {
     }
 
     pub(crate) fn save_document_action(&mut self, _: &SaveDocument, cx: &mut Context<Self>) {
+        if !self.commit_text_before_io("Save", cx) {
+            return;
+        }
         let has_source = self
             .active_document
             .as_ref()
@@ -354,9 +371,16 @@ impl App {
             .err()
             .map(|error| format!("Save failed ({}): {error}", error.code()));
         self.set_status_error(error, cx);
+        if result.is_ok() {
+            self.project_tabs(cx);
+            cx.notify();
+        }
     }
 
     pub(crate) fn save_document_as_action(&mut self, _: &SaveDocumentAs, cx: &mut Context<Self>) {
+        if !self.commit_text_before_io("Save As", cx) {
+            return;
+        }
         self.prompt_save_as(cx);
     }
 
@@ -441,13 +465,18 @@ impl App {
             self.sessions
                 .save(doc_id, file_io.as_ref(), &path, &SaveStream)
                 .map_err(|error| format!("Save As failed ({}): {error}", error.code()))?;
-            Ok(())
+            Ok(path)
         })();
-        if let Err(error) = result {
-            self.clear_close_intent(close_intent, cx);
-            return Err(error);
-        }
+        let path = match result {
+            Ok(path) => path,
+            Err(error) => {
+                self.clear_close_intent(close_intent, cx);
+                return Err(error);
+            }
+        };
         self.state.update(cx, |state, _| state.status_error = None);
+        self.record_recent_file(&path, cx);
+        self.project_tabs(cx);
         cx.notify();
         if let Some(intent) = close_intent
             && self.pending_close.as_ref() == Some(intent)
@@ -546,6 +575,9 @@ impl App {
     pub(crate) fn export_document_action(&mut self, _: &ExportDocument, cx: &mut Context<Self>) {
         // The startup Recovery prompt owns the window until the user chooses.
         if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
+            return;
+        }
+        if !self.commit_text_before_io("Export", cx) {
             return;
         }
         if self.active_document.is_none() {
@@ -755,6 +787,9 @@ impl App {
         if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
             return;
         }
+        if !self.commit_text_before_io("Print", cx) {
+            return;
+        }
         if self.active_document.is_none() {
             self.set_status_error(
                 Some("Print failed (E_CONFLICT): no active document".into()),
@@ -844,25 +879,27 @@ impl App {
             state.clear_dialog_transient_selectors();
         });
         self.maybe_show_pending_bridge_consent(cx);
-        let (copies, landscape, paper_index, printer) = {
+        let settings = {
             let state = self.state.read(cx);
-            (
-                state.print.copies,
-                state.print.landscape,
-                state.print.paper.min(PRINT_PAPERS.len() - 1),
-                state.print.printers.get(state.print.printer).cloned(),
-            )
+            let (_, index, width_mm, height_mm) =
+                PRINT_PAPERS[state.print.paper.min(PRINT_PAPERS.len() - 1)];
+            let mut settings = PrintSettings::default();
+            settings.set_copies(state.print.copies.max(1));
+            settings.set_orientation(if state.print.landscape {
+                crate::services::print::Orientation::Landscape
+            } else {
+                crate::services::print::Orientation::Portrait
+            });
+            settings.set_paper(index, width_mm, height_mm);
+            settings.set_selected_printer(state.print.printers.get(state.print.printer).cloned());
+            settings.set_layout(
+                state.print.margins_mm,
+                state.print.center_on_page,
+                state.print.scale_to_fit,
+                state.print.scale_percent,
+            );
+            settings
         };
-        let (_, index, width_mm, height_mm) = PRINT_PAPERS[paper_index];
-        let mut settings = PrintSettings::default();
-        settings.set_copies(copies.max(1));
-        settings.set_orientation(if landscape {
-            crate::services::print::Orientation::Landscape
-        } else {
-            crate::services::print::Orientation::Portrait
-        });
-        settings.set_paper(index, width_mm, height_mm);
-        settings.set_selected_printer(printer);
         let result = self.print_active_document(&settings);
         let error = result
             .as_ref()

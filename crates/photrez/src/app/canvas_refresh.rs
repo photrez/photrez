@@ -1313,28 +1313,47 @@ impl App {
         // canvas marked stale (rebuilt only on fallback) and skip the CPU
         // projection composite entirely. A resize still rebuilds, because the
         // canvas geometry is what the GPU viewport places.
-        let dims_match = self.active_document.as_ref().is_none_or(|document| {
-            self.sessions
-                .get(&document.doc_id)
-                .map(|session| {
-                    let content = session.loaded_document().content_snapshot();
-                    document.canvas.dimensions() == (content.width as u32, content.height as u32)
-                })
-                .unwrap_or(true)
+        let core_dims = self.active_document.as_ref().and_then(|document| {
+            self.sessions.get(&document.doc_id).map(|session| {
+                let content = session.loaded_document().content_snapshot();
+                (content.width as u32, content.height as u32)
+            })
         });
-        if self.gpu_viewport.healthy() && dims_match {
-            if let Some(active) = self.active_document.as_mut() {
-                active.canvas_stale = true;
-                if let Some(retired) = active.canvas.clear_projection() {
-                    self.retired_textures.push(retired);
+        let dims_match = self.active_document.as_ref().is_none_or(|document| {
+            core_dims.is_none_or(|dims| document.canvas.dimensions() == dims)
+        });
+        if self.gpu_viewport.healthy() {
+            if !dims_match && let Some((width, height)) = core_dims {
+                if let Some(active) = self.active_document.as_mut() {
+                    let retired = std::mem::replace(
+                        &mut active.canvas,
+                        CanvasImage::placeholder(width, height),
+                    );
+                    self.retired_textures.extend(retired.into_textures());
+                    active.canvas_stale = true;
                 }
+                self.clear_navigator_preview();
+                self.projection_key = None;
+                self.project_history(cx);
+                self.project_tabs(cx);
+                cx.notify();
+                self.enforce_memory_policy();
+                return Ok(());
             }
-            self.projection_key = None;
-            self.project_history(cx);
-            self.project_tabs(cx);
-            cx.notify();
-            self.enforce_memory_policy();
-            return Ok(());
+            if dims_match {
+                if let Some(active) = self.active_document.as_mut() {
+                    active.canvas_stale = true;
+                    if let Some(retired) = active.canvas.clear_projection() {
+                        self.retired_textures.push(retired);
+                    }
+                }
+                self.projection_key = None;
+                self.project_history(cx);
+                self.project_tabs(cx);
+                cx.notify();
+                self.enforce_memory_policy();
+                return Ok(());
+            }
         }
         let (large, dims_match) = self
             .active_document

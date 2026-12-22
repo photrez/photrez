@@ -99,6 +99,20 @@ impl CanvasImage {
         (self.width, self.height)
     }
 
+    /// An exact-size canvas with no tile pixels; the CPU base stays stale.
+    pub(crate) fn placeholder(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            tile_size: TILE_SIZE,
+            tiles: Vec::new(),
+            patches: Vec::new(),
+            preview_patches: Vec::new(),
+            projection: None,
+            crop_preview: None,
+        }
+    }
+
     /// Converts one owned RGBA8 buffer (row-major, `photrez-core`'s output)
     /// into the tile grid, swapping to the BGRA order GPUI's atlas reads.
     ///
@@ -700,6 +714,7 @@ impl CanvasImage {
             self.tiles.into_iter().map(|tile| tile.image).collect();
         textures.extend(self.patches.into_iter().map(|patch| patch.image));
         textures.extend(self.preview_patches.into_iter().map(|patch| patch.image));
+        textures.extend(self.projection.map(|projection| projection.image));
         textures.extend(self.crop_preview);
         textures
     }

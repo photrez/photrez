@@ -484,15 +484,7 @@ impl App {
         });
         match result {
             Ok(()) => {
-                self.state.update(cx, |state, _| {
-                    if let Some(row) = state
-                        .layers
-                        .iter()
-                        .find(|row| row.core_id.as_deref() == Some(selected_core.as_str()))
-                    {
-                        state.selected_layer = row.id;
-                    }
-                });
+                self.project_layers_with_selection(Some(&selected_core), cx);
                 self.set_status_error(None, cx);
             }
             Err(error) => self.set_status_error(Some(format!("Reorder: {error}")), cx),

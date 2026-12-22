@@ -62,6 +62,44 @@ fn undo_restores_the_page_and_redo_restores_the_shape(cx: &mut gpui_kit::TestApp
     .expect("test window remains open");
 }
 
+/// Undoing a canvas rotate refits the camera instead of keeping the old view.
+#[gpui_kit::test]
+fn undoing_a_canvas_rotate_refits_the_camera(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 300, cx).expect("blank document");
+        });
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.transform_canvas(photrez_core::protocol::CanvasTransform::Rotate90Cw, cx)
+                .expect("rotate applies");
+        });
+        window.render_frame(cx);
+        content.update(cx, |app, _| {
+            if let Some(document) = app.active_document.as_mut() {
+                document.camera = crate::display::canvas_bridge::Camera::new(10.0, 20.0, 1.0);
+            }
+        });
+        content.update(cx, |app, cx| {
+            app.undo_document_action(&UndoDocument, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .active_document
+                .as_ref()
+                .expect("active document")
+                .camera
+                .is_none(),
+            "a dimension-changing undo refits the camera"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// History rows fill the wide dock and a long list scrolls under the wheel.
 #[gpui_kit::test]
 fn history_fills_the_wide_dock_and_scrolls(cx: &mut gpui_kit::TestAppContext) {

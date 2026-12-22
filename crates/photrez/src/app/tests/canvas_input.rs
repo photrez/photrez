@@ -1234,6 +1234,63 @@ fn canvas_pixels(content: &Entity<App>, cx: &gpui_kit::App) -> Vec<u8> {
         .expect("the base canvas reads")
 }
 
+/// A GPU-healthy dimension change installs a placeholder and composites nothing.
+#[gpui_kit::test]
+fn gpu_healthy_dimension_change_skips_the_cpu_composite(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(2000, 1500, cx).expect("large document");
+        });
+        window.render_frame(cx);
+        content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+        let full_before = content.read(cx).full_composites_for_test();
+        content.update(cx, |app, cx| {
+            app.transform_canvas(photrez_core::protocol::CanvasTransform::Rotate90Cw, cx)
+                .expect("rotate applies");
+        });
+        {
+            let app = content.read(cx);
+            let active = app.active_document.as_ref().expect("active document");
+            assert_eq!(
+                active.canvas.dimensions(),
+                (1500, 2000),
+                "the placeholder carries the rotated size immediately"
+            );
+            assert_eq!(
+                active.canvas.tile_count(),
+                0,
+                "no tile pixels are allocated"
+            );
+            assert_eq!(
+                app.full_composites_for_test(),
+                full_before,
+                "the GPU path composites no CPU canvas"
+            );
+            assert_eq!(app.canvas_stale_for_test(), Some(true));
+            let state = app.state_for_test().read(cx);
+            assert!(
+                state.tabs.iter().any(|tab| tab.doc_id == active.doc_id),
+                "the tab strip is projected"
+            );
+            assert!(!state.history.is_empty(), "the history panel is projected");
+        }
+
+        content.update(cx, |app, _| app.gpu_viewport.refuse());
+        content
+            .update(cx, |app, cx| app.ensure_canvas_current(cx))
+            .expect("the CPU canvas rebuilds");
+        let active = content.read(cx).active_document.as_ref().expect("document");
+        assert!(
+            active.canvas.tile_count() > 0,
+            "the CPU base rebuilds after the GPU refusal"
+        );
+        assert_eq!(active.canvas.dimensions(), (1500, 2000));
+    })
+    .expect("test window remains open");
+}
+
 /// A GPU-healthy edit updates the Navigator preview with no full CPU composite.
 #[gpui_kit::test]
 fn gpu_healthy_edits_update_the_navigator_preview(cx: &mut gpui_kit::TestAppContext) {

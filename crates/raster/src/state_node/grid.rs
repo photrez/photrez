@@ -267,6 +267,34 @@ impl TileGrid {
         self.tiles.get(self.index(tx, ty))?.as_ref()
     }
 
+    /// Build LOD 1..3 mips for every stored tile, in parallel on large grids.
+    pub fn prewarm_mips(&self) {
+        self.prewarm_mips_region(0..self.tiles_w(), 0..self.tiles_h());
+    }
+
+    /// Build LOD 1..3 mips for the stored tiles inside one tile-aligned region.
+    pub fn prewarm_mips_region(&self, tile_x: std::ops::Range<u32>, tile_y: std::ops::Range<u32>) {
+        let tx1 = tile_x.end.min(self.tiles_w());
+        let ty1 = tile_y.end.min(self.tiles_h());
+        let tiles: Vec<(u32, u32)> = (tile_y.start.min(ty1)..ty1)
+            .flat_map(|ty| (tile_x.start.min(tx1)..tx1).map(move |tx| (tx, ty)))
+            .filter(|(tx, ty)| self.tile_block(*tx, *ty).is_some())
+            .collect();
+        if self.width <= TILE && self.height <= TILE {
+            for (tx, ty) in tiles {
+                for lod in 1..=3 {
+                    let _ = self.tile_lod(tx, ty, lod);
+                }
+            }
+            return;
+        }
+        crate::parallel::scoped_map(&tiles, crate::parallel::bounded_workers(), |(tx, ty)| {
+            for lod in 1..=3 {
+                let _ = self.tile_lod(*tx, *ty, lod);
+            }
+        });
+    }
+
     /// One mip level's bytes of one tile, built on first read. `None` when the
     /// tile is blank or the level is invalid.
     pub fn tile_lod(&self, tx: u32, ty: u32, lod: u32) -> Option<&[u8]> {

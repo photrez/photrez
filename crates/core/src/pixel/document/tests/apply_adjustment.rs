@@ -63,6 +63,18 @@ fn baked_adjustment_replaces_canonical_pixels_and_one_undo_restores_both() {
             BAKED,
             "the bake replaces the canonical buffer"
         );
+        let grid = layer.grid();
+        for ty in 0..grid.tiles_h() {
+            for tx in 0..grid.tiles_w() {
+                let block = grid.tile_block(tx, ty).expect("tile");
+                for lod in 1..=3 {
+                    assert!(
+                        block.mip_initialized(lod),
+                        "the adjustment bake warms tile ({tx},{ty}) lod {lod}"
+                    );
+                }
+            }
+        }
     }
     {
         let metas = &reg.history.view().layers;
@@ -87,6 +99,40 @@ fn baked_adjustment_replaces_canonical_pixels_and_one_undo_restores_both() {
         metas[0].basic_adjustment.is_some(),
         "one undo restores the adjustment metadata too"
     );
+}
+
+#[test]
+fn a_bake_after_history_trimming_still_undoes_its_own_pixels() {
+    let mut reg = seeded_store_with(&PRE_BAKE);
+    let cap = reg.history.max_entries;
+    for index in 0..cap {
+        reg.history
+            .apply(envelope(Command::Rename {
+                id: "layer-1".to_string(),
+                name: format!("Layer {index}"),
+            }))
+            .expect("rename");
+    }
+    reg.apply_command(envelope(Command::ApplyBasicAdjustment {
+        id: "layer-1".to_string(),
+        pixels: Some(RasterizePixels {
+            width: 2.0,
+            height: 1.0,
+            rgba: BAKED.to_vec(),
+        }),
+    }))
+    .expect("apply adjustment");
+    assert_eq!(reg.layers["layer-1"].to_row_major(), BAKED);
+
+    reg.apply_command(envelope(Command::Undo))
+        .expect("undo the bake");
+
+    assert_eq!(
+        reg.layers["layer-1"].to_row_major(),
+        PRE_BAKE,
+        "undo must restore the pixels of the trimmed bake entry"
+    );
+    assert!(reg.history.view().layers[0].basic_adjustment.is_some());
 }
 
 #[test]

@@ -454,7 +454,12 @@ pub(crate) struct CheckerCache {
 }
 
 impl CheckerCache {
-    fn image_for(&mut self, width: f32, height: f32) -> Option<Arc<RenderImage>> {
+    /// The checkerboard for one viewport size, plus the cached image it replaced.
+    fn image_for(
+        &mut self,
+        width: f32,
+        height: f32,
+    ) -> Option<(Arc<RenderImage>, Option<Arc<RenderImage>>)> {
         let width = width.ceil();
         let height = height.ceil();
         if !width.is_finite() || !height.is_finite() || width < 1. || height < 1. {
@@ -465,7 +470,7 @@ impl CheckerCache {
         if let Some((w, h, image)) = &self.entry
             && (*w, *h) == (width, height)
         {
-            return Some(Arc::clone(image));
+            return Some((Arc::clone(image), None));
         }
         let cell = CHECKER_CELL.max(1.) as u32;
         let mut bgra = vec![0u8; width as usize * height as usize * 4];
@@ -481,8 +486,11 @@ impl CheckerCache {
             }
         }
         let image = render_image(width, height, bgra).ok()?;
-        self.entry = Some((width, height, Arc::clone(&image)));
-        Some(image)
+        let replaced = self
+            .entry
+            .replace((width, height, Arc::clone(&image)))
+            .map(|(_, _, old)| old);
+        Some((image, replaced))
     }
 }
 
@@ -545,7 +553,10 @@ fn canvas_element_inner(
                 let viewport_h: f32 = bounds.size.height.into();
                 checker.borrow_mut().image_for(viewport_w, viewport_h)
             });
-            if let Some(image) = &checker_image {
+            if let Some((image, replaced)) = &checker_image {
+                if let Some(replaced) = replaced {
+                    let _ = window.drop_image(Arc::clone(replaced));
+                }
                 let destination = if crop_presented { bounds } else { page_bounds };
                 let _ = window.paint_image(
                     destination,
@@ -572,7 +583,7 @@ fn canvas_element_inner(
                         origin: point(px(left), px(top)),
                         size: size(px(tile_w), px(tile_h)),
                     };
-                    if replaces_base && let Some(checker) = &checker_image {
+                    if replaces_base && let Some((checker, _)) = &checker_image {
                         let (clip, image_bounds) =
                             preview_paint_rects(tile_bounds, page_bounds, bounds, true);
                         if let Err(error) = window.paint_image(

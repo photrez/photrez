@@ -65,12 +65,9 @@ pub(super) fn printable_rect(
     }
 
     Ok(PrintRect {
-        x: hardware_offset_x
-            .checked_add(left)
-            .ok_or_else(|| PrintError::resource_limit("Print X position overflow"))?,
-        y: hardware_offset_y
-            .checked_add(top)
-            .ok_or_else(|| PrintError::resource_limit("Print Y position overflow"))?,
+        // The GDI origin already sits at the hardware offset; subtract it.
+        x: left.saturating_sub(hardware_offset_x).max(0),
+        y: top.saturating_sub(hardware_offset_y).max(0),
         width,
         height,
     })
@@ -106,6 +103,40 @@ pub(super) fn fit_dimensions(
     Ok((width, height))
 }
 
+/// The document rect: fitted, optionally scaled, then centered or anchored.
+pub(super) fn placement(
+    source_width: u32,
+    source_height: u32,
+    area: PrintRect,
+    center_on_page: bool,
+    scale_to_fit: bool,
+    scale_percent: u32,
+) -> Result<PrintRect, PrintError> {
+    let (fit_width, fit_height) =
+        fit_dimensions(source_width, source_height, area.width, area.height)?;
+    let factor = if scale_to_fit {
+        1.0
+    } else {
+        f64::from(scale_percent.clamp(10, 400)) / 100.0
+    };
+    let width = ((f64::from(fit_width) * factor) as i32).max(1);
+    let height = ((f64::from(fit_height) * factor) as i32).max(1);
+    let (x, y) = if center_on_page {
+        (
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+        )
+    } else {
+        (area.x, area.y)
+    };
+    Ok(PrintRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
 fn mm_to_pixels(mm: f64, dpi: f64) -> Result<i32, PrintError> {
     if !mm.is_finite() || mm < 0.0 || !dpi.is_finite() || dpi <= 0.0 {
         return Err(PrintError::validation(
@@ -123,7 +154,7 @@ fn mm_to_pixels(mm: f64, dpi: f64) -> Result<i32, PrintError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_dimensions, mm_to_unit, printable_rect, unit_to_mm};
+    use super::{PrintRect, fit_dimensions, mm_to_unit, placement, printable_rect, unit_to_mm};
 
     #[test]
     fn physical_units_round_trip() {
@@ -166,11 +197,43 @@ mod tests {
     }
 
     #[test]
-    fn printable_area_applies_hardware_offset_and_each_margin() {
+    fn printable_area_subtracts_the_hardware_offset_and_each_margin() {
         let rect = printable_rect(210.0, 297.0, 96.0, 96.0, 10, 20, [3.0, 4.0, 5.0, 6.0])
             .expect("valid printable area");
-        assert_eq!((rect.x, rect.y), (21, 39));
+        assert_eq!((rect.x, rect.y), (1, 0));
         assert_eq!((rect.width, rect.height), (768, 1081));
+    }
+
+    #[test]
+    fn placement_centers_or_anchors_at_the_top_left_margin() {
+        let area = PrintRect {
+            x: 10,
+            y: 20,
+            width: 400,
+            height: 300,
+        };
+        let centered = placement(100, 50, area, true, true, 100).expect("centered");
+        assert_eq!((centered.width, centered.height), (400, 200));
+        assert_eq!((centered.x, centered.y), (10, 70));
+
+        let anchored = placement(100, 50, area, false, true, 100).expect("anchored");
+        assert_eq!((anchored.x, anchored.y), (10, 20));
+        assert_eq!((anchored.width, anchored.height), (400, 200));
+    }
+
+    #[test]
+    fn placement_honors_a_scale_percentage_only_when_not_fitting() {
+        let area = PrintRect {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 300,
+        };
+        let full = placement(100, 50, area, true, true, 50).expect("fit");
+        assert_eq!((full.width, full.height), (400, 200));
+        let half = placement(100, 50, area, true, false, 50).expect("half");
+        assert_eq!((half.width, half.height), (200, 100));
+        assert_eq!((half.x, half.y), (100, 100));
     }
 
     #[test]

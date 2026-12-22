@@ -928,6 +928,7 @@ impl App {
             .map_err(|error| format!("path approval failed: {error:?}"))?;
         let mut loaded = services::document::load_document_candidate(file_io, path)
             .map_err(|error| format!("document load failed: {error:?}"))?;
+        open::prewarm_display_mips(&loaded);
         let rgba = std::mem::take(&mut loaded.display_rgba);
         let canvas = CanvasImage::from_rgba(loaded.display_width, loaded.display_height, rgba)
             .map_err(|error| format!("document presentation failed: {error:?}"))?;

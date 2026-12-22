@@ -274,6 +274,8 @@ impl App {
                     self.set_status_error(Some(format!("Tab: {error}")), cx);
                 }
             } else {
+                self.retired_textures
+                    .extend(self.layer_thumbs.drain(..).flatten());
                 self.state.update(cx, |state, _| {
                     state.has_document = false;
                     state.document_id = None;

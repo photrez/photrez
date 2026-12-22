@@ -889,10 +889,9 @@ impl App {
 
     /// The canvas-relative default text size: 5% of document height, bounded.
     pub(crate) fn smart_text_font_size(&self) -> f64 {
-        self.active_document
-            .as_ref()
-            .map(|document| document.canvas.dimensions().1)
-            .map(|height| (f64::from(height) * 0.05).clamp(24.0, 240.0).round())
+        self.active_document_size()
+            .map(|(_, height)| height)
+            .map(|height| (height * 0.05).clamp(24.0, 240.0).round())
             .unwrap_or(48.0)
     }
 

@@ -664,16 +664,7 @@ impl App {
                 .document
                 .set_history_label("Paste");
         }
-        self.project_layers(cx);
-        self.state.update(cx, |state, _| {
-            if let Some(row) = state
-                .layers
-                .iter()
-                .find(|row| row.core_id.as_deref() == Some(new_id.as_str()))
-            {
-                state.selected_layer = row.id;
-            }
-        });
+        self.project_layers_with_selection(Some(&new_id), cx);
         self.refresh_after_edit(cx)?;
         Ok(())
     }

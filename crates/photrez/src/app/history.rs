@@ -227,17 +227,19 @@ impl App {
         self.ensure_canvas_current(cx)?;
         let doc_id = self.active_doc_id()?;
         let command = if undo { Command::Undo } else { Command::Redo };
-        let (cursor_before, result) = {
+        let (cursor_before, size_before, result) = {
             let session = self
                 .sessions
                 .get_mut(&doc_id)
                 .ok_or_else(|| "active session is missing".to_string())?;
             let document = &mut session.loaded_document_mut().document;
             let cursor = document.history_cursor();
+            let view = document.view();
+            let size = (view.width, view.height);
             let result = document
                 .apply_command((command, None))
                 .map_err(|error| error.to_string())?;
-            (cursor, result)
+            (cursor, size, result)
         };
         let cursor_after = self
             .sessions
@@ -246,6 +248,21 @@ impl App {
             .unwrap_or(cursor_before);
         if cursor_after == cursor_before {
             return Ok(false);
+        }
+        let size_after = self
+            .sessions
+            .get(&doc_id)
+            .map(|session| {
+                let view = session.loaded_document().document.view();
+                (view.width, view.height)
+            })
+            .unwrap_or(size_before);
+        if size_before != size_after {
+            self.gpu_viewport.evict_document(&doc_id);
+            if let Some(document) = self.active_document.as_mut() {
+                document.camera = None;
+            }
+            self.refresh_smart_text_size(cx);
         }
         // A restored layer can reuse an epoch, so no cached preview survives.
         self.viewport_cache.evict_document(&doc_id);

@@ -471,6 +471,58 @@ fn a_deferred_edit_keeps_the_last_resident_tile() {
 }
 
 #[test]
+fn a_layer_dimension_change_drops_its_resident_fallbacks() {
+    let Some((_device, mut backend)) = backend("fallback-dims") else {
+        return;
+    };
+    let mut frame = TestFrame::new(viewport());
+    frame.push(layer(256, 256, BlendMode::Normal, 255), 1, 1);
+    // The only layer as the active one keeps the below-layer cache out.
+    let (_, first) = compose_and_read(&mut backend, &frame, Some(0));
+    assert!(first.tile_uploads > 0);
+    let uid = frame.layers[0].desc.uid;
+    assert!(
+        backend
+            .last_resident
+            .keys()
+            .any(|(layer, ..)| *layer == uid),
+        "the first frame recorded fallbacks"
+    );
+
+    let mut resized = TestFrame::new(viewport());
+    let mut desc = layer(128, 128, BlendMode::Normal, 255);
+    desc.uid = uid;
+    resized.push(desc, 1, 1);
+    backend.set_upload_budget(Duration::ZERO);
+    let (_, stats) = compose_and_read(&mut backend, &resized, Some(0));
+    assert!(
+        !stats.uploads_deferred,
+        "a resized layer uploads cold instead of reusing slices from the old size"
+    );
+}
+
+#[test]
+fn a_per_document_refusal_leaves_the_backend_usable() {
+    let Some((_device, mut backend)) = backend("refusal-reuse") else {
+        return;
+    };
+    let mut too_many = TestFrame::new(viewport());
+    for _ in 0..=MAX_LAYERS {
+        too_many.push(layer(8, 8, BlendMode::Normal, 255), 1, 1);
+    }
+    assert!(matches!(
+        backend.compose(&too_many, viewport(), None),
+        Err(GpuError::TooManyLayers { .. })
+    ));
+
+    let mut valid = TestFrame::new(viewport());
+    valid.push(layer(300, 260, BlendMode::Normal, 255), 2, 2);
+    let (gpu, _) = compose_and_read(&mut backend, &valid, None);
+    let cpu = reference::render(&valid, valid.viewport);
+    assert_parity("after-refusal", &gpu, &cpu);
+}
+
+#[test]
 fn a_crop_offset_can_reveal_a_page_outside_the_texture() {
     let viewport = Viewport {
         texture_width: 100,

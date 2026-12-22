@@ -40,6 +40,24 @@ pub(crate) struct PrintRequest<'a> {
     pub(crate) output_path: Option<&'a str>,
 }
 
+/// Straight RGBA to opaque BGRA over white paper, so transparency prints white.
+pub(crate) fn rgba_to_bgra_over_white(rgba: &[u8]) -> Vec<u8> {
+    let mut bgra = Vec::with_capacity(rgba.len());
+    for pixel in rgba.as_chunks::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        let over_white = |channel: u8| -> u8 {
+            ((u32::from(channel) * alpha + 255 * (255 - alpha)) / 255) as u8
+        };
+        bgra.extend_from_slice(&[
+            over_white(pixel[2]),
+            over_white(pixel[1]),
+            over_white(pixel[0]),
+            255,
+        ]);
+    }
+    bgra
+}
+
 /// Stateful service boundary; keep one instance so all print calls share the
 /// same cooldown window.
 #[derive(Default)]
@@ -127,7 +145,22 @@ impl PrintDispatch for PrintService {
 
 #[cfg(test)]
 mod tests {
-    use super::{PrintCancellation, PrintError, PrintRequest, PrintService, PrintSettings};
+    use super::{
+        PrintCancellation, PrintError, PrintRequest, PrintService, PrintSettings,
+        rgba_to_bgra_over_white,
+    };
+
+    #[test]
+    fn bgra_conversion_composites_transparency_over_white() {
+        let converted = rgba_to_bgra_over_white(&[
+            10, 20, 30, 255, // opaque
+            10, 20, 30, 0, // fully transparent
+            0, 0, 0, 128, // half transparent black
+        ]);
+        assert_eq!(&converted[0..4], &[30, 20, 10, 255]);
+        assert_eq!(&converted[4..8], &[255, 255, 255, 255]);
+        assert_eq!(&converted[8..12], &[127, 127, 127, 255]);
+    }
 
     #[test]
     fn pre_cancelled_request_returns_without_platform_dispatch() {
