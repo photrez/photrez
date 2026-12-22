@@ -22,7 +22,7 @@ pub(super) fn dialog_shell_auto_actions(
     buttons: Vec<gpui_kit::AnyElement>,
     close: impl IntoElement,
     cx_title: Option<(&gpui_kit::Context<crate::app::App>, crate::state::DialogId)>,
-) -> Div {
+) -> impl IntoElement {
     dialog_frame(title, w, None, body, buttons, close, cx_title)
 }
 
@@ -34,7 +34,7 @@ pub(super) fn dialog_shell_with_actions_live(
     buttons: Vec<gpui_kit::AnyElement>,
     close: impl IntoElement,
     cx_title: Option<(&gpui_kit::Context<crate::app::App>, crate::state::DialogId)>,
-) -> Div {
+) -> impl IntoElement {
     dialog_frame(title, w, Some(h), body, buttons, close, cx_title)
 }
 
@@ -46,13 +46,18 @@ fn dialog_frame(
     buttons: Vec<gpui_kit::AnyElement>,
     close: impl IntoElement,
     cx_title: Option<(&gpui_kit::Context<crate::app::App>, crate::state::DialogId)>,
-) -> Div {
+) -> impl IntoElement {
     let shell = v_flex()
+        .id("dialog-shell")
         .w(px(w))
         .rounded(px(SHELL_R))
         .border_1()
         .border_color(color::FIELD_BORDER)
         .bg(color::PANEL)
+        .on_mouse_down(
+            gpui_kit::MouseButton::Left,
+            |_, _, cx: &mut gpui_kit::App| cx.stop_propagation(),
+        )
         .overflow_hidden()
         .shadow(vec![
             BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.45)).blur_radius(px(32.0)),
@@ -73,11 +78,11 @@ fn dialog_frame(
             div().w_full().px(px(BODY_PX)).py(px(BODY_PY)).child(body),
         ),
     };
-    // A bubbling click on the body closes any open dialog selector.
+    // A bubbling click anywhere in the dialog closes any open dialog selector.
     let body = body.id("dialog-body");
-    let body = match cx_title {
+    let shell = match cx_title {
         Some((cx, _)) => {
-            body.on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+            shell.on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                 let open = {
                     let state = app.state.read(cx);
                     state.export_format_open
@@ -93,7 +98,7 @@ fn dialog_frame(
                 }
             }))
         }
-        None => body,
+        None => shell,
     };
     shell
         .child(titlebar_with(title, close, cx_title))

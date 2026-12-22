@@ -159,6 +159,12 @@ fn a_locked_layer_keeps_its_not_allowed_cursor(cx: &mut gpui_kit::TestAppContext
             content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
             crate::input_policy::CursorPolicy::NotAllowed
         );
+        assert!(
+            content
+                .update(cx, |app, cx| app.brush_ring_for_overlay(cx))
+                .is_none(),
+            "no brush ring stacks over the not-allowed cursor"
+        );
     })
     .expect("test window remains open");
 }

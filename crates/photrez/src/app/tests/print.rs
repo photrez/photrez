@@ -756,3 +756,31 @@ fn the_print_inspector_scrolls_when_both_sections_open(cx: &mut gpui_kit::TestAp
     })
     .expect("test window remains open");
 }
+
+/// The Scale % box is an editable numeric field like Copies/Width/Height.
+#[gpui_kit::test]
+fn the_scale_percentage_box_is_editable(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_print_dialog(&content, window, cx);
+        window.click("print-scale", cx);
+        window.render_frame(cx);
+        assert!(
+            num_session(&content, cx).is_some(),
+            "the Scale box opens an edit session"
+        );
+        for key in ["1", "5", "0"] {
+            window.press(key, cx);
+        }
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test();
+        assert_eq!(state.read(cx).print.scale_percent, 150);
+        assert!(
+            !state.read(cx).print.scale_to_fit,
+            "a typed scale leaves Scale to Fit"
+        );
+    })
+    .expect("test window remains open");
+}

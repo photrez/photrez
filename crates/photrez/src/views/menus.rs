@@ -1,6 +1,6 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{BoxShadow, Div, Entity, TestSupportExt, div, hsla, px};
+use gpui_kit::{BoxShadow, Div, Entity, MouseButton, TestSupportExt, div, hsla, px};
 
 use crate::components::ui;
 use crate::i18n::{t, t_args};
@@ -40,6 +40,9 @@ fn positioned(x: f32, id: &'static str, menu: Div) -> impl IntoElement {
         .test_support()
         .block_mouse_except_scroll()
         .on_click(|_, _, cx: &mut gpui_kit::App| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, _, cx: &mut gpui_kit::App| {
+            cx.stop_propagation()
+        })
         .left(px(x))
         .top(px(MENU_TOP))
 }
@@ -86,14 +89,15 @@ pub fn render_open(
     let state_for_close = state.clone();
     let close = cx.listener(
         move |_,
-              event: &gpui_kit::ClickEvent,
+              event: &gpui_kit::MouseDownEvent,
               _window,
               cx: &mut gpui_kit::Context<crate::app::App>| {
             // Let title-bar triggers toggle before click-away, or closing here would reopen the menu.
-            if event.position().y < gpui_kit::px(title::HEADER_H) {
+            if event.position.y < gpui_kit::px(title::HEADER_H) {
                 return;
             }
             state_for_close.update(cx, |state, _| state.open_menu = None);
+            cx.stop_propagation();
             cx.notify();
         },
     );
@@ -102,7 +106,8 @@ pub fn render_open(
         .test_support()
         .absolute()
         .inset(px(0.0))
-        .on_click(close)
+        .cursor(gpui_kit::CursorStyle::Arrow)
+        .on_mouse_down(MouseButton::Left, close)
         .child(positioned(x, id, popup))
 }
 
@@ -785,7 +790,7 @@ fn dialog_row(
     let listener = cx.listener(move |app, _, window, cx: &mut Context<crate::app::App>| {
         state.update(cx, |state, _| {
             state.open_menu = None;
-            state.active_dialog = Some(dialog);
+            state.open_dialog(dialog);
         });
         // The dialog chrome owns Escape; focus it as `DesktopDialog`'s
         // managed focus does on mount.
@@ -921,6 +926,8 @@ pub fn render_context(
         .test_support()
         .absolute()
         .inset(px(0.0))
+        .occlude()
+        .cursor(gpui_kit::CursorStyle::Arrow)
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
@@ -1183,6 +1190,8 @@ pub fn render_layer_context(
         .test_support()
         .absolute()
         .inset(px(0.0))
+        .occlude()
+        .cursor(gpui_kit::CursorStyle::Arrow)
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();

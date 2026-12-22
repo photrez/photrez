@@ -366,7 +366,7 @@ impl App {
         }
         self.state.update(cx, |state, _| {
             state.recovery_entries = rows;
-            state.active_dialog = Some(crate::state::DialogId::Recovery);
+            state.open_dialog(crate::state::DialogId::Recovery);
         });
         cx.notify();
     }

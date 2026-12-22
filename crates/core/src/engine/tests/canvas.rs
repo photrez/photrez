@@ -923,6 +923,32 @@ fn resize_canvas_sets_dims_and_keeps_layers() {
 }
 
 #[test]
+fn resize_canvas_clears_selection() {
+    let mut e = DocumentCore::new();
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 50.0, 50.0)], 0);
+    e.set_engine_selection(Some(SelectionState {
+        x: 900.0,
+        y: 900.0,
+        width: 10.0,
+        height: 10.0,
+        angle: 0.0,
+        shape: Some(SelectionShape::Rect),
+        inverted: None,
+    }));
+
+    e.apply(env(Command::ResizeCanvas {
+        width: 100.0,
+        height: 100.0,
+    }))
+    .unwrap();
+
+    assert!(
+        e.selection().is_none(),
+        "a shrunken canvas must not keep an out-of-bounds selection"
+    );
+}
+
+#[test]
 fn resize_canvas_non_positive_is_silent_noop() {
     let mut e = DocumentCore::new();
     e.seed_test_layers(vec![mk("A", 10.0, 20.0, 50.0, 50.0)], 0);

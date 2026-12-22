@@ -37,7 +37,7 @@ impl App {
                 layer_id,
                 content: name,
             });
-            state.active_dialog = Some(crate::state::DialogId::Rename);
+            state.open_dialog(crate::state::DialogId::Rename);
         });
         window.focus(&self.rename_focus, cx);
         cx.notify();

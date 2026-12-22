@@ -129,6 +129,7 @@ impl Default for AppState {
             active_layer_has_pixels: false,
             hud: None,
             gradient_badge: None,
+            gradient_cursor: None,
             snap_enabled: true,
             snap_to_layers: true,
             snap_to_canvas: true,

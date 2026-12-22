@@ -220,7 +220,7 @@ impl App {
                 doc_id: doc_id.to_string(),
             });
             self.state.update(cx, |state, _| {
-                state.active_dialog = Some(crate::state::DialogId::DirtyClose);
+                state.open_dialog(crate::state::DialogId::DirtyClose);
             });
             cx.notify();
             return false;

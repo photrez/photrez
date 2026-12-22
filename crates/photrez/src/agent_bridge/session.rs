@@ -213,7 +213,7 @@ impl PhotrezApp {
         self.bridge = Some(bridge);
         if needs_dialog {
             self.state.update(cx, |state, cx| {
-                state.active_dialog = Some(crate::state::DialogId::AgentConsent);
+                state.open_dialog(crate::state::DialogId::AgentConsent);
                 cx.notify();
             });
         }

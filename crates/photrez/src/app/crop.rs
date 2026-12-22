@@ -67,6 +67,13 @@ fn reset_crop_frame(state: &mut AppState) {
     state.selection_drag = None;
 }
 
+/// Drop the active Crop frame and its history before a canvas-changing op.
+pub(crate) fn reset_active_crop(state: &mut AppState) {
+    reset_crop_frame(state);
+    clear_crop_history(state);
+    state.crop.edit = None;
+}
+
 fn clear_crop_history(state: &mut AppState) {
     state.crop.history.clear();
     state.crop.redo.clear();

@@ -288,6 +288,9 @@ pub fn render_flyout(
         .border_color(color::BORDER)
         .bg(color::PANEL)
         .py(px(4.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx: &mut gpui_kit::App| {
+            cx.stop_propagation()
+        })
         .overflow_hidden();
     for (shape, id, icon, label) in variants {
         let state = state.clone();
@@ -338,7 +341,9 @@ pub fn render_flyout(
         .test_support()
         .absolute()
         .inset(px(0.0))
-        .on_click(close)
+        .occlude()
+        .cursor(gpui_kit::CursorStyle::Arrow)
+        .on_mouse_down(MouseButton::Left, close)
         .child(popover)
 }
 

@@ -255,7 +255,11 @@ fn slider_row(
         (
             s.bounds.slider_capture.clone(),
             s.bounds.adjustment_sliders[channel].clone(),
-            s.slider_focus_for(target),
+            if enabled {
+                s.slider_focus_for(target)
+            } else {
+                None
+            },
         )
     };
     // Centre-origin: 0 sits at 50 %, the ends are -100 / +100.
@@ -268,16 +272,18 @@ fn slider_row(
         .aria_label(label.to_string());
     let track =
         crate::views::option_bar::slider_surface::track_focus_and_keys(track, &focus, target, cx);
-    let track = track.child(BarSliderSurface::new(
-        // Centre-origin: no fill, the centre tick and
-        // thumb; accent is unused by these kinds.
-        ui::slider(percent, Some(0.0), kind, true),
-        cx.entity().downgrade(),
-        target,
-        bounds,
-        capture,
-        focus,
-    ));
+    let track = track.child(
+        BarSliderSurface::new(
+            // Centre-origin: no fill, the centre tick and thumb.
+            ui::slider(percent, Some(0.0), kind, true),
+            cx.entity().downgrade(),
+            target,
+            bounds,
+            capture,
+            focus,
+        )
+        .enabled(enabled),
+    );
     h_flex()
         .min_h(px(SLIDER_ROW_H))
         .items_center()

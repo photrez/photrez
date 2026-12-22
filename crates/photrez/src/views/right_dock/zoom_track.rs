@@ -116,7 +116,7 @@ impl Element for PointerCaptureSurface {
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
                 || event.button != MouseButton::Left
-                || !down_hitbox.contains(&event.position)
+                || !down_hitbox.is_hovered_at(event.position, window)
             {
                 return;
             }

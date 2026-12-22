@@ -22,6 +22,9 @@ use crate::input_policy::{
 use crate::services::document::LoadedDocument;
 use crate::state::{SelectionShape, ToolId};
 
+/// A Selection press shorter than this in screen pixels is a click, not a drag.
+const SELECTION_CLICK_SLOP_PX: f64 = 2.0;
+
 fn crop_replacement_drag_started(pending: &PendingGesture) -> bool {
     let dx = pending.last_screen.0 - pending.start_screen.0;
     let dy = pending.last_screen.1 - pending.start_screen.1;
@@ -215,8 +218,16 @@ impl App {
         });
         let result = match pending.tool {
             ToolId::Selection => {
-                let rect = gesture_rect(&pending);
-                self.apply_selection(rect, cx)
+                let (start_x, start_y) = pending.start_screen;
+                let (end_x, end_y) = pending.last_screen;
+                if (end_x - start_x).abs() <= SELECTION_CLICK_SLOP_PX
+                    && (end_y - start_y).abs() <= SELECTION_CLICK_SLOP_PX
+                {
+                    self.deselect(cx)
+                } else {
+                    let rect = gesture_rect(&pending);
+                    self.apply_selection(rect, cx)
+                }
             }
             ToolId::Crop => {
                 let classic = self.state.read(cx).crop.interaction

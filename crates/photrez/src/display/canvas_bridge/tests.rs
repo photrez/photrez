@@ -964,6 +964,22 @@ fn preview_upsert_reuploads_only_intersecting_tiles() {
 }
 
 #[test]
+fn preview_upsert_covers_a_gpu_placeholder_canvas() {
+    let mut image = CanvasImage::placeholder(1024, 768);
+    image
+        .upsert_preview_patch(0, 0, 1024, 768, &solid(1024, 768, [255, 0, 0, 255]))
+        .expect("placeholder preview");
+    assert_eq!(image.preview_patches.len(), 4);
+    assert!(
+        image
+            .preview_patches
+            .iter()
+            .all(|patch| patch.replaces_base),
+        "every placeholder tile receives its preview"
+    );
+}
+
+#[test]
 fn preview_upsert_refuses_a_region_that_splits_a_patch() {
     let mut image =
         CanvasImage::from_rgba(1024, 1024, solid(1024, 1024, [0, 0, 0, 255])).expect("canvas");

@@ -605,8 +605,14 @@ impl CanvasImage {
             }
         }
         self.preview_patches = kept;
-        for tile in &self.tiles {
-            let Some(cut) = intersect_rect(tile.rect, region) else {
+        // A GPU placeholder keeps no base tiles; its preview still covers the page.
+        let tile_rects: Vec<TileRect> = if self.tiles.is_empty() {
+            tile_rects_with_size(self.width, self.height, self.tile_size)
+        } else {
+            self.tiles.iter().map(|tile| tile.rect).collect()
+        };
+        for tile_rect in tile_rects {
+            let Some(cut) = intersect_rect(tile_rect, region) else {
                 continue;
             };
             let mut bgra = Vec::with_capacity(cut.width as usize * cut.height as usize * 4);

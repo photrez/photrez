@@ -89,3 +89,23 @@ pub(crate) fn render(badge: GradientBadge, origin: (f32, f32)) -> impl IntoEleme
         .child(row("DIST", format!("{}", badge.distance), "px"))
         .child(row("ANGLE", format!("{:.1}", badge.angle), "\u{b0}"))
 }
+
+/// The mini gradient chip that rides beside the Gradient tool's crosshair.
+pub(crate) fn render_cursor(position: (f32, f32)) -> impl IntoElement {
+    div()
+        .id("gradient-cursor-badge")
+        .test_support()
+        .absolute()
+        .left(px(position.0 + 12.0))
+        .top(px(position.1 + 10.0))
+        .w(px(18.0))
+        .h(px(7.0))
+        .rounded(px(3.0))
+        .border(px(1.0))
+        .border_color(CARD_BORDER)
+        .bg(gpui_kit::linear_gradient(
+            90.0,
+            gpui_kit::linear_color_stop(CARD_TEXT, 0.0),
+            gpui_kit::linear_color_stop(CARD_DIM, 1.0),
+        ))
+}

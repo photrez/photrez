@@ -83,7 +83,7 @@ fn bridge_expired_bar(cx: &mut Context<crate::app::App>) -> impl IntoElement {
                         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
                             app.state.update(cx, |state, cx| {
-                                state.active_dialog = Some(crate::state::DialogId::AgentConsent);
+                                state.open_dialog(crate::state::DialogId::AgentConsent);
                                 cx.notify();
                             });
                         })),
@@ -180,6 +180,7 @@ pub(crate) fn render(
         text_editing,
         hud,
         gradient_badge,
+        gradient_cursor,
     ) = {
         let s = state.read(cx);
         (
@@ -203,7 +204,14 @@ pub(crate) fn render(
             s.text_edit.is_some(),
             s.hud,
             s.gradient_badge,
+            s.gradient_cursor,
         )
+    };
+    // A floating surface owns the pointer: the Gradient chip must not linger under it.
+    let gradient_cursor = if state.read(cx).overlay_owns_canvas() {
+        None
+    } else {
+        gradient_cursor
     };
     // The shell is responsive at the same breakpoints as the captured layout:
     // a viewport 1536 layout px or wider widens both dock columns; below 1024
@@ -261,6 +269,7 @@ pub(crate) fn render(
     let brush_away_capture = state.clone();
     let brush_away_canvas = canvas_bounds.clone();
     v_flex()
+        .id("workspace-root")
         .size_full()
         .bg(color::BG)
         .on_key_down(
@@ -278,6 +287,7 @@ pub(crate) fn render(
         // canvas can consume the dismissing click without painting.
         .capture_any_mouse_down(cx.listener(
             move |app, event: &gpui_kit::MouseDownEvent, _window, cx| {
+                app.note_floating_panels_at_press(cx);
                 if brush_away_capture.read(cx).brush_menu.is_none() {
                     return;
                 }
@@ -310,6 +320,12 @@ pub(crate) fn render(
                 if !inside {
                     app.close_brush_menu(cx);
                 }
+            }),
+        )
+        // A trigger's own click toggle runs first; any panel left open then dismisses.
+        .on_click(
+            cx.listener(|app, event: &gpui_kit::ClickEvent, _window, cx| {
+                app.dismiss_floating_panels_at(event.position(), cx);
             }),
         )
         .child(
@@ -449,6 +465,23 @@ pub(crate) fn render(
                                                         .unwrap_or((0.0, 0.0));
                                                     el.child(super::gradient_badge::render(
                                                         badge, origin,
+                                                    ))
+                                                })
+                                                .when_some(gradient_cursor, |el, position| {
+                                                    let origin = canvas_bounds
+                                                        .get()
+                                                        .map(|bounds| {
+                                                            (
+                                                                f32::from(bounds.origin.x),
+                                                                f32::from(bounds.origin.y),
+                                                            )
+                                                        })
+                                                        .unwrap_or((0.0, 0.0));
+                                                    el.child(super::gradient_badge::render_cursor(
+                                                        (
+                                                            position.0 - origin.0,
+                                                            position.1 - origin.1,
+                                                        ),
                                                     ))
                                                 })
                                                 .into_any_element()

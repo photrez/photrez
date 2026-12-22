@@ -532,6 +532,8 @@ impl App {
                 crate::state::ToolId::Brush | crate::state::ToolId::Eraser
             );
         self.hover_pos = None;
+        self.state
+            .update(cx, |state, _| state.gradient_cursor = None);
         crate::app::cursor::set_brush_hidden(false);
         crate::app::cursor::set_rotate(false, 0);
         crate::app::cursor::set_tool_cursor(None);

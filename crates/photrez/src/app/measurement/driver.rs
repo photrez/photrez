@@ -624,7 +624,7 @@ impl Runner {
                 self.app
                     .update(cx, |app, app_cx| {
                         app.state.update(app_cx, |state, _| {
-                            state.active_dialog = Some(crate::state::DialogId::About);
+                            state.open_dialog(crate::state::DialogId::About);
                         });
                     })
                     .map_err(|error| {

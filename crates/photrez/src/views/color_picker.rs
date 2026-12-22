@@ -113,6 +113,10 @@ fn panel(
         .left(px(left))
         .top(px(top))
         .occlude()
+        .cursor(gpui_kit::CursorStyle::Arrow)
+        .on_mouse_down(MouseButton::Left, |_, _, cx: &mut gpui_kit::App| {
+            cx.stop_propagation()
+        })
         .child(PickerHitbox::new(
             content,
             cx.entity().downgrade(),
@@ -232,7 +236,6 @@ fn sv_box(
         .test_support()
         .size(px(SV))
         .flex_shrink_0()
-        .cursor(gpui_kit::CursorStyle::Crosshair)
         .child(PickerHitbox::new(
             visual,
             cx.entity().downgrade(),
@@ -725,12 +728,16 @@ impl Element for PickerHitbox {
         });
 
         let up_capture = Rc::clone(&self.capture);
-        window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _cx| {
+        let up_app = self.app.clone();
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !owns_capture(window, &up_capture, area) {
                 return;
             }
             up_capture.set(None);
             window.release_pointer();
+            if let Some(app) = up_app.upgrade() {
+                app.update(cx, |app, cx| app.finish_color_picker_drag(cx));
+            }
         });
 
         self.visual.paint(window, cx);

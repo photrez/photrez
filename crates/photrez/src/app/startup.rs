@@ -303,6 +303,9 @@ impl App {
                 this.release_canvas_pointer(window);
                 this.cancel_canvas_gesture(cx);
                 this.release_navigation(cx);
+                // The ring and the OS cursor mode must not survive Alt-Tab or a native dialog.
+                crate::app::ring_overlay::hide();
+                crate::app::cursor::reset();
             }
             this.remember_bounds(window);
             this.persist_bounds(true);
@@ -492,6 +495,7 @@ impl App {
             #[cfg(feature = "input-measurement")]
             measurement: measurement::InputMeasurement::default(),
             pending_gesture: None,
+            panels_at_press: None,
             _window_watch: window_watch,
             #[cfg(test)]
             full_composites: Cell::new(0),
@@ -552,14 +556,15 @@ impl App {
         app.load_recent_files(cx);
         // The shortcuts are window-global: they must fire wherever focus sits,
         // so they are registered on the app rather than on a focusable element.
-        register_global_action::<SaveDocument>(cx, App::save_document_action);
-        register_global_action::<NewDocumentAction>(cx, App::new_document_action);
+        // A modal or loading window owns the keyboard: file shortcuts stand down.
+        register_modal_guarded_action::<SaveDocument>(cx, App::save_document_action);
+        register_modal_guarded_action::<NewDocumentAction>(cx, App::new_document_action);
         register_global_action::<ToggleSidePanelsAction>(cx, App::toggle_side_panels_action);
-        register_global_action::<SaveDocumentAs>(cx, App::save_document_as_action);
-        register_global_action::<OpenDocument>(cx, App::open_document_action);
-        register_global_action::<ExportDocument>(cx, App::export_document_action);
-        register_global_action::<PrintDocument>(cx, App::print_document_action);
-        register_global_action::<CloseDocument>(cx, App::close_document_action);
+        register_modal_guarded_action::<SaveDocumentAs>(cx, App::save_document_as_action);
+        register_modal_guarded_action::<OpenDocument>(cx, App::open_document_action);
+        register_modal_guarded_action::<ExportDocument>(cx, App::export_document_action);
+        register_modal_guarded_action::<PrintDocument>(cx, App::print_document_action);
+        register_modal_guarded_action::<CloseDocument>(cx, App::close_document_action);
         register_global_action::<canvas_input::SetCanvasTool>(cx, App::set_canvas_tool_action);
         register_global_action::<canvas_input::ToggleSelectionShape>(
             cx,

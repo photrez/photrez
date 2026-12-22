@@ -66,7 +66,7 @@ impl App {
         self.state.update(cx, |state, _| {
             state.open_menu = None;
             state.new_document = Some(NewDocumentSession::default());
-            state.active_dialog = Some(DialogId::NewDocument);
+            state.open_dialog(DialogId::NewDocument);
         });
         self.pending_new_document_focus = true;
         cx.notify();

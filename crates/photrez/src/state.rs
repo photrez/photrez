@@ -734,6 +734,8 @@ pub struct AppState {
     pub hud: Option<HudInfo>,
     /// The gradient drag readout (distance/angle) while the guide line paints.
     pub gradient_badge: Option<GradientBadge>,
+    /// The Gradient tool's hover position (window space) for its badge cursor.
+    pub gradient_cursor: Option<(f32, f32)>,
     /// Smart-guide snapping for Move/resize.
     pub snap_enabled: bool,
     /// Let Move/resize snap to other layers' edges and centres.
@@ -820,6 +822,12 @@ impl AppState {
         self.print.printer_open = false;
     }
 
+    /// Open a modal: floating popovers must not paint above it.
+    pub(crate) fn open_dialog(&mut self, dialog: DialogId) {
+        self.clear_transient_popovers();
+        self.active_dialog = Some(dialog);
+    }
+
     /// Close every transient popover/menu before a tab switch or close.
     pub(crate) fn clear_transient_popovers(&mut self) {
         self.open_menu = None;
@@ -850,8 +858,22 @@ impl AppState {
             || self.text_stroke_popover_open
             || self.crop.ratio_open
             || self.crop.unit_open
+            || self.brush_menu.is_some()
             || self.export_format_open
             || self.loading.is_some()
+    }
+
+    /// A modal or loading gate blocks every slider except the one its dialog owns.
+    pub(crate) fn slider_target_allowed(&self, target: SliderTarget) -> bool {
+        if self.loading.is_some() {
+            return false;
+        }
+        match self.active_dialog {
+            None => true,
+            Some(DialogId::Export) => target == SliderTarget::ExportQuality,
+            Some(DialogId::Print) => target == SliderTarget::PrintScale,
+            Some(_) => false,
+        }
     }
 
     /// The outline state the stroke controls act on: selected shape, else default.

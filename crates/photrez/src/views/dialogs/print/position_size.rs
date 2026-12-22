@@ -62,14 +62,17 @@ pub(super) fn position_size(
             .position(|code| *code == unit)
             .unwrap_or(0);
         unit_field = unit_field.child(gpui_kit::deferred(
-            crate::views::option_bar::controls::floating_options_panel(
-                "print-unit",
-                &options,
-                active,
-                30.0,
-                0.0,
-                120.0,
-                cx,
+            crate::views::option_bar::SelectPanelSurface::new(
+                crate::views::option_bar::controls::floating_options_panel(
+                    "print-unit",
+                    &options,
+                    active,
+                    30.0,
+                    0.0,
+                    120.0,
+                    cx,
+                ),
+                Default::default(),
             ),
         ));
     }
@@ -84,7 +87,11 @@ pub(super) fn position_size(
             cx.listener(move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
                 position_state.update(cx, |state, _| {
-                    state.print.position_open = !state.print.position_open
+                    state.print.position_open = !state.print.position_open;
+                    if !state.print.position_open {
+                        state.print.paper_open = false;
+                        state.print.unit_open = false;
+                    }
                 });
                 cx.notify();
             }),
@@ -174,15 +181,18 @@ pub(super) fn position_size(
                 .map(|(name, _, w, h)| format!("{name} ({w:.0} \u{00d7} {h:.0} mm)"))
                 .collect();
             paper_field = paper_field.child(gpui_kit::deferred(
-                crate::views::option_bar::controls::floating_options_panel_with_footer(
-                    "print-paper",
-                    &options,
-                    paper,
-                    30.0,
-                    0.0,
-                    210.0,
-                    report,
-                    cx,
+                crate::views::option_bar::SelectPanelSurface::new(
+                    crate::views::option_bar::controls::floating_options_panel_with_footer(
+                        "print-paper",
+                        &options,
+                        paper,
+                        30.0,
+                        0.0,
+                        210.0,
+                        report,
+                        cx,
+                    ),
+                    Default::default(),
                 ),
             ));
         }
@@ -327,22 +337,20 @@ pub(super) fn position_size(
                         .child(String::from(t!("dialogs.print.scale"))),
                 )
                 .child(scale_track)
-                .child(
-                    div()
-                        .w(px(44.0))
-                        .h(px(22.0))
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .px(px(6.0))
-                        .rounded(px(3.0))
-                        .border_1()
-                        .border_color(color::BORDER)
-                        .bg(color::FIELD)
-                        .text_size(px(11.0))
-                        .text_color(color::TEXT)
-                        .child(scale.to_string()),
-                )
+                .child(num_box(
+                    "print-scale",
+                    &String::from(t!("dialogs.print.scale")),
+                    44.0,
+                    scale.to_string(),
+                    super::widgets::NumFieldEdit {
+                        session: num_field.as_ref(),
+                        focus: state.read(cx).num_field_focus_for("print-scale"),
+                    },
+                    move |app, window, cx| {
+                        app.begin_num_field("print-scale", scale as f64, window, cx);
+                    },
+                    cx,
+                ))
                 .child(
                     div()
                         .text_size(px(11.0))

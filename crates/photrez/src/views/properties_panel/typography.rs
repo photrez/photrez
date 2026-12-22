@@ -81,11 +81,13 @@ pub(super) fn typography_section(
                 color::FIELD_BORDER
             })
             .bg(color::FIELD)
-            .on_click(
-                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    let _ = app.set_text_align(target, cx);
-                }),
-            )
+            .when(!locked, |el| {
+                el.on_click(
+                    cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                        let _ = app.set_text_align(target, cx);
+                    }),
+                )
+            })
             .child(
                 Icon::default()
                     .data(icon)
@@ -306,15 +308,17 @@ pub(super) fn typography_section(
                                 .border(px(1.0))
                                 .border_color(color::FIELD_BORDER)
                                 .bg(crate::palette::hsla(color))
-                                .on_click(cx.listener(
-                                    |app, _: &gpui_kit::ClickEvent, window, cx| {
-                                        app.open_color_picker(
-                                            crate::state::ColorTarget::Text,
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                )),
+                                .when(!locked, |el| {
+                                    el.on_click(cx.listener(
+                                        |app, _: &gpui_kit::ClickEvent, window, cx| {
+                                            app.open_color_picker(
+                                                crate::state::ColorTarget::Text,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                }),
                         )
                         .child(
                             div()
@@ -333,11 +337,13 @@ pub(super) fn typography_section(
                                     color::FIELD_BORDER
                                 })
                                 .bg(color::FIELD)
-                                .on_click(cx.listener(
-                                    |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                                        app.toggle_text_stroke(cx);
-                                    },
-                                ))
+                                .when(!locked, |el| {
+                                    el.on_click(cx.listener(
+                                        |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                            app.toggle_text_stroke(cx);
+                                        },
+                                    ))
+                                })
                                 .child(
                                     div()
                                         .text_size(px(11.0))

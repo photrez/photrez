@@ -36,7 +36,7 @@ impl App {
     pub(crate) fn cancel_color_picker_for_document_change(&mut self, cx: &mut Context<Self>) {
         let session = self.state.update(cx, |state, _| state.color_picker.take());
         if let Some(session) = session {
-            self.apply_color(session.target, session.original, cx);
+            self.revert_color(session, cx);
         }
     }
 
@@ -69,6 +69,10 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.release_color_picker_pointer(window);
+        if self.color_target_locked(target, cx) {
+            self.set_status_error(Some("Color: the selected layer is locked".into()), cx);
+            return;
+        }
         let original = self.current_color(target, cx);
         self.state.update(cx, |state, _| {
             state.color_picker = Some(ColorPickerSession {
@@ -76,6 +80,8 @@ impl App {
                 hsv: rgb_to_hsv(original),
                 original,
                 hex: to_hex(original),
+                preview: None,
+                preview_committed: false,
             });
         });
         window.focus(&self.picker_focus, cx);
@@ -97,10 +103,19 @@ impl App {
         };
         self.state.update(cx, |state, _| state.color_picker = None);
         if !commit {
-            self.apply_color(session.target, session.original, cx);
+            self.revert_color(session, cx);
         }
         window.focus(&self.canvas_focus_handle, cx);
         cx.notify();
+    }
+
+    /// Put the opening colour back after Cancel.
+    fn revert_color(&mut self, session: ColorPickerSession, cx: &mut Context<Self>) {
+        if session.preview_committed {
+            self.apply_color(session.target, session.original, true, cx);
+        } else if session.preview.is_some() {
+            self.preview_color(session.target, session.original, cx);
+        }
     }
 
     /// Pointer position in `0..=1` inside the surface it was dragged on.
@@ -124,13 +139,86 @@ impl App {
                     }
                     PickerArea::Hue => session.hsv.h = y * 360.0,
                 }
-                session.hex = to_hex(hsv_to_rgb(session.hsv));
+                let color = hsv_to_rgb(session.hsv);
+                session.hex = to_hex(color);
+                session.preview = Some(color);
+                session.preview_committed = false;
             }
         });
         let Some(session) = self.state.read(cx).color_picker.clone() else {
             return;
         };
-        self.apply_color(session.target, hsv_to_rgb(session.hsv), cx);
+        if let Some(color) = session.preview {
+            self.preview_color(session.target, color, cx);
+        }
+    }
+
+    /// The colour a drag would commit, written to core once when it ends.
+    pub(crate) fn finish_color_picker_drag(&mut self, cx: &mut Context<Self>) {
+        let Some((target, preview)) = self.state.update(cx, |state, _| {
+            state
+                .color_picker
+                .as_mut()
+                .and_then(|session| session.preview.take().map(|color| (session.target, color)))
+        }) else {
+            return;
+        };
+        self.state.update(cx, |state, _| {
+            if let Some(session) = state.color_picker.as_mut() {
+                session.preview_committed = true;
+            }
+        });
+        self.apply_color(target, preview, true, cx);
+    }
+
+    /// Paint the drag colour into derived UI state only: no core history.
+    fn preview_color(&mut self, target: ColorTarget, color: [u8; 4], cx: &mut Context<Self>) {
+        let hex = to_hex(color);
+        self.state.update(cx, |state, _| match target {
+            ColorTarget::Foreground => state.fg_color = color,
+            ColorTarget::Background => state.bg_color = color,
+            ColorTarget::Text => {
+                if state.selected_text_color.is_some() {
+                    state.selected_text_color = Some(color);
+                } else {
+                    state.fg_color = color;
+                }
+            }
+            ColorTarget::TextStroke => {
+                if state.selected_layer_type.as_deref() == Some("text") {
+                    state.selected_text_stroke_color = Some(color);
+                } else {
+                    state.text_stroke_color = color;
+                }
+            }
+            ColorTarget::ShapeFill => {
+                state.fg_color = color;
+                if let Some(shape) = state.selected_shape.as_mut() {
+                    shape.fill.color.clone_from(&hex);
+                }
+            }
+            ColorTarget::ShapeStroke => {
+                state.shape_stroke_color = color;
+                if let Some(shape) = state.selected_shape.as_mut() {
+                    shape.stroke.color.clone_from(&hex);
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// A layer-backed colour target refuses when its layer is locked.
+    fn color_target_locked(&self, target: ColorTarget, cx: &Context<Self>) -> bool {
+        if !matches!(
+            target,
+            ColorTarget::Text
+                | ColorTarget::TextStroke
+                | ColorTarget::ShapeFill
+                | ColorTarget::ShapeStroke
+        ) {
+            return false;
+        }
+        self.selected_layer(cx).is_ok_and(|(_, layer)| layer.locked)
     }
 
     pub(crate) fn color_picker_key(
@@ -204,7 +292,8 @@ impl App {
             Some(color) => {
                 self.release_color_picker_pointer(window);
                 self.state.update(cx, |state, _| state.color_picker = None);
-                self.apply_color(session.target, color, cx);
+                // A released drag already wrote its colour; only a new value commits again.
+                self.apply_color(session.target, color, !session.preview_committed, cx);
                 window.focus(&self.canvas_focus_handle, cx);
                 cx.notify();
             }
@@ -236,13 +325,18 @@ impl App {
         self.reset_colors(cx);
     }
 
-    fn apply_color(&mut self, target: ColorTarget, color: [u8; 4], cx: &mut Context<Self>) {
+    /// `force` writes core even when UI state already shows `color`.
+    fn apply_color(
+        &mut self,
+        target: ColorTarget,
+        color: [u8; 4],
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
         if target == ColorTarget::Text {
             // Edit mode edits the layer; draw mode is the paint foreground.
-            // Repeated pointer events over one spot must not stack history
-            // entries, which is the no-op guard on an unchanged colour.
             if self.state.read(cx).selected_text_color.is_some() {
-                if self.state.read(cx).selected_text_color == Some(color) {
+                if !force && self.state.read(cx).selected_text_color == Some(color) {
                     return;
                 }
                 let _ = self.edit_selected_text(cx, |data| data.color = to_hex(color));
@@ -254,7 +348,7 @@ impl App {
         }
         if target == ColorTarget::TextStroke {
             if self.state.read(cx).selected_layer_type.as_deref() == Some("text") {
-                if self.state.read(cx).selected_text_stroke_color == Some(color) {
+                if !force && self.state.read(cx).selected_text_stroke_color == Some(color) {
                     return;
                 }
                 self.set_text_stroke_color(color, cx);
@@ -277,7 +371,7 @@ impl App {
                 .and_then(|shape| parse_hex(&shape.fill.color));
             self.state.update(cx, |state, _| state.fg_color = color);
             if let Some(current) = selected_fill {
-                if current == color {
+                if !force && current == color {
                     cx.notify();
                     return;
                 }
@@ -287,7 +381,15 @@ impl App {
             return;
         }
         if target == ColorTarget::ShapeStroke && self.state.read(cx).selected_shape.is_some() {
-            self.set_shape_stroke_color(color, cx);
+            let current = self
+                .state
+                .read(cx)
+                .selected_shape
+                .as_ref()
+                .and_then(|shape| parse_hex(&shape.stroke.color));
+            if force || current != Some(color) {
+                self.set_shape_stroke_color(color, cx);
+            }
             return;
         }
         self.state.update(cx, |state, _| match target {

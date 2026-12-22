@@ -50,7 +50,7 @@ impl App {
     }
 
     /// Commit a live text draft before an action reads the document; false aborts it.
-    fn commit_text_before_io(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn commit_text_before_io(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
         if self.state.read(cx).text_edit.is_none() {
             return true;
         }
@@ -125,7 +125,7 @@ impl App {
         #[cfg(feature = "agent-bridge")]
         self.record_displaced_consent(cx);
         self.state.update(cx, |state, _| {
-            state.active_dialog = Some(DialogId::DirtyClose);
+            state.open_dialog(DialogId::DirtyClose);
         });
         cx.notify();
         false
@@ -201,7 +201,7 @@ impl App {
             #[cfg(feature = "agent-bridge")]
             self.record_displaced_consent(cx);
             self.state.update(cx, |state, _| {
-                state.active_dialog = Some(DialogId::DirtyClose);
+                state.open_dialog(DialogId::DirtyClose);
             });
             cx.notify();
             return;
@@ -573,6 +573,15 @@ impl App {
     }
 
     pub(crate) fn export_document_action(&mut self, _: &ExportDocument, cx: &mut Context<Self>) {
+        self.open_export_dialog(None, cx);
+    }
+
+    /// Open the Export dialog, optionally presetting a format.
+    pub(crate) fn open_export_dialog(
+        &mut self,
+        format: Option<crate::state::ExportFormat>,
+        cx: &mut Context<Self>,
+    ) {
         // The startup Recovery prompt owns the window until the user chooses.
         if self.state.read(cx).active_dialog == Some(DialogId::Recovery) {
             return;
@@ -587,7 +596,10 @@ impl App {
         #[cfg(feature = "agent-bridge")]
         self.record_displaced_consent(cx);
         self.state.update(cx, |state, _| {
-            state.active_dialog = Some(DialogId::Export);
+            if let Some(format) = format {
+                state.export_format = format;
+            }
+            state.open_dialog(DialogId::Export);
         });
         cx.notify();
     }
@@ -840,7 +852,7 @@ impl App {
             state.print.printers = printers;
             state.print.error = print_error;
             state.print.printer = 0;
-            state.active_dialog = Some(DialogId::Print);
+            state.open_dialog(DialogId::Print);
         });
         self.refresh_print_papers(cx);
     }
@@ -976,7 +988,7 @@ impl App {
             return;
         }
         self.state.update(cx, |state, cx| {
-            state.active_dialog = Some(DialogId::Recovery);
+            state.open_dialog(DialogId::Recovery);
             cx.notify();
         });
         self.pending_bridge_consent = true;
@@ -999,7 +1011,7 @@ impl App {
         }
         self.pending_bridge_consent = false;
         self.state.update(cx, |state, cx| {
-            state.active_dialog = Some(DialogId::AgentConsent);
+            state.open_dialog(DialogId::AgentConsent);
             cx.notify();
         });
     }
@@ -1010,6 +1022,11 @@ impl App {
         op: photrez_core::protocol::CanvasTransform,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if !self.commit_text_before_io("Transform Canvas", cx) {
+            return Ok(());
+        }
+        self.state
+            .update(cx, |state, _| crate::app::crop::reset_active_crop(state));
         let doc_id = self.active_doc_id()?;
         self.cancel_zoom_animation();
         self.cancel_transform_drag(cx);
@@ -1204,7 +1221,7 @@ mod tests {
             .mark_dirty(&doc_id)
             .expect("mark the test document dirty");
         app.state.update(cx, |state, cx| {
-            state.active_dialog = Some(DialogId::AgentConsent);
+            state.open_dialog(DialogId::AgentConsent);
             cx.notify();
         });
         doc_id
@@ -1248,7 +1265,7 @@ mod tests {
                 app.mark_active_document_dirty_for_test()
                     .expect("the fixture session accepts an edit");
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::AgentConsent);
+                    state.open_dialog(DialogId::AgentConsent);
                     cx.notify();
                 });
                 app.close_document_action(&CloseDocument, cx);
@@ -1289,7 +1306,7 @@ mod tests {
                 app.mark_active_document_dirty_for_test()
                     .expect("the fixture session accepts an edit");
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::AgentConsent);
+                    state.open_dialog(DialogId::AgentConsent);
                     cx.notify();
                 });
                 app.close_document_action(&CloseDocument, cx);
@@ -1484,7 +1501,7 @@ mod tests {
                     .mark_dirty(&first)
                     .expect("the first tab is dirty");
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::AgentConsent);
+                    state.open_dialog(DialogId::AgentConsent);
                     cx.notify();
                 });
 
@@ -1521,7 +1538,7 @@ mod tests {
         cx.update_window(window.into(), |_, _, cx| {
             content.update(cx, |app, cx| {
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::AgentConsent);
+                    state.open_dialog(DialogId::AgentConsent);
                     cx.notify();
                 });
                 app.open_print_dialog_with_printers(Ok(Vec::new()), cx);
@@ -1562,7 +1579,7 @@ mod tests {
                     "the test document must take the clean-close branch"
                 );
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::AgentConsent);
+                    state.open_dialog(DialogId::AgentConsent);
                     cx.notify();
                 });
 
@@ -1597,7 +1614,7 @@ mod tests {
             content.update(cx, |app, cx| {
                 app.install_test_document(cx);
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::AgentConsent);
+                    state.open_dialog(DialogId::AgentConsent);
                     cx.notify();
                 });
 
@@ -1634,7 +1651,7 @@ mod tests {
         cx.update_window(window.into(), |_, _, cx| {
             content.update(cx, |app, cx| {
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::AgentConsent);
+                    state.open_dialog(DialogId::AgentConsent);
                     cx.notify();
                 });
 
@@ -1648,7 +1665,7 @@ mod tests {
                     app.state.read(cx).active_dialog == Some(DialogId::AgentConsent);
 
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::AgentConsent);
+                    state.open_dialog(DialogId::AgentConsent);
                     cx.notify();
                 });
                 app.new_document_action(&NewDocumentAction, cx);
@@ -1677,7 +1694,7 @@ mod tests {
         cx.update_window(window.into(), |_, _, cx| {
             content.update(cx, |app, cx| {
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::Recovery);
+                    state.open_dialog(DialogId::Recovery);
                     cx.notify();
                 });
 
@@ -1706,7 +1723,7 @@ mod tests {
             content.update(cx, |app, cx| {
                 app.install_test_document(cx);
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::Recovery);
+                    state.open_dialog(DialogId::Recovery);
                     cx.notify();
                 });
 
@@ -1756,7 +1773,7 @@ mod tests {
                 );
 
                 app.state.update(cx, |state, cx| {
-                    state.active_dialog = Some(DialogId::AgentConsent);
+                    state.open_dialog(DialogId::AgentConsent);
                     cx.notify();
                 });
                 let layer_id = app.active_core_layer_ids_for_test()[0].clone();

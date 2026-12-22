@@ -22,8 +22,8 @@ mod imp {
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     #[cfg(not(test))]
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, DefWindowProcW, GA_ROOT, GWLP_WNDPROC, GetAncestor, GetCursorPos,
-        SetWindowLongPtrW, WindowFromPoint,
+        CallWindowProcW, DefWindowProcW, GA_ROOTOWNER, GWLP_WNDPROC, GetAncestor, GetCursorPos,
+        GetWindowThreadProcessId, SetWindowLongPtrW, WindowFromPoint,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateIconFromResourceEx, HCURSOR, HTCLIENT, IDC_ARROW, LR_DEFAULTCOLOR, LR_DEFAULTSIZE,
@@ -49,20 +49,6 @@ mod imp {
 
     static CURSORS: OnceLock<[Option<HCURSOR>; DIRECTIONS]> = OnceLock::new();
     static ARROW: OnceLock<Option<HCURSOR>> = OnceLock::new();
-
-    /// RT_CURSOR resources for the pan affordances: open palm and closed fist.
-    const GRAB_COUNT: usize = 2;
-    const GRAB_RESOURCE_LEN: usize = GRAB_COUNT * RECORD_LEN;
-    #[repr(align(8))]
-    struct GrabAligned([u8; GRAB_RESOURCE_LEN]);
-    static GRAB_RESOURCE: GrabAligned =
-        GrabAligned(*include_bytes!("../../assets/cursors/grab_cursors.curres"));
-    const _: () = assert!(
-        include_bytes!("../../assets/cursors/grab_cursors.curres").len() == GRAB_RESOURCE_LEN
-    );
-
-    #[cfg(not(test))]
-    static GRAB_CURSORS: OnceLock<[Option<HCURSOR>; GRAB_COUNT]> = OnceLock::new();
 
     /// RT_CURSOR resources for the eyedropper and bucket tool icons.
     const TOOL_COUNT: usize = 3;
@@ -176,41 +162,12 @@ mod imp {
         build_tools()
     }
 
-    fn build_grabs() -> [Option<HCURSOR>; GRAB_COUNT] {
-        std::array::from_fn(|index| {
-            let start = index * RECORD_LEN;
-            let handle = unsafe {
-                CreateIconFromResourceEx(
-                    GRAB_RESOURCE.0[start..].as_ptr(),
-                    RECORD_LEN as u32,
-                    0,
-                    0x0003_0000,
-                    0,
-                    0,
-                    LR_DEFAULTCOLOR | LR_DEFAULTSIZE,
-                )
-            };
-            (handle != 0).then_some(handle as HCURSOR)
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn build_grabs_for_test() -> [Option<HCURSOR>; GRAB_COUNT] {
-        build_grabs()
-    }
-
     fn cursor_for(direction: u8) -> Option<HCURSOR> {
         CURSORS.get_or_init(build_all)[usize::from(direction % DIRECTIONS as u8)]
     }
 
     #[cfg(not(test))]
     fn tool_cursor_for(index: u8) -> Option<HCURSOR> {
-        if index == super::CURSOR_OPEN_HAND {
-            return GRAB_CURSORS.get_or_init(build_grabs)[0];
-        }
-        if index == super::CURSOR_GRABBING {
-            return GRAB_CURSORS.get_or_init(build_grabs)[1];
-        }
         let system = match index {
             super::CURSOR_CROSSHAIR => Some(32515),   // IDC_CROSS
             super::CURSOR_IBEAM => Some(32513),       // IDC_IBEAM
@@ -414,8 +371,7 @@ mod imp {
         }
     }
 
-    /// The top-level window under the pointer. The cursor subclass and the
-    /// ring overlay both need the window that owns the canvas.
+    /// The top-level window under the pointer, following the owner chain.
     #[cfg(not(test))]
     pub(super) fn root_window_at_cursor() -> Option<isize> {
         let mut point = POINT { x: 0, y: 0 };
@@ -426,7 +382,7 @@ mod imp {
         if target == 0 {
             return None;
         }
-        let root = unsafe { GetAncestor(target, GA_ROOT) };
+        let root = unsafe { GetAncestor(target, GA_ROOTOWNER) };
         (root != 0).then_some(root)
     }
 
@@ -438,6 +394,12 @@ mod imp {
         static INSTALL_LOCK: Mutex<()> = Mutex::new(());
         install_once(&PREVIOUS_WNDPROC, &INSTALL_LOCK, || {
             let root = root_window_at_cursor()?;
+            // Never subclass a foreign window: the pointer decides nothing here.
+            let mut process_id = 0;
+            unsafe { GetWindowThreadProcessId(root, &mut process_id) };
+            if process_id != std::process::id() {
+                return None;
+            }
             let previous = unsafe {
                 SetWindowLongPtrW(root, GWLP_WNDPROC, rotate_wndproc as *const () as isize)
             };
@@ -447,6 +409,18 @@ mod imp {
             }
             Some(unsafe { std::mem::transmute::<isize, WndProc>(previous) })
         })
+    }
+
+    /// Drop every custom cursor mode and restore the arrow.
+    pub(super) fn reset() {
+        let was_custom = MODE.with(|state| {
+            let custom = state.get() != Mode::Default;
+            state.set(Mode::Default);
+            custom
+        });
+        if was_custom {
+            restore_arrow();
+        }
     }
 }
 
@@ -489,6 +463,8 @@ mod imp {
             }
         }
     }
+
+    pub(super) fn reset() {}
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -511,6 +487,8 @@ mod imp {
     }
 
     pub(super) fn set_photrez_pointer_active(_active: bool) {}
+
+    pub(super) fn reset() {}
 }
 
 /// Indices into the tool cursor resource.
@@ -519,10 +497,6 @@ pub(crate) const TOOL_BUCKET: u8 = 1;
 /// System cursors served through the same SetCursor path.
 pub(crate) const CURSOR_CROSSHAIR: u8 = 3;
 pub(crate) const CURSOR_IBEAM: u8 = 4;
-#[cfg(windows)]
-pub(crate) const CURSOR_OPEN_HAND: u8 = 5;
-#[cfg(windows)]
-pub(crate) const CURSOR_GRABBING: u8 = 6;
 #[cfg(windows)]
 pub(crate) const CURSOR_NOT_ALLOWED: u8 = 7;
 #[cfg(windows)]
@@ -572,6 +546,11 @@ pub(crate) fn set_tool_cursor(index: Option<u8>) {
     imp::set_tool_cursor(index);
 }
 
+/// Drop a stale custom cursor after the window loses activation.
+pub(crate) fn reset() {
+    imp::reset();
+}
+
 /// Whether this build can replace the painted sprite with an OS-drawn cursor.
 pub(crate) fn native_rotate_available() -> bool {
     imp::available()
@@ -590,10 +569,8 @@ pub(crate) fn tool_cursor_index(
     // Non-Windows bitmap fallback has no records for these: Windows-only.
     #[cfg(windows)]
     {
-        // The pointer affordance wins over the tool glyph: pan, refusal, resize.
+        // The pointer affordance wins: refusal and resize; GPUI owns the hand cursors.
         match policy {
-            CursorPolicy::OpenHand => return Some(CURSOR_OPEN_HAND),
-            CursorPolicy::Grabbing => return Some(CURSOR_GRABBING),
             CursorPolicy::NotAllowed => return Some(CURSOR_NOT_ALLOWED),
             CursorPolicy::ResizeNs => return Some(CURSOR_RESIZE_NS),
             CursorPolicy::ResizeEw => return Some(CURSOR_RESIZE_EW),
@@ -782,8 +759,6 @@ mod tests {
         use crate::input_policy::CursorPolicy;
         use crate::state::ToolId;
         for (policy, expected) in [
-            (CursorPolicy::OpenHand, super::CURSOR_OPEN_HAND),
-            (CursorPolicy::Grabbing, super::CURSOR_GRABBING),
             (CursorPolicy::NotAllowed, super::CURSOR_NOT_ALLOWED),
             (CursorPolicy::ResizeNs, super::CURSOR_RESIZE_NS),
             (CursorPolicy::ResizeEw, super::CURSOR_RESIZE_EW),
@@ -801,6 +776,15 @@ mod tests {
                 "{policy:?} wins over the Brush tool"
             );
         }
+        // GPUI draws its own hand cursors; a Win32 override would flicker.
+        assert_eq!(
+            super::tool_cursor_index(ToolId::Move, CursorPolicy::OpenHand),
+            None
+        );
+        assert_eq!(
+            super::tool_cursor_index(ToolId::Move, CursorPolicy::Grabbing),
+            None
+        );
     }
 
     /// Crop keeps the OS arrow inside the frame; only Crosshair aims it.
@@ -881,35 +865,6 @@ mod tests {
         assert_eq!(super::direction_bucket(center, (100.0, 65.0)), 12, "top");
         assert_eq!(super::direction_bucket(center, (90.0, 75.0)), 8, "left");
         assert_eq!(super::direction_bucket(center, (100.0, 85.0)), 4, "bottom");
-    }
-
-    const GRAB_RESOURCE: &[u8] = include_bytes!("../../assets/cursors/grab_cursors.curres");
-
-    /// The pan cursors are two 32x32 32bpp records with the palm hotspot.
-    #[test]
-    fn grab_cursor_resources_are_two_32px_hands() {
-        assert_eq!(GRAB_RESOURCE.len(), 8536);
-        for record in GRAB_RESOURCE.as_chunks::<4268>().0.iter() {
-            assert_eq!(u16::from_le_bytes([record[0], record[1]]), 12);
-            assert_eq!(u16::from_le_bytes([record[2], record[3]]), 12);
-            let dib = &record[4..];
-            assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
-            assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 32);
-            assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 64);
-            assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 32);
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn every_grab_cursor_resource_creates_a_cursor_handle() {
-        let cursors = super::imp::build_grabs_for_test();
-        for cursor in cursors.into_iter() {
-            let cursor = cursor.expect("the grab cursor resource builds");
-            unsafe {
-                DestroyCursor(cursor);
-            }
-        }
     }
 
     #[test]

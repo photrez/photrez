@@ -92,7 +92,7 @@ impl App {
             (state.layer_drag_active, state.layer_drag_hover_tab.clone())
         };
         // The pointer left the tab, or the drag ended, before the timer fired.
-        if drag_active && hover_tab.as_deref() != Some(tab_id) {
+        if !drag_active || hover_tab.as_deref() != Some(tab_id) {
             cx.notify();
             return;
         }
