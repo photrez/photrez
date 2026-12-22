@@ -607,6 +607,147 @@ fn text_layer_composites_its_bitmap_at_the_transform() {
     assert_eq!(text_result.pixels, raster_result.pixels);
 }
 
+fn shape_and_text_document() -> PtzDocumentContent {
+    let mut shape = raster_layer("shape", 4.0, 4.0, 1.0, true);
+    shape.layer_type = LayerType::Shape;
+    shape.transform.x = 1.0;
+    shape.transform.y = 1.0;
+    shape.shape_params = Some(ShapeParams {
+        kind: ShapeKind::Rect,
+        width: 4.0,
+        height: 4.0,
+        radius: 0.0,
+        fill: ShapeFill {
+            gradient: None,
+            kind: ShapeFillKind::Solid,
+            color: "#ff0000".to_owned(),
+        },
+        stroke: ShapeStroke {
+            enabled: false,
+            color: "#000000".to_owned(),
+            width: 1.0,
+        },
+        arrow_head: false,
+    });
+    let mut text = raster_layer("text", 1.0, 1.0, 1.0, true);
+    text.layer_type = LayerType::Text;
+    text.transform.x = 1.0;
+    text.transform.y = 1.0;
+    text.text_data = Some(TextData {
+        content: "Ag".to_owned(),
+        font_family: "Arial".to_owned(),
+        font_size: 16.0,
+        line_height: 1.2,
+        color: "#000000".to_owned(),
+        ..Default::default()
+    });
+    PtzDocumentContent {
+        id: "pre-reject".to_owned(),
+        name: "pre-reject".to_owned(),
+        width: 60.0,
+        height: 60.0,
+        layers: vec![
+            text,
+            shape,
+            raster_layer("background", 60.0, 60.0, 1.0, true),
+        ],
+        selection: None,
+    }
+}
+
+#[test]
+fn off_region_shape_and_text_layers_are_not_rasterized() {
+    let mut registry = MapInput::default();
+    seed(&mut registry, "background", 60, 60, [0, 0, 255, 255]);
+    let content = shape_and_text_document();
+
+    crate::shape::reset_rasterize_calls();
+    crate::text::reset_rasterize_calls();
+    let region = CompositeRegion {
+        x: 55,
+        y: 55,
+        width: 4,
+        height: 4,
+    };
+    let result = composite_layers_in_region_with_font_data(&content, &registry, None, region)
+        .expect("composite succeeds");
+    assert_eq!(result.region, region);
+    assert_eq!(
+        crate::shape::rasterize_calls(),
+        0,
+        "an off-region Shape layer must not rasterize"
+    );
+    assert_eq!(
+        crate::text::rasterize_calls(),
+        0,
+        "an off-region Text layer must not rasterize"
+    );
+}
+
+#[test]
+fn rotated_text_is_never_pre_rejected() {
+    let mut registry = MapInput::default();
+    seed(&mut registry, "background", 120, 120, [0, 0, 255, 255]);
+    let mut text = raster_layer("text", 1.0, 1.0, 1.0, true);
+    text.layer_type = LayerType::Text;
+    text.transform = Transform2D {
+        rotation: 90.0,
+        ..identity_transform()
+    };
+    text.text_data = Some(TextData {
+        content: "Ag".to_owned(),
+        font_family: "Arial".to_owned(),
+        font_size: 16.0,
+        line_height: 1.2,
+        color: "#000000".to_owned(),
+        ..Default::default()
+    });
+    let content = PtzDocumentContent {
+        id: "rotated-text".to_owned(),
+        name: "rotated-text".to_owned(),
+        width: 120.0,
+        height: 120.0,
+        layers: vec![text, raster_layer("background", 120.0, 120.0, 1.0, true)],
+        selection: None,
+    };
+    crate::text::reset_rasterize_calls();
+    let region = CompositeRegion {
+        x: 1,
+        y: 1,
+        width: 4,
+        height: 4,
+    };
+    composite_layers_in_region_with_font_data(&content, &registry, None, region)
+        .expect("composite succeeds");
+    assert_eq!(
+        crate::text::rasterize_calls(),
+        1,
+        "a rotated Text estimate pivots differently, so it keeps the exact path"
+    );
+}
+
+#[test]
+fn an_on_region_shape_still_rasterizes() {
+    let mut registry = MapInput::default();
+    seed(&mut registry, "background", 60, 60, [0, 0, 255, 255]);
+    let content = shape_and_text_document();
+
+    crate::shape::reset_rasterize_calls();
+    let region = CompositeRegion {
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+    };
+    composite_layers_in_region_with_font_data(&content, &registry, None, region)
+        .expect("composite succeeds");
+    assert_eq!(
+        crate::shape::rasterize_calls(),
+        1,
+        "the Shape layer overlapping the region rasterizes once"
+    );
+}
+
 /// The fixture behind the multilayer golden: four seeded rasters (one hidden,
 /// one zero-opacity, one blended) plus text and shape layers positioned over
 /// them. The text layer renders with the pinned `TEST_FONT` face so the

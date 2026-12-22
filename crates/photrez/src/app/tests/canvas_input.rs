@@ -1237,17 +1237,27 @@ fn canvas_pixels(content: &Entity<App>, cx: &gpui_kit::App) -> Vec<u8> {
 fn gpu_healthy_dimension_change_skips_the_cpu_composite(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
-    cx.update_window(window.into(), |_, window, cx| {
-        content.update(cx, |app, cx| {
-            app.create_document(2000, 1500, cx).expect("large document");
-        });
-        window.render_frame(cx);
-        content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
-        let full_before = content.read(cx).full_composites_for_test();
-        content.update(cx, |app, cx| {
-            app.transform_canvas(photrez_core::protocol::CanvasTransform::Rotate90Cw, cx)
-                .expect("rotate applies");
-        });
+    let full_before;
+    {
+        let mut captured = 0;
+        cx.update_window(window.into(), |_, window, cx| {
+            content.update(cx, |app, cx| {
+                app.create_document(2000, 1500, cx).expect("large document");
+            });
+            window.render_frame(cx);
+            content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+            captured = content.read(cx).full_composites_for_test();
+            content.update(cx, |app, cx| {
+                app.transform_canvas(photrez_core::protocol::CanvasTransform::Rotate90Cw, cx)
+                    .expect("rotate applies");
+            });
+        })
+        .expect("test window remains open");
+        full_before = captured;
+    }
+    // The Background remap runs in the background on a large canvas.
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _, cx| {
         {
             let app = content.read(cx);
             let active = app.active_document.as_ref().expect("active document");

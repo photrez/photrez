@@ -91,6 +91,26 @@ fn rotating_the_canvas_remaps_the_background_losslessly_and_undoes() {
 }
 
 #[test]
+fn an_installed_remap_is_consumed_by_the_bake() {
+    let mut reg = seeded(4, 2);
+    let epoch = reg.get_layer("bg").expect("layer").epoch();
+    let before = reg.get_layer("bg").expect("layer").current_state();
+    let after = Document::remap_canvas_state(&before, CanvasTransform::Rotate90Cw).expect("remap");
+    let after_ptr = std::sync::Arc::as_ptr(&after);
+    reg.install_canvas_transform("bg", epoch, after);
+    reg.apply_command(envelope(Command::TransformCanvas {
+        op: CanvasTransform::Rotate90Cw,
+    }))
+    .expect("rotate");
+    let current = reg.get_layer("bg").expect("layer").current_state();
+    assert_eq!(
+        std::sync::Arc::as_ptr(&current),
+        after_ptr,
+        "the bake re-anchors to the prepared state"
+    );
+}
+
+#[test]
 fn flipping_the_canvas_mirrors_the_background_horizontally() {
     let mut reg = seeded(4, 2);
     reg.apply_command(envelope(Command::TransformCanvas {

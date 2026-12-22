@@ -25,6 +25,25 @@ pub(crate) struct RasterizedShape {
     pub pixels: Vec<u8>,
 }
 
+#[cfg(test)]
+thread_local! {
+    #[allow(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializer already uses a const block"
+    )]
+    static RASTERIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn rasterize_calls() -> usize {
+    RASTERIZE_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_rasterize_calls() {
+    RASTERIZE_CALLS.with(|calls| calls.set(0));
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShapeError {
     InvalidDimensions,
@@ -77,6 +96,35 @@ fn shape_bitmap_geometry(params: &ShapeParams) -> Result<(u32, u32, f64), ShapeE
 pub(crate) fn shape_bitmap_dimensions(params: &ShapeParams) -> Result<(u32, u32), ShapeError> {
     let (width, height, _) = shape_bitmap_geometry(params)?;
     Ok((width, height))
+}
+
+/// Scale every document-space length for a display-size preview.
+fn scaled_shape_params(params: &ShapeParams, scale: f64) -> ShapeParams {
+    let mut scaled = params.clone();
+    // shortcut: stroke width clamps at 1 bitmap px, upgrade if low-zoom previews need exact thin strokes.
+    scaled.width *= scale;
+    scaled.height *= scale;
+    scaled.radius *= scale;
+    scaled.stroke.width *= scale;
+    if let Some(gradient) = scaled.fill.gradient.as_mut() {
+        gradient.start[0] *= scale;
+        gradient.start[1] *= scale;
+        gradient.end[0] *= scale;
+        gradient.end[1] *= scale;
+        gradient.radius *= scale;
+    }
+    scaled
+}
+
+/// Rasterize at `scale`; the caller stretches the smaller bitmap back over the document rect.
+pub(crate) fn rasterize_shape_scaled(
+    params: &ShapeParams,
+    scale: f64,
+) -> Result<RasterizedShape, ShapeError> {
+    if !scale.is_finite() || scale <= 0.0 || scale >= 1.0 {
+        return rasterize_shape(params);
+    }
+    rasterize_shape(&scaled_shape_params(params, scale))
 }
 
 /// Build a shape-local gradient shader. Callers that fill through `fill_path`
@@ -172,6 +220,8 @@ pub(crate) fn rasterize_gradient(
 }
 
 pub(crate) fn rasterize_shape(params: &ShapeParams) -> Result<RasterizedShape, ShapeError> {
+    #[cfg(test)]
+    RASTERIZE_CALLS.with(|calls| calls.set(calls.get() + 1));
     let is_line = params.kind == ShapeKind::Line;
     let (width, height, margin) = shape_bitmap_geometry(params)?;
 
@@ -1039,6 +1089,35 @@ mod tests {
         for pixel in shape.pixels.as_chunks::<4>().0 {
             assert_eq!(*pixel, [255, 0, 0, 255]);
         }
+    }
+
+    #[test]
+    fn display_scale_rasterization_shrinks_proportionally() {
+        let mut full_params = params(ShapeKind::Rect, 200.0, 100.0);
+        full_params.stroke = ShapeStroke {
+            enabled: true,
+            color: "#000000".to_owned(),
+            width: 8.0,
+        };
+        let full = rasterize_shape(&full_params).expect("full rasterizes");
+        let half = rasterize_shape_scaled(&full_params, 0.5).expect("half rasterizes");
+        assert!(
+            (half.width as i64 - full.width as i64 / 2).abs() <= 2,
+            "half width {} vs full {}",
+            half.width,
+            full.width
+        );
+        assert!(
+            (half.height as i64 - full.height as i64 / 2).abs() <= 2,
+            "half height {} vs full {}",
+            half.height,
+            full.height
+        );
+        assert_eq!(
+            rasterize_shape_scaled(&full_params, 1.0).expect("one"),
+            full,
+            "scale 1 is the exact bitmap"
+        );
     }
 
     #[test]

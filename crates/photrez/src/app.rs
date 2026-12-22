@@ -53,6 +53,7 @@ mod canvas_input;
 mod canvas_refresh;
 mod drop;
 mod edge_scroll;
+mod heavy_ops;
 mod history;
 mod layer_marquee;
 mod layer_menu;
@@ -409,6 +410,10 @@ pub struct App {
     crop_preview_test_gate: Option<futures::channel::oneshot::Receiver<()>>,
     /// Identifies the live loading overlay so stale progress watchers stop.
     loading_generation: u64,
+    /// Identifies the newest background pixel job; older completions drop.
+    heavy_op_generation: u64,
+    /// The live brush stroke merged over canonical tiles for the GPU frame.
+    stroke_preview: Option<heavy_ops::StrokePreviewGrid>,
     /// The print boundary. Production uses the native print service; tests
     /// inject a recorder so the caller is provable without a printer.
     print_backend: Arc<dyn PrintDispatch>,
@@ -650,6 +655,7 @@ impl App {
             }
             return None;
         };
+        self.preview_stroke_on_gpu_frame(&mut frame);
         let active_layer = frame.index_of(selected.as_deref());
         // A slider drag previews its value here; core stays untouched until
         // the pointer is released.
@@ -718,6 +724,17 @@ impl App {
             let _ = self.preview_transform_group(&drag.members, &drag.previews, cx);
         }
         self.restore_cpu_slider_preview(cx);
+        // The refused GPU frame consumed the stroke's pending tiles; rebuild
+        // the CPU preview from every touched tile so no stroke section drops.
+        if self.input.has_active_brush() {
+            if let Some(stroke) = self.input.active_brush_mut() {
+                stroke.buffer.mark_all_pending();
+            }
+            self.stroke_preview = None;
+            if let Err(error) = self.push_brush_preview(cx) {
+                eprintln!("photrez: brush preview failed: {error}");
+            }
+        }
         // The GPU owned the live Crop preview; hand it back before the frame.
         self.maybe_schedule_crop_preview(cx);
         if self.state.read(cx).text_edit.is_some() && !self.gpu_viewport.healthy() {
@@ -829,6 +846,14 @@ impl App {
         let active_id = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
         let recent_path = source_path.clone();
 
+        // Any install starts a fresh document instance: drop background results
+        // captured from the old one and clear their busy label.
+        self.heavy_op_generation = self.heavy_op_generation.wrapping_add(1);
+        self.stroke_preview = None;
+        self.state.update(cx, |state, cx| {
+            state.heavy_op = None;
+            cx.notify();
+        });
         if active_id.as_deref() == Some(doc_id.as_str()) {
             self.cancel_color_picker_for_document_change(cx);
             self.sessions

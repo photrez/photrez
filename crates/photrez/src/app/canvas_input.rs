@@ -88,7 +88,7 @@ mod test_accessors;
 mod tool_applies;
 pub(crate) use brush_stroke::BrushAnchor;
 pub(crate) use selection_rotation::selection_handle_at;
-pub(crate) use tool_applies::{FillBackgroundAction, FillForegroundAction};
+pub(crate) use tool_applies::{FillBackgroundAction, FillForegroundAction, tight_changed_region};
 
 impl App {
     /// Drop the platform pointer capture and the shared slot (lost window).
@@ -148,6 +148,7 @@ impl App {
         self.snap_guides.clear();
         self.stop_edge_scroll();
         self.input.cancel();
+        self.stroke_preview = None;
         self.state.update(cx, |state, _| {
             state.hud = None;
             state.gradient_badge = None;
@@ -185,6 +186,7 @@ impl App {
         let tool = self.state.read(cx).active_tool;
         if had_brush || had_preview || had_crop_drag || self.pending_gesture.is_some() {
             self.input.cancel();
+            self.stroke_preview = None;
             self.pending_gesture = None;
             if tool == ToolId::Crop {
                 self.snap_guides.clear();
@@ -796,35 +798,6 @@ impl App {
             width: canonical.width,
             height: canonical.height,
             is_background: layer.is_background.unwrap_or(false),
-        })
-    }
-
-    /// The selected raster layer as an owned base-pixel buffer for the non-brush pixel
-    /// tools; `allow_locked` is true for the read-only eyedropper, and write tools pass
-    /// false.
-    fn active_paint_target(
-        &self,
-        allow_locked: bool,
-        cx: &Context<Self>,
-    ) -> Result<PaintTarget, String> {
-        let (doc_id, layer) = self.selected_paint_layer(allow_locked, cx)?;
-        let loaded = self
-            .sessions
-            .get(&doc_id)
-            .ok_or_else(|| "active session is missing".to_string())?
-            .loaded_document();
-        let canonical = loaded
-            .document
-            .get_layer(&layer.id)
-            .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
-        Ok(PaintTarget {
-            doc_id,
-            transform: layer.transform.clone(),
-            layer_id: layer.id,
-            width: canonical.width,
-            height: canonical.height,
-            base_pixels: canonical.to_row_major(),
-            lock_transparency: layer.lock_transparency.unwrap_or(false),
         })
     }
 }

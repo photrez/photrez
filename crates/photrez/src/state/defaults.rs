@@ -53,6 +53,7 @@ impl Default for AppState {
             layer_context_menu: None,
             active_dialog: None,
             loading: None,
+            heavy_op: None,
             new_document: None,
             autosave_status: AutosaveStatus::Idle,
             autosave_error: None,

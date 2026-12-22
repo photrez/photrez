@@ -158,21 +158,30 @@ pub(crate) fn remap_pixels(
         _ => (width, height),
     };
     let mut out = vec![0u8; new_width as usize * new_height as usize * 4];
-    for y in 0..height {
-        for x in 0..width {
-            let (new_x, new_y) = match op {
-                CanvasTransform::Rotate90Cw => (height - 1 - y, x),
-                CanvasTransform::Rotate90Ccw => (y, width - 1 - x),
-                CanvasTransform::Rotate180 => (width - 1 - x, height - 1 - y),
-                CanvasTransform::FlipHorizontal => (width - 1 - x, y),
-                CanvasTransform::FlipVertical => (x, height - 1 - y),
-            };
-            let from = ((y * width + x) * 4) as usize;
-            let to = ((new_y * new_width + new_x) * 4) as usize;
-            if let (Some(src), Some(dst)) = (source.get(from..from + 4), out.get_mut(to..to + 4)) {
-                dst.copy_from_slice(src);
+    let source_row_bytes = width as usize * 4;
+    let row_bytes = new_width as usize * 4;
+    // Gather by destination row: the map is a bijection, so the result matches
+    // the old scatter byte for byte while each band owns disjoint output rows.
+    crate::raster::parallel::map_row_bands(&mut out, row_bytes, |first_row, band| {
+        for (row, row_data) in band.chunks_mut(row_bytes).enumerate() {
+            let new_y = (first_row + row) as u32;
+            for new_x in 0..new_width {
+                let (x, y) = match op {
+                    CanvasTransform::Rotate90Cw => (new_y, height - 1 - new_x),
+                    CanvasTransform::Rotate90Ccw => (width - 1 - new_y, new_x),
+                    CanvasTransform::Rotate180 => (width - 1 - new_x, height - 1 - new_y),
+                    CanvasTransform::FlipHorizontal => (width - 1 - new_x, new_y),
+                    CanvasTransform::FlipVertical => (new_x, height - 1 - new_y),
+                };
+                let from = y as usize * source_row_bytes + x as usize * 4;
+                let to = new_x as usize * 4;
+                if let (Some(src), Some(dst)) =
+                    (source.get(from..from + 4), row_data.get_mut(to..to + 4))
+                {
+                    dst.copy_from_slice(src);
+                }
             }
         }
-    }
+    });
     (new_width, new_height, out)
 }

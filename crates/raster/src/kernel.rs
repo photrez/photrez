@@ -17,7 +17,7 @@ pub(crate) struct FillMaskRust {
 /// What limits a fill: a rect/ellipse box or an exact per-pixel predicate.
 pub(crate) enum MaskRegion<'a> {
     Box(FillMaskRust),
-    Exact(&'a dyn Fn(i32, i32) -> bool),
+    Exact(&'a (dyn Fn(i32, i32) -> bool + Sync)),
 }
 
 fn is_inside_ellipse(px: i32, py: i32, cx: i32, cy: i32, cw: i32, ch: i32) -> bool {
@@ -233,7 +233,7 @@ pub fn flood_fill_masked(
     fill_b: u32,
     fill_a: u32,
     tolerance: u32,
-    allowed: impl Fn(i32, i32) -> bool,
+    allowed: impl Fn(i32, i32) -> bool + Sync,
     contiguous: bool,
 ) -> Vec<u8> {
     let mut data = buffer.to_vec();
@@ -336,28 +336,38 @@ pub(crate) fn gradient_fill_impl(
     let dy = by - ay;
     let len_sq = dx * dx + dy * dy;
     let mask_ref = mask.as_ref();
-    let mut changed = false;
-    for py in 0..height as i32 {
-        for px in 0..width as i32 {
-            if !is_inside_mask(px, py, mask_ref) {
-                continue;
+    let row_bytes = width * 4;
+    let rows = (height).min(data.len() / row_bytes.max(1));
+    let bands = crate::parallel::map_row_bands(
+        &mut data[..rows * row_bytes],
+        row_bytes,
+        |first_row, band| {
+            let mut changed = false;
+            for (row, row_data) in band.chunks_mut(row_bytes).enumerate() {
+                let py = (first_row + row) as i32;
+                for px in 0..width as i32 {
+                    if !is_inside_mask(px, py, mask_ref) {
+                        continue;
+                    }
+                    let t = if grad_type == 0 {
+                        linear_gradient_coord(px as f64, py as f64, ax, ay, dx, dy, len_sq)
+                    } else {
+                        radial_gradient_coord(px as f64, py as f64, ax, ay, dx, dy, len_sq)
+                    };
+                    let tc = t.clamp(0.0, 1.0);
+                    let (cr, cg, cb, ca) = lerp_stops(&sorted, tc);
+                    let idx = px as usize * 4;
+                    row_data[idx] = cr;
+                    row_data[idx + 1] = cg;
+                    row_data[idx + 2] = cb;
+                    row_data[idx + 3] = ca;
+                    changed = true;
+                }
             }
-            let t = if grad_type == 0 {
-                linear_gradient_coord(px as f64, py as f64, ax, ay, dx, dy, len_sq)
-            } else {
-                radial_gradient_coord(px as f64, py as f64, ax, ay, dx, dy, len_sq)
-            };
-            let tc = t.clamp(0.0, 1.0);
-            let (cr, cg, cb, ca) = lerp_stops(&sorted, tc);
-            let idx = ((py as usize) * width + (px as usize)) * 4;
-            data[idx] = cr;
-            data[idx + 1] = cg;
-            data[idx + 2] = cb;
-            data[idx + 3] = ca;
-            changed = true;
-        }
-    }
-    changed
+            changed
+        },
+    );
+    bands.into_iter().any(|changed| changed)
 }
 
 #[allow(clippy::too_many_arguments)]

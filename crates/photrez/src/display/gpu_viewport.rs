@@ -339,6 +339,8 @@ struct ShapeTextEntry {
     width: u32,
     height: u32,
     state: Arc<StateNode>,
+    /// Whether the display mips were built for this bitmap.
+    mips_warm: bool,
 }
 
 impl ShapeTextCache {
@@ -417,11 +419,14 @@ impl ShapeTextCache {
     }
 
     /// The cached bitmap for this content, or a fresh rasterization of it.
+    /// `warm_mips` builds the display mips now; a lazy entry warms on a later
+    /// request, so live drafts stay cheap while a commit still pays once.
     fn cached(
         &mut self,
         doc_id: &str,
         layer_id: &str,
         content_hash: u64,
+        warm_mips: bool,
         build: impl FnOnce() -> Option<(u32, u32, Vec<u8>)>,
     ) -> Option<(u32, u32, Arc<StateNode>)> {
         if let Some(index) = self.entries.iter().position(|entry| {
@@ -429,13 +434,17 @@ impl ShapeTextCache {
                 && entry.layer_id == layer_id
                 && entry.content_hash == content_hash
         }) {
-            let entry = self.entries.remove(index);
+            let mut entry = self.entries.remove(index);
+            if warm_mips && !entry.mips_warm {
+                entry.state.grid.prewarm_mips();
+                entry.mips_warm = true;
+            }
             let hit = (entry.width, entry.height, Arc::clone(&entry.state));
             self.entries.push(entry);
             return Some(hit);
         }
         let (width, height, pixels) = build()?;
-        let state = state_from_bitmap(width, height, &pixels)?;
+        let state = state_from_bitmap(width, height, &pixels, warm_mips)?;
         self.rasters += 1;
         self.bytes += u64::from(width) * u64::from(height) * 4;
         self.entries.push(ShapeTextEntry {
@@ -445,6 +454,7 @@ impl ShapeTextCache {
             width,
             height,
             state: Arc::clone(&state),
+            mips_warm: warm_mips,
         });
         self.trim();
         Some((width, height, state))
@@ -456,20 +466,20 @@ fn entry_bytes(entry: &ShapeTextEntry) -> u64 {
 }
 
 /// Wrap one rasterized straight-alpha bitmap as an immutable tile state.
-fn state_from_bitmap(width: u32, height: u32, pixels: &[u8]) -> Option<Arc<StateNode>> {
+fn state_from_bitmap(
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+    warm_mips: bool,
+) -> Option<Arc<StateNode>> {
     if width == 0 || height == 0 || pixels.len() != width as usize * height as usize * 4 {
         return None;
     }
     let grid = TileGrid::from_row_major(width, height, pixels);
-    // Large cached bitmaps warm their display mips so Frame 1 never gathers them live.
-    if width > 256 || height > 256 {
-        for ty in 0..grid.tiles_h() {
-            for tx in 0..grid.tiles_w() {
-                for lod in 1..=3 {
-                    let _ = grid.tile_lod(tx, ty, lod);
-                }
-            }
-        }
+    // Large committed bitmaps warm their display mips so Frame 1 never gathers
+    // them live; a live draft stays lazy.
+    if warm_mips && (width > 256 || height > 256) {
+        grid.prewarm_mips();
     }
     Some(Arc::new(StateNode::new(grid, 0)))
 }
@@ -562,7 +572,7 @@ impl GpuDocumentFrame {
                     let params = layer.shape_params.as_ref()?;
                     let hash = fnv(&serde_json::to_vec(params).ok()?);
                     let (width, height, state) =
-                        cache.cached(content.id, &layer.id, hash, || {
+                        cache.cached(content.id, &layer.id, hash, true, || {
                             photrez_core::render::rasterize_shape_preview(params)
                         })?;
                     (
@@ -573,13 +583,15 @@ impl GpuDocumentFrame {
                     )
                 }
                 LayerType::Text => {
-                    let data = match text_draft {
-                        Some((id, draft)) if id == layer.id.as_str() => draft,
-                        _ => layer.text_data.as_ref()?,
+                    let (data, is_draft) = match text_draft {
+                        Some((id, draft)) if id == layer.id.as_str() => (draft, true),
+                        _ => (layer.text_data.as_ref()?, false),
                     };
                     let hash = fnv(&serde_json::to_vec(data).ok()?);
+                    // A live draft skips the display mips; the commit warms them
+                    // once through the same cache entry.
                     let (width, height, state) =
-                        cache.cached(content.id, &layer.id, hash, || {
+                        cache.cached(content.id, &layer.id, hash, !is_draft, || {
                             // Blank text paints nothing; the compositor draws it as 1x1 clear.
                             if data.content.trim().is_empty() {
                                 return Some((1, 1, vec![0, 0, 0, 0]));
@@ -642,6 +654,14 @@ impl GpuDocumentFrame {
     pub(crate) fn override_transform(&mut self, layer: usize, transform: &Transform2D) {
         if let Some(layer) = self.layers.get_mut(layer) {
             layer.desc.transform = layer_transform(transform);
+        }
+    }
+
+    /// Replace one layer's tile state for this frame, e.g. a live brush stroke.
+    pub(crate) fn override_layer_state(&mut self, layer: usize, state: Arc<StateNode>) {
+        if let Some(layer) = self.layers.get_mut(layer) {
+            layer.state = state;
+            layer.preview_key = None;
         }
     }
 }
@@ -988,13 +1008,13 @@ mod tests {
     #[test]
     fn a_large_cached_bitmap_warms_its_display_mips() {
         let large = vec![255u8; 300 * 300 * 4];
-        let state = state_from_bitmap(300, 300, &large).expect("large state");
+        let state = state_from_bitmap(300, 300, &large, true).expect("large state");
         let block = state.grid.tile_block(0, 0).expect("stored tile");
         for lod in 1..=3 {
             assert!(block.mip_initialized(lod), "LOD {lod} is warm");
         }
         let small = vec![255u8; 256 * 256 * 4];
-        let state = state_from_bitmap(256, 256, &small).expect("small state");
+        let state = state_from_bitmap(256, 256, &small, true).expect("small state");
         assert!(
             !state
                 .grid
@@ -1003,6 +1023,45 @@ mod tests {
                 .mip_initialized(1),
             "a single-tile bitmap stays lazy"
         );
+    }
+
+    #[test]
+    fn a_lazy_bitmap_warms_its_mips_when_a_commit_asks() {
+        let large = vec![255u8; 300 * 300 * 4];
+        let lazy = state_from_bitmap(300, 300, &large, false).expect("lazy state");
+        assert!(
+            !lazy.grid.tile_block(0, 0).expect("tile").mip_initialized(1),
+            "a live draft does not build mips"
+        );
+        let mut cache = ShapeTextCache::new();
+        let hash = 7;
+        let (_, _, draft) = cache
+            .cached("doc", "text", hash, false, || {
+                Some((300, 300, large.clone()))
+            })
+            .expect("draft cached");
+        assert!(
+            !draft
+                .grid
+                .tile_block(0, 0)
+                .expect("tile")
+                .mip_initialized(1)
+        );
+        let (_, _, committed) = cache
+            .cached("doc", "text", hash, true, || {
+                unreachable!("a hit rebuilds nothing")
+            })
+            .expect("commit hits the draft entry");
+        for lod in 1..=3 {
+            assert!(
+                committed
+                    .grid
+                    .tile_block(0, 0)
+                    .expect("tile")
+                    .mip_initialized(lod),
+                "the commit warms LOD {lod} once"
+            );
+        }
     }
 
     #[test]
@@ -1181,6 +1240,39 @@ mod tests {
         second.override_transform(0, &transform);
         assert_eq!(second.tile_block_id(0, 0, 0), id);
         assert_eq!(cache.rasters(), 1, "slider previews do not re-rasterize");
+    }
+
+    #[test]
+    fn a_stroke_override_replaces_one_layer_state_without_touching_the_document() {
+        let layers = [Arc::new(raster_layer("raster"))];
+        let view = view_of(&layers);
+        let mut document = Document::new();
+        document
+            .resize_layer("raster", 512, 256, vec![7; 512 * 256 * 4])
+            .expect("layer");
+        let mut cache = ShapeTextCache::new();
+        let mut frame = GpuDocumentFrame::new(&view, &document, &mut cache).expect("frame");
+        let canonical_id = frame.tile_block_id(0, 0, 0).expect("canonical tile");
+        let mut grid = document.get_layer("raster").expect("layer").grid().clone();
+        grid.write_region(0, 0, 256, 256, &vec![9; 256 * 256 * 4]);
+        let state = Arc::new(StateNode::new(grid, 1));
+        frame.override_layer_state(0, state);
+        assert_ne!(
+            frame.tile_block_id(0, 0, 0),
+            Some(canonical_id),
+            "the overridden tile gets a fresh upload identity"
+        );
+        assert_eq!(frame.tile(0, 0, 0, 0).expect("tile").pixels[0], 9);
+        assert_eq!(
+            frame.tile(0, 0, 1, 0).expect("tile").pixels[0],
+            7,
+            "untouched tiles stay canonical"
+        );
+        assert_eq!(
+            document.get_layer("raster").expect("layer").pixel_at(0, 0)[0],
+            7,
+            "the document is untouched"
+        );
     }
 
     #[test]

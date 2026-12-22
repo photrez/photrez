@@ -495,24 +495,33 @@ impl App {
         // whole layer, so it still reads everything it needs.
         let window = canonical.read_region(x0, y0, x1 - x0, y1 - y0);
         let mut crop = vec![0u8; crop_w * crop_h * 4];
-        let mut any = false;
-        for row in 0..crop_h {
-            for col in 0..crop_w {
-                let dx = x0 as usize + col;
-                let dy = y0 as usize + row;
-                if dx >= doc_w || dy >= doc_h {
-                    continue;
+        let any = photrez_core::raster::parallel::map_row_bands(
+            &mut crop,
+            crop_w * 4,
+            |first_row, band| {
+                let mut any = false;
+                for (row, row_data) in band.chunks_mut(crop_w * 4).enumerate() {
+                    let dy = y0 as usize + first_row + row;
+                    if dy >= doc_h {
+                        continue;
+                    }
+                    for col in 0..crop_w {
+                        let dx = x0 as usize + col;
+                        if dx >= doc_w || !mask.covers(dx as u32, dy as u32) {
+                            continue;
+                        }
+                        let at = col * 4;
+                        row_data[at..at + 4]
+                            .copy_from_slice(&window[(first_row + row) * crop_w * 4 + at..][..4]);
+                        if window[(first_row + row) * crop_w * 4 + at + 3] != 0 {
+                            any = true;
+                        }
+                    }
                 }
-                if !mask.covers(dx as u32, dy as u32) {
-                    continue;
-                }
-                let at = (row * crop_w + col) * 4;
-                crop[at..at + 4].copy_from_slice(&window[at..at + 4]);
-                if window[at + 3] != 0 {
-                    any = true;
-                }
-            }
-        }
+                any
+            },
+        );
+        let any = any.into_iter().any(|any| any);
         if !any {
             return Err("the selection contains no pixels".to_string());
         }
@@ -564,21 +573,29 @@ impl App {
         let region_w = (x1 - x0) as usize;
         let region_h = (y1 - y0) as usize;
         let mut pixels = canonical.read_region(x0, y0, x1 - x0, y1 - y0);
-        let mut changed = false;
-        for row in 0..region_h {
-            for col in 0..region_w {
-                let gx = x0 + col as u32;
-                let gy = y0 + row as u32;
-                if !mask.covers(gx, gy) {
-                    continue;
+        let changed = photrez_core::raster::parallel::map_row_bands(
+            &mut pixels,
+            region_w * 4,
+            |first_row, band| {
+                let mut changed = false;
+                for (row, row_data) in band.chunks_mut(region_w * 4).enumerate() {
+                    let gy = y0 + (first_row + row) as u32;
+                    for col in 0..region_w {
+                        let gx = x0 + col as u32;
+                        if !mask.covers(gx, gy) {
+                            continue;
+                        }
+                        let index = col * 4;
+                        if row_data[index..index + 4] != replacement {
+                            row_data[index..index + 4].copy_from_slice(&replacement);
+                            changed = true;
+                        }
+                    }
                 }
-                let index = (row * region_w + col) * 4;
-                if pixels[index..index + 4] != replacement {
-                    pixels[index..index + 4].copy_from_slice(&replacement);
-                    changed = true;
-                }
-            }
-        }
+                changed
+            },
+        );
+        let changed = changed.into_iter().any(|changed| changed);
         if !changed {
             return Err("the selection contains no opaque pixels".to_string());
         }

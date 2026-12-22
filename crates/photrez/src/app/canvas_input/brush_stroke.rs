@@ -2,10 +2,14 @@
 //! committing a stroke, and the preview patches that ride on top of it.
 
 use super::*;
+use crate::app::heavy_ops;
 use crate::app::transform_geometry::{
     document_to_layer_local, is_identity_transform, layer_local_to_document,
 };
+use crate::display::gpu_viewport::GpuDocumentFrame;
 use photrez_core::document::content::Transform2D;
+use photrez_core::raster::state_node::StateNode;
+use std::sync::Arc;
 
 /// Where the previous brush stroke ended, so a Shift-click can continue it.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +97,7 @@ impl App {
         self.brush_stroke_start_screen = None;
     }
 
-    pub(super) fn begin_brush(
+    pub(crate) fn begin_brush(
         &mut self,
         x: f64,
         y: f64,
@@ -308,6 +312,7 @@ impl App {
     pub(super) fn commit_brush(&mut self, cx: &mut Context<Self>) {
         self.clear_brush_axis();
         self.clear_queued_brush_preview();
+        self.stroke_preview = None;
         self.alt_sampling = false;
         let pending = self
             .input
@@ -526,7 +531,18 @@ impl App {
     }
 
     /// Push dirty stroke tiles as whole display tiles, reading their layer-local inverse.
-    pub(super) fn push_brush_preview(&mut self, cx: &mut Context<Self>) -> Result<bool, String> {
+    pub(crate) fn push_brush_preview(&mut self, cx: &mut Context<Self>) -> Result<bool, String> {
+        if self.gpu_viewport.healthy() {
+            // The GPU frame carries the live stroke merged over canonical tiles,
+            // so no CPU stack composite runs on the UI thread. The pending tile
+            // set stays for the frame's merge.
+            if let Some(active) = self.active_document.as_mut() {
+                let retired = active.canvas.discard_preview_patches();
+                self.retired_textures.extend(retired);
+            }
+            cx.notify();
+            return Ok(true);
+        }
         let Some((doc_id, tile_size, doc_width, doc_height)) =
             self.active_document.as_ref().map(|document| {
                 let (width, height) = document.canvas.dimensions();
@@ -540,6 +556,8 @@ impl App {
         else {
             return Ok(false);
         };
+        let scale = self.brush_preview_scale(doc_width, doc_height);
+        let scaled = scale < 0.999;
         let (layer_id, dirty) = {
             let Some(stroke) = self.input.active_brush_mut() else {
                 return Ok(false);
@@ -550,19 +568,26 @@ impl App {
             let layer_id = stroke.target.layer_id.clone();
             let (buffer_width, buffer_height) = stroke.buffer.dimensions();
             let stroke_tile = photrez_core::raster::brush::stroke_buffer::STROKE_TILE;
-            let dirty: Vec<(u32, u32, u32, u32)> = stroke
-                .buffer
-                .take_pending_tiles()
-                .into_iter()
-                .filter_map(|(tx, ty)| {
-                    let x = tx.saturating_mul(stroke_tile);
-                    let y = ty.saturating_mul(stroke_tile);
-                    let right = x.saturating_add(stroke_tile).min(buffer_width);
-                    let bottom = y.saturating_add(stroke_tile).min(buffer_height);
-                    (x < right && y < bottom).then_some((x, y, right - x, bottom - y))
-                })
-                .collect();
-            (layer_id, dirty)
+            if scaled {
+                // A display-scale patch replaces its tile whole, so every
+                // touched tile re-composites or earlier stroke sections drop.
+                stroke.buffer.take_pending_tiles();
+                (layer_id, stroke.buffer.populated_tiles())
+            } else {
+                let dirty: Vec<(u32, u32, u32, u32)> = stroke
+                    .buffer
+                    .take_pending_tiles()
+                    .into_iter()
+                    .filter_map(|(tx, ty)| {
+                        let x = tx.saturating_mul(stroke_tile);
+                        let y = ty.saturating_mul(stroke_tile);
+                        let right = x.saturating_add(stroke_tile).min(buffer_width);
+                        let bottom = y.saturating_add(stroke_tile).min(buffer_height);
+                        (x < right && y < bottom).then_some((x, y, right - x, bottom - y))
+                    })
+                    .collect();
+                (layer_id, dirty)
+            }
         };
         let (transform, layer_width, layer_height) = {
             let Some(session) = self.sessions.get(&doc_id) else {
@@ -586,6 +611,11 @@ impl App {
             }
         }
         let mut pushed = false;
+        if scaled && let Some(active) = self.active_document.as_mut() {
+            // A scaled preview is display-only: each frame replaces the last.
+            let retired = active.canvas.discard_preview_patches();
+            self.retired_textures.extend(retired);
+        }
         for (tx, ty) in display_tiles {
             let x = tx.saturating_mul(tile_size);
             let y = ty.saturating_mul(tile_size);
@@ -608,10 +638,119 @@ impl App {
                 &layer_id,
                 document_region,
                 layer_region,
+                scale,
                 cx,
             )?;
         }
         Ok(pushed)
+    }
+
+    /// The display scale a live brush preview composites at, never above 1:1.
+    fn brush_preview_scale(&self, doc_width: u32, doc_height: u32) -> f64 {
+        crate::app::canvas_input::display_scale_unclamped(
+            &self.canvas_bounds,
+            (doc_width, doc_height),
+            self.active_camera(),
+        )
+        .clamp(0.05, 1.0)
+    }
+
+    /// Merge the live stroke into the GPU frame: the viewport then blends it
+    /// with the layer's own blend, opacity and transform, the same path as the
+    /// commit, instead of compositing the whole stack on the UI thread.
+    pub(crate) fn preview_stroke_on_gpu_frame(&mut self, frame: &mut GpuDocumentFrame) {
+        let Some(stroke) = self.input.active_brush_mut() else {
+            return;
+        };
+        let doc_id = stroke.target.doc_id.clone();
+        let layer_id = stroke.target.layer_id.clone();
+        if self
+            .active_document
+            .as_ref()
+            .map(|document| document.doc_id.as_str())
+            != Some(doc_id.as_str())
+        {
+            return;
+        }
+        let Some(index) = frame.index_of(Some(&layer_id)) else {
+            return;
+        };
+        let Some(layer) = self
+            .sessions
+            .get(&doc_id)
+            .and_then(|session| session.loaded_document().document.get_layer(&layer_id))
+        else {
+            return;
+        };
+        let lock_transparency = self
+            .sessions
+            .get(&doc_id)
+            .and_then(|session| {
+                session
+                    .loaded_document()
+                    .content_snapshot()
+                    .layers
+                    .iter()
+                    .find(|candidate| candidate.id == layer_id)
+                    .map(|candidate| candidate.lock_transparency == Some(true))
+            })
+            .unwrap_or(false);
+        let layer_epoch = layer.epoch();
+        let rebuild = self.stroke_preview.as_ref().is_none_or(|preview| {
+            preview.doc_id != doc_id
+                || preview.layer_id != layer_id
+                || preview.layer_epoch != layer_epoch
+        });
+        if rebuild {
+            self.stroke_preview = Some(heavy_ops::StrokePreviewGrid {
+                doc_id: doc_id.clone(),
+                layer_id: layer_id.clone(),
+                layer_epoch,
+                grid: layer.grid().clone(),
+            });
+        }
+        let Some(preview) = self.stroke_preview.as_mut() else {
+            return;
+        };
+        // A rebuild re-merges every touched tile; otherwise only the tiles
+        // stamped since the last frame, so unchanged blocks keep their upload
+        // identity.
+        let rects: Vec<(u32, u32, u32, u32)> = if rebuild {
+            stroke.buffer.take_pending_tiles();
+            stroke.buffer.populated_tiles()
+        } else {
+            stroke
+                .buffer
+                .take_pending_tiles()
+                .into_iter()
+                .filter_map(|key| stroke.buffer.tile_rect(key))
+                .collect()
+        };
+        for (x, y, w, h) in rects {
+            let Some(mut rgba) = stroke.buffer.region_rgba(layer, x, y, w, h) else {
+                continue;
+            };
+            if lock_transparency {
+                // Same constraint as the CPU preview and the commit: the
+                // layer's alpha wins over the stroke's.
+                let row_bytes = w as usize * 4;
+                let mut canonical = vec![0u8; rgba.len()];
+                for row in 0..h {
+                    layer.read_row_into(
+                        x,
+                        y + row,
+                        w,
+                        &mut canonical[row as usize * row_bytes..][..row_bytes],
+                    );
+                }
+                super::tool_applies::preserve_locked_alpha(&canonical, &mut rgba);
+            }
+            preview.grid.write_region(x, y, w, h, &rgba);
+        }
+        frame.override_layer_state(
+            index,
+            Arc::new(StateNode::new(preview.grid.clone(), layer_epoch)),
+        );
     }
 
     fn push_brush_preview_region(
@@ -620,6 +759,7 @@ impl App {
         layer_id: &str,
         document_region: (u32, u32, u32, u32),
         layer_region: (u32, u32, u32, u32),
+        scale: f64,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
         let rgba = {
@@ -663,7 +803,7 @@ impl App {
             }
             rgba
         };
-        let composite = {
+        let (composite, scaled) = {
             let Some(session) = self.sessions.get(doc_id) else {
                 return Ok(false);
             };
@@ -672,26 +812,105 @@ impl App {
             if view.width.fract() != 0.0 || view.height.fract() != 0.0 {
                 return Ok(false);
             }
-            let requested = photrez_core::render::compositor::CompositeRegion {
-                x: document_region.0,
-                y: document_region.1,
-                width: document_region.2,
-                height: document_region.3,
-            };
-            let input = StrokePreviewInput {
-                canonical: &loaded.document,
-                layer_id,
-                region: layer_region,
-                pixels: rgba,
-            };
-            match photrez_core::render::compositor::composite_view_in_region_with_font_data(
-                view,
-                &input,
-                Some(crate::INTER),
-                requested,
-            ) {
-                Ok(composite) => composite,
-                Err(error) => return Err(error.to_string()),
+            if scale >= 0.999 {
+                let requested = photrez_core::render::compositor::CompositeRegion {
+                    x: document_region.0,
+                    y: document_region.1,
+                    width: document_region.2,
+                    height: document_region.3,
+                };
+                let input = StrokePreviewInput {
+                    canonical: &loaded.document,
+                    layer_id,
+                    region: layer_region,
+                    pixels: rgba,
+                };
+                match photrez_core::render::compositor::composite_view_in_region_with_font_data(
+                    view,
+                    &input,
+                    Some(crate::INTER),
+                    requested,
+                ) {
+                    Ok(composite) => (composite, None),
+                    Err(error) => return Err(error.to_string()),
+                }
+            } else {
+                let mut scaled_content = PtzDocumentContent {
+                    id: view.id.to_string(),
+                    name: view.name.to_string(),
+                    width: view.width,
+                    height: view.height,
+                    layers: view.layers.iter().map(|layer| (**layer).clone()).collect(),
+                    selection: view.selection.cloned(),
+                };
+                let scaled_w = (scaled_content.width * scale).round().max(1.0);
+                let scaled_h = (scaled_content.height * scale).round().max(1.0);
+                let scale_x = scaled_w / scaled_content.width;
+                let scale_y = scaled_h / scaled_content.height;
+                scaled_content.width = scaled_w;
+                scaled_content.height = scaled_h;
+                // The stroke layer stays full-resolution: its region override
+                // maps through the scaled transform.
+                let ids: Vec<String> = scaled_content
+                    .layers
+                    .iter()
+                    .map(|layer| layer.id.clone())
+                    .filter(|id| id != layer_id)
+                    .collect();
+                let input = Self::owned_composite_input(&loaded.document, &ids);
+                let lods = crate::app::canvas_refresh::scale_content_to_display(
+                    &mut scaled_content,
+                    &input,
+                    scale_x,
+                    scale_y,
+                );
+                let lod_input = crate::app::canvas_refresh::LodProjectionInput {
+                    inner: &input,
+                    lods: &lods,
+                };
+                let input = StrokePreviewInput {
+                    canonical: &lod_input,
+                    layer_id,
+                    region: layer_region,
+                    pixels: rgba,
+                };
+                let requested = photrez_core::render::compositor::CompositeRegion {
+                    x: (f64::from(document_region.0) * scale_x)
+                        .floor()
+                        .clamp(0.0, scaled_content.width - 1.0) as u32,
+                    y: (f64::from(document_region.1) * scale_y)
+                        .floor()
+                        .clamp(0.0, scaled_content.height - 1.0) as u32,
+                    width: ((f64::from(document_region.0 + document_region.2) * scale_x)
+                        .ceil()
+                        .clamp(0.0, scaled_content.width) as u32)
+                        .saturating_sub(
+                            (f64::from(document_region.0) * scale_x)
+                                .floor()
+                                .clamp(0.0, scaled_content.width)
+                                as u32,
+                        )
+                        .max(1),
+                    height: ((f64::from(document_region.1 + document_region.3) * scale_y)
+                        .ceil()
+                        .clamp(0.0, scaled_content.height) as u32)
+                        .saturating_sub(
+                            (f64::from(document_region.1) * scale_y)
+                                .floor()
+                                .clamp(0.0, scaled_content.height)
+                                as u32,
+                        )
+                        .max(1),
+                };
+                match photrez_core::render::compositor::composite_layers_in_region_with_font_data(
+                    &scaled_content,
+                    &input,
+                    Some(crate::INTER),
+                    requested,
+                ) {
+                    Ok(composite) => (composite, Some((scale_x, scale_y))),
+                    Err(error) => return Err(error.to_string()),
+                }
             }
         };
         let active = self
@@ -701,17 +920,46 @@ impl App {
         if active.doc_id != doc_id {
             return Err("active document changed during the brush preview".to_string());
         }
-        let retired = active
-            .canvas
-            .upsert_preview_patch(
-                composite.region.x,
-                composite.region.y,
-                composite.region.width,
-                composite.region.height,
-                &composite.pixels,
-            )
-            .map_err(|error| format!("brush preview patch: {error:?}"))?;
-        self.retired_textures.extend(retired);
+        if let Some((scale_x, scale_y)) = scaled {
+            // Map the rounded scaled bounds back to document space so every
+            // patch shares one global mapping and adjacent tiles cannot seam.
+            let (doc_width, doc_height) = active.canvas.dimensions();
+            let left = (f64::from(composite.region.x) / scale_x).floor().max(0.0);
+            let top = (f64::from(composite.region.y) / scale_y).floor().max(0.0);
+            let right = (f64::from(composite.region.x + composite.region.width) / scale_x)
+                .ceil()
+                .min(f64::from(doc_width));
+            let bottom = (f64::from(composite.region.y + composite.region.height) / scale_y)
+                .ceil()
+                .min(f64::from(doc_height));
+            if right <= left || bottom <= top {
+                return Ok(false);
+            }
+            active
+                .canvas
+                .push_replacing_scaled_patch(
+                    left as u32,
+                    top as u32,
+                    (right - left) as u32,
+                    (bottom - top) as u32,
+                    composite.region.width,
+                    composite.region.height,
+                    &composite.pixels,
+                )
+                .map_err(|error| format!("brush preview patch: {error:?}"))?;
+        } else {
+            let retired = active
+                .canvas
+                .upsert_preview_patch(
+                    composite.region.x,
+                    composite.region.y,
+                    composite.region.width,
+                    composite.region.height,
+                    &composite.pixels,
+                )
+                .map_err(|error| format!("brush preview patch: {error:?}"))?;
+            self.retired_textures.extend(retired);
+        }
         #[cfg(test)]
         self.preview_pushes.set(self.preview_pushes.get() + 1);
         #[cfg(feature = "input-measurement")]

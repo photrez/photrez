@@ -74,24 +74,30 @@ pub(crate) fn discard_outside_document(
     let theta = placement.rotation.to_radians();
     let cos = theta.cos();
     let sin = theta.sin();
-    let mut discarded = 0u64;
-    for j in 0..height {
-        let local_y = (f64::from(j) + 0.5 - h / 2.0) * sy;
-        for i in 0..width {
-            let local_x = (f64::from(i) + 0.5 - w / 2.0) * sx;
-            let doc_x = local_x * cos - local_y * sin + cx;
-            let doc_y = local_x * sin + local_y * cos + cy;
-            let inside = doc_x >= 0.0 && doc_x < doc_width && doc_y >= 0.0 && doc_y < doc_height;
-            if !inside {
-                let at = ((j as usize * width as usize) + i as usize) * 4;
-                if pixels[at..at + 4].iter().any(|b| *b != 0) {
-                    discarded += 1;
+    let row_bytes = width as usize * 4;
+    let bands = crate::raster::parallel::map_row_bands(pixels, row_bytes, |first_row, band| {
+        let mut discarded = 0u64;
+        for (row, row_data) in band.chunks_mut(row_bytes).enumerate() {
+            let j = (first_row + row) as u32;
+            let local_y = (f64::from(j) + 0.5 - h / 2.0) * sy;
+            for i in 0..width {
+                let local_x = (f64::from(i) + 0.5 - w / 2.0) * sx;
+                let doc_x = local_x * cos - local_y * sin + cx;
+                let doc_y = local_x * sin + local_y * cos + cy;
+                let inside =
+                    doc_x >= 0.0 && doc_x < doc_width && doc_y >= 0.0 && doc_y < doc_height;
+                if !inside {
+                    let at = i as usize * 4;
+                    if row_data[at..at + 4].iter().any(|b| *b != 0) {
+                        discarded += 1;
+                    }
+                    row_data[at..at + 4].fill(0);
                 }
-                pixels[at..at + 4].fill(0);
             }
         }
-    }
-    discarded
+        discarded
+    });
+    bands.into_iter().sum()
 }
 
 /// The fill half of a destructive crop: a solid colour baked UNDER the
@@ -171,44 +177,48 @@ pub(crate) fn composite_layer_over_fill(
         f64::from(fill[2]) * fill_a,
     ];
     let mut out = vec![0u8; (doc_width as usize * doc_height as usize) * 4];
-    for y in 0..doc_height {
-        for x in 0..doc_width {
-            let mut dst = fill;
-            if !degenerate && sw > 0 && sh > 0 {
-                let rx = f64::from(x) + 0.5 - cx;
-                let ry = f64::from(y) + 0.5 - cy;
-                let local_x = rx * cos + ry * sin;
-                let local_y = -rx * sin + ry * cos;
-                let u = local_x / sx + w / 2.0;
-                let v = local_y / sy + h / 2.0;
-                // A sample outside the source is not part of the background:
-                // it stays transparent, so the fill colour shows there. The
-                // crop can reach past the page edge, and that area belongs to
-                // the fill, not to the edge of the background.
-                let inside = u >= 0.0 && u <= sw as f64 && v >= 0.0 && v <= sh as f64;
-                let src = if inside {
-                    sample_bilinear(source, sw, sh, u, v)
-                } else {
-                    [0, 0, 0, 0]
-                };
-                if src[3] > 0 {
-                    let sa = f64::from(src[3]) / 255.0;
-                    let inv = 1.0 - sa;
-                    let out_a = sa + fill_a * inv;
-                    if out_a > 0.0 {
-                        for c in 0..3 {
-                            let src_p = f64::from(src[c]) * sa;
-                            let dst_p = fill_p[c] * inv;
-                            dst[c] = ((src_p + dst_p) / out_a).round().clamp(0.0, 255.0) as u8;
+    let row_bytes = doc_width as usize * 4;
+    crate::raster::parallel::map_row_bands(&mut out, row_bytes, |first_row, band| {
+        for (row, row_data) in band.chunks_mut(row_bytes).enumerate() {
+            let y = (first_row + row) as u32;
+            for x in 0..doc_width {
+                let mut dst = fill;
+                if !degenerate && sw > 0 && sh > 0 {
+                    let rx = f64::from(x) + 0.5 - cx;
+                    let ry = f64::from(y) + 0.5 - cy;
+                    let local_x = rx * cos + ry * sin;
+                    let local_y = -rx * sin + ry * cos;
+                    let u = local_x / sx + w / 2.0;
+                    let v = local_y / sy + h / 2.0;
+                    // A sample outside the source is not part of the background:
+                    // it stays transparent, so the fill colour shows there. The
+                    // crop can reach past the page edge, and that area belongs to
+                    // the fill, not to the edge of the background.
+                    let inside = u >= 0.0 && u <= sw as f64 && v >= 0.0 && v <= sh as f64;
+                    let src = if inside {
+                        sample_bilinear(source, sw, sh, u, v)
+                    } else {
+                        [0, 0, 0, 0]
+                    };
+                    if src[3] > 0 {
+                        let sa = f64::from(src[3]) / 255.0;
+                        let inv = 1.0 - sa;
+                        let out_a = sa + fill_a * inv;
+                        if out_a > 0.0 {
+                            for c in 0..3 {
+                                let src_p = f64::from(src[c]) * sa;
+                                let dst_p = fill_p[c] * inv;
+                                dst[c] = ((src_p + dst_p) / out_a).round().clamp(0.0, 255.0) as u8;
+                            }
+                            dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
                         }
-                        dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
                     }
                 }
+                let at = x as usize * 4;
+                row_data[at..at + 4].copy_from_slice(&dst);
             }
-            let at = ((y as usize * doc_width as usize) + x as usize) * 4;
-            out[at..at + 4].copy_from_slice(&dst);
         }
-    }
+    });
     out
 }
 

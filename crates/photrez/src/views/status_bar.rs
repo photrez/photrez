@@ -148,6 +148,7 @@ pub fn render(
                 tool,
                 selection_shape,
                 layer_name,
+                state.read(cx).heavy_op,
                 frame,
                 &status_tip,
             ))
@@ -165,12 +166,14 @@ pub fn render(
 
 /// With Inter at 1366px, separators land at x=125, 204, 314, 608 and ~760.
 #[cfg_attr(not(feature = "input-measurement"), allow(unused_variables))]
+#[allow(clippy::too_many_arguments)] // flat status cells, same as `render`
 fn left_group(
     zoom_percent: Option<u32>,
     doc_size: Option<(u32, u32)>,
     tool: crate::state::ToolId,
     selection_shape: crate::state::SelectionShape,
     layer_name: Option<&str>,
+    heavy: Option<&'static str>,
     frame: FrameMetrics,
     status_tip: &str,
 ) -> Div {
@@ -196,7 +199,10 @@ fn left_group(
         .child(divided_field(
             &format!("{}: ", t("status.selectedLayer")),
             &layer,
-        ));
+        ))
+        .when_some(heavy, |el, heavy| {
+            el.child(divided_field(&format!("{}: ", t("common.loading")), heavy))
+        });
     #[cfg(feature = "input-measurement")]
     let group = group.child(divided_frame(frame));
     group

@@ -107,6 +107,28 @@ fn multi_layer_brush_moves_push_preview_patches_without_recompositing(
     .expect("test window remains open");
 }
 
+/// A GPU-healthy drag previews through the frame, not a CPU stack composite.
+#[gpui_kit::test]
+fn gpu_healthy_brush_moves_skip_the_cpu_preview_composite(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+        set_tool(&content, cx, ToolId::Brush, 8.0);
+        window.render_frame(cx);
+        let previews_before = content.read(cx).preview_pushes_for_test();
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.2, 0.5), (0.8, 0.5), cx);
+        assert_eq!(
+            content.read(cx).preview_pushes_for_test(),
+            previews_before,
+            "a healthy GPU viewport carries the stroke in its frame, not as CPU preview patches"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn brush_preview_works_on_a_non_topmost_layer(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -136,6 +158,214 @@ fn brush_preview_works_on_a_non_topmost_layer(cx: &mut gpui_kit::TestAppContext)
         assert!(
             content.read(cx).preview_pushes_for_test() > previews_before,
             "a stroke on a layer under an upper layer still previews"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A GPU-healthy drag merges the live stroke into the frame, incrementally.
+#[gpui_kit::test]
+fn a_live_stroke_overrides_gpu_frame_tiles_incrementally(cx: &mut gpui_kit::TestAppContext) {
+    use photrez_gpu::FrameSource as _;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(300, 200, cx).expect("blank document");
+        });
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            assert!(
+                app.begin_brush(150.0, 100.0, ToolId::Brush, false, cx),
+                "the brush starts"
+            );
+            assert!(
+                app.input
+                    .active_brush()
+                    .is_some_and(|stroke| stroke.buffer.dirty_tile_count() > 0),
+                "the first dab seeded a stroke tile"
+            );
+            let doc_id = app
+                .active_document
+                .as_ref()
+                .expect("document")
+                .doc_id
+                .clone();
+            let layer_id = app
+                .active_core_layer_ids_for_test()
+                .first()
+                .cloned()
+                .expect("layer");
+            let build = |app: &mut App| {
+                let loaded = app
+                    .sessions
+                    .get(&doc_id)
+                    .expect("session")
+                    .loaded_document();
+                let content = loaded.content_snapshot();
+                app.gpu_viewport
+                    .frame(&content, &loaded.document)
+                    .expect("frame")
+            };
+            let mut frame = build(app);
+            let index = frame
+                .index_of(Some(&layer_id))
+                .expect("layer on the GPU path");
+            let before = frame.tile_block_id(index, 0, 0);
+            app.preview_stroke_on_gpu_frame(&mut frame);
+            let after = frame.tile_block_id(index, 0, 0);
+            assert_ne!(before, after, "the stroke tile overrides the canonical one");
+            let mut next = build(app);
+            app.preview_stroke_on_gpu_frame(&mut next);
+            assert_eq!(
+                next.tile_block_id(index, 0, 0),
+                after,
+                "an unchanged stroke tile keeps its upload identity"
+            );
+            app.input.cancel();
+            app.stroke_preview = None;
+        });
+    })
+    .expect("test window remains open");
+}
+
+/// A background paint result is discarded when the document moves meanwhile.
+#[gpui_kit::test]
+fn a_stale_background_paint_is_discarded(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let (doc_id, layer_id, before) = {
+        let mut captured = (String::new(), String::new(), Vec::new());
+        cx.update_window(window.into(), |_, window, cx| {
+            content.update(cx, |app, cx| {
+                app.create_document(2048, 2048, cx).expect("large document");
+            });
+            set_tool(&content, cx, ToolId::Gradient, 1.0);
+            window.render_frame(cx);
+            let (doc_id, layer_id) = {
+                let app = content.read(cx);
+                let doc_id = app
+                    .active_document
+                    .as_ref()
+                    .expect("document")
+                    .doc_id
+                    .clone();
+                let layer_id = app
+                    .sessions
+                    .get(&doc_id)
+                    .expect("session")
+                    .loaded_document()
+                    .content_snapshot()
+                    .layers
+                    .last()
+                    .map(|layer| layer.id.clone())
+                    .expect("bottom layer");
+                (doc_id, layer_id)
+            };
+            let before = content
+                .read(cx)
+                .sessions
+                .get(&doc_id)
+                .and_then(|session| {
+                    session
+                        .loaded_document()
+                        .document
+                        .get_layer(&layer_id)
+                        .map(|layer| layer.to_row_major())
+                })
+                .expect("pixels");
+            content.update(cx, |app, cx| {
+                app.apply_gradient((100.0, 100.0), (1500.0, 1500.0), false, cx)
+                    .expect("the gradient dispatches");
+                app.add_empty_layer(cx);
+            });
+            captured = (doc_id, layer_id, before);
+        })
+        .expect("test window remains open");
+        captured
+    };
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _, cx| {
+        let after = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .and_then(|session| {
+                session
+                    .loaded_document()
+                    .document
+                    .get_layer(&layer_id)
+                    .map(|layer| layer.to_row_major())
+            })
+            .expect("pixels");
+        assert_eq!(
+            before, after,
+            "a result for an older document version never lands"
+        );
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .heavy_op
+                .is_none(),
+            "the busy label clears"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A zoomed-out drag previews at display scale, not 1:1 document tiles.
+#[gpui_kit::test]
+fn a_zoomed_out_brush_preview_pushes_display_scale_patches(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(3000, 2000, cx).expect("large document");
+        });
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (3000, 2000));
+        let start = window_point(bounds, placement, (3000, 2000), 600.0, 1000.0);
+        let end = window_point(bounds, placement, (3000, 2000), 2400.0, 1000.0);
+        let _ = window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        let scaled = content
+            .read(cx)
+            .active_document
+            .as_ref()
+            .expect("active document")
+            .canvas
+            .scaled_preview_count();
+        let _ = window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: end,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(
+            scaled > 0,
+            "a zoomed-out drag previews with display-scale patches"
         );
     })
     .expect("test window remains open");

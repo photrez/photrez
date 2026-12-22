@@ -34,6 +34,23 @@ fn rgba_becomes_bgra_in_the_frame() {
 }
 
 #[test]
+fn a_replacing_scaled_patch_hides_the_base_tiles_under_it() {
+    let mut image = CanvasImage::from_rgba(4, 4, solid(4, 4, [9, 9, 9, 255])).expect("valid");
+    let base = super::paint_list::display_images(&image);
+    assert!(!base.is_empty(), "the base tiles paint first");
+    image
+        .push_replacing_scaled_patch(0, 0, 4, 4, 1, 1, &solid(1, 1, [255, 0, 0, 255]))
+        .expect("replacing scaled preview");
+    let painted = super::paint_list::display_images(&image);
+    assert_eq!(
+        painted.len(),
+        1,
+        "only the replacing patch paints: no base tile shows through its transparent pixels"
+    );
+    assert_eq!(painted[0].0, image.preview_patches[0].rect);
+}
+
+#[test]
 fn scaled_preview_patch_is_display_only_until_discarded() {
     let mut image = CanvasImage::from_rgba(2, 1, vec![0; 2 * 4]).expect("valid");
     image

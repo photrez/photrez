@@ -79,6 +79,64 @@ fn importing_a_raster_warms_its_display_mips(cx: &mut gpui_kit::TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_gpu_healthy_tab_switch_skips_the_cpu_composite(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| open_second_document(app, cx, &directory));
+        window.render_frame(cx);
+        content.update(cx, |app, _| app.gpu_viewport.force_healthy_for_test());
+        content.update(cx, |app, cx| {
+            app.activate_document("bounded-raster-doc", cx)
+                .expect("the first tab activates");
+        });
+        assert_eq!(
+            content.read(cx).canvas_stale_for_test(),
+            Some(true),
+            "the GPU composes the switched tab; the CPU base waits as a placeholder"
+        );
+        assert!(
+            content.read(cx).projection_key.is_none(),
+            "a stale equal-key projection cannot skip the CPU rebuild"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn adding_an_empty_layer_allocates_no_tile_bytes(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.add_empty_layer(cx);
+            let doc_id = app.active_tab_id_for_test().expect("active tab");
+            let layer_id = app
+                .sessions
+                .get(&doc_id)
+                .expect("session")
+                .loaded_document()
+                .content_snapshot()
+                .layers
+                .first()
+                .map(|layer| layer.id.clone())
+                .expect("the new layer is on top");
+            let layer = app
+                .sessions
+                .get(&doc_id)
+                .expect("session")
+                .loaded_document()
+                .document
+                .get_layer(&layer_id)
+                .expect("the new layer is seeded");
+            assert_eq!(layer.grid().tile_count(), 0);
+            assert_eq!(layer.grid().allocated_bytes(), 0);
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn opening_a_second_document_adds_a_tab_and_keeps_the_first(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

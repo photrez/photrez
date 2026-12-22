@@ -637,6 +637,8 @@ pub struct AppState {
     pub active_dialog: Option<DialogId>,
     /// The open-document loading overlay; `None` at rest.
     pub loading: Option<LoadingState>,
+    /// A background pixel job's short label; `None` at rest. Non-blocking.
+    pub heavy_op: Option<&'static str>,
     /// The New Document dialog's form; `None` until the dialog opens.
     pub new_document: Option<NewDocumentSession>,
     /// Auto-save status shown in the footer (`Saving...` / `Saved` / error).
