@@ -6,9 +6,16 @@ use gpui_kit::Context;
 use photrez_core::document::content::{BlendMode, LayerType, PtzDocumentContent, PtzLayer};
 use photrez_core::protocol::{Command, LockKind};
 use photrez_core::render::compositor::{CompositedRgba, composite_layers_with_font_data};
+use std::sync::Arc;
 
 use super::App;
 use super::canvas_input::next_layer_id;
+
+/// What a new layer starts with: explicit RGBA bytes or a blank sparse grid.
+pub(crate) enum LayerSeed {
+    Rgba(CompositedRgba),
+    Empty { width: u32, height: u32 },
+}
 
 #[cfg(test)]
 thread_local! {
@@ -174,25 +181,27 @@ impl App {
         if visible.is_empty() {
             return Err("there are no visible layers to stamp".to_string());
         }
-        let composite = self.composite_layers(&doc_id, &content, visible)?;
         let new_id = self.next_unused_layer_id(&doc_id)?;
-        self.commit_new_layer(
+        let command = Command::AddLayer {
+            id: new_id.clone(),
+            name: "Stamp Visible".to_string(),
+            width: content.width,
+            height: content.height,
+            index: 0,
+            x: None,
+            y: None,
+            layer_type: Some(LayerType::Raster),
+            shape_params: None,
+            text_data: None,
+        };
+        self.composite_and_commit(
             &doc_id,
-            &new_id,
-            composite,
-            Command::AddLayer {
-                id: new_id.clone(),
-                name: "Stamp Visible".to_string(),
-                width: content.width,
-                height: content.height,
-                index: 0,
-                x: None,
-                y: None,
-                layer_type: Some(LayerType::Raster),
-                shape_params: None,
-                text_data: None,
-            },
+            content,
+            visible,
+            new_id,
+            command,
             Some(true),
+            "Stamp Visible",
             cx,
         )?;
         cx.notify();
@@ -298,12 +307,12 @@ impl App {
                     .get(&doc_id)
                     .and_then(|session| session.loaded_document().document.get_layer(&layer.id))
                     .ok_or_else(|| ApplyFailure::rejected("a selected layer has no pixel store"))?;
-                self.seed_layer(
+                self.seed_layer_state(
                     &doc_id,
                     new_id,
                     canonical.width,
                     canonical.height,
-                    canonical.to_row_major(),
+                    canonical.current_state(),
                 )
                 .map_err(ApplyFailure::rejected)?;
                 seeded.push(new_id.clone());
@@ -504,18 +513,19 @@ impl App {
                 blend_label(&blended.blend_mode)
             ));
         }
-        let composite = self.composite_layers(&doc_id, &content, selected.clone())?;
         let new_id = self.next_unused_layer_id(&doc_id)?;
-        let ids: Vec<String> = selected.into_iter().map(|layer| layer.id).collect();
-        self.commit_new_layer(
+        let ids: Vec<String> = selected.iter().map(|layer| layer.id.clone()).collect();
+        self.composite_and_commit(
             &doc_id,
-            &new_id,
-            composite,
+            content,
+            selected,
+            new_id.clone(),
             Command::MergeSelected {
                 ids,
-                merged_id: new_id.clone(),
+                merged_id: new_id,
             },
             Some(true),
+            "Merge Layers",
             cx,
         )?;
         cx.notify();
@@ -553,17 +563,18 @@ impl App {
                 blend_label(&selected.blend_mode)
             ));
         }
-        let composite = self.composite_layers(&doc_id, &content, vec![selected.clone(), below])?;
         let new_id = self.next_unused_layer_id(&doc_id)?;
-        self.commit_new_layer(
+        self.composite_and_commit(
             &doc_id,
-            &new_id,
-            composite,
+            content,
+            vec![selected.clone(), below],
+            new_id.clone(),
             Command::MergeDown {
                 id: selected.id,
-                merged_id: new_id.clone(),
+                merged_id: new_id,
             },
             None,
+            "Merge Down",
             cx,
         )
     }
@@ -575,16 +586,16 @@ impl App {
         if content.layers.len() < 2 {
             return Err("there is nothing to flatten".to_string());
         }
-        let composite = self.composite_layers(&doc_id, &content, content.layers.clone())?;
         let new_id = self.next_unused_layer_id(&doc_id)?;
-        self.commit_new_layer(
+        let layers = content.layers.clone();
+        self.composite_and_commit(
             &doc_id,
-            &new_id,
-            composite,
-            Command::Flatten {
-                merged_id: new_id.clone(),
-            },
+            content,
+            layers,
+            new_id.clone(),
+            Command::Flatten { merged_id: new_id },
             None,
+            "Flatten Image",
             cx,
         )
     }
@@ -597,7 +608,7 @@ impl App {
             .ok_or_else(|| "loaded content is missing".to_string())
     }
 
-    fn composite_layers(
+    pub(crate) fn composite_layers(
         &self,
         doc_id: &str,
         content: &PtzDocumentContent,
@@ -629,6 +640,24 @@ impl App {
             .document
             .add_layer(layer_id, width, height, pixels)
             .map_err(|error| format!("cannot seed the new layer: {error}"))
+    }
+
+    /// Seed a layer by sharing an immutable tile state; the next edit COWs it.
+    pub(crate) fn seed_layer_state(
+        &mut self,
+        doc_id: &str,
+        layer_id: &str,
+        width: u32,
+        height: u32,
+        state: Arc<photrez_core::raster::state_node::StateNode>,
+    ) -> Result<(), String> {
+        self.sessions
+            .get_mut(doc_id)
+            .ok_or_else(|| "active session is missing".to_string())?
+            .loaded_document_mut()
+            .document
+            .add_layer_state(layer_id, width, height, state);
+        Ok(())
     }
 
     fn apply_structural(
@@ -674,29 +703,52 @@ impl App {
         }
     }
 
-    fn commit_new_layer(
+    pub(crate) fn commit_new_layer(
         &mut self,
         doc_id: &str,
         layer_id: &str,
-        composite: CompositedRgba,
+        seed: LayerSeed,
         command: Command,
         select: Option<bool>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.seed_layer(
-            doc_id,
-            layer_id,
-            composite.width,
-            composite.height,
-            composite.pixels,
-        )?;
-        if let Some(pixels) = self
-            .sessions
-            .get(doc_id)
-            .and_then(|session| session.loaded_document().document.get_layer(layer_id))
-        {
-            pixels.grid().prewarm_mips();
+        match seed {
+            LayerSeed::Rgba(composite) => {
+                self.seed_layer(
+                    doc_id,
+                    layer_id,
+                    composite.width,
+                    composite.height,
+                    composite.pixels,
+                )?;
+                if let Some(pixels) = self
+                    .sessions
+                    .get(doc_id)
+                    .and_then(|session| session.loaded_document().document.get_layer(layer_id))
+                {
+                    pixels.grid().prewarm_mips();
+                }
+            }
+            // Zero tiles: a large blank layer allocates no pixel bytes.
+            LayerSeed::Empty { width, height } => self
+                .sessions
+                .get_mut(doc_id)
+                .ok_or_else(|| "active session is missing".to_string())?
+                .loaded_document_mut()
+                .document
+                .add_empty_layer(layer_id, width, height),
         }
+        self.finish_new_layer(doc_id, layer_id, command, select, cx)
+    }
+
+    fn finish_new_layer(
+        &mut self,
+        doc_id: &str,
+        layer_id: &str,
+        command: Command,
+        select: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if let Err(error) = self.apply_structural(doc_id, command, cx) {
             // A refused command leaves no layer behind, so neither may its
             // seeded buffer: undo would otherwise restore unreachable pixels.
@@ -850,11 +902,7 @@ impl App {
             self.commit_new_layer(
                 &doc_id,
                 &id,
-                CompositedRgba {
-                    width,
-                    height,
-                    pixels: vec![0; width as usize * height as usize * 4],
-                },
+                LayerSeed::Empty { width, height },
                 Command::AddLayer {
                     id: id.clone(),
                     name,

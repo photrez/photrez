@@ -46,6 +46,36 @@ fn reg() -> Document {
 // -- Unified pixel history (DocumentCore is the sole authoritative cursor) --
 
 #[test]
+fn add_empty_layer_allocates_no_tile_bytes() {
+    let mut r = reg();
+    r.add_empty_layer("blank", 6912, 3888);
+    let layer = r.get_layer("blank").expect("layer");
+    assert_eq!((layer.width, layer.height), (6912, 3888));
+    assert_eq!(layer.grid().tile_count(), 0);
+    assert_eq!(layer.grid().allocated_bytes(), 0);
+    assert_eq!(layer.grid().mip_bytes(), 0);
+    assert!(layer.to_row_major().iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn apply_pixel_patch_prewarms_mips_for_touched_tiles_only() {
+    let mut r = reg();
+    r.add_layer("L1", 512, 512, vec![1; 512 * 512 * 4]).unwrap();
+    let _ = r.apply_pixel_patch("L1", vec![tile(0, 0, 256, 256, 9)]);
+    let grid = r.get_layer("L1").unwrap().grid();
+    assert!(
+        grid.tile_block(0, 0)
+            .is_some_and(|block| block.mip_initialized(1)),
+        "the touched tile's coarse mip is built at commit"
+    );
+    assert!(
+        grid.tile_block(1, 0)
+            .is_some_and(|block| !block.mip_initialized(1)),
+        "an untouched tile keeps its lazy mips"
+    );
+}
+
+#[test]
 fn apply_pixel_patch_moves_cursor_and_bumps_version_once() {
     let mut r = reg();
     r.add_layer("L1", 8, 8, vec![0; 8 * 8 * 4]).unwrap();

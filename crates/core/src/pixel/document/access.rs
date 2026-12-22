@@ -1,7 +1,9 @@
 use super::Document;
 use crate::document::content::{DocumentView, LayerType, PtzDocumentContent};
 use crate::raster::layer::PixelLayer;
+use crate::raster::state_node::StateNode;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 pub(super) fn validate_layer_pixels(
     width: u32,
@@ -104,6 +106,20 @@ impl Document {
         validate_layer_pixels(w, h, bytes.len())?;
         self.init_layer(layer_id, w, h, bytes);
         Ok(())
+    }
+
+    /// Seed a blank layer: zero tiles, so a 6.9K layer allocates no pixel bytes.
+    pub fn add_empty_layer(&mut self, layer_id: &str, w: u32, h: u32) {
+        self.layers
+            .insert(layer_id.to_string(), PixelLayer::new_sparse(w, h));
+        self.history.invalidate_layer(layer_id);
+    }
+
+    /// Seed a layer by sharing an existing immutable state: O(1), no byte copy.
+    pub fn add_layer_state(&mut self, layer_id: &str, w: u32, h: u32, state: Arc<StateNode>) {
+        self.layers
+            .insert(layer_id.to_string(), PixelLayer::from_state(w, h, state));
+        self.history.invalidate_layer(layer_id);
     }
 
     pub fn get_layer(&self, layer_id: &str) -> Option<&PixelLayer> {

@@ -35,6 +35,26 @@ impl PixelLayer {
         }
     }
 
+    /// A blank layer: sparse metadata only, no tile bytes.
+    pub fn new_sparse(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            current: Arc::new(StateNode::new(TileGrid::new(width, height), 0)),
+            epoch: 0,
+        }
+    }
+
+    /// A layer sharing an existing immutable state; the next edit COWs it.
+    pub fn from_state(width: u32, height: u32, state: Arc<StateNode>) -> Self {
+        Self {
+            width,
+            height,
+            current: state,
+            epoch: 0,
+        }
+    }
+
     pub fn grid(&self) -> &TileGrid {
         &self.current.grid
     }

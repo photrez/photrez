@@ -53,6 +53,7 @@ mod canvas_input;
 mod canvas_refresh;
 mod drop;
 mod edge_scroll;
+mod heavy_ops;
 mod history;
 mod layer_marquee;
 mod layer_menu;
@@ -411,6 +412,10 @@ pub struct App {
     crop_preview_test_gate: Option<futures::channel::oneshot::Receiver<()>>,
     /// Identifies the live loading overlay so stale progress watchers stop.
     loading_generation: u64,
+    /// Identifies the newest background pixel job; older completions drop.
+    heavy_op_generation: u64,
+    /// The live brush stroke merged over canonical tiles for the GPU frame.
+    stroke_preview: Option<heavy_ops::StrokePreviewGrid>,
     /// The print boundary. Production uses the native print service; tests
     /// inject a recorder so the caller is provable without a printer.
     print_backend: Arc<dyn PrintDispatch>,
@@ -650,6 +655,7 @@ impl App {
             }
             return None;
         };
+        self.preview_stroke_on_gpu_frame(&mut frame);
         let active_layer = frame.index_of(selected.as_deref());
         // A slider drag previews its value here; core stays untouched until
         // the pointer is released.

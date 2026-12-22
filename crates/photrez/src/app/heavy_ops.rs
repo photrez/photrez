@@ -1,0 +1,370 @@
+//! Background pixel jobs with stale-result guards.
+//!
+//! A job captures immutable layer states and a document version on the UI
+//! thread, computes on the background executor, and applies only when the
+//! document and layer did not move meanwhile. The busy label never blocks
+//! input, and a newer job supersedes an older one by generation.
+
+use super::*;
+use crate::input_policy::PaintTarget;
+use photrez_core::document::content::Transform2D;
+use photrez_core::document::content::{PtzDocumentContent, PtzLayer};
+use photrez_core::protocol::Command;
+use photrez_core::raster::state_node::StateNode;
+use std::sync::Arc;
+
+/// At this layer area the pixel work no longer belongs on the window thread.
+pub(crate) const HEAVY_PIXELS: u64 = 2_500_000;
+
+/// A cheap paint target: metadata plus the immutable tile state, never a
+/// full-layer copy.
+pub(crate) struct PaintSnapshot {
+    pub doc_id: String,
+    pub layer_id: String,
+    pub version: u64,
+    pub epoch: u64,
+    pub state: Arc<StateNode>,
+    pub width: u32,
+    pub height: u32,
+    pub transform: Transform2D,
+    pub lock_transparency: bool,
+}
+
+/// A finished background write: the guarded target plus its changed region.
+pub(crate) struct PaintOutcome {
+    pub doc_id: String,
+    pub layer_id: String,
+    pub version: u64,
+    pub epoch: u64,
+    pub region: (u32, u32, u32, u32),
+    pub pixels: Vec<u8>,
+}
+
+/// The live stroke merged over canonical tiles, kept across frames so only
+/// changed tiles rebuild.
+pub(crate) struct StrokePreviewGrid {
+    pub doc_id: String,
+    pub layer_id: String,
+    pub layer_epoch: u64,
+    pub grid: photrez_core::raster::state_node::TileGrid,
+}
+
+impl App {
+    /// Mark a background pixel job as the newest and show its label.
+    pub(crate) fn begin_heavy_op(&mut self, label: &'static str, cx: &mut Context<Self>) -> u64 {
+        self.heavy_op_generation = self.heavy_op_generation.wrapping_add(1);
+        self.state.update(cx, |state, cx| {
+            state.heavy_op = Some(label);
+            cx.notify();
+        });
+        self.heavy_op_generation
+    }
+
+    /// True while `generation` is the newest job; clears its busy label.
+    pub(crate) fn take_heavy_op(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+        if generation != self.heavy_op_generation {
+            return false;
+        }
+        self.state.update(cx, |state, cx| {
+            state.heavy_op = None;
+            cx.notify();
+        });
+        true
+    }
+
+    /// Capture the paint target without materializing its pixels.
+    pub(crate) fn capture_paint(
+        &self,
+        allow_locked: bool,
+        cx: &Context<Self>,
+    ) -> Result<PaintSnapshot, String> {
+        let (doc_id, layer) = self.selected_paint_layer(allow_locked, cx)?;
+        let loaded = self
+            .sessions
+            .get(&doc_id)
+            .ok_or_else(|| "active session is missing".to_string())?
+            .loaded_document();
+        let canonical = loaded
+            .document
+            .get_layer(&layer.id)
+            .ok_or_else(|| "the selected layer has no pixel store".to_string())?;
+        Ok(PaintSnapshot {
+            doc_id,
+            layer_id: layer.id.clone(),
+            version: loaded.document.history_version(),
+            epoch: canonical.epoch(),
+            state: canonical.current_state(),
+            width: canonical.width,
+            height: canonical.height,
+            transform: layer.transform.clone(),
+            lock_transparency: layer.lock_transparency.unwrap_or(false),
+        })
+    }
+
+    /// Run `work` over a captured layer in the background; its changed region
+    /// writes only if the document and layer still match.
+    pub(crate) fn spawn_paint<F>(
+        &mut self,
+        snapshot: PaintSnapshot,
+        label: &'static str,
+        work: F,
+        cx: &mut Context<Self>,
+    ) where
+        F: FnOnce(&PaintSnapshot, &[u8]) -> Option<Vec<u8>> + Send + 'static,
+    {
+        let generation = self.begin_heavy_op(label, cx);
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    let base = snapshot.state.grid.to_row_major();
+                    let filled = work(&snapshot, &base)?;
+                    let width = snapshot.width as usize;
+                    let (x, y, region_w, region_h) = super::canvas_input::tight_changed_region(
+                        &base,
+                        &filled,
+                        width,
+                        snapshot.height as usize,
+                    )?;
+                    let mut pixels = Vec::with_capacity(region_w * region_h * 4);
+                    for row in y..y + region_h {
+                        let start = (row * width + x) * 4;
+                        pixels.extend_from_slice(&filled[start..start + region_w * 4]);
+                    }
+                    Some(PaintOutcome {
+                        doc_id: snapshot.doc_id,
+                        layer_id: snapshot.layer_id,
+                        version: snapshot.version,
+                        epoch: snapshot.epoch,
+                        region: (x as u32, y as u32, region_w as u32, region_h as u32),
+                        pixels,
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.finish_paint(generation, outcome, label, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn finish_paint(
+        &mut self,
+        generation: u64,
+        outcome: Option<PaintOutcome>,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.take_heavy_op(generation, cx) {
+            return;
+        }
+        let Some(outcome) = outcome else {
+            return;
+        };
+        if self
+            .active_document
+            .as_ref()
+            .map(|active| active.doc_id.as_str())
+            != Some(outcome.doc_id.as_str())
+        {
+            return;
+        }
+        let Some(session) = self.sessions.get_mut(&outcome.doc_id) else {
+            return;
+        };
+        let document = &mut session.loaded_document_mut().document;
+        if document.history_version() != outcome.version {
+            return;
+        }
+        let Some(layer) = document.get_layer(&outcome.layer_id) else {
+            return;
+        };
+        if layer.epoch() != outcome.epoch {
+            return;
+        }
+        if document
+            .write_region(
+                &outcome.layer_id,
+                i64::from(outcome.region.0),
+                i64::from(outcome.region.1),
+                outcome.region.2 as usize,
+                outcome.region.3 as usize,
+                outcome.pixels,
+            )
+            .is_none()
+        {
+            return;
+        }
+        let _ = self.sessions.mark_history_dirty(&outcome.doc_id);
+        if let Some(session) = self.sessions.get_mut(&outcome.doc_id) {
+            session
+                .loaded_document_mut()
+                .document
+                .set_history_label(label);
+        }
+        let _ = self.refresh_after_edit(cx);
+        self.project_history(cx);
+        self.refresh_layer_thumbs(&outcome.doc_id);
+        cx.notify();
+    }
+
+    /// Paint a captured layer through a kernel: synchronously for small
+    /// layers, in the background for large ones. `work` maps `(snapshot, base)`
+    /// to the full painted buffer.
+    pub(crate) fn apply_paint_snapshot<F>(
+        &mut self,
+        snapshot: PaintSnapshot,
+        label: &'static str,
+        work: F,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&PaintSnapshot, &[u8]) -> Option<Vec<u8>> + Send + 'static,
+    {
+        let area = u64::from(snapshot.width) * u64::from(snapshot.height);
+        if area >= HEAVY_PIXELS {
+            self.spawn_paint(snapshot, label, work, cx);
+            return Ok(());
+        }
+        let base = snapshot.state.grid.to_row_major();
+        let filled = work(&snapshot, &base)
+            .ok_or_else(|| format!("{label}: the paint kernel produced nothing"))?;
+        self.apply_pixel_region(
+            PaintTarget {
+                doc_id: snapshot.doc_id,
+                layer_id: snapshot.layer_id,
+                width: snapshot.width,
+                height: snapshot.height,
+                base_pixels: base,
+            },
+            filled,
+            label,
+            cx,
+        )
+    }
+
+    /// Owned compositor input for a subset of the document's raster layers.
+    pub(crate) fn owned_composite_input(
+        document: &photrez_core::pixel::Document,
+        ids: &[String],
+    ) -> canvas_refresh::ProjectionInput {
+        let layers = ids
+            .iter()
+            .filter_map(|id| {
+                let layer = document.get_layer(id)?;
+                Some(canvas_refresh::ProjectionLayer {
+                    id: id.clone(),
+                    width: layer.width,
+                    height: layer.height,
+                    epoch: layer.epoch(),
+                    state: layer.current_state(),
+                })
+            })
+            .collect();
+        canvas_refresh::ProjectionInput { layers }
+    }
+
+    /// Composite a layer subset and commit the captured command: inline for
+    /// small documents, on the background executor for large ones, where the
+    /// commit lands only if the document version still matches.
+    #[allow(clippy::too_many_arguments)] // flat command fields mirror the call sites
+    pub(crate) fn composite_and_commit(
+        &mut self,
+        doc_id: &str,
+        content: PtzDocumentContent,
+        layers: Vec<PtzLayer>,
+        new_id: String,
+        command: Command,
+        select: Option<bool>,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let area = content.width.max(0.0) * content.height.max(0.0);
+        if area < HEAVY_PIXELS as f64 {
+            let composite = self.composite_layers(doc_id, &content, layers)?;
+            return self.commit_new_layer(
+                doc_id,
+                &new_id,
+                super::layers::LayerSeed::Rgba(composite),
+                command,
+                select,
+                cx,
+            );
+        }
+        let Some(session) = self.sessions.get(doc_id) else {
+            return Err("active session is missing".to_string());
+        };
+        let loaded = session.loaded_document();
+        let version = loaded.document.history_version();
+        let ids: Vec<String> = layers.iter().map(|layer| layer.id.clone()).collect();
+        let input = Self::owned_composite_input(&loaded.document, &ids);
+        let mut subset = content;
+        subset.layers = layers;
+        let doc_id = doc_id.to_string();
+        let generation = self.begin_heavy_op(label, cx);
+        cx.spawn(async move |this, cx| {
+            let composite = cx
+                .background_spawn(async move {
+                    photrez_core::render::compositor::composite_layers_with_font_data(
+                        &subset,
+                        &input,
+                        Some(crate::INTER),
+                    )
+                    .ok()
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.finish_composite_layers(
+                    generation, &doc_id, version, &new_id, command, select, composite, cx,
+                );
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)] // completion of one captured command
+    fn finish_composite_layers(
+        &mut self,
+        generation: u64,
+        doc_id: &str,
+        version: u64,
+        new_id: &str,
+        command: Command,
+        select: Option<bool>,
+        composite: Option<photrez_core::render::compositor::CompositedRgba>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.take_heavy_op(generation, cx) {
+            return;
+        }
+        let Some(composite) = composite else {
+            return;
+        };
+        if self
+            .active_document
+            .as_ref()
+            .map(|active| active.doc_id.as_str())
+            != Some(doc_id)
+        {
+            return;
+        }
+        let current = self
+            .sessions
+            .get(doc_id)
+            .map(|session| session.loaded_document().document.history_version());
+        if current != Some(version) {
+            return;
+        }
+        if let Err(error) = self.commit_new_layer(
+            doc_id,
+            new_id,
+            super::layers::LayerSeed::Rgba(composite),
+            command,
+            select,
+            cx,
+        ) {
+            self.show_toast(error, crate::state::ToastSeverity::Warn, cx);
+        }
+        cx.notify();
+    }
+}

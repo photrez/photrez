@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::{AppContext as _, Context, PathPromptOptions, Window};
@@ -16,6 +17,7 @@ use crate::services::document::LoadedDocument;
 use crate::services::error::ServiceError;
 use crate::services::image_files::{self, ImageFormat};
 use crate::services::print::{PrintCancellation, PrintError, PrintRequest, PrintSettings};
+use photrez_core::document::content::LayerType;
 
 /// Paper presets: (name, driver index, width mm, height mm). The index matches
 /// Windows DMPAPER values; selecting a printer's own list is still open.
@@ -1031,16 +1033,114 @@ impl App {
         self.cancel_zoom_animation();
         self.cancel_transform_drag(cx);
         self.clear_brush_anchor();
+        let label = match op {
+            photrez_core::protocol::CanvasTransform::FlipHorizontal
+            | photrez_core::protocol::CanvasTransform::FlipVertical => "Flip Canvas",
+            _ => "Rotate Canvas",
+        };
+        // A large Background remaps off the UI thread; the metadata command and
+        // history entry still run here once the bits are ready.
+        if let Some((layer_id, layer_epoch, before, version)) =
+            self.canvas_transform_snapshot(&doc_id)
+            && u64::from(before.grid.width()) * u64::from(before.grid.height())
+                >= super::heavy_ops::HEAVY_PIXELS
+        {
+            let generation = self.begin_heavy_op(label, cx);
+            cx.spawn(async move |this, cx| {
+                let after = cx
+                    .background_spawn(async move {
+                        photrez_core::pixel::Document::remap_canvas_state(&before, op)
+                    })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if !app.take_heavy_op(generation, cx) {
+                        return;
+                    }
+                    if app
+                        .active_document
+                        .as_ref()
+                        .map(|active| active.doc_id.as_str())
+                        != Some(doc_id.as_str())
+                    {
+                        return;
+                    }
+                    let current = app
+                        .sessions
+                        .get(&doc_id)
+                        .map(|session| session.loaded_document().document.history_version());
+                    if current != Some(version) {
+                        return;
+                    }
+                    if let Some(after) = after
+                        && let Some(session) = app.sessions.get_mut(&doc_id)
+                    {
+                        session
+                            .loaded_document_mut()
+                            .document
+                            .install_canvas_transform(&layer_id, layer_epoch, after);
+                    }
+                    let result = app.apply_core_command(
+                        &doc_id,
+                        photrez_core::protocol::Command::TransformCanvas { op },
+                        true,
+                        cx,
+                    );
+                    if let Err(error) = app.finish_canvas_transform(&doc_id, result, cx) {
+                        app.show_action_error(format!("Canvas: {error}"), cx);
+                    }
+                });
+            })
+            .detach();
+            return Ok(());
+        }
         let result = self.apply_core_command(
             &doc_id,
             photrez_core::protocol::Command::TransformCanvas { op },
             true,
             cx,
         );
+        self.finish_canvas_transform(&doc_id, result, cx)
+    }
+
+    /// The identity Background a canvas transform bakes, with its version.
+    fn canvas_transform_snapshot(
+        &self,
+        doc_id: &str,
+    ) -> Option<(
+        String,
+        u64,
+        Arc<photrez_core::raster::state_node::StateNode>,
+        u64,
+    )> {
+        let loaded = self.sessions.get(doc_id)?.loaded_document();
+        let content = loaded.content_snapshot();
+        let background = content.layers.iter().find(|layer| {
+            layer.is_background == Some(true)
+                && layer.layer_type == LayerType::Raster
+                && layer.width == content.width
+                && layer.height == content.height
+                && crate::app::transform_geometry::is_identity_transform(&layer.transform)
+        })?;
+        let canonical = loaded.document.get_layer(&background.id)?;
+        Some((
+            background.id.clone(),
+            canonical.epoch(),
+            canonical.current_state(),
+            loaded.document.history_version(),
+        ))
+    }
+
+    /// Drop derived views after a canvas transform and refit the camera.
+    fn finish_canvas_transform(
+        &mut self,
+        doc_id: &str,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if result.is_ok() {
-            self.viewport_cache.evict_document(&doc_id);
-            self.gpu_viewport.evict_document(&doc_id);
-            self.refresh_layer_thumbs(&doc_id);
+            self.viewport_cache.evict_document(doc_id);
+            self.gpu_viewport.evict_document(doc_id);
+            self.refresh_layer_thumbs(doc_id);
             self.refresh_smart_text_size(cx);
             if let Some(document) = self.active_document.as_mut() {
                 document.camera = None;

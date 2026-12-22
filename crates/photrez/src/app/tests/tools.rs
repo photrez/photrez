@@ -330,6 +330,89 @@ fn gradient_drag_paints_the_overlay_line(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
+/// A gradient on a large layer computes in the background and lands guarded.
+#[gpui_kit::test]
+fn a_large_gradient_runs_in_the_background_and_applies(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let before = {
+        let mut before = Vec::new();
+        cx.update_window(window.into(), |_, window, cx| {
+            content.update(cx, |app, cx| {
+                app.create_document(2048, 2048, cx).expect("blank document");
+            });
+            set_tool(&content, cx, ToolId::Gradient, 1.0);
+            window.render_frame(cx);
+            let (bounds, placement) = page(window, (2048, 2048));
+            let from = window_point(bounds, placement, (2048, 2048), 100.0, 100.0);
+            let to = window_point(bounds, placement, (2048, 2048), 1500.0, 1500.0);
+            let _ = window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: from,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            let _ = window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: to,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            let _ = window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: to,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            before = content
+                .read(cx)
+                .active_core_pixels_for_test()
+                .expect("pixels")
+                .2;
+        })
+        .expect("test window remains open");
+        before
+    };
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _, cx| {
+        let after = content
+            .read(cx)
+            .active_core_pixels_for_test()
+            .expect("pixels")
+            .2;
+        assert_ne!(before, after, "the background gradient wrote its pixels");
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .heavy_op
+                .is_none(),
+            "the busy label clears when the job lands"
+        );
+        let labels: Vec<String> = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .history
+            .iter()
+            .map(|row| row.label.clone())
+            .collect();
+        assert!(
+            labels.iter().any(|label| label == "Gradient"),
+            "the commit is labelled: {labels:?}"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// Every canvas overlay paints under one content mask equal to the canvas slot.
 #[gpui_kit::test]
 fn canvas_overlays_are_clipped_to_the_canvas_bounds(cx: &mut gpui_kit::TestAppContext) {

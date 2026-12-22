@@ -67,16 +67,16 @@ impl From<crate::crop_geometry::CropSnapshot> for CropPreviewTransform {
 /// One raster layer's immutable state; a cache keeps the same shared `Arc`
 /// while the layer's pixel epoch is unchanged, so metadata edits never copy
 /// pixels on the window thread.
-struct ProjectionLayer {
-    id: String,
-    width: u32,
-    height: u32,
-    epoch: u64,
-    state: Arc<photrez_core::raster::state_node::StateNode>,
+pub(crate) struct ProjectionLayer {
+    pub(crate) id: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) epoch: u64,
+    pub(crate) state: Arc<photrez_core::raster::state_node::StateNode>,
 }
 
-struct ProjectionInput {
-    layers: Vec<ProjectionLayer>,
+pub(crate) struct ProjectionInput {
+    pub(crate) layers: Vec<ProjectionLayer>,
 }
 
 impl ProjectionCache {
@@ -118,11 +118,11 @@ impl photrez_core::render::RenderInput for ProjectionInput {
 
 /// One projection's read of the cached layer states at a display mip level.
 /// LOD 0 is the canonical bytes, so an exact render wraps the input unchanged.
-struct LodProjectionInput<'a> {
-    inner: &'a ProjectionInput,
+pub(crate) struct LodProjectionInput<'a> {
+    pub(crate) inner: &'a ProjectionInput,
     /// Layers that project from a mip, with their chosen level. A layer not
     /// listed reads LOD 0.
-    lods: &'a [(String, u32)],
+    pub(crate) lods: &'a [(String, u32)],
 }
 
 impl photrez_core::render::RenderInput for LodProjectionInput<'_> {
@@ -167,6 +167,55 @@ fn projection_layer_lod(
     }
     let effective = scaled_scale_x.abs().max(scaled_scale_y.abs());
     crate::input_policy::preview_lod_for_scale(effective).min(viewport_lod)
+}
+
+/// Scale layer placement to display size and pick each layer's mip level.
+/// A layer that samples a mip keeps its document rectangle by growing the
+/// transform scale and adopting the mip dimensions.
+pub(crate) fn scale_content_to_display(
+    content: &mut PtzDocumentContent,
+    input: &ProjectionInput,
+    scale_x: f64,
+    scale_y: f64,
+) -> Vec<(String, u32)> {
+    let viewport_lod = crate::input_policy::preview_lod_for_scale(scale_x.max(scale_y));
+    let mut layer_lods: Vec<(String, u32)> = Vec::new();
+    for layer in &mut content.layers {
+        layer.transform.x *= scale_x;
+        layer.transform.y *= scale_y;
+        layer.transform.scale_x *= scale_x;
+        layer.transform.scale_y *= scale_y;
+        if !layer.width.is_finite() || !layer.height.is_finite() {
+            continue;
+        }
+        let Some(source) = input.layers.iter().find(|source| source.id == layer.id) else {
+            continue;
+        };
+        let adjusted = layer.basic_adjustment.as_ref().is_some_and(|adjustment| {
+            adjustment.brightness != 0.0
+                || adjustment.contrast != 0.0
+                || adjustment.saturation != 0.0
+        });
+        let lod = projection_layer_lod(
+            viewport_lod,
+            layer.transform.scale_x,
+            layer.transform.scale_y,
+            adjusted,
+        );
+        let (mip_w, mip_h) = (
+            source.state.grid.mip_width(lod),
+            source.state.grid.mip_height(lod),
+        );
+        if lod == 0 || mip_w == 0 || mip_h == 0 || layer.width <= 0.0 || layer.height <= 0.0 {
+            continue;
+        }
+        layer.transform.scale_x *= layer.width / f64::from(mip_w);
+        layer.transform.scale_y *= layer.height / f64::from(mip_h);
+        layer.width = f64::from(mip_w);
+        layer.height = f64::from(mip_h);
+        layer_lods.push((layer.id.clone(), lod));
+    }
+    layer_lods
 }
 
 /// At this size a full composite and tile rebuild no longer belong on the window
@@ -573,9 +622,6 @@ fn projection_work(
     let scaled_h = (doc_h * scale).round().max(1.0);
     let scale_x = scaled_w / doc_w;
     let scale_y = scaled_h / doc_h;
-    // A scaled-down projection may sample a display mip level; a 1:1 render
-    // (scale 1.0) always stays on the canonical LOD 0 bytes.
-    let viewport_lod = crate::input_policy::preview_lod_for_scale(scale_x.max(scale_y));
     let region = photrez_core::render::compositor::CompositeRegion {
         x: (doc_left * scale_x).floor().clamp(0.0, scaled_w - 1.0) as u32,
         y: (doc_top * scale_y).floor().clamp(0.0, scaled_h - 1.0) as u32,
@@ -588,44 +634,7 @@ fn projection_work(
     };
     content.width = scaled_w;
     content.height = scaled_h;
-    let mut layer_lods: Vec<(String, u32)> = Vec::new();
-    for layer in &mut content.layers {
-        layer.transform.x *= scale_x;
-        layer.transform.y *= scale_y;
-        layer.transform.scale_x *= scale_x;
-        layer.transform.scale_y *= scale_y;
-        if !layer.width.is_finite() || !layer.height.is_finite() {
-            continue;
-        }
-        let Some(source) = input.layers.iter().find(|source| source.id == layer.id) else {
-            continue;
-        };
-        let adjusted = layer.basic_adjustment.as_ref().is_some_and(|adjustment| {
-            adjustment.brightness != 0.0
-                || adjustment.contrast != 0.0
-                || adjustment.saturation != 0.0
-        });
-        let lod = projection_layer_lod(
-            viewport_lod,
-            layer.transform.scale_x,
-            layer.transform.scale_y,
-            adjusted,
-        );
-        let (mip_w, mip_h) = (
-            source.state.grid.mip_width(lod),
-            source.state.grid.mip_height(lod),
-        );
-        if lod == 0 || mip_w == 0 || mip_h == 0 || layer.width <= 0.0 || layer.height <= 0.0 {
-            continue;
-        }
-        // Keep the document-space rectangle: a smaller source needs the
-        // matching larger transform scale.
-        layer.transform.scale_x *= layer.width / f64::from(mip_w);
-        layer.transform.scale_y *= layer.height / f64::from(mip_h);
-        layer.width = f64::from(mip_w);
-        layer.height = f64::from(mip_h);
-        layer_lods.push((layer.id.clone(), lod));
-    }
+    let layer_lods = scale_content_to_display(&mut content, &input, scale_x, scale_y);
     let lod_input = LodProjectionInput {
         inner: &input,
         lods: &layer_lods,

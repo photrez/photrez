@@ -275,6 +275,8 @@ pub(crate) struct ShapePreviewKey {
     pub document_id: String,
     pub rect: (f64, f64, f64, f64),
     pub params: photrez_core::document::layer_params::ShapeParams,
+    /// Display scale the bitmap was rasterized at; painting stretches it back.
+    pub scale: f64,
 }
 
 /// The in-progress Shape drag: its document rect and the rasterized image.
