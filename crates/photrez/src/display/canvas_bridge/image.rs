@@ -461,6 +461,55 @@ impl CanvasImage {
         image_height: u32,
         rgba: &[u8],
     ) -> Result<(), FrameError> {
+        self.push_scaled_patch_with_replacement(
+            x,
+            y,
+            width,
+            height,
+            image_width,
+            image_height,
+            rgba,
+            false,
+        )
+    }
+
+    /// [`CanvasImage::push_scaled_patch`] whose image replaces the base pixels
+    /// under its destination, so transparent preview pixels do not reveal them.
+    #[allow(clippy::too_many_arguments)] // destination + source + image size are one placement record
+    pub fn push_replacing_scaled_patch(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        image_width: u32,
+        image_height: u32,
+        rgba: &[u8],
+    ) -> Result<(), FrameError> {
+        self.push_scaled_patch_with_replacement(
+            x,
+            y,
+            width,
+            height,
+            image_width,
+            image_height,
+            rgba,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // destination + source + image size + one flag
+    fn push_scaled_patch_with_replacement(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        image_width: u32,
+        image_height: u32,
+        rgba: &[u8],
+        replaces_base: bool,
+    ) -> Result<(), FrameError> {
         let expected = image_width as usize * image_height as usize * 4;
         if rgba.len() != expected {
             return Err(FrameError::LengthMismatch {
@@ -473,7 +522,16 @@ impl CanvasImage {
         for pixel in rgba.as_chunks::<4>().0.iter() {
             bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
         }
-        self.push_scaled_patch_bgra(x, y, width, height, image_width, image_height, bgra)
+        self.push_scaled_patch_bgra_inner(
+            x,
+            y,
+            width,
+            height,
+            image_width,
+            image_height,
+            bgra,
+            replaces_base,
+        )
     }
 
     /// [`CanvasImage::push_scaled_patch`] for a caller that already converted
@@ -488,6 +546,30 @@ impl CanvasImage {
         image_width: u32,
         image_height: u32,
         bgra: Vec<u8>,
+    ) -> Result<(), FrameError> {
+        self.push_scaled_patch_bgra_inner(
+            x,
+            y,
+            width,
+            height,
+            image_width,
+            image_height,
+            bgra,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // destination + source + image size + one flag
+    fn push_scaled_patch_bgra_inner(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        image_width: u32,
+        image_height: u32,
+        bgra: Vec<u8>,
+        replaces_base: bool,
     ) -> Result<(), FrameError> {
         if width == 0 || height == 0 || image_width == 0 || image_height == 0 {
             return Err(FrameError::ZeroDimension);
@@ -528,7 +610,7 @@ impl CanvasImage {
                 height,
             },
             image,
-            replaces_base: false,
+            replaces_base,
         });
         Ok(())
     }

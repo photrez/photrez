@@ -923,7 +923,7 @@ impl App {
         if scaled {
             active
                 .canvas
-                .push_scaled_patch(
+                .push_replacing_scaled_patch(
                     document_region.0,
                     document_region.1,
                     document_region.2,
