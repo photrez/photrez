@@ -115,7 +115,23 @@ impl App {
         if self.sessions.get(doc_id).is_none() {
             return Err("that document is not open".to_string());
         }
-        let canvas = self.composite_for(doc_id)?;
+        // A healthy GPU viewport composes the switched tab next frame, so the
+        // CPU base stays a placeholder until a refusal asks for it.
+        let gpu_healthy = self.gpu_viewport.healthy();
+        let canvas = if gpu_healthy {
+            let content = self
+                .sessions
+                .get(doc_id)
+                .ok_or_else(|| "that document is not open".to_string())?
+                .loaded_document()
+                .content_snapshot();
+            CanvasImage::placeholder(
+                content.width.max(1.0) as u32,
+                content.height.max(1.0) as u32,
+            )
+        } else {
+            self.composite_for(doc_id)?
+        };
         self.clear_navigator_preview();
         self.cancel_zoom_animation();
         self.cancel_canvas_gesture(cx);
@@ -137,7 +153,7 @@ impl App {
         let retired = self.active_document.replace(super::ActiveDocument {
             doc_id: doc_id.to_string(),
             canvas,
-            canvas_stale: false,
+            canvas_stale: gpu_healthy,
             camera,
         });
         if let Some(retired) = retired {

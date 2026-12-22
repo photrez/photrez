@@ -181,6 +181,46 @@ where
     })
 }
 
+/// Below this many bytes one band is cheaper than a thread split.
+const PARALLEL_ROWS_MIN_BYTES: usize = 64 * 1024;
+
+/// Run `work` on disjoint row bands of `data` across the bounded worker count.
+/// Each band gets its first absolute row and its own byte slice, so writes
+/// never overlap; results return in row order.
+pub fn map_row_bands<R, F>(data: &mut [u8], row_bytes: usize, work: F) -> Vec<R>
+where
+    R: Send,
+    F: Fn(usize, &mut [u8]) -> R + Sync,
+{
+    if row_bytes == 0 || data.len() < row_bytes {
+        return Vec::new();
+    }
+    let rows = data.len() / row_bytes;
+    let workers = bounded_workers().min(rows).max(1);
+    if workers == 1 || data.len() < PARALLEL_ROWS_MIN_BYTES {
+        return vec![work(0, data)];
+    }
+    let band_rows = rows.div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = data
+            .chunks_mut(band_rows * row_bytes)
+            .enumerate()
+            .map(|(index, band)| {
+                let work = &work;
+                let first_row = index * band_rows;
+                scope.spawn(move || work(first_row, band))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| match handle.join() {
+                Ok(result) => result,
+                Err(payload) => std::panic::resume_unwind(payload),
+            })
+            .collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,5 +259,41 @@ mod tests {
         let pool = WorkerPool::with_workers(1);
         let out: Vec<u32> = pool.map(Vec::new(), |value| value);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn map_row_bands_writes_disjoint_rows_and_keeps_row_order() {
+        let row_bytes = 1024;
+        let rows = 1024;
+        let mut data = vec![0u8; row_bytes * rows];
+        let starts = map_row_bands(&mut data, row_bytes, |first_row, band| {
+            for row in band.chunks_mut(row_bytes) {
+                row.fill((first_row % 251) as u8);
+            }
+            first_row
+        });
+        assert_eq!(starts.first(), Some(&0));
+        assert!(starts.windows(2).all(|pair| pair[0] < pair[1]));
+        for (index, start) in starts.iter().enumerate() {
+            let end = starts.get(index + 1).copied().unwrap_or(rows);
+            for row in *start..end {
+                assert_eq!(
+                    data[row * row_bytes],
+                    (start % 251) as u8,
+                    "row {row} belongs to the band starting at {start}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn map_row_bands_runs_small_data_in_one_band() {
+        let mut data = vec![0u8; 16];
+        let starts = map_row_bands(&mut data, 4, |first_row, band| {
+            band.fill((first_row + 1) as u8);
+            first_row
+        });
+        assert_eq!(starts, vec![0]);
+        assert!(data.iter().all(|byte| *byte == 1));
     }
 }

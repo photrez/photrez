@@ -31,6 +31,25 @@ pub const MAX_GLYPH_FONT_PX: f32 = 4096.0;
 /// one-pixel other axis, and its doubled pad must stay inside `u32`.
 const MAX_STROKE_PAD: f32 = (MAX_TEXT_BITMAP_BYTES / 8) as f32;
 
+#[cfg(test)]
+thread_local! {
+    #[allow(
+        clippy::missing_const_for_thread_local,
+        reason = "the initializer already uses a const block"
+    )]
+    static RASTERIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn rasterize_calls() -> usize {
+    RASTERIZE_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_rasterize_calls() {
+    RASTERIZE_CALLS.with(|calls| calls.set(0));
+}
+
 fn text_bitmap_bytes(width: u32, height: u32) -> Option<usize> {
     (width as usize)
         .checked_mul(height as usize)
@@ -133,6 +152,8 @@ pub(crate) fn rasterize_text(
     font_data: Option<&[u8]>,
     scale: f64,
 ) -> Result<RasterizedText, TextError> {
+    #[cfg(test)]
+    RASTERIZE_CALLS.with(|calls| calls.set(calls.get() + 1));
     if !scale.is_finite()
         || scale <= 0.0
         || !data.font_size.is_finite()
@@ -820,6 +841,54 @@ mod tests {
             color: "#000000".to_owned(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_dimension_bound_covers_every_rasterized_bitmap() {
+        let cases = [
+            "multiline_left",
+            "multiline_center",
+            "multiline_right",
+            "letter_spacing",
+            "bold700",
+            "italic",
+            "underline",
+            "strikethrough",
+            "area_wrap",
+        ];
+        for name in cases {
+            let (data, scale) = advanced_params(name);
+            if scale != 1.0 {
+                continue;
+            }
+            let bitmap =
+                rasterize_text(&data, Some(TEST_FONT), scale).expect("reference text rasterizes");
+            let (bound_w, bound_h) =
+                text_bitmap_dimensions_bound(&data, Some(TEST_FONT)).expect("bound");
+            assert!(
+                bound_w >= bitmap.width && bound_h >= bitmap.height,
+                "{name}: bound {bound_w}x{bound_h} must cover {}x{}",
+                bitmap.width,
+                bitmap.height
+            );
+        }
+        let mut stroked = base_text();
+        stroked.content = "Ag".to_owned();
+        stroked.stroke = photrez_document::layer_params::TextStroke {
+            width: 8.0,
+            color: "#000000".to_owned(),
+            align: Some(TextStrokeAlign::Outside),
+        };
+        let bitmap =
+            rasterize_text(&stroked, Some(TEST_FONT), 1.0).expect("stroked text rasterizes");
+        let (bound_w, bound_h) =
+            text_bitmap_dimensions_bound(&stroked, Some(TEST_FONT)).expect("bound");
+        assert!(
+            bound_w >= bitmap.width && bound_h >= bitmap.height,
+            "stroked: bound {bound_w}x{bound_h} must cover {}x{}",
+            bitmap.width,
+            bitmap.height
+        );
     }
 
     fn advanced_params(name: &str) -> (TextData, f64) {
@@ -2085,6 +2154,57 @@ pub fn layout_text_scaled(
         });
     }
     Some(lines)
+}
+
+/// An upper bound on the rasterized bitmap size, from layout alone.
+///
+/// Callers use it to skip rasterization of layers outside a composite region.
+/// It over-estimates (ink measurement is the exact step) but never
+/// under-estimates: it covers the padding, the stroke pad on both sides and the
+/// font-size reserves the ink pass can add.
+pub(crate) fn text_bitmap_dimensions_bound(
+    data: &TextData,
+    font_data: Option<&[u8]>,
+) -> Option<(u32, u32)> {
+    let lines = layout_text_scaled(data, font_data, 1.0)?;
+    if lines.is_empty() {
+        return None;
+    }
+    let font_px = data.font_size as f32;
+    let line_height_px = (data.line_height * data.font_size) as f32;
+    let mut layout_width = lines
+        .iter()
+        .filter_map(|line| line.carets.last())
+        .map(|(_, x)| *x)
+        .fold(0.0f32, f32::max);
+    if data.box_mode == TextBoxMode::Area {
+        layout_width = layout_width.max((data.box_width as f32).max(1.0));
+    }
+    let stroke_pad = if data.stroke.width.is_finite() && data.stroke.width > 0.0 {
+        data.stroke.width as f32
+    } else {
+        0.0
+    };
+    let mut width = (layout_width
+        + 4.0 * PADDING
+        + 2.0 * stroke_pad
+        + 3.0 * font_px.ceil()
+        + font_px.max(8.0)
+        + 4.0)
+        .ceil()
+        .max(1.0) as u32;
+    let mut height = ((lines.len() as f32 - 1.0) * line_height_px
+        + line_height_px.max(font_px * 1.25)
+        + 2.0 * PADDING
+        + 2.0 * stroke_pad
+        + 2.0)
+        .ceil()
+        .max(1.0) as u32;
+    if data.box_mode == TextBoxMode::Area {
+        width = width.min((data.box_width.ceil()).max(1.0) as u32);
+        height = height.min((data.box_height.ceil()).max(1.0) as u32);
+    }
+    Some((width, height))
 }
 
 /// Display text plus a display-byte to source-byte map for the uppercase transform.

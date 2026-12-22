@@ -293,14 +293,16 @@ impl App {
             });
         }
         overlay.shape_preview = self.shape_preview_cache.as_ref().map(|(key, image)| {
-            // Place the padded raster at its own size, not the gesture rect.
+            // Place the padded raster at its own size, not the gesture rect; the
+            // bitmap may be display-scaled, so map it back to document units.
             let size = image.size(0);
+            let scale = key.scale.max(f64::MIN_POSITIVE);
             crate::display::canvas_bridge::ShapePreview {
                 rect: (
                     key.rect.0,
                     key.rect.1,
-                    f64::from(size.width.0),
-                    f64::from(size.height.0),
+                    f64::from(size.width.0) / scale,
+                    f64::from(size.height.0) / scale,
                 ),
                 image: image.clone(),
             }
@@ -482,6 +484,19 @@ impl App {
             .map(|document| document.canvas.dimensions())
     }
 
+    /// The display scale a Shape drag preview rasterizes at, never above 1:1.
+    fn shape_preview_scale(&self) -> f64 {
+        let Some((doc_w, doc_h)) = self.active_canvas_dimensions() else {
+            return 1.0;
+        };
+        let scale = crate::app::canvas_input::display_scale_unclamped(
+            &self.canvas_bounds,
+            (doc_w, doc_h),
+            self.active_camera(),
+        );
+        scale.clamp(0.05, 1.0)
+    }
+
     /// The brush ring in document space, or `None` when no ring may show.
     pub(crate) fn brush_cursor_shape(&self, cx: &Context<Self>) -> Option<BrushCursor> {
         if self.pan.is_some()
@@ -563,7 +578,7 @@ impl App {
             crosshair: cursor.crosshair,
         })
     }
-    /// Rasterize the pending Shape drag once per rect/params change; replaced images retire.
+    /// Rasterize the pending Shape drag once per rect/params/scale change; replaced images retire.
     pub(crate) fn refresh_shape_preview(&mut self, cx: &Context<Self>) {
         let Some(pending) = self
             .pending_gesture
@@ -587,6 +602,7 @@ impl App {
                 .unwrap_or_default(),
             rect,
             params: self.shape_params_for_rect(rect, cx),
+            scale: self.shape_preview_scale(),
         };
         if self
             .shape_preview_cache
@@ -595,11 +611,10 @@ impl App {
         {
             return;
         }
-        let image = photrez_core::render::rasterize_shape_preview(&key.params).and_then(
-            |(width, height, rgba)| {
+        let image = photrez_core::render::rasterize_shape_preview_scaled(&key.params, key.scale)
+            .and_then(|(width, height, rgba)| {
                 crate::display::canvas_bridge::render_image_from_rgba(width, height, &rgba)
-            },
-        );
+            });
         if let Some((_, replaced)) = self.shape_preview_cache.take() {
             self.retired_textures.push(replaced);
         }

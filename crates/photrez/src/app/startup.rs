@@ -463,6 +463,8 @@ impl App {
             #[cfg(test)]
             crop_preview_test_gate: None,
             loading_generation: 0,
+            heavy_op_generation: 0,
+            stroke_preview: None,
             print_backend: Arc::new(PrintService::default()),
             pending_window_close: false,
             pending_close: None,

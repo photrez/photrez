@@ -50,6 +50,17 @@ pub fn rasterize_shape_preview(
         .map(|bitmap| (bitmap.width, bitmap.height, bitmap.pixels))
 }
 
+/// [`rasterize_shape_preview`] at a display scale, for drag previews: the
+/// caller paints the smaller bitmap stretched over the document rectangle.
+pub fn rasterize_shape_preview_scaled(
+    params: &photrez_document::layer_params::ShapeParams,
+    scale: f64,
+) -> Option<(u32, u32, Vec<u8>)> {
+    shape::rasterize_shape_scaled(params, scale)
+        .ok()
+        .map(|bitmap| (bitmap.width, bitmap.height, bitmap.pixels))
+}
+
 /// Rasterize a full-canvas gradient for the headless paint operation.
 pub fn rasterize_gradient_preview(
     width: f64,

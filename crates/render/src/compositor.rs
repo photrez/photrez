@@ -441,17 +441,32 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
             });
             continue;
         }
-        let exact_offsets = if is_exact_axis_aligned(&layer.transform) {
-            match (
-                integer_offset(layer.transform.x),
-                integer_offset(layer.transform.y),
+        // Shape and Text sources rasterize their whole bitmap; reject by cheap
+        // bounds before paying for pixels outside the requested region.
+        if matches!(layer.layer_type, LayerType::Shape | LayerType::Text)
+            && let Some((candidate_width, candidate_height)) =
+                cheap_source_dimensions(layer, font_data)
+        {
+            let exact_offsets = exact_layer_offsets(&layer.transform);
+            let bounds = exact_offsets.is_none().then(|| {
+                transformed_bounds(
+                    candidate_width as usize,
+                    candidate_height as usize,
+                    &layer.transform,
+                )
+            });
+            let bounds = bounds.flatten();
+            if !layer_intersects_region(
+                candidate_width,
+                candidate_height,
+                region,
+                exact_offsets,
+                bounds,
             ) {
-                (Some(x), Some(y)) => Some((x, y)),
-                _ => None,
+                continue;
             }
-        } else {
-            None
-        };
+        }
+        let exact_offsets = exact_layer_offsets(&layer.transform);
         let (width, height, source) = layer_source(layer, pixels, font_data)?;
         if width == 0 && height == 0 {
             continue;
@@ -558,6 +573,32 @@ fn rows_crop<'l>(
         );
     }
     Some((width, Cow::Owned(crop)))
+}
+
+fn exact_layer_offsets(transform: &Transform2D) -> Option<(i64, i64)> {
+    if !is_exact_axis_aligned(transform) {
+        return None;
+    }
+    match (integer_offset(transform.x), integer_offset(transform.y)) {
+        (Some(x), Some(y)) => Some((x, y)),
+        _ => None,
+    }
+}
+
+/// The bitmap size a Shape/Text source will rasterize to, when it is known
+/// without allocating pixels: exact for Shape, an upper bound for Text.
+fn cheap_source_dimensions(layer: &PtzLayer, font_data: Option<&[u8]>) -> Option<(u32, u32)> {
+    match layer.layer_type {
+        LayerType::Shape => shape::shape_bitmap_dimensions(layer.shape_params.as_ref()?).ok(),
+        LayerType::Text => {
+            let data = layer.text_data.as_ref()?;
+            if data.content.is_empty() {
+                return Some((1, 1));
+            }
+            text::text_bitmap_dimensions_bound(data, font_data)
+        }
+        _ => None,
+    }
 }
 
 fn layer_source<'a>(

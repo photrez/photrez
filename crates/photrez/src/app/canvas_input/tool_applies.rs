@@ -481,8 +481,8 @@ impl App {
         shift: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let target = self
-            .active_paint_target(false, cx)
+        let snapshot = self
+            .capture_paint(false, cx)
             .map_err(|error| format!("Gradient: {error}"))?;
         let end = if shift {
             snap_angle_45(start, end)
@@ -510,65 +510,67 @@ impl App {
         let local_start = crate::app::transform_geometry::document_to_layer_local(
             start.0,
             start.1,
-            &target.transform,
-            f64::from(target.width),
-            f64::from(target.height),
+            &snapshot.transform,
+            f64::from(snapshot.width),
+            f64::from(snapshot.height),
         );
         let local_end = crate::app::transform_geometry::document_to_layer_local(
             end.0,
             end.1,
-            &target.transform,
-            f64::from(target.width),
-            f64::from(target.height),
+            &snapshot.transform,
+            f64::from(snapshot.width),
+            f64::from(snapshot.height),
         );
         let selection_fill = self.selection_fill_mask(
             cx,
-            &target.transform,
-            f64::from(target.width),
-            f64::from(target.height),
+            &snapshot.transform,
+            f64::from(snapshot.width),
+            f64::from(snapshot.height),
         );
         let (has_mask, mx, my, mw, mh, shape, inverted) = selection_fill
             .as_ref()
             .map_or((false, 0, 0, 0, 0, 0, false), SelectionFill::kernel_mask);
-        let mut filled = photrez_core::raster::kernel::gradient_fill(
-            &target.base_pixels,
-            target.width,
-            target.height,
-            u32::from(radial),
-            local_start.x,
-            local_start.y,
-            local_end.x,
-            local_end.y,
-            &[0.0, 1.0],
-            &[
-                from[0], from[1], from[2], from[3], to[0], to[1], to[2], to[3],
-            ],
-            has_mask,
-            mx,
-            my,
-            mw,
-            mh,
-            shape,
-            inverted,
-        );
-        if let Some(fill) = &selection_fill {
-            fill.apply_exact(
-                &target.base_pixels,
-                &mut filled,
-                target.width,
-                target.height,
-            );
-        }
-        if target.lock_transparency {
-            preserve_locked_alpha(&target.base_pixels, &mut filled);
-        }
-        self.apply_pixel_region(target, filled, "Gradient", cx)
+        self.apply_paint_snapshot(
+            snapshot,
+            "Gradient",
+            move |snapshot, base| {
+                let mut filled = photrez_core::raster::kernel::gradient_fill(
+                    base,
+                    snapshot.width,
+                    snapshot.height,
+                    u32::from(radial),
+                    local_start.x,
+                    local_start.y,
+                    local_end.x,
+                    local_end.y,
+                    &[0.0, 1.0],
+                    &[
+                        from[0], from[1], from[2], from[3], to[0], to[1], to[2], to[3],
+                    ],
+                    has_mask,
+                    mx,
+                    my,
+                    mw,
+                    mh,
+                    shape,
+                    inverted,
+                );
+                if let Some(fill) = &selection_fill {
+                    fill.apply_exact(base, &mut filled, snapshot.width, snapshot.height);
+                }
+                if snapshot.lock_transparency {
+                    preserve_locked_alpha(base, &mut filled);
+                }
+                Some(filled)
+            },
+            cx,
+        )
     }
 
     pub(crate) fn fill_bucket(&mut self, x: f64, y: f64, cx: &mut Context<Self>) {
         let result = (|| {
-            let target = self
-                .active_paint_target(false, cx)
+            let snapshot = self
+                .capture_paint(false, cx)
                 .map_err(|error| format!("Fill: {error}"))?;
             let (color, tolerance, contiguous) = {
                 let state = self.state.read(cx);
@@ -580,23 +582,23 @@ impl App {
             };
             let selection_fill = self.selection_fill_mask(
                 cx,
-                &target.transform,
-                f64::from(target.width),
-                f64::from(target.height),
+                &snapshot.transform,
+                f64::from(snapshot.width),
+                f64::from(snapshot.height),
             );
             let local = crate::app::transform_geometry::document_to_layer_local(
                 x,
                 y,
-                &target.transform,
-                f64::from(target.width),
-                f64::from(target.height),
+                &snapshot.transform,
+                f64::from(snapshot.width),
+                f64::from(snapshot.height),
             );
             if !local.x.is_finite()
                 || !local.y.is_finite()
                 || local.x < 0.0
                 || local.y < 0.0
-                || local.x >= f64::from(target.width)
-                || local.y >= f64::from(target.height)
+                || local.x >= f64::from(snapshot.width)
+                || local.y >= f64::from(snapshot.height)
             {
                 return Ok(());
             }
@@ -609,31 +611,37 @@ impl App {
                 self.show_warning_once(message, cx);
                 return Ok(());
             }
-            // Exact membership both admits the seed and blocks traversal.
-            let allowed = |x: i32, y: i32| {
-                selection_fill
-                    .as_ref()
-                    .is_none_or(|fill| fill.coverage.covers(x, y))
-            };
-            let filled = photrez_core::raster::kernel::flood_fill_masked(
-                &target.base_pixels,
-                target.width,
-                target.height,
-                sx,
-                sy,
-                color[0] as u32,
-                color[1] as u32,
-                color[2] as u32,
-                color[3] as u32,
-                tolerance,
-                allowed,
-                contiguous,
-            );
-            let mut filled = filled;
-            if target.lock_transparency {
-                preserve_locked_alpha(&target.base_pixels, &mut filled);
-            }
-            self.apply_pixel_region(target, filled, "Fill", cx)
+            self.apply_paint_snapshot(
+                snapshot,
+                "Fill",
+                move |snapshot, base| {
+                    // Exact membership both admits the seed and blocks traversal.
+                    let allowed = |x: i32, y: i32| {
+                        selection_fill
+                            .as_ref()
+                            .is_none_or(|fill| fill.coverage.covers(x, y))
+                    };
+                    let mut filled = photrez_core::raster::kernel::flood_fill_masked(
+                        base,
+                        snapshot.width,
+                        snapshot.height,
+                        sx,
+                        sy,
+                        color[0] as u32,
+                        color[1] as u32,
+                        color[2] as u32,
+                        color[3] as u32,
+                        tolerance,
+                        allowed,
+                        contiguous,
+                    );
+                    if snapshot.lock_transparency {
+                        preserve_locked_alpha(base, &mut filled);
+                    }
+                    Some(filled)
+                },
+                cx,
+            )
         })();
         if let Err(error) = result {
             self.show_action_error(error, cx);
@@ -667,58 +675,57 @@ impl App {
                     state.bg_color
                 }
             };
-            let target = self
-                .active_paint_target(false, cx)
+            let snapshot = self
+                .capture_paint(false, cx)
                 .map_err(|error| format!("Fill: {error}"))?;
             let selection_fill = self.selection_fill_mask(
                 cx,
-                &target.transform,
-                f64::from(target.width),
-                f64::from(target.height),
+                &snapshot.transform,
+                f64::from(snapshot.width),
+                f64::from(snapshot.height),
             );
             let (has_mask, mx, my, mw, mh, shape, inverted) = selection_fill
                 .as_ref()
                 .map_or((false, 0, 0, 0, 0, 0, false), SelectionFill::kernel_mask);
-            // A constant two-stop gradient paints the mask with one solid colour.
-            let mut filled = photrez_core::raster::kernel::gradient_fill(
-                &target.base_pixels,
-                target.width,
-                target.height,
-                0,
-                0.0,
-                0.0,
-                f64::from(target.width),
-                0.0,
-                &[0.0, 1.0],
-                &[
-                    color[0], color[1], color[2], color[3], color[0], color[1], color[2], color[3],
-                ],
-                has_mask,
-                mx,
-                my,
-                mw,
-                mh,
-                shape,
-                inverted,
-            );
-            if let Some(fill) = &selection_fill {
-                fill.apply_exact(
-                    &target.base_pixels,
-                    &mut filled,
-                    target.width,
-                    target.height,
-                );
-            }
-            if target.lock_transparency {
-                preserve_locked_alpha(&target.base_pixels, &mut filled);
-            }
-            self.apply_pixel_region(
-                target,
-                filled,
-                if foreground {
-                    "Fill Foreground"
-                } else {
-                    "Fill Background"
+            let label = if foreground {
+                "Fill Foreground"
+            } else {
+                "Fill Background"
+            };
+            self.apply_paint_snapshot(
+                snapshot,
+                label,
+                move |snapshot, base| {
+                    // A constant two-stop gradient paints the mask with one solid colour.
+                    let mut filled = photrez_core::raster::kernel::gradient_fill(
+                        base,
+                        snapshot.width,
+                        snapshot.height,
+                        0,
+                        0.0,
+                        0.0,
+                        f64::from(snapshot.width),
+                        0.0,
+                        &[0.0, 1.0],
+                        &[
+                            color[0], color[1], color[2], color[3], color[0], color[1], color[2],
+                            color[3],
+                        ],
+                        has_mask,
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        shape,
+                        inverted,
+                    );
+                    if let Some(fill) = &selection_fill {
+                        fill.apply_exact(base, &mut filled, snapshot.width, snapshot.height);
+                    }
+                    if snapshot.lock_transparency {
+                        preserve_locked_alpha(base, &mut filled);
+                    }
+                    Some(filled)
                 },
                 cx,
             )
@@ -774,7 +781,7 @@ impl App {
         cx.notify();
     }
 
-    pub(super) fn apply_pixel_region(
+    pub(crate) fn apply_pixel_region(
         &mut self,
         target: PaintTarget,
         filled: Vec<u8>,
@@ -848,7 +855,7 @@ pub(super) fn preserve_locked_alpha(base: &[u8], painted: &mut [u8]) {
 }
 
 /// The tight bounding box of pixels that differ, as (x, y, width, height).
-fn tight_changed_region(
+pub(crate) fn tight_changed_region(
     base: &[u8],
     filled: &[u8],
     width: usize,

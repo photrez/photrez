@@ -56,6 +56,22 @@ impl Document {
             .history
             .apply_pixel_patch(layer_id, before_arc, after_arc);
         let epoch_after = layer.bump_epoch();
+        // The GPU streams coarse mips of freshly committed tiles; build them
+        // here, off the frame budget, the same way `write_region` does.
+        let (mut tx0, mut ty0, mut tx1, mut ty1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+        for patch in &after {
+            let x0 = patch.x as u32 / 256;
+            let y0 = patch.y as u32 / 256;
+            let x1 = (patch.x as u32 + patch.w as u32 - 1) / 256;
+            let y1 = (patch.y as u32 + patch.h as u32 - 1) / 256;
+            tx0 = tx0.min(x0);
+            ty0 = ty0.min(y0);
+            tx1 = tx1.max(x1);
+            ty1 = ty1.max(y1);
+        }
+        if tx0 <= tx1 && ty0 <= ty1 {
+            layer.grid().prewarm_mips_region(tx0..tx1 + 1, ty0..ty1 + 1);
+        }
         Some((after, epoch_after, version))
     }
 

@@ -649,6 +649,15 @@ impl CanvasImage {
         })
     }
 
+    /// How many display-only preview patches are currently pushed.
+    #[cfg(test)]
+    pub(crate) fn scaled_preview_count(&self) -> usize {
+        self.preview_patches
+            .iter()
+            .filter(|patch| !patch_covers_its_rect(patch))
+            .count()
+    }
+
     /// Discards every scaled preview overlay and returns its textures for
     /// `Window::drop_image`. Call this before pushing the exact final tiles.
     #[must_use = "the retired textures must be dropped with Window::drop_image"]

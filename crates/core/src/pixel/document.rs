@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::engine::DocumentCore;
+use crate::protocol::CanvasTransform;
 use crate::raster::layer::PixelLayer;
 use crate::raster::state_node::{RegionChange, StateNode};
 use crate::raster::tile::TilePatch;
@@ -43,6 +44,9 @@ pub struct Document {
     /// stored as `EntryPayload::Pixel` entries here, holding the same
     /// `Arc<StateNode>` allocations the layers re-anchor to.
     pub(crate) history: DocumentCore,
+    /// A Background remap computed off the UI thread, consumed by the next
+    /// canvas transform bake when its layer, layer epoch and size still match.
+    prepared_canvas_transform: Option<(String, u64, Arc<StateNode>)>,
 }
 
 impl Default for Document {
@@ -56,6 +60,7 @@ impl Document {
         Self {
             layers: HashMap::new(),
             history: DocumentCore::new(),
+            prepared_canvas_transform: None,
         }
     }
 
@@ -378,12 +383,32 @@ impl Document {
             return;
         }
         let before = px.current_state();
-        let source = before.to_row_major();
-        let (new_width, new_height, remapped) =
-            crate::engine::canvas_transform::remap_pixels(&source, width, height, plan.op);
-        let grid =
-            crate::raster::state_node::TileGrid::from_row_major(new_width, new_height, &remapped);
-        let after = Arc::new(StateNode::new(grid, epoch));
+        let (expected_width, expected_height) = match plan.op {
+            CanvasTransform::Rotate90Cw | CanvasTransform::Rotate90Ccw => (height, width),
+            _ => (width, height),
+        };
+        // A host may have remapped this exact state in the background already.
+        let prepared =
+            self.prepared_canvas_transform
+                .take()
+                .filter(|(layer_id, layer_epoch, after)| {
+                    layer_id == &plan.layer_id
+                        && *layer_epoch == epoch
+                        && after.grid.width() == expected_width
+                        && after.grid.height() == expected_height
+                });
+        let after = match prepared {
+            Some((_, _, after)) => after,
+            None => {
+                let source = before.to_row_major();
+                let (new_width, new_height, remapped) =
+                    crate::engine::canvas_transform::remap_pixels(&source, width, height, plan.op);
+                let grid = crate::raster::state_node::TileGrid::from_row_major(
+                    new_width, new_height, &remapped,
+                );
+                Arc::new(StateNode::new(grid, epoch))
+            }
+        };
         if let Some(layer) = self.layers.get_mut(&plan.layer_id) {
             layer.set_current(after.clone());
             layer.bump_epoch();
@@ -399,6 +424,32 @@ impl Document {
                 after,
             }],
         );
+    }
+
+    /// Remap one immutable Background state for a canvas rotate/flip, off the
+    /// UI thread. The result is installed with [`Self::install_canvas_transform`].
+    pub fn remap_canvas_state(before: &StateNode, op: CanvasTransform) -> Option<Arc<StateNode>> {
+        let (width, height) = (before.grid.width(), before.grid.height());
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let source = before.to_row_major();
+        let (new_width, new_height, remapped) =
+            crate::engine::canvas_transform::remap_pixels(&source, width, height, op);
+        let grid =
+            crate::raster::state_node::TileGrid::from_row_major(new_width, new_height, &remapped);
+        grid.prewarm_mips();
+        Some(Arc::new(StateNode::new(grid, before.epoch)))
+    }
+
+    /// Hand a background remap to the next canvas transform bake.
+    pub fn install_canvas_transform(
+        &mut self,
+        layer_id: &str,
+        layer_epoch: u64,
+        after: Arc<StateNode>,
+    ) {
+        self.prepared_canvas_transform = Some((layer_id.to_string(), layer_epoch, after));
     }
 
     /// Re-anchor the layer to a replayed state and bump its epoch. A layer with
