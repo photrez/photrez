@@ -543,7 +543,9 @@ fn eyedropper_samples_the_non_first_pixel_without_mutation(cx: &mut gpui_kit::Te
 }
 
 #[gpui_kit::test]
-fn zero_size_selection_and_crop_normalize_to_one_pixel(cx: &mut gpui_kit::TestAppContext) {
+fn zero_size_selection_click_deselects_and_crop_normalizes_to_one_pixel(
+    cx: &mut gpui_kit::TestAppContext,
+) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
@@ -553,13 +555,9 @@ fn zero_size_selection_and_crop_normalize_to_one_pixel(cx: &mut gpui_kit::TestAp
         set_tool(&content, cx, ToolId::Selection, 1.0);
         window.render_frame(cx);
         click_doc(window, doc, (0.5, 0.5), cx);
-        let selection = content
-            .read(cx)
-            .active_core_selection_for_test()
-            .expect("a zero-size click still sets a selection");
         assert!(
-            selection.width >= 1.0 && selection.height >= 1.0,
-            "zero-size selection must normalize to one pixel"
+            content.read(cx).active_core_selection_for_test().is_none(),
+            "a plain click is a deselect, not an invisible 1x1 selection"
         );
 
         set_tool(&content, cx, ToolId::Crop, 1.0);

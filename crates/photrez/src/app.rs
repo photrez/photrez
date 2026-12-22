@@ -481,6 +481,7 @@ pub struct App {
     measurement: measurement::InputMeasurement,
     /// A non-brush pointer drag waiting for pointer-up.
     pending_gesture: Option<crate::input_policy::PendingGesture>,
+    panels_at_press: Option<select::OpenPanelsAtPress>,
     /// Held for the window's lifetime: dropping a subscription cancels it.
     _window_watch: Vec<Subscription>,
     /// Full-document composites performed for this window.
@@ -541,6 +542,20 @@ fn register_guarded_action<A: gpui_kit::Action>(
     register_global_action::<A>(cx, move |app, action, cx| {
         if app.shortcut_input_blocked(cx) {
             // An unhandled chord must reach the focused editor's key listener.
+            cx.propagate();
+            return;
+        }
+        handler(app, action, cx);
+    });
+}
+
+/// A window-global shortcut that stands down while a modal or loading window owns input.
+fn register_modal_guarded_action<A: gpui_kit::Action>(
+    cx: &mut Context<App>,
+    handler: fn(&mut App, &A, &mut Context<App>),
+) {
+    register_global_action::<A>(cx, move |app, action, cx| {
+        if app.modal_input_active(cx) {
             cx.propagate();
             return;
         }

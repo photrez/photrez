@@ -28,6 +28,8 @@ impl App {
             active_tool,
             stroke_popover,
             text_stroke_popover,
+            open_menu,
+            selection_flyout,
         ) = {
             let state = self.state.read(cx);
             (
@@ -39,8 +41,18 @@ impl App {
                 state.active_tool,
                 state.stroke_popover_open,
                 state.text_stroke_popover_open,
+                state.open_menu.is_some(),
+                state.selection_flyout_open,
             )
         };
+        if open_menu || selection_flyout {
+            self.state.update(cx, |state, _| {
+                state.open_menu = None;
+                state.selection_flyout_open = false;
+            });
+            cx.notify();
+            return;
+        }
         if brush_menu {
             self.close_brush_menu(cx);
             return;

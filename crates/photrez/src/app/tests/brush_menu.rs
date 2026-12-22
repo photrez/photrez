@@ -1,4 +1,4 @@
-use super::canvas_input::{set_tool, tab_to_canvas};
+use super::canvas_input::{pixels, set_tool, tab_to_canvas};
 use super::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
@@ -120,12 +120,12 @@ fn the_menu_does_not_swallow_canvas_or_panel_clicks(cx: &mut gpui_kit::TestAppCo
             "the right-click opens the menu"
         );
         assert!(
-            !content
+            content
                 .read(cx)
                 .state_for_test()
                 .read(cx)
                 .overlay_owns_canvas(),
-            "the brush menu no longer hides the canvas hover cursor"
+            "the brush menu owns the canvas hover cursor"
         );
         let track = surface_bounds(&content, cx, |state| state.bounds.brush_menu_size.get());
         assert!(
@@ -398,8 +398,7 @@ fn escape_and_click_away_close_the_brush_menu(cx: &mut gpui_kit::TestAppContext)
     .expect("test window remains open");
 }
 
-/// A control that stops mouse-down propagation in the bubble phase still
-/// dismisses the menu, because the root listens in the capture phase.
+/// Opening a modal closes the brush menu despite the modal curtain.
 #[gpui_kit::test]
 fn a_captured_mouse_down_dismisses_the_brush_menu(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -415,12 +414,14 @@ fn a_captured_mouse_down_dismisses_the_brush_menu(cx: &mut gpui_kit::TestAppCont
 
         content.update(cx, |app, cx| {
             app.state_for_test().update(cx, |state, _| {
-                state.active_dialog = Some(crate::state::DialogId::About);
+                state.open_dialog(crate::state::DialogId::About);
             });
         });
+        assert!(
+            content.read(cx).brush_menu_for_test(cx).is_none(),
+            "opening a modal closes the brush menu before the curtain sees the press"
+        );
         window.render_frame(cx);
-        // The modal curtain stops mouse-down propagation before it reaches the
-        // root, which is exactly the case a bubble-phase listener cannot see.
         window.click_at(
             "dialog-overlay",
             gpui_kit::point(gpui_kit::px(4.0), gpui_kit::px(4.0)),
@@ -429,7 +430,7 @@ fn a_captured_mouse_down_dismisses_the_brush_menu(cx: &mut gpui_kit::TestAppCont
         window.render_frame(cx);
         assert!(
             content.read(cx).brush_menu_for_test(cx).is_none(),
-            "the capture-phase listener closes the menu over a propagating control"
+            "the menu stays closed over the modal curtain"
         );
     })
     .expect("test window remains open");
@@ -664,6 +665,71 @@ fn brush_and_eraser_presets_stay_separate(cx: &mut gpui_kit::TestAppContext) {
         let state = content.read(cx).state_for_test().read(cx);
         assert_eq!(state.eraser_preset_index, usize::MAX);
         assert_eq!(state.brush_preset_index, 1);
+    })
+    .expect("test window remains open");
+}
+
+/// A canvas press under an open top menu dismisses the menu and paints nothing.
+#[gpui_kit::test]
+fn a_canvas_click_under_an_open_menu_dismisses_without_painting(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        let before = pixels(&content, cx);
+        window.click("menus.file", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .open_menu
+                .is_some(),
+            "the File menu is open"
+        );
+        let bounds = window.find("canvas-hitbox").bounds();
+        window.click_at(
+            "canvas-hitbox",
+            gpui_kit::point(bounds.size.width / 2.0, bounds.size.height / 2.0),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .open_menu
+                .is_none(),
+            "the canvas press dismisses the menu"
+        );
+        assert_eq!(
+            pixels(&content, cx).2,
+            before.2,
+            "the dismissing press must not paint a brush dot"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Escape closes the top menu instead of falling through to a canvas action.
+#[gpui_kit::test]
+fn escape_closes_the_top_menu(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, _content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        tab_to_canvas(window, cx);
+        window.click("menus.file", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("menu-overlay").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("menu-overlay").is_none(),
+            "Escape closes the open menu"
+        );
     })
     .expect("test window remains open");
 }

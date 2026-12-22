@@ -68,6 +68,9 @@ fn overlay_owns_canvas_covers_every_floating_surface() {
     s.text_stroke_popover_open = false;
     s.crop.unit_open = true;
     assert!(s.overlay_owns_canvas(), "the crop unit list owns it");
+    s.crop.unit_open = false;
+    s.brush_menu = Some((10.0, 20.0));
+    assert!(s.overlay_owns_canvas(), "the brush menu owns it");
 }
 
 /// A Background refuses size rows; an ordinary position lock refuses only X/Y.
@@ -180,4 +183,20 @@ fn move_layer_unknown_id_is_noop() {
     assert_eq!(state.layers, before);
     assert!(!state.move_layer(9, 9), "both unknown must fail");
     assert_eq!(state.layers, before);
+}
+
+/// A modal owns the slider targets: only the one its dialog renders answers.
+#[test]
+fn a_modal_only_allows_its_own_slider() {
+    use crate::state::{DialogId, SliderTarget};
+    let mut s = AppState::default();
+    assert!(s.slider_target_allowed(SliderTarget::LayerOpacity));
+    s.active_dialog = Some(DialogId::Export);
+    assert!(s.slider_target_allowed(SliderTarget::ExportQuality));
+    assert!(!s.slider_target_allowed(SliderTarget::LayerOpacity));
+    s.active_dialog = Some(DialogId::Print);
+    assert!(s.slider_target_allowed(SliderTarget::PrintScale));
+    assert!(!s.slider_target_allowed(SliderTarget::ExportQuality));
+    s.active_dialog = Some(DialogId::About);
+    assert!(!s.slider_target_allowed(SliderTarget::PrintScale));
 }

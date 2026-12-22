@@ -416,10 +416,17 @@ pub fn render_dialog(
         .flex()
         .items_center()
         .justify_center()
+        .occlude()
+        .cursor(gpui_kit::CursorStyle::Arrow)
         // Modal curtain: a press on the overlay stops here so no surface under the dialog starts a gesture.
         .on_mouse_down(
             gpui_kit::MouseButton::Left,
-            cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            cx.listener(|app, _: &gpui_kit::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                app.state
+                    .update(cx, |state, _| state.clear_dialog_transient_selectors());
+                cx.notify();
+            }),
         )
         .when(dialog == DialogId::Rename, |overlay| {
             overlay.track_focus(rename_focus).on_key_down(cx.listener(

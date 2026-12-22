@@ -133,17 +133,7 @@ impl App {
             self.slider_pointer_up(cx);
             return;
         }
-        let blocked_by_overlay = {
-            let state = self.state.read(cx);
-            state.loading.is_some()
-                || match state.active_dialog {
-                    None => false,
-                    Some(crate::state::DialogId::Export) => target != SliderTarget::ExportQuality,
-                    Some(crate::state::DialogId::Print) => target != SliderTarget::PrintScale,
-                    Some(_) => true,
-                }
-        };
-        if blocked_by_overlay {
+        if !self.state.read(cx).slider_target_allowed(target) {
             window.release_pointer();
             self.slider_pointer_up(cx);
             return;

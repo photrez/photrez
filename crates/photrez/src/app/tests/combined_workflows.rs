@@ -536,14 +536,15 @@ fn tab_hover_switches_documents_during_a_layer_drag(cx: &mut gpui_kit::TestAppCo
             "leaving an armed tab cancels its hover timer"
         );
         let state = content.read(cx).state_for_test().clone();
-        content.update(cx, |app, cx| app.clear_layer_drag_and_hover(cx));
+        state.update(cx, |s, _| s.layer_drag_active = true);
         window.hover(format!("document-tab-{doc_a}"), cx);
         window.render_frame(cx);
         assert_eq!(
-            state.read(cx).layer_drag_hover_tab,
-            None,
-            "clearing the drag clears the tab highlight"
+            state.read(cx).layer_drag_hover_tab.as_deref(),
+            Some(doc_a.as_str()),
+            "an active drag highlights the hovered tab"
         );
+        state.update(cx, |s, _| s.layer_drag_active = false);
     })
     .expect("test window remains open");
 

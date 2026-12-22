@@ -943,8 +943,8 @@ fn a_modal_hides_the_open_overflow_panel(cx: &mut gpui_kit::TestAppContext) {
         content.update(cx, |app, cx| app.close_new_document(cx));
         window.render_frame(cx);
         assert!(
-            window.try_find("opt-more-panel").is_some(),
-            "closing the modal restores the still-open overflow panel"
+            window.try_find("opt-more-panel").is_none(),
+            "the modal cleared the overflow panel instead of restoring it"
         );
     })
     .expect("test window remains open");

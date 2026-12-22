@@ -27,6 +27,7 @@ pub(crate) struct BarSliderSurface {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     capture: crate::state::SliderCaptureCell,
     focus: Option<gpui_kit::FocusHandle>,
+    enabled: bool,
 }
 
 impl BarSliderSurface {
@@ -45,7 +46,14 @@ impl BarSliderSurface {
             bounds,
             capture,
             focus,
+            enabled: true,
         }
+    }
+
+    /// A dimmed track keeps its look but takes no focus or pointer capture.
+    pub(crate) fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 }
 
@@ -104,6 +112,10 @@ impl Element for BarSliderSurface {
         cx: &mut App,
     ) {
         self.bounds.set(Some(bounds));
+        if !self.enabled {
+            self.visual.paint(window, cx);
+            return;
+        }
 
         let down_hitbox = hitbox.clone();
         let down_app = self.app.clone();
@@ -113,8 +125,15 @@ impl Element for BarSliderSurface {
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
                 || event.button != MouseButton::Left
-                || !down_hitbox.contains(&event.position)
+                || !down_hitbox.is_hovered_at(event.position, window)
             {
+                return;
+            }
+            let allowed = down_app.upgrade().is_some_and(|app| {
+                let app = app.read(cx);
+                app.state.read(cx).slider_target_allowed(down_target)
+            });
+            if !allowed {
                 return;
             }
             if let Some(current) = window.captured_hitbox() {

@@ -6,6 +6,37 @@ use photrez_core::document::layer_params::{ShapeFill, ShapeFillKind, ShapeKind};
 
 use super::App;
 
+/// Which floating panels were open when the current press began.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct OpenPanelsAtPress {
+    select: Option<&'static str>,
+    more: bool,
+    stroke: bool,
+    text_stroke: bool,
+    crop_ratio: bool,
+    crop_unit: bool,
+    color_picker: bool,
+}
+
+impl OpenPanelsAtPress {
+    fn read(state: &crate::state::AppState) -> Self {
+        Self {
+            select: state.open_select,
+            more: state.more_open,
+            stroke: state.stroke_popover_open,
+            text_stroke: state.text_stroke_popover_open,
+            crop_ratio: state.crop.ratio_open,
+            crop_unit: state.crop.unit_open,
+            color_picker: state.color_picker.is_some(),
+        }
+    }
+
+    /// Whether the Color Picker was open when this press began.
+    pub(crate) fn picker_was_open(&self) -> bool {
+        self.color_picker
+    }
+}
+
 /// A Line renders its stroke, never a gradient. Only a gradient fill needs the
 /// Solid fallback, so an unfilled shape stays unfilled.
 fn line_fill_fallback(fill: &mut ShapeFill) {
@@ -125,6 +156,68 @@ impl App {
             state.more_open = false;
         });
         cx.notify();
+    }
+
+    /// Record which floating panels a press starts over.
+    pub(crate) fn note_floating_panels_at_press(&mut self, cx: &Context<Self>) {
+        self.panels_at_press = Some(OpenPanelsAtPress::read(self.state.read(cx)));
+    }
+
+    /// Dismiss every floating panel whose bounds do not contain `position`.
+    pub(crate) fn dismiss_floating_panels_at(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pressed) = self.panels_at_press.take() else {
+            return;
+        };
+        let (select, more, stroke, text_stroke, ratio, unit) = {
+            let state = self.state.read(cx);
+            let outside = |bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>| {
+                !bounds.is_some_and(|bounds| bounds.contains(&position))
+            };
+            (
+                pressed.select.is_some()
+                    && state.open_select == pressed.select
+                    && outside(state.bounds.select_panel.get()),
+                pressed.more && state.more_open && outside(state.bounds.more_panel.get()),
+                pressed.stroke
+                    && state.stroke_popover_open
+                    && outside(state.bounds.stroke_panel.get()),
+                pressed.text_stroke
+                    && state.text_stroke_popover_open
+                    && outside(state.bounds.text_stroke_panel.get()),
+                pressed.crop_ratio
+                    && state.crop.ratio_open
+                    && outside(state.bounds.crop_ratio.get()),
+                pressed.crop_unit && state.crop.unit_open && outside(state.bounds.crop_unit.get()),
+            )
+        };
+        if select {
+            self.close_select(cx);
+        }
+        if more {
+            self.state.update(cx, |state, _| state.more_open = false);
+            cx.notify();
+        }
+        if stroke {
+            self.close_stroke_popover(cx);
+        }
+        if text_stroke {
+            self.close_text_stroke_popover(cx);
+        }
+        if ratio || unit {
+            self.state.update(cx, |state, _| {
+                if ratio {
+                    state.crop.ratio_open = false;
+                }
+                if unit {
+                    state.crop.unit_open = false;
+                }
+            });
+            cx.notify();
+        }
     }
 
     /// The option bar's `MoreDropdown`: independent of the select list so a
@@ -318,11 +411,7 @@ impl App {
             ]
             .get(index)
             {
-                self.state.update(cx, |state, _| {
-                    state.export_format = *format;
-                    state.export_format_open = false;
-                    state.active_dialog = Some(crate::state::DialogId::Export);
-                });
+                self.open_export_dialog(Some(*format), cx);
             } else {
                 self.export_document_action(&crate::app::ExportDocument, cx);
             }

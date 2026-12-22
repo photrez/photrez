@@ -31,6 +31,8 @@ fn fields(hsv: Hsv) -> [Readout; 6] {
         hsv,
         original: [9, 9, 9, 255],
         hex: "#123456".to_string(),
+        preview: None,
+        last_committed: None,
     })
 }
 
@@ -155,7 +157,7 @@ fn the_two_models_describe_the_one_live_colour() {
             assert_eq!(
                 printed_byte(printed[3 + channel]),
                 live[channel],
-                "{label} prints a red/green/blue channel that is not the colour the \
+                "{label} prints an RGB channel that is not the colour the \
                  picker holds"
             );
         }

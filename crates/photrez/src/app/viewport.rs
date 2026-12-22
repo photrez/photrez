@@ -531,7 +531,10 @@ impl App {
                 self.state.read(cx).active_tool,
                 crate::state::ToolId::Brush | crate::state::ToolId::Eraser
             );
+        let had_gradient = self.state.read(cx).gradient_cursor.is_some();
         self.hover_pos = None;
+        self.state
+            .update(cx, |state, _| state.gradient_cursor = None);
         crate::app::cursor::set_brush_hidden(false);
         crate::app::cursor::set_rotate(false, 0);
         crate::app::cursor::set_tool_cursor(None);
@@ -540,7 +543,7 @@ impl App {
         if self.pan.take().is_some() || self.space_pressed {
             self.space_pressed = false;
             cx.notify();
-        } else if had_ring {
+        } else if had_ring || had_gradient {
             cx.notify();
         }
     }

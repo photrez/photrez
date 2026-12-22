@@ -10,7 +10,7 @@ use super::App;
 /// Every inline numeric field the app opens. A row whose id is absent here gets no focus
 /// handle, so Tab cannot reach it; adding a field means adding its id here as well.
 /// Traversal order comes from the view tree, not from this list.
-pub(crate) const NUM_FIELD_IDS: [&str; 30] = [
+pub(crate) const NUM_FIELD_IDS: [&str; 31] = [
     "opt-text-size",
     "opt-text-stroke-width",
     "opt-tolerance",
@@ -41,6 +41,7 @@ pub(crate) const NUM_FIELD_IDS: [&str; 30] = [
     "print-width",
     "print-height",
     "print-copies",
+    "print-scale",
 ];
 
 pub(crate) fn begin_crop_angle_field(
@@ -337,20 +338,21 @@ impl App {
     }
 
     pub(crate) fn num_field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let editing = self.state.read(cx).num_field.is_some();
         let handled = match event.keystroke.key.as_str() {
             "escape" => {
                 // Only an active edit owns Escape; idle rows leave it to the dialog.
-                if self.state.read(cx).num_field.is_none() {
+                if !editing {
                     return false;
                 }
                 self.cancel_num_field(cx);
                 true
             }
-            "enter" => {
+            "enter" if editing => {
                 self.commit_num_field(cx);
                 true
             }
-            "backspace" => {
+            "backspace" if editing => {
                 self.state.update(cx, |state, _| {
                     if let Some(field) = state.num_field.as_mut() {
                         field.replace_on_type = false;
@@ -360,6 +362,7 @@ impl App {
                 self.apply_num_field_buffer(cx);
                 true
             }
+            "enter" | "backspace" => false,
             _ => {
                 let Some(text) = numeric_key(event) else {
                     return false;
@@ -441,6 +444,17 @@ impl App {
                 self.set_print_size(false, value, cx);
                 Ok(())
             }
+            "print-scale" => {
+                let percent = value.round().clamp(10.0, 400.0) as u32;
+                // Cancel re-applies the opening value: keep Scale to Fit unless it changed.
+                if self.state.read(cx).print.scale_percent != percent {
+                    self.state.update(cx, |state, _| {
+                        state.print.scale_percent = percent;
+                        state.print.scale_to_fit = false;
+                    });
+                }
+                Ok(())
+            }
             "opt-brush-size" => {
                 self.set_brush_value(crate::app::tool_settings::BrushField::Size, value, cx);
                 Ok(())
@@ -493,7 +507,7 @@ fn num_field_error_prefix(id: &str) -> &'static str {
         "num-x" | "num-y" | "num-r" | "prop-x" | "prop-y" | "prop-w" | "prop-h" | "prop-r" => {
             "Transform"
         }
-        "print-width" | "print-height" | "print-copies" => "Print",
+        "print-width" | "print-height" | "print-copies" | "print-scale" => "Print",
         _ => "Field",
     }
 }

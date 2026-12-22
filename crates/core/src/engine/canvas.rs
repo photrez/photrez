@@ -514,6 +514,8 @@ impl DocumentCore {
         }
         let _e = self.begin_forward("Resize Canvas", &[]);
         self.doc_size = Some((width, height));
+        // A resize can strand the selection outside the new bounds.
+        self.set_engine_selection(None);
         self.finish_forward(_e);
         Ok(())
     }

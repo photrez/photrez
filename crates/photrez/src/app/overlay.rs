@@ -484,7 +484,10 @@ impl App {
 
     /// The brush ring in document space, or `None` when no ring may show.
     pub(crate) fn brush_cursor_shape(&self, cx: &Context<Self>) -> Option<BrushCursor> {
-        if self.pan.is_some() || self.space_pressed {
+        if self.pan.is_some()
+            || self.space_pressed
+            || self.canvas_cursor_policy(cx) == crate::input_policy::CursorPolicy::NotAllowed
+        {
             return None;
         }
         let (is_eraser, size, hardness) = {

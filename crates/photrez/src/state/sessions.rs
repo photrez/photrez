@@ -85,6 +85,10 @@ pub struct ColorPickerSession {
     pub hsv: crate::palette::Hsv,
     pub original: [u8; 4],
     pub hex: String,
+    /// The uncommitted drag colour: core is written once on release or OK.
+    pub preview: Option<[u8; 4]>,
+    /// The drag colour already written to core on release, if any.
+    pub last_committed: Option<[u8; 4]>,
 }
 
 /// One in-flight inline numeric edit. Valid keystrokes commit live; Escape

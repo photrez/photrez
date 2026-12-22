@@ -36,7 +36,7 @@ impl App {
                 edited: None,
             });
             state.open_select = None;
-            state.active_dialog = Some(crate::state::DialogId::ResizeCanvas);
+            state.open_dialog(crate::state::DialogId::ResizeCanvas);
         });
         window.focus(&self.resize_focus, cx);
         cx.notify();
@@ -247,8 +247,12 @@ impl App {
             );
         }
         let doc_id = self.active_doc_id()?;
+        if !self.commit_text_before_io("Resize Canvas", cx) {
+            return Ok(());
+        }
         self.clear_brush_anchor();
         self.state.update(cx, |state, _| {
+            crate::app::crop::reset_active_crop(state);
             state.resize_canvas = None;
             state.active_dialog = None;
             state.open_select = None;

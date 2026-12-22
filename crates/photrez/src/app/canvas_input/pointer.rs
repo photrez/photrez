@@ -76,6 +76,31 @@ impl App {
         let down_at = std::time::Instant::now();
         self.commit_num_field(cx);
         self.state.update(cx, |state, _| state.crop.edit = None);
+        let overlay_owns_canvas = {
+            let state = self.state.read(cx);
+            state.open_menu.is_some()
+                || state.context_menu.is_some()
+                || state.layer_context_menu.is_some()
+                || state.selection_flyout_open
+                || state.active_dialog.is_some()
+                || state.loading.is_some()
+        };
+        if overlay_owns_canvas {
+            return;
+        }
+        // The picker dismisses on this press: block paint, but keep eyedropper sampling.
+        let picker_was_open = self
+            .panels_at_press
+            .is_some_and(|panels| panels.picker_was_open());
+        if picker_was_open
+            && !event.modifiers.alt
+            && matches!(
+                self.state.read(cx).active_tool,
+                ToolId::Brush | ToolId::Eraser | ToolId::PaintBucket | ToolId::Gradient
+            )
+        {
+            return;
+        }
         let (ratio_open, unit_open) = {
             let state = self.state.read(cx);
             (state.crop.ratio_open, state.crop.unit_open)
@@ -892,6 +917,15 @@ impl App {
         self.hover_pos = Some(event.position);
         self.pointer_modify = event.modifiers.shift || event.modifiers.control;
         let tool = self.state.read(cx).active_tool;
+        let gradient_cursor = (tool == ToolId::Gradient
+            && !self.state.read(cx).overlay_owns_canvas())
+        .then_some((f32::from(event.position.x), f32::from(event.position.y)));
+        let previous_gradient = self.state.read(cx).gradient_cursor;
+        self.state
+            .update(cx, |state, _| state.gradient_cursor = gradient_cursor);
+        if previous_gradient != gradient_cursor {
+            cx.notify();
+        }
         let policy = self.canvas_cursor_policy(cx);
         crate::app::cursor::set_tool_cursor(crate::app::cursor::tool_cursor_index(tool, policy));
         if matches!(tool, ToolId::Brush | ToolId::Eraser) {
@@ -1023,7 +1057,10 @@ impl App {
                 self.state.read(cx).active_tool,
                 ToolId::Brush | ToolId::Eraser
             );
+        let had_gradient = self.state.read(cx).gradient_cursor.is_some();
         self.hover_pos = None;
+        self.state
+            .update(cx, |state, _| state.gradient_cursor = None);
         crate::app::cursor::set_rotate(false, 0);
         crate::app::cursor::set_brush_hidden(false);
         crate::app::cursor::set_tool_cursor(None);
@@ -1033,17 +1070,30 @@ impl App {
         if policy_changed {
             self.last_cursor = CursorPolicy::SystemDefault;
         }
-        if erase_brush_ring || policy_changed {
+        if erase_brush_ring || policy_changed || had_gradient {
             cx.notify();
         }
         self.release_photrez_system_pointer();
     }
 
     /// Re-evaluate native hover cursors after a key or tool change without a move.
-    pub(crate) fn sync_hover_cursor(&mut self, cx: &Context<Self>) {
+    pub(crate) fn sync_hover_cursor(&mut self, cx: &mut Context<Self>) {
         crate::app::ring_overlay::hide();
         self.native_ring_active = false;
         let tool = self.state.read(cx).active_tool;
+        let gradient_cursor =
+            if tool == ToolId::Gradient && !self.state.read(cx).overlay_owns_canvas() {
+                self.hover_pos
+                    .map(|position| (f32::from(position.x), f32::from(position.y)))
+            } else {
+                None
+            };
+        let previous_gradient = self.state.read(cx).gradient_cursor;
+        self.state
+            .update(cx, |state, _| state.gradient_cursor = gradient_cursor);
+        if previous_gradient != gradient_cursor {
+            cx.notify();
+        }
         let policy = self.canvas_cursor_policy(cx);
         let rotate = matches!(tool, ToolId::Crop | ToolId::Move) && policy == CursorPolicy::Rotate;
         let direction = if rotate {

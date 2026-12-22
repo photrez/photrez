@@ -869,8 +869,6 @@ fn swatch_edits_rewrite_the_channels_and_typed_hex_only_moves_the_hex_field(
 /// Eyedropper sampling while the colour picker is open: the canvas click
 /// dismisses the picker (reverting the picker's own edit) and the same click
 /// still samples the composite, so the sampled colour is the one that stays.
-/// The picker does not stay open across the sample; this test pins the
-/// behaviour the product actually has.
 #[gpui_kit::test]
 fn eyedropper_sample_click_while_the_picker_is_open(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -1102,6 +1100,70 @@ fn d_inside_the_hex_field_edits_instead_of_resetting_the_colours(
                 .map(|picker| picker.hex.as_str()),
             Some("d"),
             "the letter joins the hex buffer"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A drag previews the Text colour; the release commits exactly one entry.
+#[gpui_kit::test]
+fn a_text_color_drag_adds_one_history_entry_on_release(cx: &mut gpui_kit::TestAppContext) {
+    use super::canvas_input::history_cursor;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        create_text_layer(window, &content, cx);
+        window.click("opt-text-color", cx);
+        window.render_frame(cx);
+
+        let before = history_cursor(&content, cx);
+        let bounds = window.find("color-picker-sv").bounds();
+        let at = |fx: f32, fy: f32| {
+            gpui_kit::point(
+                bounds.origin.x + bounds.size.width * fx,
+                bounds.origin.y + bounds.size.height * fy,
+            )
+        };
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: at(0.2, 0.2),
+                ..Default::default()
+            }),
+            cx,
+        );
+        for step in 1..=5 {
+            let _ = window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                    position: at(0.2 + 0.1 * step as f32, 0.2),
+                    pressed_button: Some(gpui_kit::MouseButton::Left),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+        }
+        assert_eq!(
+            history_cursor(&content, cx),
+            before,
+            "moves only preview; core history stays untouched"
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: at(0.7, 0.2),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            history_cursor(&content, cx),
+            before + 1,
+            "the release commits the drag once, not once per pixel"
         );
     })
     .expect("test window remains open");

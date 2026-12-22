@@ -43,14 +43,17 @@ pub(super) fn printer_setup(
     if printer_open {
         let options = printers.clone();
         printer_field = printer_field.child(gpui_kit::deferred(
-            crate::views::option_bar::controls::floating_options_panel(
-                "print-printer",
-                &options,
-                printer,
-                30.0,
-                0.0,
-                210.0,
-                cx,
+            crate::views::option_bar::SelectPanelSurface::new(
+                crate::views::option_bar::controls::floating_options_panel(
+                    "print-printer",
+                    &options,
+                    printer,
+                    30.0,
+                    0.0,
+                    210.0,
+                    cx,
+                ),
+                Default::default(),
             ),
         ));
     }
@@ -157,8 +160,9 @@ pub(super) fn printer_setup(
                     .text_color(color::TEXT)
                     .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
-                        app.set_status_error(
-                            Some("Printer properties are managed by the system".into()),
+                        app.show_toast(
+                            "Printer properties are managed by the system".to_string(),
+                            crate::state::ToastSeverity::Info,
                             cx,
                         );
                     }))
