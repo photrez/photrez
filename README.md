@@ -31,9 +31,9 @@
 </p>
 
 <p align="center">
-  <img src="media/native-start.png" alt="The native Photrez window at startup: the Open Image and New Document actions, four quick presets, Properties, Layers and History panels, and the Navigator" width="100%">
+  <img src="media/editor.png" alt="The native Photrez editor with a layered poster open: the Title text layer selected, Typography and Transform rows in Properties, eight named layers, and the Navigator" width="100%">
   <br>
-  <sub>The native GPUI application at startup. Quick presets, panel dock, layer list and Navigator.</sub>
+  <sub>A layered document in the native GPUI application. Typography and Transform read the selected layer; the Layers list and Navigator stay in sync.</sub>
 </p>
 
 ## What this is
@@ -86,9 +86,15 @@ It opens layered `.ptz` projects and common raster images, then exports flat PNG
 ## Screenshots
 
 <p align="center">
-  <img src="media/native-document.png" alt="A blank 800 by 600 document in the native app, with the Move tool, Auto-Select, Snap and Transform controls in the option bar, and the Properties, Layers and Navigator panels" width="100%">
+  <img src="media/brush.gif" alt="Painting an orange brush stroke around the title in the native editor; the Sketch layer thumbnail updates as the stroke lands" width="100%">
   <br>
-  <sub>An 800 x 600 document. The option bar, Properties transform rows, Layers list and Navigator all read the live core state.</sub>
+  <sub>Brush strokes paint on the selected raster layer, and the Layers thumbnail follows the stroke.</sub>
+</p>
+
+<p align="center">
+  <img src="media/native-start.png" alt="The native Photrez window at startup: the Open Image and New Document actions, four quick presets, Properties, Layers and History panels, and the Navigator" width="100%">
+  <br>
+  <sub>The native GPUI application at startup. Quick presets, panel dock, layer list and Navigator.</sub>
 </p>
 
 The screenshots come from the native GPUI build, not from the archived predecessor.
