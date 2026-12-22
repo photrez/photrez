@@ -20,11 +20,51 @@ permissions:
   contents: read
 
 jobs:
+  # ─── CHANGES: decide whether this run needs the Rust jobs at all ───
+  # Only a pull request that touches nothing but docs and media may skip
+  # them; every other event and path keeps the full matrix.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether Rust jobs run
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rust=true
+          if files=$(git diff --name-only "$BASE_SHA"...HEAD) && [ -n "$files" ]; then
+            rust=false
+            while IFS= read -r file; do
+              case "$file" in
+                docs/*|media/*|README.md|CHANGELOG.md|CONTRIBUTING.md|CODE_OF_CONDUCT.md|SECURITY.md) ;;
+                *) rust=true; break ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
   # ─── CHECKS: fast, OS-independent gates, in parallel with the build ───
   # These need no display stack and no cached target, so they finish long
   # before the three-OS test matrix.
   checks:
     name: Fast checks
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -58,6 +98,8 @@ jobs:
   # runners; Linux needs the X11/wayland/fontconfig/Vulkan stack named below.
   rust:
     name: Rust tests (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -174,6 +216,8 @@ jobs:
   # that difference is why it warns. Fixes still land via Dependabot PRs.
   security:
     name: Security audit
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
@@ -193,6 +237,38 @@ jobs:
         continue-on-error: true
         run: cargo audit
 
+  # ─── CI GATE: one status that accepts a skip but never a failure ───
+  # A docs-only pull request skips the Rust jobs, so this job is the single
+  # place that decides whether the run as a whole passed.
+  ci-gate:
+    name: CI gate
+    needs: [changes, checks, rust, typos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check job results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          RUST_RESULT: ${{ needs.rust.result }}
+          TYPOS_RESULT: ${{ needs.typos.result }}
+        run: |
+          set -euo pipefail
+          failed() {
+            echo "::error::$1 did not pass: $2"
+            exit 1
+          }
+          [ "$CHANGES_RESULT" = "success" ] || failed changes "$CHANGES_RESULT"
+          for result in "checks:$CHECKS_RESULT" "rust:$RUST_RESULT" "typos:$TYPOS_RESULT"; do
+            job=${result%%:*}
+            outcome=${result#*:}
+            case "$outcome" in
+              success|skipped) ;;
+              *) failed "$job" "$outcome" ;;
+            esac
+          done
+          echo "All CI jobs passed or were skipped."
 
 
 
