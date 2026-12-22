@@ -796,21 +796,38 @@ fn ctrl_s_saves_all_layers_of_a_multi_layer_document(cx: &mut gpui_kit::TestAppC
     let (window, content) = mount_app(cx, Some(source.clone()), Some(file_io));
 
     cx.update_window(window.into(), |_, window, cx| {
-        content.update(cx, |app, _| {
+        content.update(cx, |app, cx| {
             assert_eq!(
                 app.active_document_id_for_test().as_deref(),
                 Some("multi-doc")
             );
             app.mark_active_document_dirty_for_test()
                 .expect("active session accepts an edit");
+            app.project_tabs(cx);
+            assert!(
+                app.state_for_test()
+                    .read(cx)
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.dirty),
+                "the tab shows the unsaved dot before the save"
+            );
         });
         std::fs::remove_file(&source).expect("fixture is removed before save");
         window.press("ctrl-s", cx);
         window.render_frame(cx);
-        content.update(cx, |app, _| {
+        content.update(cx, |app, cx| {
             assert_eq!(
                 app.active_document_save_state_for_test(),
                 Some((1, 1, false))
+            );
+            assert!(
+                !app.state_for_test()
+                    .read(cx)
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.dirty),
+                "the save clears the tab dot immediately"
             );
         });
     })
@@ -962,10 +979,23 @@ fn ctrl_shift_s_saves_to_the_chosen_path(cx: &mut gpui_kit::TestAppContext) {
 
     assert!(target.is_file(), "Save As must write the chosen path");
     cx.update_window(window.into(), |_, _, cx| {
-        content.update(cx, |app, _| {
+        content.update(cx, |app, cx| {
             assert_eq!(
                 app.active_document_save_state_for_test(),
                 Some((0, 0, false))
+            );
+            assert_eq!(
+                app.state_for_test().read(cx).recent_files.first(),
+                Some(&target.to_string_lossy().into_owned()),
+                "Save As records the project in Recent Files"
+            );
+            assert!(
+                !app.state_for_test()
+                    .read(cx)
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.dirty),
+                "Save As leaves the tab clean"
             );
         });
     })

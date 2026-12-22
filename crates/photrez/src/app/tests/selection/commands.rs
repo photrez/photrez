@@ -130,6 +130,23 @@ fn paste_selection_undo_and_redo_round_trip(cx: &mut gpui_kit::TestAppContext) {
                 .expect("layer count"),
             base_layers + 1
         );
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert_eq!(
+                state.selected_layers,
+                vec![state.selected_layer],
+                "the pasted layer is the only selected row"
+            );
+            let row = state
+                .layers
+                .iter()
+                .find(|row| row.id == state.selected_layer)
+                .expect("the selected row is projected");
+            assert_eq!(
+                state.paint_target_core_id, row.core_id,
+                "the paint target follows the pasted layer"
+            );
+        }
 
         content.update(cx, |app, cx| {
             app.step_history(true, cx).expect("undo succeeds");

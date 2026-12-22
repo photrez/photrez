@@ -53,7 +53,14 @@ impl App {
 
         if matches!(tool, ToolId::Brush | ToolId::Eraser) {
             let state = self.state.read(app);
-            let flags = state.layer_flags.get(state.selected_layer as usize);
+            if state.selected_layers.is_empty() {
+                return t("status.toolTips.noActiveLayer");
+            }
+            let flags = state
+                .layers
+                .iter()
+                .position(|row| row.id == state.selected_layer)
+                .and_then(|index| state.layer_flags.get(index));
             let Some(flags) = flags else {
                 return t("status.toolTips.noActiveLayer");
             };

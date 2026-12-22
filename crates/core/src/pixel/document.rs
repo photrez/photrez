@@ -184,6 +184,14 @@ impl Document {
     /// COW the baked bytes and fold the before/after pair into `pixel_deltas`,
     /// so undo restores the pixels too.
     fn apply_adjustment_bake(&mut self, plan: crate::engine::adjustment_bake::ApplyAdjustmentPlan) {
+        let Some(entry_index) = self
+            .history
+            .entries
+            .iter()
+            .position(|entry| entry.seq == plan.entry_seq)
+        else {
+            return;
+        };
         let Some((w, h, epoch)) = self
             .layers
             .get(&plan.layer_id)
@@ -215,8 +223,11 @@ impl Document {
         if let Some(px) = self.layers.get_mut(&plan.layer_id) {
             px.bump_epoch();
         }
+        if let Some(px) = self.layers.get(&plan.layer_id) {
+            px.grid().prewarm_mips();
+        }
         self.history.attach_pixel_deltas(
-            plan.entry_index,
+            entry_index,
             vec![PixelDelta {
                 layer_id: plan.layer_id.clone(),
                 before,
@@ -254,6 +265,9 @@ impl Document {
                     fill.color,
                 );
                 self.init_layer(&fill.layer_id, doc_w, doc_h, bytes);
+                if let Some(px) = self.layers.get(&fill.layer_id) {
+                    px.grid().prewarm_mips();
+                }
             } else {
                 let before = self
                     .layers
@@ -333,6 +347,11 @@ impl Document {
             });
         }
         if !deltas.is_empty() {
+            for delta in &deltas {
+                if let Some(px) = self.layers.get(&delta.layer_id) {
+                    px.grid().prewarm_mips();
+                }
+            }
             self.history.attach_pixel_deltas(entry_index, deltas);
         }
     }
@@ -368,6 +387,9 @@ impl Document {
         if let Some(layer) = self.layers.get_mut(&plan.layer_id) {
             layer.set_current(after.clone());
             layer.bump_epoch();
+        }
+        if let Some(px) = self.layers.get(&plan.layer_id) {
+            px.grid().prewarm_mips();
         }
         self.history.attach_pixel_deltas(
             entry_index,

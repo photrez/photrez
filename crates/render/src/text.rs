@@ -101,6 +101,19 @@ fn cached_font_system(
     guard
 }
 
+/// Drop the cached font system so the next rasterization starts cold.
+#[doc(hidden)]
+pub fn reset_font_cache_for_test() {
+    let Some(mutex) = FONT_SYSTEM.get() else {
+        return;
+    };
+    let mut guard = match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = (FontSystem::new(), None);
+}
+
 pub(crate) fn rasterize_text(
     data: &TextData,
     font_data: Option<&[u8]>,

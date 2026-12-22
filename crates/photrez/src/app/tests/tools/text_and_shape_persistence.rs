@@ -214,6 +214,101 @@ fn mounted_text_renders_into_the_exported_png(cx: &mut gpui_kit::TestAppContext)
     .expect("test window remains open");
 }
 
+/// Save, Export and Print commit a live text draft before reading the document.
+#[gpui_kit::test]
+fn save_export_and_print_commit_a_live_text_draft(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let layer_id = open_existing_text_session(window, &content, cx);
+        for (index, action) in ["save", "export", "print"].into_iter().enumerate() {
+            let draft = format!("draft-{action}");
+            content.update(cx, |app, cx| {
+                app.state_for_test().update(cx, |state, _| {
+                    state
+                        .text_edit
+                        .as_mut()
+                        .expect("the text session is open")
+                        .content = draft.clone();
+                });
+                match action {
+                    "save" => app.save_document_action(&crate::app::SaveDocument, cx),
+                    "export" => app.export_document_action(&crate::app::ExportDocument, cx),
+                    _ => app.print_document_action(&crate::app::PrintDocument, cx),
+                }
+            });
+            assert!(
+                content.read(cx).text_edit_content_for_test(cx).is_none(),
+                "{action} commits the live text draft"
+            );
+            let layer = content
+                .read(cx)
+                .selected_layer_for_cursor(cx)
+                .expect("the text layer stays selected")
+                .1;
+            assert_eq!(
+                layer.text_data.expect("the layer is text").content,
+                draft,
+                "{action} keeps the typed text"
+            );
+            content.update(cx, |app, cx| app.close_active_dialog(cx));
+            if index < 2 {
+                let data = content
+                    .read(cx)
+                    .text_layer_data_for_test()
+                    .expect("the layer is text");
+                content.update(cx, |app, cx| {
+                    app.begin_text_edit_existing(layer_id.clone(), 0.0, 0.0, data, cx);
+                });
+            }
+        }
+    })
+    .expect("test window remains open");
+}
+
+/// Two Text rows must not share stateful element ids.
+#[gpui_kit::test]
+fn two_text_rows_render_with_distinct_row_ids(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                for flags in state.layer_flags.iter_mut().take(2) {
+                    flags.is_text = true;
+                }
+            });
+        });
+        window.render_frame(cx);
+        let rows: Vec<u64> = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .take(2)
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert!(
+                window.try_find(format!("layer-text-thumb-{row}")).is_some(),
+                "row {row} mounts its own thumbnail id"
+            );
+            assert!(
+                window.try_find(format!("layer-text-badge-{row}")).is_some(),
+                "row {row} mounts its own badge id"
+            );
+        }
+    })
+    .expect("test window remains open");
+}
+
 /// Commit one text layer and open an edit session on it. Returns its id.
 fn open_existing_text_session(
     window: &mut gpui_kit::Window,
@@ -361,12 +456,12 @@ fn double_clicking_a_text_layer_row_opens_its_editor(cx: &mut gpui_kit::TestAppC
             "the projection marks the text layer so its row shows the T badge"
         );
 
+        let row_id = content.read(cx).state_for_test().read(cx).selected_layer;
         assert!(
-            window.find("layer-text-badge").visible(),
+            window.find(format!("layer-text-badge-{row_id}")).visible(),
             "the text layer's row paints the accent T badge"
         );
 
-        let row_id = content.read(cx).state_for_test().read(cx).selected_layer;
         window.double_click(format!("layer-name-{row_id}"), cx);
         window.render_frame(cx);
         assert_eq!(
@@ -385,7 +480,7 @@ fn double_clicking_a_text_layer_row_opens_its_editor(cx: &mut gpui_kit::TestAppC
         set_tool(&content, cx, ToolId::Move, 1.0);
         window.render_frame(cx);
 
-        window.double_click("layer-text-thumb", cx);
+        window.double_click(format!("layer-text-thumb-{row_id}"), cx);
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).text_edit_content_for_test(cx).as_deref(),

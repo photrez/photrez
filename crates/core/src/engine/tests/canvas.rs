@@ -1316,6 +1316,83 @@ fn transform_canvas_after_resize_keeps_a_smaller_background_orbitable() {
 }
 
 #[test]
+fn transform_canvas_orbits_a_background_with_a_moved_transform() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(400.0, 300.0));
+    let mut background = mk("bg", 0.0, 0.0, 400.0, 300.0);
+    background.is_background = Some(true);
+    e.seed_test_layers(vec![background], 0);
+    e.apply(env(Command::TransformLayer {
+        id: "bg".into(),
+        transform: TransformPatch {
+            x: 50.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            flip_h: None,
+            flip_v: None,
+        },
+    }))
+    .unwrap();
+
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::Rotate90Cw,
+    }))
+    .unwrap();
+
+    assert!(
+        e.pending_canvas_transform.is_none(),
+        "a moved Background gets no pixel remap"
+    );
+    let background = layer_by(&e, "bg");
+    assert_eq!(
+        (background.width, background.height),
+        (400.0, 300.0),
+        "the identity buffer is not remapped in place"
+    );
+    assert!(
+        close(background.transform.rotation, 90.0),
+        "it orbits like any other layer: {:?}",
+        background.transform
+    );
+}
+
+#[test]
+fn transform_canvas_measures_point_text_with_inter() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(400.0, 300.0));
+    let mut data = super::commands::text_data();
+    data.font_family = "Inter".into();
+    let (ink_w, ink_h, _) = crate::render::rasterize_text_preview(&data, Some(crate::INTER))
+        .expect("point text has ink");
+    // The expected ink above loaded Inter; start the production call cold.
+    photrez_render::reset_font_cache_for_test();
+    let mut text = mk("T", 0.0, 0.0, 100.0, 20.0);
+    text.layer_type = LayerType::Text;
+    text.text_data = Some(data);
+    e.seed_test_layers(vec![text], 0);
+
+    e.apply(env(Command::TransformCanvas {
+        op: CanvasTransform::Rotate180,
+    }))
+    .unwrap();
+
+    let text = layer_by(&e, "T");
+    assert!(
+        close(text.transform.x, 400.0 - f64::from(ink_w)),
+        "x={} expected {}",
+        text.transform.x,
+        400.0 - f64::from(ink_w)
+    );
+    assert!(
+        close(text.transform.y, 300.0 - f64::from(ink_h)),
+        "y={}",
+        text.transform.y
+    );
+}
+
+#[test]
 fn destructive_crop_rejects_a_rotated_layer_that_leaves_the_output() {
     let mut e = DocumentCore::new();
     e.seed_ptz(sized_doc(400.0, 300.0));

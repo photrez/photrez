@@ -263,11 +263,29 @@ fn file_drop_adds_centered_layers_with_the_cascade_offset(cx: &mut gpui_kit::Tes
         dropped.sort_by(|a, b| a.transform.x.total_cmp(&b.transform.x));
         let first = dropped[0];
         let second = dropped[1];
+        let first_id = first.id.clone();
         assert_eq!(first.transform.x, 100.0 - first.width / 2.0);
         assert_eq!(first.transform.y, 120.0 - first.height / 2.0);
         assert_eq!(second.transform.x, first.transform.x + 24.0);
         assert_eq!(second.transform.y, first.transform.y + 24.0);
         assert_eq!(first.name, "dropped.png");
+        let warmed = app
+            .read(cx)
+            .sessions
+            .get(FIXTURE_DOC)
+            .is_some_and(|session| {
+                let Some(layer) = session.loaded_document().document.get_layer(&first_id) else {
+                    return false;
+                };
+                let grid = layer.grid();
+                (0..grid.tiles_h()).all(|ty| {
+                    (0..grid.tiles_w()).all(|tx| {
+                        grid.tile_block(tx, ty)
+                            .is_none_or(|block| (1..=3).all(|lod| block.mip_initialized(lod)))
+                    })
+                })
+            });
+        assert!(warmed, "a dropped layer's display mips are warmed");
     })
     .expect("test window remains open");
 }

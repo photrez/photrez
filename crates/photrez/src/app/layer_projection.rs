@@ -370,7 +370,8 @@ impl App {
                 thumbs.push(image);
             }
         }
-        self.layer_thumbs = thumbs;
+        let replaced = std::mem::replace(&mut self.layer_thumbs, thumbs);
+        self.retired_textures.extend(replaced.into_iter().flatten());
     }
 }
 

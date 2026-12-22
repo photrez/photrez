@@ -39,6 +39,14 @@ fn status_tip_reports_paint_block_reasons(cx: &mut gpui_kit::TestAppContext) {
         let tip = |cx: &mut gpui_kit::App| content.read(cx).status_tip(cx);
         assert_eq!(tip(cx), crate::i18n::t("status.toolTips.brush"));
 
+        set_state(&content, cx, |s| s.selected_layers.clear());
+        assert_eq!(
+            tip(cx),
+            crate::i18n::t("status.toolTips.noActiveLayer"),
+            "an empty layer selection has no active layer even with a primary row"
+        );
+        set_state(&content, cx, |s| s.selected_layers = vec![s.selected_layer]);
+
         let core_id = content
             .read(cx)
             .selected_layer_for_cursor(cx)

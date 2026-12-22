@@ -137,7 +137,16 @@ impl Document {
                 });
             }
         }
-        self.apply_pixel_patch(layer_id, after)
+        let written_area = w.saturating_mul(h);
+        let result = self.apply_pixel_patch(layer_id, after);
+        if written_area >= 256 * 256
+            && let Some(layer) = self.layers.get(layer_id)
+        {
+            layer
+                .grid()
+                .prewarm_mips_region(tx0 as u32..(tx1 + 1) as u32, ty0 as u32..(ty1 + 1) as u32);
+        }
+        result
     }
 
     #[allow(clippy::too_many_arguments)] // flat args mirror the compute-commit command struct

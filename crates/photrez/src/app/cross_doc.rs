@@ -311,6 +311,13 @@ impl App {
             }
             let id = self.next_unused_layer_id(doc_id)?;
             self.seed_layer(doc_id, &id, image.width, image.height, image.rgba)?;
+            if let Some(pixels) = self
+                .sessions
+                .get(doc_id)
+                .and_then(|session| session.loaded_document().document.get_layer(&id))
+            {
+                pixels.grid().prewarm_mips();
+            }
             if let Err(error) = self.apply_doc_command(
                 doc_id,
                 Command::AddLayer {

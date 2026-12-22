@@ -19,21 +19,41 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.clear_brush_anchor();
-        self.state.update(cx, |state, _| {
+        let editing_other_layer = self
+            .state
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .is_some_and(|session| session.layer_id != core_id);
+        if editing_other_layer {
+            match self.commit_text_edit(cx) {
+                Ok(()) => self.set_status_error(None, cx),
+                Err(error) => {
+                    self.set_status_error(Some(format!("Text: {error}")), cx);
+                    return;
+                }
+            }
+        }
+        let selection_changed = self.state.update(cx, |state, _| {
             let row_id = state
                 .layers
                 .iter()
                 .find(|row| row.core_id.as_deref() == Some(core_id))
                 .map(|row| row.id);
             let Some(row_id) = row_id else {
-                return;
+                return false;
             };
-            if !state.selected_layers.contains(&row_id) {
+            let changed = !state.selected_layers.contains(&row_id);
+            if changed {
                 state.selected_layers = vec![row_id];
                 state.selected_layer = row_id;
             }
             state.layer_context_menu = Some((at.0, at.1, core_id.to_string()));
+            changed
         });
+        if selection_changed {
+            self.project_layers(cx);
+        }
         // Type-gated menu rows read the projected selection type. Refresh only
         // that field: reprojecting would fold the primary row into a marquee
         // selection the user did not make.

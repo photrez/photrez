@@ -223,6 +223,37 @@ fn mip_reference(tile: &[u8], tw: usize, th: usize, lod: u32) -> Vec<u8> {
 }
 
 #[test]
+fn prewarming_builds_every_mip_level_across_a_large_grid() {
+    let (w, h) = (600u32, 300u32);
+    let grid = TileGrid::from_row_major(w, h, &patterned(w, h, 3));
+    assert_eq!(grid.mip_bytes(), 0);
+    grid.prewarm_mips();
+    for ty in 0..grid.tiles_h() {
+        for tx in 0..grid.tiles_w() {
+            let block = grid.tile_block(tx, ty).expect("patterned tile");
+            for lod in 1..=3 {
+                assert!(
+                    block.mip_initialized(lod),
+                    "tile ({tx},{ty}) lod {lod} is warmed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_region_prewarm_leaves_other_tiles_cold() {
+    let (w, h) = (600u32, 300u32);
+    let grid = TileGrid::from_row_major(w, h, &patterned(w, h, 4));
+    grid.prewarm_mips_region(0..1, 0..1);
+    assert!(grid.tile_block(0, 0).expect("tile").mip_initialized(1));
+    assert!(
+        !grid.tile_block(1, 0).expect("tile").mip_initialized(1),
+        "a tile outside the written region stays lazy"
+    );
+}
+
+#[test]
 fn mip_levels_are_lazy_and_match_the_box_reference() {
     let (w, h) = (300u32, 200u32);
     let bytes = patterned(w, h, 9);

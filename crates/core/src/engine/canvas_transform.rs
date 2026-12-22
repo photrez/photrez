@@ -46,6 +46,7 @@ impl DocumentCore {
                 && layer.layer_type == LayerType::Raster
                 && layer.width == width
                 && layer.height == height
+                && layer.transform == identity_transform()
             {
                 changed.transform = identity_transform();
                 changed.width = new_width;

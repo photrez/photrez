@@ -1,6 +1,6 @@
 mod ffi;
 
-use super::geometry::{fit_dimensions, printable_rect};
+use super::geometry::{placement, printable_rect};
 use super::{PaperSize, PrintCancellation, PrintError, PrintRequest};
 use ffi::{
     AbortDoc, ClosePrinter, CreateDCW, DEVMODEW, DM_IN_BUFFER, DM_ORIENTATION, DM_OUT_BUFFER,
@@ -45,11 +45,11 @@ pub(super) fn print_rgba(
     };
 
     let mut bgra = Vec::with_capacity(request.pixels.len());
-    for (index, rgba) in request.pixels.as_chunks::<4>().0.iter().enumerate() {
-        if index & 0x0fff == 0 && cancellation.is_cancelled() {
+    for chunk in request.pixels.chunks(4096 * 4) {
+        if cancellation.is_cancelled() {
             return Err(PrintError::Cancelled);
         }
-        bgra.extend_from_slice(&[rgba[2], rgba[1], rgba[0], rgba[3]]);
+        bgra.extend_from_slice(&super::rgba_to_bgra_over_white(chunk));
     }
 
     let (paper_width_mm, paper_height_mm) = request.settings.oriented_dimensions();
@@ -81,8 +81,14 @@ pub(super) fn print_rgba(
             request.settings.margin_bottom_mm,
         ],
     )?;
-    let (dest_width, dest_height) =
-        fit_dimensions(request.width, request.height, area.width, area.height)?;
+    let placement = placement(
+        request.width,
+        request.height,
+        area,
+        request.settings.center_on_page,
+        request.settings.scale_to_fit,
+        request.settings.scale_percent,
+    )?;
 
     let mut bitmap: BITMAPINFO = unsafe { std::mem::zeroed() };
     bitmap.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -115,7 +121,8 @@ pub(super) fn print_rgba(
     };
     document.start(&info)?;
 
-    let needs_scale = dest_width != request.width as i32 || dest_height != request.height as i32;
+    let needs_scale =
+        placement.width != request.width as i32 || placement.height != request.height as i32;
     if needs_scale {
         unsafe {
             SetStretchBltMode(hdc, 4);
@@ -133,10 +140,10 @@ pub(super) fn print_rgba(
         let lines = unsafe {
             StretchDIBits(
                 hdc,
-                area.x,
-                area.y,
-                dest_width,
-                dest_height,
+                placement.x,
+                placement.y,
+                placement.width,
+                placement.height,
                 0,
                 0,
                 request.width as i32,

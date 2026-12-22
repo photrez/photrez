@@ -160,6 +160,10 @@ impl GpuViewport {
     /// Drop every bitmap cached for one document, as on close or replace.
     pub(crate) fn evict_document(&mut self, doc_id: &str) {
         self.shape_text.evict_document(doc_id);
+        #[cfg(windows)]
+        if let Some(backend) = &mut self.backend {
+            backend.clear_resident_fallbacks();
+        }
     }
 
     /// Bind resident fallbacks to the active document; a switch forgets them.
@@ -216,6 +220,10 @@ impl GpuViewport {
     /// Withdraw the last frame's success without disabling the path: the CPU
     /// takes over until a later frame composes.
     pub(crate) fn refuse(&mut self) {
+        #[cfg(test)]
+        {
+            self.forced_healthy = false;
+        }
         self.last_frame_ok = false;
     }
 
@@ -274,12 +282,26 @@ impl GpuViewport {
                     generation: presented.generation(),
                 })
             }
-            Err(_) => {
-                self.failed = true;
-                self.backend = None;
+            Err(error) => {
+                self.record_compose_error(&error);
                 None
             }
         }
+    }
+
+    /// A per-document limit is retried; only a device failure retires the path.
+    #[cfg(windows)]
+    fn record_compose_error(&mut self, error: &photrez_gpu::GpuError) {
+        if matches!(
+            error,
+            photrez_gpu::GpuError::TooManyLayers { .. }
+                | photrez_gpu::GpuError::TextureTooLarge { .. }
+                | photrez_gpu::GpuError::NoTextureBudget
+        ) {
+            return;
+        }
+        self.failed = true;
+        self.backend = None;
     }
 
     /// The GPU viewport is Windows-only until the other backends land.
@@ -831,6 +853,29 @@ mod tests {
         viewport.refuse();
         assert!(!viewport.healthy());
         assert!(viewport.enabled, "a refusal is not a permanent failure");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_resource_limit_refusal_keeps_the_gpu_path_alive() {
+        let mut viewport = GpuViewport::new(ViewportMode::Auto);
+        for error in [
+            photrez_gpu::GpuError::TooManyLayers { layers: 300 },
+            photrez_gpu::GpuError::TextureTooLarge {
+                width: 9000,
+                height: 9000,
+            },
+            photrez_gpu::GpuError::NoTextureBudget,
+        ] {
+            viewport.failed = false;
+            viewport.record_compose_error(&error);
+            assert!(
+                !viewport.failed,
+                "{error} is a per-document refusal, not a dead device"
+            );
+        }
+        viewport.record_compose_error(&photrez_gpu::GpuError::SimulatedFailure);
+        assert!(viewport.failed, "a device failure retires the GPU path");
     }
 
     #[test]

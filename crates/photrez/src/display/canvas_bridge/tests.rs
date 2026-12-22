@@ -662,6 +662,29 @@ fn into_textures_includes_pending_patches() {
 }
 
 #[test]
+fn into_textures_includes_the_projection() {
+    let mut image = CanvasImage::from_rgba(2, 2, solid(2, 2, [255, 255, 255, 255])).expect("valid");
+    let projection = render_image(2, 2, solid(2, 2, [1, 2, 3, 255])).expect("projection");
+    image.set_projection(0, 0, 2, 2, projection);
+    let textures = image.into_textures();
+    assert_eq!(textures.len(), 2, "one base tile + the projection");
+}
+
+#[test]
+fn a_checkerboard_resize_returns_the_replaced_image() {
+    let mut cache = CheckerCache::default();
+    let (first, replaced) = cache.image_for(10.0, 10.0).expect("checker");
+    assert!(replaced.is_none(), "the first build replaces nothing");
+    let (second, replaced) = cache.image_for(20.0, 10.0).expect("checker");
+    let replaced = replaced.expect("the resize hands back the old checkerboard");
+    assert!(Arc::ptr_eq(&first, &replaced));
+    assert!(!Arc::ptr_eq(&first, &second));
+    let (again, replaced) = cache.image_for(20.0, 10.0).expect("checker");
+    assert!(replaced.is_none(), "a cache hit replaces nothing");
+    assert!(Arc::ptr_eq(&second, &again));
+}
+
+#[test]
 fn commit_without_patches_retires_nothing() {
     let mut image = CanvasImage::from_rgba(2, 2, solid(2, 2, [255, 255, 255, 255])).expect("valid");
     assert!(image.commit_patches().expect("commit").is_empty());

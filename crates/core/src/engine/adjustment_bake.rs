@@ -12,8 +12,8 @@
 /// What the store needs to materialize one adjustment bake.
 #[derive(Clone, Debug)]
 pub(crate) struct ApplyAdjustmentPlan {
-    /// Index of the metadata entry this bake belongs to.
-    pub entry_index: usize,
+    /// Sequence number of the metadata entry this bake belongs to.
+    pub entry_seq: u64,
     /// The baked layer.
     pub layer_id: String,
     /// Width of the baked bitmap.

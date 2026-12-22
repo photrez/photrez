@@ -30,22 +30,33 @@ fn new_layers_follow_photoshop_numbering(cx: &mut gpui_kit::TestAppContext) {
             app.add_empty_layer(cx);
         });
         window.render_frame(cx);
-        let first = content
+        let first_layer = content
             .read(cx)
             .selected_layer_for_cursor(cx)
             .expect("the first new layer is selected")
-            .1
-            .name;
-        assert_eq!(first, "Layer 1");
+            .1;
+        assert_eq!(first_layer.name, "Layer 1");
+        {
+            let state = content.read(cx).state_for_test().read(cx);
+            assert_eq!(
+                state.selected_layers,
+                vec![state.selected_layer],
+                "the new layer is the only selected row"
+            );
+            assert_eq!(
+                state.paint_target_core_id.as_deref(),
+                Some(first_layer.id.as_str()),
+                "the paint target follows the new layer"
+            );
+        }
         content.update(cx, |app, cx| app.add_empty_layer(cx));
         window.render_frame(cx);
         let second = content
             .read(cx)
             .selected_layer_for_cursor(cx)
             .expect("the second new layer is selected")
-            .1
-            .name;
-        assert_eq!(second, "Layer 2");
+            .1;
+        assert_eq!(second.name, "Layer 2");
     })
     .expect("test window remains open");
 }
@@ -1100,6 +1111,65 @@ fn canvas_deselect_of_the_active_member_moves_the_active_role(cx: &mut gpui_kit:
     .expect("test window remains open");
 }
 
+/// Reordering a row through core keeps the whole selection projection in sync.
+#[gpui_kit::test]
+fn reordering_rows_keeps_the_selection_projection_in_sync(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let rows = super::canvas_input::layer_rows(&content, cx).0;
+        let moved = rows[1].id;
+        let target = rows[0].id;
+        let moved_core = rows[1].core_id.clone();
+        super::canvas_input::select_layer(&content, cx, target);
+        content.update(cx, |app, cx| app.reorder_layer_rows(moved, target, cx));
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test().read(cx);
+        assert_eq!(
+            state.selected_layers,
+            vec![state.selected_layer],
+            "the marquee and primary row agree after the reorder"
+        );
+        let row = state
+            .layers
+            .iter()
+            .find(|row| row.id == state.selected_layer)
+            .expect("the selected row is projected");
+        assert_eq!(row.core_id, moved_core, "the moved layer stays selected");
+        assert_eq!(
+            state.paint_target_core_id, moved_core,
+            "the paint target follows the moved layer"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Rebuilding row thumbnails queues every replaced image for the atlas drop.
+#[gpui_kit::test]
+fn refreshing_layer_thumbs_retires_the_old_images(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let doc_id = content
+            .read(cx)
+            .active_tab_id_for_test()
+            .expect("active tab");
+        let retired_before = content.read(cx).retired_texture_count_for_test();
+        content.update(cx, |app, _| app.refresh_layer_thumbs(&doc_id));
+        assert!(
+            content.read(cx).retired_texture_count_for_test() > retired_before,
+            "the replaced thumbnails are queued for the atlas drop"
+        );
+    })
+    .expect("test window remains open");
+}
+
 fn right_click_row(window: &mut gpui_kit::Window, row: u64, cx: &mut gpui_kit::App) {
     let id = format!("layer-row-{row}");
     let bounds = window.find(id).bounds();
@@ -1138,6 +1208,11 @@ fn right_click_on_an_unselected_row_opens_the_menu_and_selects_it(
             state.selected_layers,
             vec![base],
             "an unselected row becomes the selection when right-clicked"
+        );
+        assert_eq!(state.selected_layer, base, "the primary row follows");
+        assert_eq!(
+            state.paint_target_core_id, rows[1].core_id,
+            "the paint target follows the right-clicked row"
         );
         assert!(
             window.try_find("ctx-layer-new").is_some(),
