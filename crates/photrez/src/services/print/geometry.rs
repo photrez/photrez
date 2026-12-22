@@ -66,8 +66,8 @@ pub(super) fn printable_rect(
 
     Ok(PrintRect {
         // The GDI origin already sits at the hardware offset; subtract it.
-        x: left.saturating_sub(hardware_offset_x).max(0),
-        y: top.saturating_sub(hardware_offset_y).max(0),
+        x: left.saturating_sub(hardware_offset_x),
+        y: top.saturating_sub(hardware_offset_y),
         width,
         height,
     })
@@ -130,8 +130,8 @@ pub(super) fn placement(
         (area.x, area.y)
     };
     Ok(PrintRect {
-        x,
-        y,
+        x: x.max(0),
+        y: y.max(0),
         width,
         height,
     })
@@ -200,7 +200,7 @@ mod tests {
     fn printable_area_subtracts_the_hardware_offset_and_each_margin() {
         let rect = printable_rect(210.0, 297.0, 96.0, 96.0, 10, 20, [3.0, 4.0, 5.0, 6.0])
             .expect("valid printable area");
-        assert_eq!((rect.x, rect.y), (1, 0));
+        assert_eq!((rect.x, rect.y), (1, -1));
         assert_eq!((rect.width, rect.height), (768, 1081));
     }
 

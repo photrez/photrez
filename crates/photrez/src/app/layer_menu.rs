@@ -25,9 +25,14 @@ impl App {
             .text_edit
             .as_ref()
             .is_some_and(|session| session.layer_id != core_id);
-        if editing_other_layer && let Err(error) = self.commit_text_edit(cx) {
-            self.set_status_error(Some(format!("Text: {error}")), cx);
-            return;
+        if editing_other_layer {
+            match self.commit_text_edit(cx) {
+                Ok(()) => self.set_status_error(None, cx),
+                Err(error) => {
+                    self.set_status_error(Some(format!("Text: {error}")), cx);
+                    return;
+                }
+            }
         }
         let selection_changed = self.state.update(cx, |state, _| {
             let row_id = state

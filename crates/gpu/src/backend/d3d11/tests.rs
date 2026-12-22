@@ -493,6 +493,8 @@ fn a_layer_dimension_change_drops_its_resident_fallbacks() {
     let mut desc = layer(128, 128, BlendMode::Normal, 255);
     desc.uid = uid;
     resized.push(desc, 1, 1);
+    // A fresh block id keeps the pool from answering with the old tile.
+    resized.layers[0].tiles[0].as_mut().expect("tile").block_id = 99;
     backend.set_upload_budget(Duration::ZERO);
     let (_, stats) = compose_and_read(&mut backend, &resized, Some(0));
     assert!(

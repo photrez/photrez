@@ -1362,9 +1362,12 @@ fn transform_canvas_orbits_a_background_with_a_moved_transform() {
 fn transform_canvas_measures_point_text_with_inter() {
     let mut e = DocumentCore::new();
     e.seed_ptz(sized_doc(400.0, 300.0));
-    let data = super::commands::text_data();
+    let mut data = super::commands::text_data();
+    data.font_family = "Inter".into();
     let (ink_w, ink_h, _) = crate::render::rasterize_text_preview(&data, Some(crate::INTER))
         .expect("point text has ink");
+    // The expected ink above loaded Inter; start the production call cold.
+    photrez_render::reset_font_cache_for_test();
     let mut text = mk("T", 0.0, 0.0, 100.0, 20.0);
     text.layer_type = LayerType::Text;
     text.text_data = Some(data);

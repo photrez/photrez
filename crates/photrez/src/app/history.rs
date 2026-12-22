@@ -258,6 +258,7 @@ impl App {
             })
             .unwrap_or(size_before);
         if size_before != size_after {
+            self.cancel_zoom_animation();
             self.gpu_viewport.evict_document(&doc_id);
             if let Some(document) = self.active_document.as_mut() {
                 document.camera = None;

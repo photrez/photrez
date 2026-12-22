@@ -137,11 +137,9 @@ fn layer_frame_size(layer: &PtzLayer) -> (f64, f64) {
             .as_ref()
             .map(|data| match data.box_mode {
                 TextBoxMode::Area => (data.box_width.max(1.0), data.box_height.max(1.0)),
-                TextBoxMode::Point => {
-                    crate::render::rasterize_text_preview(data, Some(crate::INTER))
-                        .map(|(width, height, _)| (f64::from(width), f64::from(height)))
-                        .unwrap_or((layer.width, layer.height))
-                }
+                TextBoxMode::Point => crate::render::rasterize_text_preview(data, None)
+                    .map(|(width, height, _)| (f64::from(width), f64::from(height)))
+                    .unwrap_or((layer.width, layer.height)),
             })
             .unwrap_or((layer.width, layer.height)),
         _ => (layer.width, layer.height),
