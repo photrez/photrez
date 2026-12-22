@@ -729,22 +729,26 @@ fn menu_triggers_open_measured_popups(cx: &mut TestAppContext) {
     let (handle, _content) = open_app(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         let menus = [
-            ("menus.file", "menu-file-popup", 58.0),
-            ("menus.edit", "menu-edit-popup", 99.0),
-            ("menus.image", "menu-image-popup", 142.0),
-            ("menus.layer", "menu-layer-popup", 198.0),
-            ("menus.view", "menu-view-popup", 249.0),
-            ("menus.window", "menu-window-popup", 298.0),
-            ("menus.help", "menu-help-popup", 367.0),
-            ("menus.settings", "menu-settings-popup", 415.0),
+            ("menus.file", "menu-file-popup"),
+            ("menus.edit", "menu-edit-popup"),
+            ("menus.image", "menu-image-popup"),
+            ("menus.layer", "menu-layer-popup"),
+            ("menus.view", "menu-view-popup"),
+            ("menus.window", "menu-window-popup"),
+            ("menus.help", "menu-help-popup"),
+            ("menus.settings", "menu-settings-popup"),
         ];
-        for (trigger, popup, x) in menus {
+        for (trigger, popup) in menus {
             window.click(trigger, cx);
             window.render_frame(cx);
             let bounds = window.find(popup).bounds();
+            let trigger_bounds = window.find(trigger).bounds();
             assert_eq!(bounds.size.width, px(224.), "{popup} width");
             assert_eq!(bounds.origin.y, px(36.), "{popup} top edge");
-            assert_eq!(bounds.origin.x, px(x), "{popup} trigger origin");
+            assert_eq!(
+                bounds.origin.x, trigger_bounds.origin.x,
+                "{popup} aligns under its measured trigger"
+            );
             assert!(
                 window.try_find("menu-overlay").is_some(),
                 "the open menu must own the dismissal overlay"

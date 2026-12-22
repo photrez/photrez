@@ -178,6 +178,11 @@ impl App {
                     }
                     state.print.unit_open = false;
                 }
+                "crop-guide" => {
+                    if let Some(guide) = crate::crop_geometry::CropGuides::ALL.get(index) {
+                        state.crop.guides = *guide;
+                    }
+                }
                 "print-paper" => {
                     state.print.paper = index;
                     state.print.paper_open = false;
@@ -273,7 +278,7 @@ impl App {
                 self.set_shape_gradient_preset(state.gradient_fg_transparent, cx);
             }
         }
-        if id == "resize-unit" {
+        if id == "resize-unit" || id == "resize-unit-h" {
             let unit = crate::units::DimensionUnit::ALL
                 .get(index)
                 .copied()

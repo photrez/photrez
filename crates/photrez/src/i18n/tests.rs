@@ -152,11 +152,18 @@ fn catalog_matches_reference_plus_named_deltas() {
     // user-facing text, so the tagline diverges by decision. Each row states the
     // accepted text for both locales, so the divergence is checked rather than
     // excused, and a further change to the line still fails here.
-    const TEXT_DELTAS: &[(&str, &str, &str)] = &[(
-        "dialogs.about.tagline",
-        "Native desktop image studio. Lean. Offline. Under 80 MB.",
-        "Studio gambar desktop native. Ramping. Luring. Di bawah 80 MB.",
-    )];
+    const TEXT_DELTAS: &[(&str, &str, &str)] = &[
+        (
+            "dialogs.about.tagline",
+            "Native desktop image studio. Lean. Offline. Under 80 MB.",
+            "Studio gambar desktop native. Ramping. Luring. Di bawah 80 MB.",
+        ),
+        (
+            "dialogs.export.formats.webpDesc",
+            "Lossless WebP. Compact files with full transparency support.",
+            "WebP lossless. Berkas ringkas dengan dukungan transparansi penuh.",
+        ),
+    ];
 
     for locale in [Locale::En, Locale::Id, Locale::Bjn] {
         let native = load(locale).entries;

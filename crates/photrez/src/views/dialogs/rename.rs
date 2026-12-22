@@ -17,7 +17,6 @@ pub(super) fn rename_body(
     // The prompt's one text field carries its own handle, so Tab lands on it.
     let field_focus = state.read(cx).focus.rename_field.clone();
     v_flex()
-        .p(px(16.0))
         .gap(px(8.0))
         .w_full()
         .child(chrome::tabbable_field(

@@ -1504,6 +1504,16 @@ fn the_resize_unit_list_anchors_to_its_trigger(cx: &mut gpui_kit::TestAppContext
             panel.origin.x, trigger.origin.x,
             "the unit list drops from the trigger, not the row: {panel:?} vs {trigger:?}"
         );
+        window.click("resize-unit", cx);
+        window.render_frame(cx);
+        window.click("resize-unit-h", cx);
+        window.render_frame(cx);
+        let trigger = window.find("resize-unit-h").bounds();
+        let panel = window.find("resize-unit-h-panel").bounds();
+        assert_eq!(
+            panel.origin.x, trigger.origin.x,
+            "the height unit list drops from its own trigger: {panel:?} vs {trigger:?}"
+        );
     })
     .expect("test window remains open");
 }

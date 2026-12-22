@@ -399,7 +399,7 @@ impl App {
             {
                 match self.apply_crop(cx) {
                     Ok(()) => self.set_status_error(None, cx),
-                    Err(error) => self.set_status_error(Some(format!("Crop: {error}")), cx),
+                    Err(error) => self.show_action_error(format!("Crop: {error}"), cx),
                 }
                 return;
             }
@@ -470,7 +470,7 @@ impl App {
                     && on_move_handle
                     && let Err(error) = self.duplicate_selected_layer_id(cx)
                 {
-                    self.set_status_error(Some(format!("Alt-copy: {error}")), cx);
+                    self.show_action_error(format!("Alt-copy: {error}"), cx);
                     return;
                 }
                 if active_handle

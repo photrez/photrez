@@ -114,7 +114,7 @@ impl App {
             self.apply_core_command(&doc_id, Command::SetSelection { selection }, false, cx)
         });
         if let Err(error) = result {
-            self.set_status_error(Some(error), cx);
+            self.show_action_error(error, cx);
         }
         cx.notify();
     }
@@ -327,7 +327,7 @@ impl App {
             photrez_core::protocol::Command::SetSelection { selection: next },
             cx,
         ) {
-            self.set_status_error(Some(format!("Selection: {error}")), cx);
+            self.show_action_error(format!("Selection: {error}"), cx);
         }
         cx.notify();
     }
@@ -406,7 +406,7 @@ impl App {
             )
         });
         if let Err(error) = result {
-            self.set_status_error(Some(error), cx);
+            self.show_action_error(error, cx);
         }
         cx.notify();
     }

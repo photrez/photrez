@@ -100,7 +100,7 @@ components:
   dialog-surface:
     backgroundColor: "{colors.panel-surface}"
     textColor: "{colors.text-primary}"
-    rounded: "{rounded.elevated}"
+    rounded: "{rounded.dialog}"
     width: "390px"
   tab-bar:
     backgroundColor: "{colors.chrome-topbar}"

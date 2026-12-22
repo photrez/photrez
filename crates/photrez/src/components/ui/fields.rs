@@ -76,13 +76,13 @@ pub fn num_field(
         None => h_flex().flex_1().min_w(px(0.0)),
     };
 
-    let mut inner = h_flex();
+    let mut inner = h_flex().w_full();
     inner = field_chrome(PAD_X)(inner);
 
     if let Some(l) = label {
         inner = inner.child(caption(l));
     }
-    inner = inner.child(value_mono(value));
+    inner = inner.child(div().flex_1().min_w(px(0.0)).child(value_mono(value)));
     if let Some(s) = suffix {
         inner = inner.child(caption(s));
     }
@@ -130,13 +130,13 @@ pub fn live_num_field(
             }),
         );
 
-    let mut inner = h_flex();
+    let mut inner = h_flex().w_full();
     inner = field_chrome(PAD_X)(inner);
 
     if let Some(l) = label {
         inner = inner.child(caption(l));
     }
-    inner = inner.child(value_mono(&text));
+    inner = inner.child(div().flex_1().min_w(px(0.0)).child(value_mono(&text)));
     if let Some(s) = suffix {
         inner = inner.child(caption(s));
     }

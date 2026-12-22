@@ -170,7 +170,7 @@ fn text_stroke_popover(
                 .rounded(px(RADIUS_SM))
                 .border_1()
                 .border_color(color::BORDER)
-                .bg(crate::palette::hsla([0x17, 0x19, 0x1E, 0xFF]))
+                .bg(color::BG)
                 .shadow(vec![crate::components::ui::inset_well()])
                 .child(text_stroke_position_segment(
                     "opt-text-stroke-outside",
@@ -205,10 +205,10 @@ fn text_stroke_popover(
         .flex()
         .flex_col()
         .gap(px(GAP))
-        .rounded(px(RADIUS))
+        .rounded(px(6.0))
         .border_1()
         .border_color(color::BORDER)
-        .bg(color::BAR_POPOVER)
+        .bg(color::PANEL)
         .p(px(PILL_PX))
         .occlude()
         .shadow(vec![

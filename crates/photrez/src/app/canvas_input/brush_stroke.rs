@@ -102,13 +102,13 @@ impl App {
         cx: &mut Context<Self>,
     ) -> bool {
         if let Err(error) = self.ensure_canvas_current(cx) {
-            self.set_status_error(Some(format!("Brush: {error}")), cx);
+            self.show_action_error(format!("Brush: {error}"), cx);
             return false;
         }
         let target = match self.active_brush_target(cx) {
             Ok(target) => target,
             Err(error) => {
-                self.set_status_error(Some(format!("Brush: {error}")), cx);
+                self.show_action_error(format!("Brush: {error}"), cx);
                 return false;
             }
         };
@@ -188,7 +188,7 @@ impl App {
             ),
         };
         if !self.input.begin_brush(stroke) {
-            self.set_status_error(Some("Brush: a gesture is already active".into()), cx);
+            self.show_action_error("Brush: a gesture is already active", cx);
             false
         } else {
             // Only a started stroke owns the epoch: a refused press must not
@@ -424,7 +424,7 @@ impl App {
             #[cfg(feature = "input-measurement")]
             let mut refresh_succeeded = false;
             if let Err(error) = self.sessions.mark_history_dirty(&doc_id) {
-                self.set_status_error(Some(format!("Brush: dirty state failed: {error:?}")), cx);
+                self.show_action_error(format!("Brush: dirty state failed: {error:?}"), cx);
             } else {
                 // A healthy GPU viewport reads canonical tiles, so the CPU
                 // canvas stays stale and is rebuilt only on a refusal.
@@ -456,8 +456,8 @@ impl App {
                                 }
                             }
                             Err(full_error) => {
-                                self.set_status_error(
-                                    Some(format!("Brush: display refresh failed: {full_error}")),
+                                self.show_action_error(
+                                    format!("Brush: display refresh failed: {full_error}"),
                                     cx,
                                 );
                             }
@@ -488,7 +488,7 @@ impl App {
             #[cfg(feature = "input-measurement")]
             self.measurement.refused_commit();
             let _ = self.refresh_after_edit(cx);
-            self.set_status_error(Some("Brush: the stroke commit was refused".into()), cx);
+            self.show_action_error("Brush: the stroke commit was refused", cx);
         }
         if committed_ok {
             // The label follows the tool, not the stroke's blend mode.

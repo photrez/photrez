@@ -43,6 +43,22 @@ pub const MENU_ROW_HOVER_FILL: Hsla = Hsla {
     l: 35.0 / 255.0,
     a: 1.0,
 };
+
+/// One tonal step lighter than a field: the neutral hover for flat controls.
+pub const HOVER_FILL: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 1.0,
+    a: 0.08,
+};
+
+/// The pressed step above [`HOVER_FILL`].
+pub const PRESS_FILL: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 1.0,
+    a: 0.12,
+};
 const MENU_ROW_TEXT: f32 = 12.0;
 const MENU_SHORTCUT_TEXT: f32 = 10.0;
 
@@ -114,6 +130,11 @@ where
     field
         .track_focus(handle)
         .focusable()
+        // Mouse focus paints no ring; focus_visible adds it back for keyboard.
+        .focus(|mut style| {
+            style.box_shadow = Some(Vec::new());
+            style
+        })
         .focus_visible(|mut style| {
             style.box_shadow = Some(vec![focus_band(color::ACCENT.opacity(0.7))]);
             style
@@ -130,10 +151,10 @@ pub fn outline_cue(active: bool) -> Vec<gpui_kit::BoxShadow> {
 }
 
 /// The layers a labelled number field carries while it is being edited; the
-/// halo follows the wrapper, not the input inside it.
+/// band is inset so a clipping row never slices it.
 pub fn ring_cue(active: bool) -> Vec<gpui_kit::BoxShadow> {
     if active {
-        vec![outset_ring(color::ACCENT.opacity(0.7))]
+        vec![inset_ring(color::ACCENT.opacity(0.7))]
     } else {
         Vec::new()
     }
@@ -425,7 +446,7 @@ mod tests {
 
         let ring = &super::ring_cue(true)[0];
         assert_eq!(ring.color, color::ACCENT.opacity(0.7));
-        assert!(!ring.inset, "the wrapper's halo grows outside its edge");
+        assert!(ring.inset, "the editing band stays inside a clipping row");
 
         let band = &super::outline_cue(true)[0];
         assert_eq!(band.color, color::ACCENT.opacity(0.7));

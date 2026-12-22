@@ -11,7 +11,7 @@ pub(super) fn resize_canvas_body(
     state: &Entity<AppState>,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> Div {
-    let (width, height, field, unit, locked, unit_open, width_focus, height_focus) = {
+    let (width, height, field, unit, locked, unit_open, unit_h_open, width_focus, height_focus) = {
         let read = state.read(cx);
         match read.resize_canvas.as_ref() {
             Some(session) => (
@@ -21,6 +21,7 @@ pub(super) fn resize_canvas_body(
                 session.unit,
                 session.aspect_locked,
                 read.open_select == Some("resize-unit"),
+                read.open_select == Some("resize-unit-h"),
                 read.resize_field_focus(0),
                 read.resize_field_focus(1),
             ),
@@ -30,6 +31,7 @@ pub(super) fn resize_canvas_body(
                 0,
                 DimensionUnit::Px,
                 true,
+                false,
                 false,
                 None,
                 None,
@@ -65,7 +67,7 @@ pub(super) fn resize_canvas_body(
             field == 1,
             1,
             unit,
-            false,
+            unit_h_open,
             &height_focus,
             cx,
         ))
@@ -111,7 +113,7 @@ fn resize_field(
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
-                app.toggle_select_stay("resize-unit", unit_index, DimensionUnit::ALL.len(), cx);
+                app.toggle_select_stay(trigger_id, unit_index, DimensionUnit::ALL.len(), cx);
             }),
         )
         .child(unit.label())
@@ -130,7 +132,7 @@ fn resize_field(
             .collect::<Vec<_>>();
         unit_wrapper = unit_wrapper.child(gpui_kit::deferred(
             crate::views::option_bar::controls::floating_options_panel(
-                "resize-unit",
+                trigger_id,
                 &options,
                 unit_index,
                 28.0 + 4.0,

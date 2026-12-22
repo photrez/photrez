@@ -89,16 +89,8 @@ impl Element for BarSliderSurface {
         cx: &mut App,
     ) -> Self::PrepaintState {
         self.visual.prepaint(window, cx);
-        // The painted track is 4px tall, but the thumb is 12px and overhangs
-        // it by 4px on each side (and half its width past the ends). A
-        // native slider makes that whole visible control clickable, so the
-        // hitbox grows by half the thumb on every side while the x mapping
-        // keeps using the laid-out track bounds.
-        let hit_bounds = Bounds::new(
-            point(bounds.origin.x - px(6.0), bounds.origin.y - px(6.0)),
-            size(bounds.size.width + px(12.0), bounds.size.height + px(12.0)),
-        );
-        window.insert_hitbox(hit_bounds, HitboxBehavior::Normal)
+        // Thin track, native target: the hitbox never drops below 24px tall.
+        window.insert_hitbox(slider_hit_bounds(bounds), HitboxBehavior::Normal)
     }
 
     fn paint(
@@ -215,13 +207,7 @@ impl Element for BarSliderSurface {
     }
 }
 
-/// Give a track its focus and its keys: the inset band the option-bar pills use,
-/// and the arrow handler every `SliderTarget` shares. A host with no handle
-/// keeps the bare track, so the painted element does not change on that path.
-///
-/// Generic because a host's `div().id(..)` is not one named type: outside the
-/// `test-support` feature it is `Stateful<Div>`, inside it is the observed wrapper
-/// around that, and a track has to compile both ways.
+/// Give a track its focus and keys: the shared band and arrow handler.
 pub(crate) fn track_focus_and_keys<E>(
     track: E,
     focus: &Option<FocusHandle>,
@@ -239,6 +225,17 @@ where
             app.slider_key(target, event, cx);
         },
     ))
+}
+
+/// The pointer target around a thin track: wider by half a thumb, at least 24px tall.
+pub(crate) fn slider_hit_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    let visual_h = f32::from(bounds.size.height);
+    let hit_h = (visual_h + 12.0).max(24.0);
+    let grow_y = (hit_h - visual_h) / 2.0;
+    Bounds::new(
+        point(bounds.origin.x - px(6.0), bounds.origin.y - px(grow_y)),
+        size(bounds.size.width + px(12.0), px(hit_h)),
+    )
 }
 
 fn owns_capture(
@@ -265,5 +262,28 @@ fn clear_lost_capture(
             true
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slider_hit_bounds;
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn every_track_gets_a_target_at_least_24px_tall() {
+        for track_h in [4.0, 12.0, 14.0, 18.0] {
+            let track = Bounds::new(point(px(10.0), px(20.0)), size(px(120.0), px(track_h)));
+            let hit = slider_hit_bounds(track);
+            assert!(
+                f32::from(hit.size.height) >= 24.0,
+                "a {track_h}px track must still hit 24px, got {}",
+                f32::from(hit.size.height)
+            );
+            assert_eq!(f32::from(hit.size.width), 132.0);
+            let centre = f32::from(track.origin.y) + track_h / 2.0;
+            let hit_centre = f32::from(hit.origin.y) + f32::from(hit.size.height) / 2.0;
+            assert!((centre - hit_centre).abs() < 0.001);
+        }
     }
 }

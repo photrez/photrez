@@ -244,8 +244,9 @@ fn position_editable_count(
     selected: &[u64],
 ) -> usize {
     rows.iter()
-        .filter(|row| selected.contains(&row.id))
-        .filter_map(|row| flags.get(row.id as usize))
+        .enumerate()
+        .filter(|(_, row)| selected.contains(&row.id))
+        .filter_map(|(index, _)| flags.get(index))
         .filter(|flags| !flags.locked && !flags.lock_position && !flags.is_background)
         .count()
 }

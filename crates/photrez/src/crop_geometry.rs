@@ -291,31 +291,13 @@ pub(crate) fn modern_crop_create(input: ModernCropCreateInput) -> CropSnapshot {
     }
 }
 
-pub(crate) fn crop_snap_targets(
-    doc_width: f64,
-    doc_height: f64,
-    layer_bounds: impl IntoIterator<Item = (f64, f64, f64, f64)>,
-) -> CropSnapTargets {
+pub(crate) fn crop_snap_targets(doc_width: f64, doc_height: f64) -> CropSnapTargets {
     let mut x = Vec::new();
     let mut y = Vec::new();
-    for target in [0.0, doc_width, doc_width / 2.0] {
+    for target in [0.0, doc_width] {
         push_crop_snap_target(&mut x, target);
     }
-    for target in [0.0, doc_height, doc_height / 2.0] {
-        push_crop_snap_target(&mut y, target);
-    }
-    for (left, top, width, height) in layer_bounds {
-        for target in [left, left + width, left + width / 2.0] {
-            push_crop_snap_target(&mut x, target);
-        }
-        for target in [top, top + height, top + height / 2.0] {
-            push_crop_snap_target(&mut y, target);
-        }
-    }
-    for target in [doc_width / 3.0, doc_width * 2.0 / 3.0] {
-        push_crop_snap_target(&mut x, target);
-    }
-    for target in [doc_height / 3.0, doc_height * 2.0 / 3.0] {
+    for target in [0.0, doc_height] {
         push_crop_snap_target(&mut y, target);
     }
     CropSnapTargets { x, y }
@@ -748,12 +730,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn crop_snap_targets_deduplicate_without_changing_order() {
-        let targets = crop_snap_targets(90.0, 60.0, [(10.0, 5.0, 20.0, 10.0)]);
-        assert_eq!(targets.x, [0.0, 90.0, 45.0, 10.0, 30.0, 20.0, 60.0]);
-        assert_eq!(targets.y, [0.0, 60.0, 30.0, 5.0, 15.0, 10.0, 20.0, 40.0]);
+    fn crop_snap_targets_keep_only_the_canvas_outer_edges() {
+        let targets = crop_snap_targets(90.0, 60.0);
+        assert_eq!(targets.x, [0.0, 90.0]);
+        assert_eq!(targets.y, [0.0, 60.0]);
 
-        let zero_size = crop_snap_targets(0.0, 0.0, []);
+        let zero_size = crop_snap_targets(0.0, 0.0);
         assert_eq!(zero_size.x, [0.0]);
         assert_eq!(zero_size.y, [0.0]);
     }

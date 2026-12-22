@@ -450,6 +450,8 @@ impl App {
                 state.selected_layer = first.id;
             }
         });
+        self.project_layers(cx);
+        self.clear_brush_anchor();
         cx.notify();
     }
 

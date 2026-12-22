@@ -85,7 +85,7 @@
 "dialogs.export.format": "Format"
 "dialogs.export.formats.jpegDesc": "Kompresi lossy standar. Terbaik untuk foto dan berbagi web secara umum."
 "dialogs.export.formats.pngDesc": "Kompresi tanpa kehilangan (lossless). Cocok untuk grafik, teks, dan latar transparan."
-"dialogs.export.formats.webpDesc": "Format gambar modern. Kompresi dan kualitas tinggi dengan dukungan transparansi."
+"dialogs.export.formats.webpDesc": "WebP lossless. Berkas ringkas dengan dukungan transparansi penuh."
 "dialogs.export.jpegQualityHint": "Kualitas lebih tinggi = ukuran berkas lebih besar. 90-95% disarankan untuk foto."
 "dialogs.export.qualities.high": "Kualitas Tinggi, ukuran optimal (disarankan)."
 "dialogs.export.qualities.medium": "Kualitas Menengah, ukuran berkas lebih kecil, artefak terlihat."

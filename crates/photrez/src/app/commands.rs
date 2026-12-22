@@ -57,7 +57,7 @@ impl App {
         match self.commit_text_edit(cx) {
             Ok(()) => true,
             Err(error) => {
-                self.set_status_error(Some(format!("{action} failed: {error}")), cx);
+                self.show_action_error(format!("{action} failed: {error}"), cx);
                 false
             }
         }
@@ -106,7 +106,7 @@ impl App {
         if self.state.read(cx).text_edit.is_some()
             && let Err(error) = self.commit_text_edit(cx)
         {
-            self.set_status_error(Some(format!("Text: {error}")), cx);
+            self.show_action_error(format!("Text: {error}"), cx);
             return false;
         }
         let Some(doc_id) = self.first_dirty_tab() else {
@@ -118,7 +118,7 @@ impl App {
             .is_none_or(|document| document.doc_id != doc_id)
             && let Err(error) = self.activate_document(&doc_id, cx)
         {
-            self.set_status_error(Some(format!("Window: {error}")), cx);
+            self.show_action_error(format!("Window: {error}"), cx);
             return false;
         }
         self.pending_close = Some(super::CloseIntent::Window { doc_id });
@@ -592,6 +592,15 @@ impl App {
         cx.notify();
     }
 
+    /// A picked path with no extension takes the chosen format's own suffix.
+    fn complete_export_path(path: &Path, format: crate::state::ExportFormat) -> std::path::PathBuf {
+        let mut path = path.to_path_buf();
+        if path.extension().is_none() {
+            path.set_extension(format.extension());
+        }
+        path
+    }
+
     /// The dialog's Export button: pick a path and encode with the chosen format and quality.
     pub(crate) fn export_now(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
@@ -612,10 +621,11 @@ impl App {
             return;
         };
         let quality = self.state.read(cx).export_quality;
+        let format = self.state.read(cx).export_format;
         let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
         cx.spawn(async move |this, cx| {
             let selected = match receiver.await {
-                Ok(Ok(Some(path))) => path,
+                Ok(Ok(Some(path))) => Self::complete_export_path(&path, format),
                 Ok(Ok(None)) => return,
                 Ok(Err(error)) => {
                     let status = format!("Export failed: {error:?}");
@@ -1071,6 +1081,20 @@ fn printer_list_result(result: Result<Vec<String>, PrintError>) -> (Vec<String>,
 mod tests {
     use super::*;
     use crate::app::tests::open_test_window;
+
+    #[test]
+    fn an_extensionless_export_path_takes_the_chosen_format() {
+        use crate::state::ExportFormat;
+        use std::path::{Path, PathBuf};
+        assert_eq!(
+            App::complete_export_path(Path::new("shot"), ExportFormat::WebP),
+            PathBuf::from("shot.webp")
+        );
+        assert_eq!(
+            App::complete_export_path(Path::new("shot.png"), ExportFormat::Jpeg),
+            PathBuf::from("shot.png")
+        );
+    }
     #[cfg(feature = "agent-bridge")]
     use crate::app::tests::{TestDirectory, mount_fixture_app};
 

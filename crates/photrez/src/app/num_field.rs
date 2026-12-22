@@ -173,7 +173,13 @@ impl App {
     }
 
     pub(crate) fn begin_shape_radius_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let radius = self.state.read(cx).shape_radius;
+        let radius = {
+            let state = self.state.read(cx);
+            state
+                .selected_shape
+                .as_ref()
+                .map_or(state.shape_radius, |params| params.radius)
+        };
         self.begin_num_field("opt-shape-radius", radius, window, cx);
     }
 
@@ -452,7 +458,7 @@ impl App {
         match result {
             Ok(()) => self.set_status_error(None, cx),
             Err(error) => {
-                self.set_status_error(Some(format!("{}: {error}", num_field_error_prefix(id))), cx)
+                self.show_action_error(format!("{}: {error}", num_field_error_prefix(id)), cx)
             }
         }
         cx.notify();

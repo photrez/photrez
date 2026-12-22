@@ -33,7 +33,7 @@ pub(super) fn more_dropdown_button(cx: &Context<crate::app::App>) -> Button {
 }
 
 /// The field background at 30% opacity: the tint of the overflow group
-/// rows; it composites to the census pixel over [`color::BAR_POPOVER`].
+/// rows; it composites to the census pixel over [`color::PANEL`].
 const FIELD_30: Hsla = Hsla {
     h: color::FIELD.h,
     s: color::FIELD.s,
@@ -60,18 +60,34 @@ pub(super) fn more_dropdown_overflow(
     let trigger = more_dropdown_button(cx).on_click(
         cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| app.toggle_more_menu(window, cx)),
     );
+    // The panel opens leftward only while it fits inside the window.
+    let trigger_bounds = state.read(cx).bounds.more_trigger.clone();
+    let window_w = state.read(cx).bounds.window_width.get();
+    let anchor_right = window_w > 0.0
+        && trigger_bounds.get().is_some_and(|trigger| {
+            f32::from(trigger.origin.x + trigger.size.width) + 150.0 > window_w
+        });
     // The panel is painted through `deferred`, i.e. after the normal tree, so
     // it would cover a modal that opened while it was still open. Hide it for
     // the lifetime of any dialog; the trigger itself stays put.
     let modal_open = state.read(cx).active_dialog.is_some();
-    let mut wrapper = div().relative().flex_shrink_0().child(trigger);
+    let mut wrapper = div()
+        .relative()
+        .flex_shrink_0()
+        .child(trigger)
+        .on_children_prepainted(move |children, _, _| {
+            if let Some(bounds) = children.first() {
+                trigger_bounds.set(Some(*bounds));
+            }
+        });
     if open && !modal_open {
         let panel = div()
             .id("opt-more-panel")
             .test_support()
             .absolute()
             .top(px(CTRL_H + 4.0))
-            .left(px(0.0))
+            .when(anchor_right, |el| el.right(px(0.0)))
+            .when(!anchor_right, |el| el.left(px(0.0)))
             .min_w(px(150.0))
             .flex()
             .flex_col()
@@ -79,7 +95,7 @@ pub(super) fn more_dropdown_overflow(
             .rounded(px(6.0))
             .border_1()
             .border_color(color::BORDER)
-            .bg(color::BAR_POPOVER)
+            .bg(color::PANEL)
             .p(px(PILL_PX))
             .occlude()
             .shadow(vec![

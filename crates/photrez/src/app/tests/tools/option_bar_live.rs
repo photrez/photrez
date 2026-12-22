@@ -1139,3 +1139,63 @@ fn an_edit_mode_shape_stroke_reads_the_layer_not_the_tool_default(
     })
     .expect("test window remains open");
 }
+
+/// The radius field seeds the selected shape, not the global default.
+#[gpui_kit::test]
+fn the_shape_radius_field_seeds_the_selected_shape(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        drag_doc(window, (w, h), (0.1, 0.1), (0.9, 0.9), cx);
+        let shape = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .layers
+            .iter()
+            .find(|row| row.name == "Shape")
+            .map(|row| row.id)
+            .expect("shape row");
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = shape;
+                state.selected_layers = vec![shape];
+            });
+            app.project_layers(cx);
+        });
+        window.render_frame(cx);
+        let selected_radius = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .selected_shape
+            .as_ref()
+            .expect("shape parameters")
+            .radius;
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.shape_radius = selected_radius + 13.0;
+            });
+        });
+        window.click("opt-shape-radius", cx);
+        window.render_frame(cx);
+        let buffer = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .num_field
+            .as_ref()
+            .map(|session| session.buffer.parse::<f64>().expect("numeric buffer"));
+        assert_eq!(
+            buffer,
+            Some(selected_radius),
+            "the field seeds the selected shape's radius"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .expect("test window remains open");
+}

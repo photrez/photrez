@@ -2260,3 +2260,34 @@ fn apply_adjustment_refuses_a_locked_layer(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// Ctrl+Alt+A projects the multi-selection bounds in the same action.
+#[gpui_kit::test]
+fn select_all_projects_multi_bounds_immediately(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 150, cx).expect("blank document");
+            app.duplicate_selected_layer_id(cx)
+                .expect("a second pixel layer");
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layers.truncate(1);
+            });
+            app.project_layers(cx);
+            assert!(
+                app.state_for_test().read(cx).multi_bounds.is_none(),
+                "one selected row has no multi bounds"
+            );
+            app.select_all_layers(cx);
+            let state = app.state_for_test();
+            let state = state.read(cx);
+            assert_eq!(state.selected_layers.len(), state.layers.len());
+            assert!(
+                state.multi_bounds.is_some(),
+                "select all projects the combined bounds at once"
+            );
+        });
+    })
+    .expect("test window remains open");
+}

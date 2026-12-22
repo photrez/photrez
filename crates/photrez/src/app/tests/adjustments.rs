@@ -1078,3 +1078,33 @@ fn adjustments_refuse_locked_and_pixel_less_layers(cx: &mut gpui_kit::TestAppCon
     })
     .expect("test window remains open");
 }
+
+/// The lock gate reads the selected row's position, not its layer id.
+#[gpui_kit::test]
+fn adjustment_lock_follows_the_selected_row_not_its_id(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        let core = content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.inspector_tab = crate::state::InspectorTab::Adjustments;
+            });
+            app.duplicate_selected_layer_id(cx)
+                .expect("a second pixel layer is duplicated")
+        });
+        content.update(cx, |app, cx| app.toggle_layer_locked(core, cx));
+        window.render_frame(cx);
+        let bright = slider_bounds(&content, cx, 0);
+        one_delta_drag_track(window, bright, 0.9, cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .adjustment_brightness,
+            0.0,
+            "the locked duplicate refuses the adjustment"
+        );
+    })
+    .expect("test window remains open");
+}

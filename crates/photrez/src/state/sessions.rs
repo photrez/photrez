@@ -178,7 +178,7 @@ pub struct GradientBadge {
     pub angle: f64,
 }
 
-/// Toast severity: picks the border colour and the ARIA role.
+/// Toast severity: dedup identity and dismissal timing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToastSeverity {
     #[default]

@@ -9,8 +9,10 @@
 //! through the platform service.
 use rust_i18n::t;
 
-use super::*;
 use gpui_kit::AnyElement;
+use gpui_kit::component::scroll::ScrollableElement;
+
+use super::*;
 
 mod geometry;
 mod position_size;
@@ -100,8 +102,10 @@ pub(super) fn render(
     // ── Inspector ───────────────────────────────────────────────────────────
     let inspector = v_flex()
         .flex_1()
+        .w_full()
+        .min_w(px(0.0))
         .h_full()
-        .overflow_hidden()
+        .min_h(px(0.0))
         .border_l(px(1.0))
         .border_color(color::BORDER)
         .px(px(PAD))
@@ -252,7 +256,7 @@ pub(super) fn render(
         .test_support()
         .w(px(DIALOG_W))
         .h(px(DIALOG_H))
-        .rounded(px(10.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(color::FIELD_BORDER)
         .bg(color::PANEL)
@@ -316,7 +320,17 @@ pub(super) fn render(
                     }
                 }))
                 .child(left)
-                .child(inspector),
+                .child(
+                    div()
+                        .id("print-inspector-frame")
+                        .test_support()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .h_full()
+                        .overflow_hidden()
+                        .child(inspector.overflow_y_scrollbar().id("print-inspector")),
+                ),
         )
         .child(footer)
         .into_any_element()

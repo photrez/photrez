@@ -285,7 +285,7 @@ pub fn render_flyout(
         .w(px(140.0))
         .rounded(px(6.0))
         .border_1()
-        .border_color(color::FIELD_BORDER)
+        .border_color(color::BORDER)
         .bg(color::PANEL)
         .py(px(4.0))
         .overflow_hidden();
@@ -300,11 +300,19 @@ pub fn render_flyout(
                 .items_center()
                 .gap(px(8.0))
                 .px(px(12.0))
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .font_family(crate::components::ui::FONT_UI)
-                .text_color(if active { color::TEXT } else { color::TEXT_DIM })
+                .text_color(if active {
+                    color::ACCENT
+                } else {
+                    color::TEXT_DIM
+                })
                 .when(active, |el| el.bg(color::WHITE_10))
-                .hover(|style| style.bg(color::WHITE_5).text_color(color::TEXT))
+                .hover(|style| {
+                    style
+                        .bg(crate::components::ui::MENU_ROW_HOVER_FILL)
+                        .text_color(color::TEXT)
+                })
                 .on_click(
                     cx.listener(move |app, _, _, cx: &mut Context<crate::app::App>| {
                         app.select_canvas_tool(ToolId::Selection, cx);
@@ -319,7 +327,7 @@ pub fn render_flyout(
                     Icon::default()
                         .data(icon)
                         .size(px(16.0))
-                        .text_color(if active { color::TEXT } else { color::ICON }),
+                        .text_color(if active { color::ACCENT } else { color::ICON }),
                 )
                 .child(label),
         );

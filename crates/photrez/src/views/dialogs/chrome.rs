@@ -84,6 +84,7 @@ fn dialog_frame(
                         || state.print.paper_open
                         || state.print.unit_open
                         || state.print.printer_open
+                        || state.open_select.is_some()
                 };
                 if open {
                     app.state
@@ -204,7 +205,12 @@ pub(super) fn dialog_button(label: &str, primary: bool) -> Div {
         (
             color::ACCENT,
             color::ACCENT,
-            color::ACCENT.opacity(0.92),
+            hsla(
+                color::ACCENT.h,
+                color::ACCENT.s,
+                color::ACCENT.l + 0.05,
+                1.0,
+            ),
             FontWeight(600.),
             Hsla {
                 h: 0.0,

@@ -605,10 +605,8 @@ pub(crate) fn tool_cursor_index(
     match (tool, policy) {
         (crate::state::ToolId::Eyedropper, CursorPolicy::Crosshair) => Some(TOOL_EYEDROPPER),
         (crate::state::ToolId::PaintBucket, CursorPolicy::Crosshair) => Some(TOOL_BUCKET),
-        // The crop glyph read as noise; a crosshair aims the frame cleanly.
-        (crate::state::ToolId::Crop, CursorPolicy::Crosshair | CursorPolicy::SystemDefault) => {
-            Some(CURSOR_CROSSHAIR)
-        }
+        // Crop keeps the OS arrow inside the frame; only Crosshair aims it.
+        (crate::state::ToolId::Crop, CursorPolicy::Crosshair) => Some(CURSOR_CROSSHAIR),
         // Serve crosshair/I-beam through the same SetCursor path as tool icons.
         (
             crate::state::ToolId::Selection
@@ -803,6 +801,21 @@ mod tests {
                 "{policy:?} wins over the Brush tool"
             );
         }
+    }
+
+    /// Crop keeps the OS arrow inside the frame; only Crosshair aims it.
+    #[test]
+    fn crop_keeps_the_arrow_inside_the_frame() {
+        use crate::input_policy::CursorPolicy;
+        use crate::state::ToolId;
+        assert_eq!(
+            super::tool_cursor_index(ToolId::Crop, CursorPolicy::SystemDefault),
+            None
+        );
+        assert_eq!(
+            super::tool_cursor_index(ToolId::Crop, CursorPolicy::Crosshair),
+            Some(super::CURSOR_CROSSHAIR)
+        );
     }
 
     #[cfg(windows)]

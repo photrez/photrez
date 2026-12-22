@@ -1,5 +1,4 @@
 use gpui_kit::Context;
-use photrez_core::document::content::LayerType;
 use photrez_core::protocol::Command;
 
 pub(crate) use crate::crop_geometry::CropHandle;
@@ -106,28 +105,9 @@ pub(crate) fn crop_snap_targets(app: &App) -> Option<crate::crop_geometry::CropS
         .get(&document.doc_id)?
         .loaded_document()
         .content_snapshot();
-    let layer_bounds = content
-        .layers
-        .iter()
-        .filter(|layer| layer.visible)
-        .filter_map(|layer| {
-            let (width, height) = if layer.layer_type == LayerType::Shape {
-                let params = layer.shape_params.as_ref()?;
-                let (width, height) = photrez_core::render::shape_raster_dimensions(params)?;
-                (f64::from(width), f64::from(height))
-            } else {
-                crate::app::transform_geometry::layer_frame_size(layer)
-            };
-            Some(crate::app::transform_geometry::layer_aabb(
-                &layer.transform,
-                width,
-                height,
-            ))
-        });
     Some(crate::crop_geometry::crop_snap_targets(
         content.width,
         content.height,
-        layer_bounds,
     ))
 }
 
@@ -522,7 +502,7 @@ impl App {
         let result = self.apply_crop(cx);
         match result {
             Ok(()) => self.set_status_error(None, cx),
-            Err(error) => self.set_status_error(Some(format!("Crop: {error}")), cx),
+            Err(error) => self.show_action_error(format!("Crop: {error}"), cx),
         }
     }
 
@@ -906,13 +886,13 @@ impl App {
             let result = self.nudge_selected_layer(dx, dy, cx);
             match result {
                 Ok(()) => self.set_status_error(None, cx),
-                Err(error) => self.set_status_error(Some(format!("Nudge: {error}")), cx),
+                Err(error) => self.show_action_error(format!("Nudge: {error}"), cx),
             }
             return;
         }
         if tool == ToolId::Selection {
             if let Err(error) = self.nudge_selection(dx, dy, cx) {
-                self.set_status_error(Some(format!("Nudge: {error}")), cx);
+                self.show_action_error(format!("Nudge: {error}"), cx);
             }
             return;
         }

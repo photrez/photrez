@@ -171,7 +171,7 @@ pub(super) fn export_body(
     let mut body = v_flex().gap(px(16.0)).w_full().child(card);
     body = body.child(format_section);
 
-    if format != ExportFormat::Png {
+    if format == ExportFormat::Jpeg {
         let percent = f32::from(quality.clamp(1, 100)) / 100.0;
         let track = div().w_full().h(px(14.0)).flex().items_center().child(
             div()

@@ -36,3 +36,14 @@ fn hidden_dock_keeps_only_the_canvas_gap() {
 fn hidden_chrome_leaves_the_full_canvas() {
     assert_eq!(canvas_insets(true, false, 533.0, 24.0), (16.0, 16.0));
 }
+
+/// The entrance runs only when motion is allowed and the frame is live.
+#[test]
+fn entrance_animation_respects_motion_and_test_snap() {
+    assert!(entrance_animates(false, false));
+    assert!(!entrance_animates(true, false), "reduce_motion snaps");
+    assert!(
+        !entrance_animates(false, true),
+        "tests see the settled frame"
+    );
+}

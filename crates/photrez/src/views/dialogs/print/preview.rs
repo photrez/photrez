@@ -59,6 +59,7 @@ pub(super) fn preview_column(
     let page = div()
         .w(px(page_w))
         .h(px(page_h))
+        .overflow_hidden()
         .border_1()
         .border_dashed()
         .border_color(color::BORDER)

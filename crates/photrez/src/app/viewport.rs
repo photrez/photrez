@@ -355,7 +355,7 @@ impl App {
         let result = self.zoom_to_selection(cx);
         match result {
             Ok(()) => self.set_status_error(None, cx),
-            Err(error) => self.set_status_error(Some(format!("View: {error}")), cx),
+            Err(error) => self.show_action_error(format!("View: {error}"), cx),
         }
     }
 

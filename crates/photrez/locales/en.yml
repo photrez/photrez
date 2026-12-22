@@ -85,7 +85,7 @@
 "dialogs.export.format": "Format"
 "dialogs.export.formats.jpegDesc": "Standard lossy compression. Best for photos and general web sharing."
 "dialogs.export.formats.pngDesc": "Lossless compression. Ideal for graphics, text, and transparent backgrounds."
-"dialogs.export.formats.webpDesc": "Modern image format. Superior compression and quality with transparency support."
+"dialogs.export.formats.webpDesc": "Lossless WebP. Compact files with full transparency support."
 "dialogs.export.jpegQualityHint": "Higher quality = larger file size. 90-95% recommended for photos."
 "dialogs.export.qualities.high": "High quality, optimized size (recommended)."
 "dialogs.export.qualities.medium": "Medium quality, smaller file size, visible artifacts."

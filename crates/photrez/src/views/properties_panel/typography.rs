@@ -140,10 +140,8 @@ pub(super) fn typography_section(
                             crate::app::App::begin_text_property_field,
                             cx,
                         ))
-                        .child(crate::views::option_bar::controls::live_select(
+                        .child(crate::views::option_bar::controls::live_select_full_width(
                             "prop-text-weight",
-                            None,
-                            None,
                             crate::app::tool_settings::TEXT_WEIGHT_LABELS[weight_index].to_string(),
                             &crate::app::tool_settings::TEXT_WEIGHT_LABELS,
                             if open == Some("prop-text-weight") {
@@ -251,10 +249,8 @@ pub(super) fn typography_section(
                 .into_any_element(),
                 ui::prop_row(
                     &String::from(t!("properties.boxMode")),
-                    crate::views::option_bar::controls::live_select(
+                    crate::views::option_bar::controls::live_select_full_width(
                         "prop-text-box-mode",
-                        None,
-                        None,
                         if area_active {
                             "Fixed Box".to_string() // i18n-exempt: not in catalog
                         } else {

@@ -157,10 +157,10 @@ fn stroke_popover(
         .flex()
         .flex_col()
         .gap(px(GAP))
-        .rounded(px(RADIUS))
+        .rounded(px(6.0))
         .border_1()
         .border_color(color::BORDER)
-        .bg(color::BAR_POPOVER)
+        .bg(color::PANEL)
         .p(px(PILL_PX))
         .occlude()
         .shadow(vec![
