@@ -62,9 +62,8 @@ impl App {
                 // on the first row, as an unset selection does.
                 state.select_cursor = if active < count { active } else { 0 };
                 state.select_count = count;
-                // The brush preset list lives inside the overflow panel; any
-                // other bar dropdown replaces the overflow instead.
-                if id != "opt-brush-preset" {
+                // The brush preset and crop guide lists live inside the overflow panel.
+                if !matches!(id, "opt-brush-preset" | "crop-guide") {
                     state.more_open = false;
                 }
             }
@@ -178,6 +177,11 @@ impl App {
                     }
                     state.print.unit_open = false;
                 }
+                "crop-guide" => {
+                    if let Some(guide) = crate::crop_geometry::CropGuides::ALL.get(index) {
+                        state.crop.guides = *guide;
+                    }
+                }
                 "print-paper" => {
                     state.print.paper = index;
                     state.print.paper_open = false;
@@ -273,7 +277,7 @@ impl App {
                 self.set_shape_gradient_preset(state.gradient_fg_transparent, cx);
             }
         }
-        if id == "resize-unit" {
+        if id == "resize-unit" || id == "resize-unit-h" {
             let unit = crate::units::DimensionUnit::ALL
                 .get(index)
                 .copied()

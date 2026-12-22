@@ -962,3 +962,42 @@ fn window_menu_rows_reach_the_window(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn every_menu_popup_aligns_under_its_trigger_in_each_locale(cx: &mut gpui_kit::TestAppContext) {
+    use crate::i18n::Locale;
+
+    struct RestoreLocale;
+    impl Drop for RestoreLocale {
+        fn drop(&mut self) {
+            crate::i18n::set_locale(Locale::En);
+        }
+    }
+
+    let _guard = crate::i18n::TEST_LOCALE_LOCK
+        .lock()
+        .expect("locale lock is not poisoned");
+    let _restore = RestoreLocale;
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        for locale in [Locale::En, Locale::Id, Locale::Bjn] {
+            content.update(cx, |app, cx| app.set_locale(locale, cx));
+            window.render_frame(cx);
+            window.click("menus.file", cx);
+            window.render_frame(cx);
+            let trigger = window.find("menus.file").bounds();
+            let popup = window.find("menu-file-popup").bounds();
+            let delta = f32::from(trigger.origin.x) - f32::from(popup.origin.x);
+            assert!(
+                delta.abs() < 0.5,
+                "{locale:?}: popup x {} vs trigger x {}",
+                f32::from(popup.origin.x),
+                f32::from(trigger.origin.x)
+            );
+            window.click("menus.file", cx);
+            window.render_frame(cx);
+        }
+    })
+    .expect("test window remains open");
+}

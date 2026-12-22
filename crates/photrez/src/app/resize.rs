@@ -134,7 +134,10 @@ impl App {
         }
         match key {
             "escape" => {
-                if self.state.read(cx).open_select == Some("resize-unit") {
+                if matches!(
+                    self.state.read(cx).open_select,
+                    Some("resize-unit" | "resize-unit-h")
+                ) {
                     self.state.update(cx, |state, _| state.open_select = None);
                     cx.notify();
                 } else {

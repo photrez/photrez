@@ -740,3 +740,28 @@ fn the_opacity_step_refuses_a_locked_layer(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// Every Transform field spans its whole `prop_row` slot, suffixes included.
+#[gpui_kit::test]
+fn transform_fields_fill_their_prop_row_slot(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(200, 150, cx).expect("blank document");
+        });
+        window.render_frame(cx);
+        let width = |id: &str| f32::from(window.find(id.to_string()).bounds().size.width);
+        let (x, y, r) = (width("prop-x"), width("prop-y"), width("prop-r"));
+        assert!(
+            (x - y).abs() < 0.5,
+            "the paired fields share the row: {x} vs {y}"
+        );
+        assert!(
+            (r - (2.0 * x + 6.0)).abs() < 2.0,
+            "the pair fills the row a single field spans: {x}/{y} vs {r}"
+        );
+        assert!(x > 60.0, "the field is not shrink-wrapped: {x}");
+    })
+    .expect("test window remains open");
+}

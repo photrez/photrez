@@ -85,7 +85,7 @@
 "dialogs.export.format": "Format"
 "dialogs.export.formats.jpegDesc": "Kompresi standar nang mana rugi. Paling bagus gasan poto dan babagi web umum."
 "dialogs.export.formats.pngDesc": "Kompresi tanpa hilang. Cocok gasan grafis, teks, dan latar binca."
-"dialogs.export.formats.webpDesc": "Format gambal modirn. Kompresi dan kualitas unggul dengan dukungan binca."
+"dialogs.export.formats.webpDesc": "WebP lossless. Berkas ringkas dengan dukungan transparansi penuh."
 "dialogs.export.jpegQualityHint": "Kualitas makin tinggi = barkas makin ganal. 90-95% dianjurkan gasan poto."
 "dialogs.export.qualities.high": "Kualitas tinggi, ukuran tasusuai (dianjurkan)."
 "dialogs.export.qualities.medium": "Kualitas tangah, ukuran labih kiki', artefak tampak."

@@ -107,24 +107,6 @@ pub mod color {
         a: 1.0,
     };
 
-    /// `#1D2026` = rgb(29, 32, 38): the option bar's own overflow and popover
-    /// panels. The shared dropdown list uses a different, darker fill.
-    pub const BAR_POPOVER: Hsla = Hsla {
-        h: 0.6111,
-        s: 0.1343,
-        l: 0.1314,
-        a: 1.0,
-    };
-
-    /// `#1B1D22` = rgb(27, 29, 34): the dropdown and option lists. Darker than
-    /// the panel it opens from, with a blue cast.
-    pub const MENU_LIST: Hsla = Hsla {
-        h: 0.619,
-        s: 0.1148,
-        l: 0.1196,
-        a: 1.0,
-    };
-
     /// `rgb(0, 44, 34)`: the deep green behind a quality or snap badge. The
     /// palette's `RED_500`/`YELLOW_500` are theme stops, not these tiers.
     pub const EMERALD_950: Hsla = Hsla {
@@ -389,22 +371,6 @@ pub(crate) fn hsla_to_rgb(colour: gpui_kit::Hsla) -> (u8, u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::{color, dim, hsla_to_rgb, title};
-
-    /// Bar popovers paint `#1D2026`, one step above the bar and apart from the
-    /// shared dropdown list.
-    #[test]
-    fn bar_popover_paints_the_pinned_fill() {
-        assert_eq!(hsla_to_rgb(color::BAR_POPOVER), (29, 32, 38));
-        assert_eq!(hsla_to_rgb(color::TOOLBAR), (27, 27, 27));
-    }
-
-    /// Lists sit a step below the panel they open from, so `PANEL` is no
-    /// substitute.
-    #[test]
-    fn menu_list_paints_the_pinned_fill() {
-        assert_eq!(hsla_to_rgb(color::MENU_LIST), (27, 29, 34));
-        assert_eq!(hsla_to_rgb(color::PANEL), (30, 30, 30));
-    }
 
     /// `TOOL_MARK` and `ACCENT` are different oranges, drawn by different
     /// constructions, so they must not merge.

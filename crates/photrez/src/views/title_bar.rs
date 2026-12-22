@@ -181,6 +181,7 @@ fn menu_trigger(
             }
         },
     );
+    let measure = menu.map(|menu| state.read(cx).bounds.menu_trigger[menu.index()].clone());
     let mut trigger = div()
         .id(key)
         .test_support()
@@ -200,11 +201,15 @@ fn menu_trigger(
     if is_open {
         trigger = trigger.bg(color::WHITE_45).text_color(color::TEXT);
     }
-    h_flex()
-        .relative()
-        .self_stretch()
-        .items_center()
-        .child(trigger.child(t(key)))
+    let mut wrapper = h_flex().relative().self_stretch().items_center();
+    if let Some(measured) = measure {
+        wrapper = wrapper.on_children_prepainted(move |children, _, _| {
+            if let Some(bounds) = children.first() {
+                measured.set(Some(*bounds));
+            }
+        });
+    }
+    wrapper.child(trigger.child(t(key)))
 }
 
 fn menu_id(key: &str) -> Option<MenuId> {

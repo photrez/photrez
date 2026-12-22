@@ -695,7 +695,8 @@ fn wired_action_button(
         );
     if enabled {
         button = button
-            .hover(|s| s.bg(color::FIELD.opacity(0.6)))
+            .hover(|s| s.bg(ui::HOVER_FILL))
+            .active(|s| s.bg(ui::PRESS_FILL))
             .on_click(
                 cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                     let result = action(app, cx);
@@ -751,7 +752,8 @@ fn quick_action_button(
         );
     if enabled {
         button = button
-            .hover(|s| s.bg(color::FIELD.opacity(0.6)))
+            .hover(|s| s.bg(ui::HOVER_FILL))
+            .active(|s| s.bg(ui::PRESS_FILL))
             .on_click(
                 cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                     let result = action(app, cx);

@@ -731,3 +731,28 @@ fn print_selectors_are_exclusive_and_a_body_click_closes_them(cx: &mut gpui_kit:
     })
     .expect("test window remains open");
 }
+
+/// Both inspector sections expanded overflow, and the wheel scrolls them.
+#[gpui_kit::test]
+fn the_print_inspector_scrolls_when_both_sections_open(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_print_dialog(&content, window, cx);
+        window.click("print-color-header", cx);
+        window.render_frame(cx);
+        let before = window.find("print-scale-track").bounds();
+        window.scroll(
+            "print-inspector-frame",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-120.))),
+            cx,
+        );
+        window.render_frame(cx);
+        let after = window.find("print-scale-track").bounds();
+        assert!(
+            after.origin.y < before.origin.y,
+            "the wheel scrolls the inspector: {before:?} -> {after:?}"
+        );
+    })
+    .expect("test window remains open");
+}

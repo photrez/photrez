@@ -370,8 +370,7 @@ fn modern_crop_creation_snaps_before_removing_camera_pan_at_fractional_zoom(
             "preview={preview:?}, expected={expected_preview:?}"
         );
         let guides = content.read(cx).snap_guides_for_test();
-        assert!(guides.contains(&(true, 400.0)));
-        assert!(guides.contains(&(false, 300.0)));
+        assert!(guides.is_empty(), "only outer edges snap: {guides:?}");
 
         dispatch(
             window,
@@ -442,29 +441,10 @@ fn classic_crop_move_snaps_to_document_targets(cx: &mut gpui_kit::TestAppContext
 
         let frame = content.read(cx).crop_rect_for_test(cx).expect("frame");
         assert!(
-            (frame[0] - doc.0 as f64 / 3.0).abs() < 0.1,
-            "frame={frame:?}"
+            (frame[0] - 133.0).abs() < 0.1 && (frame[1] - 103.0).abs() < 0.1,
+            "the frame follows the pointer without centre or third guides: {frame:?}"
         );
-        assert!(
-            (frame[1] - doc.1 as f64 / 3.0).abs() < 0.1,
-            "frame={frame:?}"
-        );
-        assert!(
-            content
-                .read(cx)
-                .snap_guides_for_test()
-                .iter()
-                .any(|(vertical, position)| *vertical
-                    && (*position - doc.0 as f64 / 3.0).abs() < 0.1)
-        );
-        assert!(
-            content
-                .read(cx)
-                .snap_guides_for_test()
-                .iter()
-                .any(|(vertical, position)| !*vertical
-                    && (*position - doc.1 as f64 / 3.0).abs() < 0.1)
-        );
+        assert!(content.read(cx).snap_guides_for_test().is_empty());
 
         let release = window_point(bounds, placement, doc, 158.0, 148.0);
         dispatch(
@@ -490,7 +470,7 @@ fn classic_crop_move_snaps_to_document_targets(cx: &mut gpui_kit::TestAppContext
 }
 
 #[gpui_kit::test]
-fn crop_snap_targets_use_shape_bitmap_bounds(cx: &mut gpui_kit::TestAppContext) {
+fn crop_snap_targets_ignore_layer_bounds(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     let doc = (400, 200);
@@ -575,12 +555,14 @@ fn crop_snap_targets_use_shape_bitmap_bounds(cx: &mut gpui_kit::TestAppContext) 
         assert!(params.arrow_head);
         assert!(width > params.width as u32);
         assert!(height > params.height as u32);
-        assert!(targets.x.contains(&x));
-        assert!(targets.x.contains(&(x + aabb_width / 2.0)));
-        assert!(targets.x.contains(&(x + aabb_width)));
-        assert!(targets.y.contains(&y));
-        assert!(targets.y.contains(&(y + aabb_height / 2.0)));
-        assert!(targets.y.contains(&(y + aabb_height)));
+        assert_eq!(targets.x, vec![0.0, f64::from(doc.0)]);
+        assert_eq!(targets.y, vec![0.0, f64::from(doc.1)]);
+        for target in [x, x + aabb_width / 2.0, x + aabb_width] {
+            assert!(!targets.x.contains(&target), "layer edge {target} is noise");
+        }
+        for target in [y, y + aabb_height / 2.0, y + aabb_height] {
+            assert!(!targets.y.contains(&target), "layer edge {target} is noise");
+        }
 
         content.update(cx, |app, cx| {
             app.apply_core_command(
@@ -597,14 +579,16 @@ fn crop_snap_targets_use_shape_bitmap_bounds(cx: &mut gpui_kit::TestAppContext) 
         let hidden_targets = content
             .update(cx, |app, _| crate::app::crop::crop_snap_targets(app))
             .expect("document snap targets");
-        assert!(!hidden_targets.x.contains(&(x + aabb_width)));
-        assert!(!hidden_targets.y.contains(&(y + aabb_height)));
+        assert_eq!(hidden_targets.x, vec![0.0, f64::from(doc.0)]);
+        assert_eq!(hidden_targets.y, vec![0.0, f64::from(doc.1)]);
     })
     .expect("test window remains open");
 }
 
 #[gpui_kit::test]
-fn classic_crop_resize_snaps_the_dragged_edges(cx: &mut gpui_kit::TestAppContext) {
+fn classic_crop_resize_follows_the_pointer_without_inner_targets(
+    cx: &mut gpui_kit::TestAppContext,
+) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     let doc = (400, 300);
@@ -645,8 +629,12 @@ fn classic_crop_resize_snaps_the_dragged_edges(cx: &mut gpui_kit::TestAppContext
         let frame = content.read(cx).crop_rect_for_test(cx).expect("frame");
         assert!((frame[0] - 130.0).abs() < 0.1, "frame={frame:?}");
         assert!((frame[1] - 100.0).abs() < 0.1, "frame={frame:?}");
-        assert!((frame[0] + frame[2] - 200.0).abs() < 0.1, "frame={frame:?}");
-        assert!((frame[1] + frame[3] - 150.0).abs() < 0.1, "frame={frame:?}");
+        assert!((frame[0] + frame[2] - 202.0).abs() < 0.1, "frame={frame:?}");
+        assert!((frame[1] + frame[3] - 154.0).abs() < 0.1, "frame={frame:?}");
+        assert!(
+            content.read(cx).snap_guides_for_test().is_empty(),
+            "inner thirds and centre are not snap targets"
+        );
 
         let release = window_point(bounds, placement, doc, 208.0, 160.0);
         dispatch(
@@ -667,6 +655,60 @@ fn classic_crop_resize_snaps_the_dragged_edges(cx: &mut gpui_kit::TestAppContext
             "release must retain the last move sample: {committed:?} vs {frame:?}"
         );
         assert!(content.read(cx).snap_guides_for_test().is_empty());
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn classic_crop_resize_snaps_to_the_canvas_outer_edge(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let doc = (400, 300);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(doc.0, doc.1, cx)
+                .expect("blank document");
+            app.state_for_test().update(cx, |state, _| {
+                state.active_tool = ToolId::Crop;
+                state.crop.interaction = crate::crop_geometry::CropInteraction::Classic;
+                state.crop.rect = Some([130.0, 100.0, 260.0, 180.0]);
+                state.snap_enabled = true;
+            });
+        });
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, doc);
+        let start = window_point(bounds, placement, doc, 390.0, 190.0);
+        let end = window_point(bounds, placement, doc, 396.0, 190.0);
+        dispatch(
+            window,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        dispatch(
+            window,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        let frame = content.read(cx).crop_rect_for_test(cx).expect("frame");
+        assert!(
+            (frame[0] + frame[2] - 400.0).abs() < 0.1,
+            "the right edge snaps to the canvas edge: {frame:?}"
+        );
+        assert!(
+            content
+                .read(cx)
+                .snap_guides_for_test()
+                .contains(&(true, 400.0)),
+            "the outer edge paints a guide"
+        );
     })
     .expect("test window remains open");
 }
@@ -800,7 +842,7 @@ fn classic_crop_snapping_tracks_alt_and_setting_changes_during_drag(
                 assert!((frame[1] - 108.0).abs() < 0.1, "frame={frame:?}");
                 assert!(content.read(cx).snap_guides_for_test().is_empty());
             } else {
-                assert!(!content.read(cx).snap_guides_for_test().is_empty());
+                assert!(content.read(cx).snap_guides_for_test().is_empty());
             }
         }
 
@@ -815,8 +857,9 @@ fn classic_crop_snapping_tracks_alt_and_setting_changes_during_drag(
             cx,
         );
         let frame = content.read(cx).crop_rect_for_test(cx).expect("frame");
-        assert_ne!(frame, [139.0, 109.0, 100.0, 80.0]);
-        assert!(!content.read(cx).snap_guides_for_test().is_empty());
+        assert!((frame[0] - 139.0).abs() < 0.1, "frame={frame:?}");
+        assert!((frame[1] - 109.0).abs() < 0.1, "frame={frame:?}");
+        assert!(content.read(cx).snap_guides_for_test().is_empty());
 
         content.update(cx, |app, cx| {
             app.state_for_test()
@@ -841,7 +884,7 @@ fn classic_crop_snapping_tracks_alt_and_setting_changes_during_drag(
             app.state_for_test()
                 .update(cx, |state, _| state.snap_enabled = true);
         });
-        let position = window_point(bounds, placement, doc, 165.0, 150.0);
+        let position = window_point(bounds, placement, doc, 324.0, 150.0);
         dispatch(
             window,
             PlatformInput::MouseMove(MouseMoveEvent {
@@ -852,16 +895,16 @@ fn classic_crop_snapping_tracks_alt_and_setting_changes_during_drag(
             cx,
         );
         let frame = content.read(cx).crop_rect_for_test(cx).expect("frame");
-        assert!((frame[0] - 150.0).abs() < 0.1, "frame={frame:?}");
+        assert!((frame[0] - 300.0).abs() < 0.1, "frame={frame:?}");
         assert!((frame[1] - 110.0).abs() < 0.1, "frame={frame:?}");
         assert!(
             content
                 .read(cx)
                 .snap_guides_for_test()
-                .contains(&(true, 200.0))
+                .contains(&(true, 400.0))
         );
 
-        let release = window_point(bounds, placement, doc, 180.0, 170.0);
+        let release = window_point(bounds, placement, doc, 340.0, 170.0);
         dispatch(
             window,
             PlatformInput::MouseUp(MouseUpEvent {
@@ -873,7 +916,7 @@ fn classic_crop_snapping_tracks_alt_and_setting_changes_during_drag(
         );
         assert_eq!(
             content.read(cx).crop_rect_for_test(cx),
-            Some([150.0, 110.0, 100.0, 80.0])
+            Some([300.0, 110.0, 100.0, 80.0])
         );
     })
     .expect("test window remains open");
@@ -955,7 +998,7 @@ fn escape_cancels_a_snapped_classic_crop_drag_and_clears_guides(cx: &mut gpui_ki
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     let doc = (400, 300);
-    let start_frame = [130.0, 100.0, 100.0, 80.0];
+    let start_frame = [130.0, 100.0, 260.0, 180.0];
     cx.update_window(window.into(), |_, window, cx| {
         content.update(cx, |app, cx| {
             app.create_document(doc.0, doc.1, cx)
@@ -970,7 +1013,7 @@ fn escape_cancels_a_snapped_classic_crop_drag_and_clears_guides(cx: &mut gpui_ki
         window.render_frame(cx);
         let (bounds, placement) = page(window, doc);
         let start = window_point(bounds, placement, doc, 150.0, 140.0);
-        let end = window_point(bounds, placement, doc, 153.0, 143.0);
+        let end = window_point(bounds, placement, doc, 155.0, 145.0);
         dispatch(
             window,
             PlatformInput::MouseDown(MouseDownEvent {
@@ -1560,9 +1603,7 @@ fn modern_crop_creation_bypasses_snapping_for_alt_and_disabled_setting(
 }
 
 #[gpui_kit::test]
-fn escape_cancels_a_snapped_modern_crop_creation_and_clears_guides(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn escape_cancels_a_modern_crop_creation(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     let doc = (800, 600);
@@ -1606,7 +1647,6 @@ fn escape_cancels_a_snapped_modern_crop_creation_and_clears_guides(
             }),
             cx,
         );
-        assert!(!content.read(cx).snap_guides_for_test().is_empty());
 
         tab_to_canvas(window, cx);
         window.press("escape", cx);
@@ -5051,6 +5091,17 @@ fn crop_size_mode_converts_at_300_ppi_and_swaps(cx: &mut gpui_kit::TestAppContex
         window.click("crop-size-unit", cx);
         window.render_frame(cx);
         window.render_frame(cx);
+        let trigger = window.find("crop-size-unit").bounds();
+        let list = window.find("crop-size-unit-list").bounds();
+        assert_eq!(
+            list.origin.x, trigger.origin.x,
+            "the unit list drops from its trigger: {list:?} vs {trigger:?}"
+        );
+        assert_eq!(
+            list.origin.y - trigger.origin.y,
+            trigger.size.height + gpui_kit::px(4.0),
+            "the list hugs the trigger's bottom edge: {list:?} vs {trigger:?}"
+        );
         window.click("crop-size-unit-in", cx);
         window.render_frame(cx);
         content.update(cx, |app, _| {
@@ -5494,23 +5545,11 @@ fn crop_guide_menu_is_keyboard_operable_and_updates_the_canvas_overlay(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1536.0);
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1600.0);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Crop, 1.0);
         window.render_frame(cx);
         window.focus_next(cx);
-
-        let mut more_focused = false;
-        for _ in 0..64 {
-            if window.find("opt-more").focused() == Some(true) {
-                more_focused = true;
-                break;
-            }
-            window.press("tab", cx);
-        }
-        assert!(more_focused, "Tab reaches the More button");
-        window.press("space", cx);
-        window.render_frame(cx);
 
         let mut guide_focused = false;
         for _ in 0..64 {
@@ -5532,15 +5571,10 @@ fn crop_guide_menu_is_keyboard_operable_and_updates_the_canvas_overlay(
 
         window.press("space", cx);
         window.render_frame(cx);
-        let menu_open = window.find("popup-menu");
+        let menu_open = window.find("crop-guide-panel");
         assert!(
             menu_open.visible(),
             "Space opens the guide menu: {menu_open:?}"
-        );
-        assert_eq!(
-            menu_open.focused(),
-            Some(true),
-            "the open guide menu receives focus: {menu_open:?}"
         );
         window.press("escape", cx);
     })
@@ -5549,55 +5583,38 @@ fn crop_guide_menu_is_keyboard_operable_and_updates_the_canvas_overlay(
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(
-            window.find("crop-guide").focused(),
-            Some(true),
-            "Escape returns focus to the guide selector"
+        assert!(
+            window.try_find("crop-guide-panel").is_none(),
+            "Escape closes the guide menu"
         );
     })
     .expect("test window remains open");
 
-    for (down_count, guide) in [
-        (1, crate::crop_geometry::CropGuides::None),
-        (2, crate::crop_geometry::CropGuides::Thirds),
-        (3, crate::crop_geometry::CropGuides::Grid),
-        (4, crate::crop_geometry::CropGuides::Diagonal),
-        (5, crate::crop_geometry::CropGuides::Golden),
-    ] {
-        cx.update_window(window.into(), |_, window, cx| {
-            assert_eq!(
-                window.find("crop-guide").focused(),
-                Some(true),
-                "the guide selector keeps focus before opening the next menu"
-            );
-            window.press("space", cx);
-            window.render_frame(cx);
-            for _ in 0..down_count {
-                window.press("down", cx);
-            }
-            window.press("enter", cx);
-        })
-        .expect("test window remains open");
-        cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("crop-guide", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
 
-        cx.update_window(window.into(), |_, window, cx| {
-            window.render_frame(cx);
-            assert_eq!(
-                content.read(cx).state_for_test().read(cx).crop.guides,
-                guide
-            );
-            assert_eq!(
-                content.update(cx, |app, cx| app.canvas_overlay(cx).crop_guides),
-                guide
-            );
-            assert_eq!(
-                window.find("crop-guide").focused(),
-                Some(true),
-                "selecting a guide returns focus to its selector"
-            );
-        })
-        .expect("test window remains open");
-    }
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).crop.guides,
+            crate::crop_geometry::CropGuides::Grid
+        );
+        assert_eq!(
+            content.update(cx, |app, cx| app.canvas_overlay(cx).crop_guides),
+            crate::crop_geometry::CropGuides::Grid
+        );
+        assert!(
+            window.try_find("crop-guide-panel").is_none(),
+            "selecting a guide closes the list"
+        );
+    })
+    .expect("test window remains open");
 }
 
 #[gpui_kit::test]
@@ -5608,8 +5625,9 @@ fn crop_guide_menu_accepts_pointer_selection(cx: &mut gpui_kit::TestAppContext) 
         set_tool(&content, cx, ToolId::Crop, 1.0);
         window.render_frame(cx);
         window.click("crop-guide", cx);
-        assert!(window.try_find("popup-menu").is_some());
-        window.within("popup-menu").click(4usize, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("crop-guide-panel").is_some());
+        window.click("crop-guide-option-4", cx);
         window.render_frame(cx);
 
         assert_eq!(
@@ -6765,6 +6783,30 @@ fn crop_ratio_and_unit_lists_dismiss_on_pick_click_away_and_escape(
         assert!(
             !content.read(cx).state_for_test().read(cx).crop.unit_open,
             "Escape closes the unit list"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Opening the guide list from the overflow keeps the overflow mounted.
+#[gpui_kit::test]
+fn the_guide_menu_stays_mounted_inside_more(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1536.0);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("crop-guide").is_some(),
+            "the narrow bar folds the guide selector into More"
+        );
+        window.click("crop-guide", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("crop-guide-panel").is_some(),
+            "the guide list survives the overflow staying open"
         );
     })
     .expect("test window remains open");

@@ -9,6 +9,7 @@ use gpui_kit::{AnyElement, BoxShadow, Div, Hsla, TestSupportExt, div, px};
 use crate::components::ui;
 use crate::state::AppState;
 use crate::tokens::color;
+use gpui_kit::AnimationExt;
 
 /// Toast insets relative to the canvas: 16px clear of the dock and status bar.
 pub fn canvas_insets(
@@ -70,16 +71,17 @@ pub fn render_live(
     cx: &Context<crate::app::App>,
 ) -> Div {
     let toasts = state.read(cx).toasts.clone();
+    let animate = entrance_animates(cx.reduce_motion(), cfg!(test));
     let stack: Vec<AnyElement> = toasts
         .into_iter()
-        .map(|toast| {
-            render_toast(&toast.message, toast.severity)
-                .id(format!("toast-{}", toast.id))
-                .test_support()
-                .into_any_element()
-        })
+        .map(|toast| render_toast(toast.id, &toast.message, animate))
         .collect();
     host(stack, right_inset, bottom_inset)
+}
+
+/// A fast entrance unless motion is reduced (or a test needs a settled frame).
+pub fn entrance_animates(reduce_motion: bool, test_mode: bool) -> bool {
+    !reduce_motion && !test_mode
 }
 
 fn host(stack: Vec<AnyElement>, right_inset: f32, bottom_inset: f32) -> Div {
@@ -98,21 +100,17 @@ fn host(stack: Vec<AnyElement>, right_inset: f32, bottom_inset: f32) -> Div {
         .child(v_flex().items_stretch().gap(px(TOAST_GAP)).children(stack))
 }
 
-/// One toast: severity-accented border, 16px/8px padding, 12.5px text, large shadow.
-fn render_toast(message: &str, severity: crate::state::ToastSeverity) -> Div {
-    use crate::state::ToastSeverity;
-    let accent = match severity {
-        ToastSeverity::Info => color::TEXT_DIM,
-        ToastSeverity::Warn => color::AMBER_400,
-        ToastSeverity::Error => color::ROSE_400,
-    };
-    div()
+/// One toast: neutral border, panel fill, 16px/8px padding, large shadow.
+fn render_toast(id: u64, message: &str, animate: bool) -> AnyElement {
+    let toast = div()
+        .id(format!("toast-{id}"))
+        .test_support()
         // The widest child sits at exactly its max-content width, so nowrap
         // prevents fractional rounding from tipping it into a second line.
         .whitespace_nowrap()
         .rounded(px(RADIUS))
         .border_1()
-        .border_color(accent)
+        .border_color(color::BORDER)
         .bg(color::PANEL)
         .px(px(PAD_X))
         .py(px(PAD_Y))
@@ -123,19 +121,19 @@ fn render_toast(message: &str, severity: crate::state::ToastSeverity) -> Div {
         // Both layers show: the 8px gaps sit inside the element and reveal the
         // shadow on the dock.
         .shadow(shadow_lg())
-        .child(
-            gpui_kit::base::h_flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .size(px(6.0))
-                        .rounded_full()
-                        .flex_shrink_0()
-                        .bg(accent),
-                )
-                .child(message.to_string()),
-        )
+        .child(message.to_string());
+    if animate {
+        toast
+            .with_animation(
+                format!("toast-enter-{id}"),
+                gpui_kit::Animation::new(std::time::Duration::from_millis(110))
+                    .with_easing(gpui_kit::ease_out_quint()),
+                |element, progress| element.opacity(progress).mt(px((1.0 - progress) * 4.0)),
+            )
+            .into_any_element()
+    } else {
+        toast.into_any_element()
+    }
 }
 
 /// The theme's large shadow as GPUI layers, both at 10% black. Measured at gap 2:

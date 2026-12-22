@@ -61,7 +61,8 @@ pub(super) fn option_checkbox_action(
         .px(px(FIELD_PX))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight(500.))
-        .hover(|s| s.bg(FIELD_60))
+        .hover(|s| s.bg(ui::HOVER_FILL))
+        .active(|s| s.bg(ui::PRESS_FILL))
         .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)))
         .child(if checked {
             checked_box()
@@ -332,6 +333,13 @@ pub(crate) fn tooltip(
     wrapper
 }
 
+/// Which trigger edge a floating panel aligns to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelAnchor {
+    Left,
+    Right,
+}
+
 /// A live dropdown: closed chrome plus a deferred option panel when open.
 #[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
 pub(crate) fn live_select(
@@ -343,6 +351,58 @@ pub(crate) fn live_select(
     active: usize,
     open: bool,
     panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    live_select_sized(
+        id,
+        icon,
+        prefix,
+        value,
+        options,
+        active,
+        open,
+        panel_bounds,
+        false,
+        cx,
+    )
+}
+
+/// [`live_select`] stretched to its slot, for inspector rows with no sibling.
+#[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
+pub(crate) fn live_select_full_width(
+    id: &'static str,
+    value: String,
+    options: &'static [&'static str],
+    active: usize,
+    open: bool,
+    panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    live_select_sized(
+        id,
+        None,
+        None,
+        value,
+        options,
+        active,
+        open,
+        panel_bounds,
+        true,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
+fn live_select_sized(
+    id: &'static str,
+    icon: Option<&'static [u8]>,
+    prefix: Option<&str>,
+    value: String,
+    options: &'static [&'static str],
+    active: usize,
+    open: bool,
+    panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+    full_width: bool,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let mut trigger = div()
@@ -359,7 +419,8 @@ pub(crate) fn live_select(
         .bg(color::FIELD)
         .px(px(PILL_PX))
         .text_size(px(TEXT_SM))
-        .font_weight(FontWeight(500.));
+        .font_weight(FontWeight(500.))
+        .when(full_width, |el| el.w_full().justify_between());
     let label = match prefix {
         Some(p) => h_flex()
             .child(div().text_color(ZINC).child(p.to_string()))
@@ -393,7 +454,11 @@ pub(crate) fn live_select(
             app.toggle_select(id, active, options.len(), window, cx);
         },
     ));
-    let mut wrapper = div().relative().flex_shrink_0().child(trigger);
+    let mut wrapper = div()
+        .relative()
+        .flex_shrink_0()
+        .when(full_width, |el| el.flex_1().min_w(px(0.0)))
+        .child(trigger);
     if open {
         let owned_options: Vec<String> = options.iter().map(|option| option.to_string()).collect();
         let panel =
@@ -446,19 +511,65 @@ pub(crate) fn floating_options_panel_with_footer(
     footer: Option<gpui_kit::AnyElement>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
+    floating_options_panel_anchored(
+        id,
+        options,
+        active,
+        anchor_top,
+        anchor_left,
+        min_w,
+        PanelAnchor::Left,
+        footer,
+        cx,
+    )
+}
+
+/// The right-aligned variant: the panel's right edge meets the trigger's.
+pub(crate) fn floating_options_panel_right(
+    id: &'static str,
+    options: &[String],
+    active: usize,
+    anchor_top: f32,
+    min_w: f32,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    floating_options_panel_anchored(
+        id,
+        options,
+        active,
+        anchor_top,
+        0.0,
+        min_w,
+        PanelAnchor::Right,
+        None,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
+fn floating_options_panel_anchored(
+    id: &'static str,
+    options: &[String],
+    active: usize,
+    anchor_top: f32,
+    anchor_left: f32,
+    min_w: f32,
+    anchor: PanelAnchor,
+    footer: Option<gpui_kit::AnyElement>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
     let mut panel = div()
         .id(format!("{id}-panel"))
         .test_support()
         .absolute()
         .top(px(anchor_top))
-        .left(px(anchor_left))
         .min_w(px(min_w))
         .flex()
         .flex_col()
-        .rounded(px(RADIUS))
+        .rounded(px(6.0))
         .border_1()
         .border_color(color::BORDER)
-        .bg(color::MENU_LIST)
+        .bg(color::PANEL)
         .py(px(4.0))
         .occlude()
         // A long list stays reachable in a short window instead of running off.
@@ -467,23 +578,29 @@ pub(crate) fn floating_options_panel_with_footer(
         .shadow(vec![
             BoxShadow::new(px(0.), px(6.), SHADOW_XS).blur_radius(px(18.)),
         ]);
+    panel = match anchor {
+        PanelAnchor::Left => panel.left(px(anchor_left)),
+        PanelAnchor::Right => panel.right(px(anchor_left)),
+    };
     for (index, option) in options.iter().enumerate() {
         panel = panel.child(
             div()
                 .id(format!("{id}-option-{index}"))
                 .test_support()
-                .h(px(24.0))
+                .h(px(26.0))
                 .px(px(FIELD_PX))
                 .flex()
                 .items_center()
                 .justify_between()
-                .text_size(px(TEXT_SM))
+                .text_size(px(11.5))
+                .font_family(ui::FONT_UI)
                 .text_color(if index == active {
                     color::ACCENT
                 } else {
                     color::TEXT
                 })
-                .hover(|s| s.bg(FIELD_60))
+                .hover(|s| s.bg(ui::MENU_ROW_HOVER_FILL))
+                .active(|s| s.bg(ui::MENU_ROW_HOVER_FILL))
                 .on_click(
                     cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                         app.choose_select(id, index, cx);

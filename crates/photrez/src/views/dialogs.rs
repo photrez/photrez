@@ -25,7 +25,7 @@ const TITLEBAR_H: f32 = 36.0;
 /// 44px min-height plus the 1px top border; measured in `dialog-about.png` at y=249..294.
 const ACTIONS_H: f32 = 45.0;
 
-const SHELL_R: f32 = 10.0;
+const SHELL_R: f32 = 8.0;
 
 /// Named here because `ui.rs` keeps RADIUS private to the panel primitives.
 const R4: f32 = 4.0;

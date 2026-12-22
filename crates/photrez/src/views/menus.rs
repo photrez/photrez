@@ -57,6 +57,9 @@ pub fn render_open(
     can_redo: bool,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
+    let measured_x = state.read(cx).bounds.menu_trigger[menu.index()]
+        .get()
+        .map(|bounds| f32::from(bounds.origin.x));
     let (x, id, popup) = match menu {
         MenuId::File => (X_FILE, "menu-file-popup", file_menu(state, cx)),
         MenuId::Edit => (
@@ -79,6 +82,7 @@ pub fn render_open(
         MenuId::Help => (X_HELP, "menu-help-popup", help_menu(state, cx)),
         MenuId::Settings => (X_SETTINGS, "menu-settings-popup", settings_menu(state, cx)),
     };
+    let x = measured_x.unwrap_or(x);
     let state_for_close = state.clone();
     let close = cx.listener(
         move |_,

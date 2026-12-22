@@ -10,7 +10,7 @@ pub(super) use stroke::*;
 pub(super) use text::*;
 pub(super) use text_stroke::*;
 
-fn toolbar_field(id: &'static str) -> Stateful<Div> {
+fn toolbar_field(id: &'static str, fill: Option<Hsla>) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(CTRL_H))
@@ -21,7 +21,10 @@ fn toolbar_field(id: &'static str) -> Stateful<Div> {
         .border_1()
         .border_color(color::BORDER)
         .bg(color::FIELD)
-        .hover(|el| el.bg(color::FIELD.opacity(0.6)))
+        .when_some(fill, |el, fill| {
+            el.hover(move |s| s.bg(fill))
+                .active(|s| s.bg(ui::PRESS_FILL))
+        })
         .px(px(FIELD_PX))
 }
 
@@ -220,7 +223,7 @@ pub(super) fn fg_swatch_square(fg: [u8; 4]) -> Div {
 pub(super) fn hex_badge(fg: [u8; 4], cx: &Context<crate::app::App>) -> impl IntoElement {
     let hex = hex_upper(fg);
     let copy_hex = hex.clone();
-    toolbar_field("opt-copy-hex")
+    toolbar_field("opt-copy-hex", Some(ui::HOVER_FILL))
         .test_support()
         .gap(px(GAP))
         .px(px(PILL_PX))
@@ -253,7 +256,7 @@ pub(super) fn tolerance_preset(
     cx: &gpui_kit::Context<crate::app::App>,
     on_click: impl Fn(&mut crate::app::App, &mut gpui_kit::Context<crate::app::App>) + 'static,
 ) -> impl IntoElement {
-    let chip = toolbar_field(id)
+    let chip = toolbar_field(id, Some(ui::HOVER_FILL))
         .test_support()
         .font_family(ui::FONT_MONO)
         .text_size(px(TEXT_XS))
@@ -288,7 +291,7 @@ pub(super) fn tolerance_num_field(
         Some(buffer) => format!("{buffer}|"),
         None => value.to_string(),
     };
-    let mut field = toolbar_field("opt-tolerance")
+    let mut field = toolbar_field("opt-tolerance", Some(ui::HOVER_FILL))
         .test_support()
         .w(px(TOLERANCE_FIELD_W))
         .justify_end()
@@ -622,7 +625,7 @@ pub(super) fn numeric_field(
         Some(buffer) => format!("{buffer}|"),
         None => value,
     };
-    let mut field = toolbar_field(id)
+    let mut field = toolbar_field(id, Some(ui::HOVER_FILL))
         .test_support()
         .w(px(width))
         .flex_shrink_0()
@@ -681,7 +684,7 @@ pub(super) fn crop_fill_swatch_group(
     bg: [u8; 4],
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let mut group = toolbar_field("opt-crop-use-bg")
+    let mut group = toolbar_field("opt-crop-use-bg", fill_checked.then_some(ui::HOVER_FILL))
         .test_support()
         .gap(px(ITEM_GAP))
         .rounded(px(RADIUS_SM))

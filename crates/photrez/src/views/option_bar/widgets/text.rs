@@ -238,7 +238,7 @@ fn box_mode_list(highlighted: usize, cx: &gpui_kit::Context<crate::app::App>) ->
         .rounded(px(6.0))
         .border_1()
         .border_color(color::BORDER)
-        .bg(color::BAR_POPOVER)
+        .bg(color::PANEL)
         .py(px(4.0))
         .occlude()
         .shadow(vec![
@@ -273,19 +273,19 @@ fn box_mode_row(
         .test_support()
         .w_full()
         .h_flex()
+        .h(px(26.0))
         .items_center()
         .justify_between()
         .px(px(10.0))
-        .py(px(6.0))
-        .text_size(px(TEXT_SM))
-        .text_color(if active { color::WHITE } else { ZINC })
+        .text_size(px(11.5))
+        .text_color(if active { color::ACCENT } else { ZINC })
         .font_weight(if active {
             FontWeight(600.)
         } else {
             FontWeight(400.)
         })
-        .when(active, |el| el.bg(ACCENT_20))
-        .hover(|s| s.bg(color::WHITE_10))
+        .hover(|s| s.bg(ui::MENU_ROW_HOVER_FILL))
+        .active(|s| s.bg(ui::MENU_ROW_HOVER_FILL))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 app.set_text_box_mode(area, cx);

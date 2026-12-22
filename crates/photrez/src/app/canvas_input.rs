@@ -308,7 +308,7 @@ impl App {
             _ => Ok(()),
         };
         if let Err(error) = result {
-            self.set_status_error(Some(error), cx);
+            self.show_action_error(error, cx);
         } else {
             self.set_status_error(None, cx);
         }
@@ -487,7 +487,7 @@ impl App {
                 self.project_layers_with_selection(Some(&selected_core), cx);
                 self.set_status_error(None, cx);
             }
-            Err(error) => self.set_status_error(Some(format!("Reorder: {error}")), cx),
+            Err(error) => self.show_action_error(format!("Reorder: {error}"), cx),
         }
     }
 

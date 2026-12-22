@@ -471,6 +471,8 @@ pub struct App {
     pan: Option<viewport::PanDrag>,
     /// An option-bar slider drag is in flight.
     slider_dragging: bool,
+    /// The next-shape radius default before the open radius edit.
+    shape_radius_before_edit: Option<f64>,
     /// The drag targets layer opacity. A live write only supersedes this
     /// property; a pending brightness drag must still commit on release.
     slider_drag_opacity: bool,

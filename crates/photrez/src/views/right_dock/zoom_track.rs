@@ -88,7 +88,11 @@ impl Element for PointerCaptureSurface {
         cx: &mut App,
     ) -> Self::PrepaintState {
         self.visual.prepaint(window, cx);
-        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+        let hit_bounds = match &self.target {
+            DragTarget::ZoomTrack { .. } => zoom_hit_bounds(bounds),
+            DragTarget::NavigatorPan => bounds,
+        };
+        window.insert_hitbox(hit_bounds, HitboxBehavior::Normal)
     }
 
     fn paint(
@@ -184,6 +188,17 @@ impl Element for PointerCaptureSurface {
     }
 }
 
+/// The zoom track's target: a 24px band centred on the 14px row.
+pub(crate) fn zoom_hit_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    let visual_h = f32::from(bounds.size.height);
+    let hit_h = visual_h.max(24.0);
+    let grow_y = (hit_h - visual_h) / 2.0;
+    Bounds::new(
+        gpui_kit::point(bounds.origin.x, bounds.origin.y - gpui_kit::px(grow_y)),
+        gpui_kit::size(bounds.size.width, gpui_kit::px(hit_h)),
+    )
+}
+
 /// Whether this surface's capture is the one the window currently routes to,
 /// the same guard the option bar's slider surface uses.
 fn owns_capture(window: &Window, capture: &Cell<Option<HitboxId>>) -> bool {
@@ -191,4 +206,19 @@ fn owns_capture(window: &Window, capture: &Cell<Option<HitboxId>>) -> bool {
         return false;
     };
     window.captured_hitbox() == Some(captured)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zoom_hit_bounds;
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn the_zoom_track_hits_a_24px_band_around_its_14px_row() {
+        let track = Bounds::new(point(px(4.0), px(100.0)), size(px(200.0), px(14.0)));
+        let hit = zoom_hit_bounds(track);
+        assert_eq!(f32::from(hit.size.height), 24.0);
+        assert_eq!(f32::from(hit.origin.y), 95.0);
+        assert_eq!(f32::from(hit.size.width), 200.0);
+    }
 }

@@ -488,14 +488,16 @@ fn export_button(
             t("menus.items.exportAs").to_string(),
         ];
         button = button.child(gpui_kit::deferred(
-            crate::views::option_bar::controls::floating_options_panel(
-                "tab-export",
-                &options,
-                0,
-                EXPORT_H + 4.0,
-                0.0,
-                210.0,
-                cx,
+            crate::views::option_bar::SelectPanelSurface::new(
+                crate::views::option_bar::controls::floating_options_panel_right(
+                    "tab-export",
+                    &options,
+                    0,
+                    EXPORT_H + 4.0,
+                    210.0,
+                    cx,
+                ),
+                state.read(cx).bounds.select_panel.clone(),
             ),
         ));
     }

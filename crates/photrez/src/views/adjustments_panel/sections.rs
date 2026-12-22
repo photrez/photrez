@@ -122,8 +122,10 @@ pub(super) fn basic_section(
             s.adjustment_contrast.round() as i32,
             s.adjustment_saturation.round() as i32,
             s.active_layer_has_pixels,
-            s.layer_flags
-                .get(s.selected_layer as usize)
+            s.layers
+                .iter()
+                .position(|row| row.id == s.selected_layer)
+                .and_then(|index| s.layer_flags.get(index))
                 .is_some_and(|flags| flags.locked),
             s.adjustment_brightness != 0.0
                 || s.adjustment_contrast != 0.0

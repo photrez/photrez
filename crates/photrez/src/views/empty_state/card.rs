@@ -133,13 +133,13 @@ fn actions_live(cx: &gpui_kit::Context<crate::app::App>) -> Div {
         .gap(px(ACTIONS_GAP))
         .child(
             action_button(
+                "empty-open-image",
                 icons::FOLDER_PLUS,
                 &String::from(t!("welcome.openImage")),
                 color::ACCENT,
                 color::BG,
                 false,
             )
-            .id("empty-open-image")
             .test_support()
             .on_click(cx.listener(
                 |app,
@@ -152,13 +152,13 @@ fn actions_live(cx: &gpui_kit::Context<crate::app::App>) -> Div {
         )
         .child(
             action_button(
+                "empty-new-document",
                 icons::PLUS,
                 &String::from(t!("welcome.newDocument")),
                 color::FIELD,
                 color::TEXT,
                 true,
             )
-            .id("empty-new-document")
             .test_support()
             .on_click(cx.listener(
                 |app,
@@ -182,8 +182,16 @@ fn actions_live(cx: &gpui_kit::Context<crate::app::App>) -> Div {
 /// centre as a group: the baseline puts the first group's ink at crop
 /// x 91..186 (97 wide) and the second's at 328..440 (114 wide), against a
 /// 234px column.
-fn action_button(icon: &'static [u8], label: &str, fill: Hsla, ink: Hsla, bordered: bool) -> Div {
+fn action_button(
+    id: &'static str,
+    icon: &'static [u8],
+    label: &str,
+    fill: Hsla,
+    ink: Hsla,
+    bordered: bool,
+) -> gpui_kit::Stateful<Div> {
     let mut button = h_flex()
+        .id(id)
         .w(px(BUTTON_W))
         .h(px(BUTTON_H))
         .flex_shrink_0()
@@ -197,8 +205,35 @@ fn action_button(icon: &'static [u8], label: &str, fill: Hsla, ink: Hsla, border
         button = button.border_1().border_color(color::BORDER);
     }
 
+    let hover = if bordered {
+        ui::HOVER_FILL
+    } else {
+        Hsla {
+            h: fill.h,
+            s: fill.s,
+            l: (fill.l + 0.05).min(1.0),
+            a: 1.0,
+        }
+    };
+    let press = if bordered {
+        ui::PRESS_FILL
+    } else {
+        Hsla {
+            h: fill.h,
+            s: fill.s,
+            l: (fill.l + 0.09).min(1.0),
+            a: 1.0,
+        }
+    };
+    let label_weight = if bordered {
+        FontWeight(500.)
+    } else {
+        FontWeight(600.)
+    };
+
     button
-        .hover(move |el| el.bg(fill.opacity(0.92)))
+        .hover(move |el| el.bg(hover))
+        .active(move |el| el.bg(press))
         .child(
             Icon::default()
                 .data(icon)
@@ -212,7 +247,7 @@ fn action_button(icon: &'static [u8], label: &str, fill: Hsla, ink: Hsla, border
                 .whitespace_nowrap()
                 .text_size(px(BUTTON_TEXT))
                 .font_family(ui::FONT_UI)
-                .font_weight(FontWeight(500.))
+                .font_weight(label_weight)
                 .text_color(ink)
                 .child(label.to_string()),
         )
@@ -263,6 +298,7 @@ fn preset_tile_live(index: usize, cx: &gpui_kit::Context<crate::app::App>) -> im
     preset_tile_shell(index)
         .id(format!("empty-preset-{index}"))
         .test_support()
+        .active(|el| el.bg(ui::PRESS_FILL))
         .on_click(cx.listener(
             move |app,
                   _: &gpui_kit::ClickEvent,
@@ -286,10 +322,7 @@ fn preset_tile_shell(index: usize) -> Div {
         .border_1()
         .border_color(color::BORDER)
         .bg(color::FIELD)
-        .hover(|el| {
-            el.bg(color::FIELD.opacity(0.6))
-                .border_color(color::FIELD_BORDER)
-        })
+        .hover(|el| el.bg(ui::HOVER_FILL).border_color(color::FIELD_BORDER))
         .p(px(TILE_PAD))
         .child(
             div()

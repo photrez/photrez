@@ -81,6 +81,12 @@ pub enum MenuId {
     Settings,
 }
 
+impl MenuId {
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// A shell dialog reachable through the menu command surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogId {
@@ -505,6 +511,10 @@ pub struct MeasuredBounds {
     /// The overflow panel itself (click-away), held apart from the dropdown
     /// cell because a preset list opens inside the overflow.
     pub more_panel: BoundsCell,
+    /// The overflow trigger, so its panel can flip before it leaves the column.
+    pub more_trigger: BoundsCell,
+    /// The window's logical width, refreshed each frame for edge decisions.
+    pub window_width: std::rc::Rc<std::cell::Cell<f32>>,
     /// The shape bar's stroke popover (click-away).
     pub stroke_panel: BoundsCell,
     /// The text bar's stroke popover and width slider.
@@ -518,6 +528,8 @@ pub struct MeasuredBounds {
     pub brush_menu_panel: BoundsCell,
     /// Pointer capture held by a brush-menu slider while dragging.
     pub brush_menu_capture: SliderCaptureCell,
+    /// Each top-level menu trigger's laid-out box, indexed by `MenuId`.
+    pub menu_trigger: [BoundsCell; 8],
 }
 
 impl Default for MeasuredBounds {
@@ -538,6 +550,8 @@ impl Default for MeasuredBounds {
             slider_capture: SliderCaptureCell::default(),
             select_panel: BoundsCell::default(),
             more_panel: BoundsCell::default(),
+            more_trigger: BoundsCell::default(),
+            window_width: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             stroke_panel: BoundsCell::default(),
             text_stroke_panel: BoundsCell::default(),
             text_stroke_slider: BoundsCell::default(),
@@ -546,6 +560,7 @@ impl Default for MeasuredBounds {
             brush_menu_strength: BoundsCell::default(),
             brush_menu_panel: BoundsCell::default(),
             brush_menu_capture: SliderCaptureCell::default(),
+            menu_trigger: std::array::from_fn(|_| BoundsCell::default()),
         }
     }
 }
@@ -798,6 +813,7 @@ impl AppState {
     /// every terminal path so overlay ownership and the next open start closed.
     pub(crate) fn clear_dialog_transient_selectors(&mut self) {
         self.num_field = None;
+        self.open_select = None;
         self.export_format_open = false;
         self.print.paper_open = false;
         self.print.unit_open = false;

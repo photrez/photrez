@@ -36,7 +36,7 @@ impl App {
         };
         let next = (current as isize + step).rem_euclid(tabs.len() as isize) as usize;
         if let Err(error) = self.activate_document(&tabs[next], cx) {
-            self.set_status_error(Some(format!("Tab: {error}")), cx);
+            self.show_action_error(format!("Tab: {error}"), cx);
         }
     }
 
@@ -213,7 +213,7 @@ impl App {
                 .is_some_and(|document| document.doc_id != doc_id)
                 && let Err(error) = self.activate_document(doc_id, cx)
             {
-                self.set_status_error(Some(format!("Tab: {error}")), cx);
+                self.show_action_error(format!("Tab: {error}"), cx);
                 return false;
             }
             self.pending_close = Some(CloseIntent::Tab {
@@ -271,7 +271,7 @@ impl App {
                 .cloned();
             if let Some(next) = next {
                 if let Err(error) = self.activate_document(&next, cx) {
-                    self.set_status_error(Some(format!("Tab: {error}")), cx);
+                    self.show_action_error(format!("Tab: {error}"), cx);
                 }
             } else {
                 self.retired_textures

@@ -21,6 +21,15 @@ fn the_loading_overlay_mounts_its_card(cx: &mut gpui_kit::TestAppContext) {
             f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0,
             "the loading card is laid out"
         );
+        if let Some(canvas) = window.try_find("canvas-hitbox") {
+            let canvas = canvas.bounds();
+            let card_centre = f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0;
+            let canvas_centre = f32::from(canvas.origin.x) + f32::from(canvas.size.width) / 2.0;
+            assert!(
+                (card_centre - canvas_centre).abs() < 1.0,
+                "the card centres on the canvas column: card {card_centre} vs canvas {canvas_centre}"
+            );
+        }
     })
     .expect("test window remains open");
 }

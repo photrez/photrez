@@ -129,13 +129,13 @@ const PHOTO_PRESETS: &[NewDocPreset] = &[
     },
     NewDocPreset {
         name: "8×10 Landscape",
-        width: 2400,
-        height: 3000,
+        width: 3000,
+        height: 2400,
     },
     NewDocPreset {
         name: "8×10 Portrait",
-        width: 3000,
-        height: 2400,
+        width: 2400,
+        height: 3000,
     },
 ];
 
@@ -276,5 +276,36 @@ impl NewDocumentSession {
         self.width_text = unit.format(self.width_px);
         self.height_text = unit.format(self.height_px);
         self.unit_open = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NewDocCategory;
+
+    #[test]
+    fn every_landscape_and_portrait_preset_matches_its_orientation() {
+        for category in NewDocCategory::ALL {
+            for preset in category.presets() {
+                if preset.name.ends_with("Landscape") {
+                    assert!(
+                        preset.width > preset.height,
+                        "{} is {}x{}",
+                        preset.name,
+                        preset.width,
+                        preset.height
+                    );
+                }
+                if preset.name.ends_with("Portrait") {
+                    assert!(
+                        preset.height > preset.width,
+                        "{} is {}x{}",
+                        preset.name,
+                        preset.width,
+                        preset.height
+                    );
+                }
+            }
+        }
     }
 }

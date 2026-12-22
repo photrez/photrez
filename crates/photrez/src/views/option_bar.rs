@@ -134,14 +134,6 @@ const FIELD_40: Hsla = Hsla {
     a: 0.40,
 };
 
-/// Checkbox hover.
-const FIELD_60: Hsla = Hsla {
-    h: color::FIELD.h,
-    s: color::FIELD.s,
-    l: color::FIELD.l,
-    a: 0.60,
-};
-
 /// The unchecked checkbox square.
 const FIELD_80: Hsla = Hsla {
     h: color::FIELD.h,

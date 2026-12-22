@@ -5,7 +5,6 @@ use rust_i18n::t;
 use super::*;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 
 /// Resting crop bar: `cropMode="free"` → ratio reads "Free"; both `Delete` and
 /// `Fill BG` ship checked; the fill colour block is visible (`fill_enabled`).
@@ -189,14 +188,24 @@ fn crop_guide_control(
     full_width: bool,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
+    use crate::crop_geometry::CropGuides;
     let label = format!(
         "{}: {}",
         String::from(t!("crop.guides")),
         String::from(t!(crop_guide_label_key(selected)))
     );
-    let state = state.clone();
-
-    Button::new("crop-guide")
+    let (open, bounds) = {
+        let s = state.read(cx);
+        (
+            s.open_select == Some("crop-guide"),
+            s.bounds.select_panel.clone(),
+        )
+    };
+    let active = CropGuides::ALL
+        .iter()
+        .position(|guide| *guide == selected)
+        .unwrap_or(0);
+    let trigger = Button::new("crop-guide")
         .xsmall()
         .custom(
             ButtonCustomVariant::new(cx)
@@ -214,25 +223,32 @@ fn crop_guide_control(
         .text_color(ZINC)
         .label(label.clone())
         .accessibility_label(label)
-        .dropdown_caret(true)
         .when(full_width, |button| button.w_full())
-        .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomLeft, move |menu, _, _| {
-            crate::crop_geometry::CropGuides::ALL
-                .into_iter()
-                .fold(menu, |menu, guide| {
-                    let state = state.clone();
-                    menu.item(
-                        PopupMenuItem::new(String::from(t!(crop_guide_label_key(guide))))
-                            .checked(guide == selected)
-                            .on_click(move |_, _, cx| {
-                                state.update(cx, |state, cx| {
-                                    state.crop.guides = guide;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                })
-        })
+        .on_click(
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+                app.toggle_select("crop-guide", active, CropGuides::ALL.len(), window, cx);
+            }),
+        );
+    let mut wrapper = div().relative().flex_shrink_0().child(trigger);
+    if open {
+        let options: Vec<String> = CropGuides::ALL
+            .iter()
+            .map(|guide| String::from(t!(crop_guide_label_key(*guide))))
+            .collect();
+        wrapper = wrapper.child(gpui_kit::deferred(SelectPanelSurface::new(
+            super::super::controls::floating_options_panel(
+                "crop-guide",
+                &options,
+                active,
+                CTRL_H + 4.0,
+                0.0,
+                140.0,
+                cx,
+            ),
+            bounds,
+        )));
+    }
+    wrapper
 }
 
 fn crop_guide_label_key(guide: crate::crop_geometry::CropGuides) -> &'static str {
@@ -549,7 +565,7 @@ pub(super) fn crop_ratio_list(
         .rounded(px(6.0))
         .border_1()
         .border_color(color::BORDER)
-        .bg(color::MENU_LIST)
+        .bg(color::PANEL)
         .py(px(4.0))
         .occlude()
         .max_h(px(300.0))
@@ -666,7 +682,7 @@ pub(super) fn crop_ratio_action_row(
         .gap(px(GAP))
         .px(px(12.0))
         .py(px(6.0))
-        .text_size(px(TEXT_SM))
+        .text_size(px(11.5))
         .text_color(if active { color::WHITE } else { ZINC })
         .font_weight(if active {
             FontWeight(600.)
@@ -683,12 +699,13 @@ pub(super) fn crop_ratio_action_row(
             Icon::default()
                 .data(icon)
                 .size(px(ICON_SM))
-                .text_color(if active { color::WHITE } else { ZINC }),
+                .text_color(if active { color::ACCENT } else { ZINC }),
         );
     }
     row = row.child(div().child(label.to_string()));
     if enabled {
-        row.hover(|style| style.bg(color::WHITE_10))
+        row.hover(|style| style.bg(crate::components::ui::MENU_ROW_HOVER_FILL))
+            .active(|style| style.bg(crate::components::ui::MENU_ROW_HOVER_FILL))
             .on_click(listener)
     } else {
         row.opacity(0.4)
@@ -706,18 +723,28 @@ pub(super) fn crop_ratio_preset_row(
         .test_support()
         .w_full()
         .items_center()
+        .justify_between()
         .px(px(12.0))
         .py(px(6.0))
-        .text_size(px(TEXT_SM))
+        .text_size(px(11.5))
         .text_color(if active { color::ACCENT } else { color::TEXT })
         .font_weight(if active {
             FontWeight(500.)
         } else {
             FontWeight(400.)
         })
-        .hover(|style| style.bg(color::FIELD.opacity(0.6)))
+        .hover(|style| style.bg(crate::components::ui::MENU_ROW_HOVER_FILL))
+        .active(|style| style.bg(crate::components::ui::MENU_ROW_HOVER_FILL))
         .on_click(listener)
         .child(label.to_string())
+        .when(active, |row| {
+            row.child(
+                Icon::default()
+                    .data(icons::CHECK)
+                    .size(px(ICON_SM))
+                    .text_color(color::ACCENT),
+            )
+        })
 }
 
 /// The crop bar's custom ratio fields: two integer W/H fields.
@@ -788,83 +815,85 @@ pub(super) fn crop_size_fields(
         h.to_string()
     };
     let suffix = unit.label();
-    div()
-        .relative()
-        .flex_shrink_0()
-        .child(
-            h_flex()
-                .gap(px(GAP))
-                .child(crop_edit_field(
-                    "crop-size-w",
-                    "W",
-                    &w_text,
-                    suffix,
-                    cx,
-                    0,
-                    false,
-                ))
-                .child(
-                    div()
-                        .id("crop-size-swap")
-                        .test_support()
-                        .h(px(CTRL_H))
-                        .w(px(CTRL_H))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(RADIUS))
-                        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            app.crop_swap_size(cx);
-                        }))
-                        .child(
-                            Icon::default()
-                                .data(icons::SWAP)
-                                .size(px(12.0))
-                                .text_color(color::ICON),
-                        ),
-                )
-                .child(crop_edit_field(
-                    "crop-size-h",
-                    "H",
-                    &h_text,
-                    suffix,
-                    cx,
-                    1,
-                    false,
-                ))
-                .child(
-                    h_flex()
-                        .id("crop-size-unit")
-                        .test_support()
-                        .h(px(CTRL_H))
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(GAP))
-                        .rounded(px(RADIUS))
-                        .border_1()
-                        .border_color(color::BORDER)
-                        .bg(color::FIELD)
-                        .px(px(PILL_PX))
-                        .text_size(px(TEXT_SM))
-                        .font_weight(FontWeight(600.))
-                        .text_color(color::WHITE)
-                        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            app.toggle_crop_unit(cx);
-                        }))
-                        .child(unit.label().to_string()),
-                ),
-        )
-        .when(unit_open, |el| {
-            el.child(gpui_kit::deferred(
-                div()
-                    .absolute()
-                    .top(px(CTRL_H + 32.0))
-                    .left(px(0.0))
-                    .child(SelectPanelSurface::new(crop_unit_list(unit, cx), bounds)),
+    div().flex_shrink_0().child(
+        h_flex()
+            .gap(px(GAP))
+            .child(crop_edit_field(
+                "crop-size-w",
+                "W",
+                &w_text,
+                suffix,
+                cx,
+                0,
+                false,
             ))
-        })
+            .child(
+                div()
+                    .id("crop-size-swap")
+                    .test_support()
+                    .h(px(CTRL_H))
+                    .w(px(CTRL_H))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS))
+                    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        app.crop_swap_size(cx);
+                    }))
+                    .child(
+                        Icon::default()
+                            .data(icons::SWAP)
+                            .size(px(12.0))
+                            .text_color(color::ICON),
+                    ),
+            )
+            .child(crop_edit_field(
+                "crop-size-h",
+                "H",
+                &h_text,
+                suffix,
+                cx,
+                1,
+                false,
+            ))
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(
+                        h_flex()
+                            .id("crop-size-unit")
+                            .test_support()
+                            .h(px(CTRL_H))
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(GAP))
+                            .rounded(px(RADIUS))
+                            .border_1()
+                            .border_color(color::BORDER)
+                            .bg(color::FIELD)
+                            .px(px(PILL_PX))
+                            .text_size(px(TEXT_SM))
+                            .font_weight(FontWeight(600.))
+                            .text_color(color::WHITE)
+                            .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                app.toggle_crop_unit(cx);
+                            }))
+                            .child(unit.label().to_string()),
+                    )
+                    .when(unit_open, |el| {
+                        el.child(gpui_kit::deferred(
+                            div()
+                                .absolute()
+                                .top(px(CTRL_H + 4.0))
+                                .left(px(0.0))
+                                .child(SelectPanelSurface::new(crop_unit_list(unit, cx), bounds)),
+                        ))
+                    }),
+            ),
+    )
 }
 
 pub(super) fn crop_edit_field(
@@ -916,10 +945,10 @@ pub(super) fn crop_unit_list(
         .id("crop-size-unit-list")
         .test_support()
         .w(px(64.0))
-        .rounded(px(RADIUS))
+        .rounded(px(6.0))
         .border_1()
         .border_color(color::BORDER)
-        .bg(color::MENU_LIST)
+        .bg(color::PANEL)
         .py(px(4.0))
         .occlude();
     for candidate in crate::crop_aspect::CropSizeUnit::ALL {

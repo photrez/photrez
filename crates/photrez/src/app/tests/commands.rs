@@ -196,6 +196,15 @@ fn the_tab_strip_opens_new_document_and_export(cx: &mut gpui_kit::TestAppContext
             window.try_find("tab-export-panel").is_some(),
             "the strip's Export button opens its floating menu"
         );
+        let button = window.find("export-button").bounds();
+        let panel = window.find("tab-export-panel").bounds();
+        assert!(
+            (f32::from(panel.origin.x + panel.size.width)
+                - f32::from(button.origin.x + button.size.width))
+            .abs()
+                <= 1.0,
+            "the export list right-aligns to its trigger: {panel:?} vs {button:?}"
+        );
         window.click("tab-export-option-2", cx);
         window.render_frame(cx);
         let state = content.read(cx).state_for_test().read(cx);

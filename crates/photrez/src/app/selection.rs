@@ -268,7 +268,7 @@ impl App {
     fn run_selection_action(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         match result {
             Ok(()) => self.set_status_error(None, cx),
-            Err(error) => self.set_status_error(Some(error), cx),
+            Err(error) => self.show_action_error(error, cx),
         }
         cx.notify();
     }

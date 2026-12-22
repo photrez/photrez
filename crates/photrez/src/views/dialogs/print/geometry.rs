@@ -1,6 +1,10 @@
 //! The paper-preview maths: how big the page is on screen and where the
 //! document lands on it.
 
+/// The left preview column's inner limits.
+const MAX_PREVIEW_W: f32 = 580.0;
+const MAX_PREVIEW_H: f32 = 440.0;
+
 /// The paper preview in pixels plus the document's physical millimetres.
 #[derive(Clone, Copy)]
 pub(super) struct PagePreview {
@@ -25,8 +29,11 @@ pub(super) fn page_preview(
     scale: u32,
 ) -> PagePreview {
     let (doc_w, doc_h) = (f64::from(doc_px.0), f64::from(doc_px.1));
-    let page_h = 440.0_f32;
-    let page_w = page_h * (page_mm.0 as f32) / (page_mm.1 as f32);
+    let page_h = MAX_PREVIEW_H;
+    let natural_w = page_h * (page_mm.0 as f32) / (page_mm.1 as f32);
+    let fit = (MAX_PREVIEW_W / natural_w).min(1.0);
+    let page_h = page_h * fit;
+    let page_w = natural_w * fit;
     let mm_to_px = f64::from(page_h) / page_mm.1;
     let available_w = (page_mm.0 - 2.0 * margins).max(0.1);
     let available_h = (page_mm.1 - 2.0 * margins).max(0.1);
@@ -110,6 +117,16 @@ mod tests {
         let half = page_preview((210.0, 297.0), (800, 600), 5.0, true, false, 50);
         assert!((half.doc_px_w - portrait.doc_px_w * 0.5).abs() < 1e-3);
         assert!((half.doc_px_w - portrait.doc_px_w * 0.5).abs() < 1e-3);
+    }
+
+    /// Legal Landscape is wider than the column: the page scales to 580px.
+    #[test]
+    fn legal_landscape_fits_both_preview_limits() {
+        let p = page_preview((355.6, 215.9), (800, 600), 5.0, true, true, 100);
+        assert!(p.page_w <= 580.0, "page width {}", p.page_w);
+        assert!(p.page_h <= 440.0, "page height {}", p.page_h);
+        let ratio = p.page_w / p.page_h;
+        assert!((ratio - 355.6 / 215.9).abs() < 0.01, "aspect kept: {ratio}");
     }
 
     /// The reported case: 800x600 on A4 at Scale to Fit is 200 x 150 mm, ~102 PPI.

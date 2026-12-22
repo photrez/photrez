@@ -634,7 +634,7 @@ impl App {
             self.apply_pixel_region(target, filled, "Fill", cx)
         })();
         if let Err(error) = result {
-            self.set_status_error(Some(error), cx);
+            self.show_action_error(error, cx);
         }
     }
 
@@ -722,7 +722,7 @@ impl App {
             )
         })();
         if let Err(error) = result {
-            self.set_status_error(Some(error), cx);
+            self.show_action_error(error, cx);
         }
     }
 
@@ -765,7 +765,7 @@ impl App {
             Ok(())
         })();
         if let Err(error) = result {
-            self.set_status_error(Some(error), cx);
+            self.show_action_error(error, cx);
         } else {
             self.set_status_error(None, cx);
         }

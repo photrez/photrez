@@ -1678,11 +1678,15 @@ fn fill_foreground_and_background_respect_the_mask_and_locks(cx: &mut gpui_kit::
             "a locked layer refuses the fill"
         );
         assert!(
-            status_error(&content, cx)
-                .as_deref()
-                .is_some_and(|error| error.contains("locked")),
-            "the refusal is reported: {:?}",
-            status_error(&content, cx)
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains("locked")),
+            "the refusal is reported as a toast: {:?}",
+            content.read(cx).state_for_test().read(cx).toasts
         );
     })
     .expect("test window remains open");
@@ -2484,7 +2488,6 @@ fn releasing_shift_unsnaps_the_live_gradient(cx: &mut gpui_kit::TestAppContext) 
     .expect("test window remains open");
 }
 
-/// The overflow trigger hugs the row and its panel opens rightward.
 #[gpui_kit::test]
 fn more_options_sits_flush_after_the_row_and_anchors_left(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -2505,6 +2508,39 @@ fn more_options_sits_flush_after_the_row_and_anchors_left(cx: &mut gpui_kit::Tes
         assert_eq!(
             panel.origin.x, more.origin.x,
             "the panel opens from the trigger's left edge"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A trigger near the window edge flips its panel to the right edge.
+#[gpui_kit::test]
+fn more_options_flips_right_when_the_panel_would_leave_the_window(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.simulate_window_resize(
+        window.into(),
+        gpui_kit::size(gpui_kit::px(700.), gpui_kit::px(600.)),
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.dock_open = false;
+            });
+            app.project_layers(cx);
+        });
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        let more = window.find("opt-more").bounds();
+        let panel = window.find("opt-more-panel").bounds();
+        assert_eq!(
+            panel.origin.x + panel.size.width,
+            more.origin.x + more.size.width,
+            "the panel flips to the trigger's right edge: {panel:?} vs {more:?}"
         );
     })
     .expect("test window remains open");

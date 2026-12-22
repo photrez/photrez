@@ -282,6 +282,18 @@ fn export_dialog_switches_format_and_quality(cx: &mut gpui_kit::TestAppContext) 
             window.try_find("export-quality").is_none(),
             "PNG hides the track again"
         );
+        window.click("export-format-trigger", cx);
+        window.render_frame(cx);
+        window.click("export-format-option-2", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).export_format,
+            ExportFormat::WebP
+        );
+        assert!(
+            window.try_find("export-quality").is_none(),
+            "lossless WebP has no quality knob"
+        );
     })
     .expect("test window remains open");
 }

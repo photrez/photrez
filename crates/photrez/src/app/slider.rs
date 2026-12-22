@@ -96,7 +96,7 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         if let Err(error) = self.ensure_canvas_current(cx) {
-            self.set_status_error(Some(format!("Slider: {error}")), cx);
+            self.show_action_error(format!("Slider: {error}"), cx);
             return;
         }
         if target == SliderTarget::CropStraighten {
@@ -396,7 +396,7 @@ impl App {
     ) {
         match result {
             Ok(()) => self.set_status_error(None, cx),
-            Err(error) => self.set_status_error(Some(format!("{label}: {error}")), cx),
+            Err(error) => self.show_action_error(format!("{label}: {error}"), cx),
         }
     }
 
@@ -891,7 +891,7 @@ impl App {
     ) {
         match result {
             Ok(()) => self.set_status_error(None, cx),
-            Err(error) => self.set_status_error(Some(format!("{label}: {error}")), cx),
+            Err(error) => self.show_action_error(format!("{label}: {error}"), cx),
         }
     }
 
