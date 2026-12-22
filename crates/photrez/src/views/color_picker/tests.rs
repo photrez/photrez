@@ -32,7 +32,7 @@ fn fields(hsv: Hsv) -> [Readout; 6] {
         original: [9, 9, 9, 255],
         hex: "#123456".to_string(),
         preview: None,
-        preview_committed: false,
+        last_committed: None,
     })
 }
 

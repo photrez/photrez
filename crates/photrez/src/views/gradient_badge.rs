@@ -91,13 +91,23 @@ pub(crate) fn render(badge: GradientBadge, origin: (f32, f32)) -> impl IntoEleme
 }
 
 /// The mini gradient chip that rides beside the Gradient tool's crosshair.
-pub(crate) fn render_cursor(position: (f32, f32)) -> impl IntoElement {
+pub(crate) fn render_cursor(position: (f32, f32), flip: (bool, bool)) -> impl IntoElement {
+    let left = if flip.0 {
+        position.0 - 12.0 - 18.0
+    } else {
+        position.0 + 12.0
+    };
+    let top = if flip.1 {
+        position.1 - 10.0 - 7.0
+    } else {
+        position.1 + 10.0
+    };
     div()
         .id("gradient-cursor-badge")
         .test_support()
         .absolute()
-        .left(px(position.0 + 12.0))
-        .top(px(position.1 + 10.0))
+        .left(px(left))
+        .top(px(top))
         .w(px(18.0))
         .h(px(7.0))
         .rounded(px(3.0))

@@ -446,10 +446,13 @@ impl App {
             }
             "print-scale" => {
                 let percent = value.round().clamp(10.0, 400.0) as u32;
-                self.state.update(cx, |state, _| {
-                    state.print.scale_percent = percent;
-                    state.print.scale_to_fit = false;
-                });
+                // Cancel re-applies the opening value: keep Scale to Fit unless it changed.
+                if self.state.read(cx).print.scale_percent != percent {
+                    self.state.update(cx, |state, _| {
+                        state.print.scale_percent = percent;
+                        state.print.scale_to_fit = false;
+                    });
+                }
                 Ok(())
             }
             "opt-brush-size" => {

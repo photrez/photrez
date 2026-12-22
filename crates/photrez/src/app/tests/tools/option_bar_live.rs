@@ -189,7 +189,6 @@ fn shape_fill_stroke_radius_and_arrow_are_live(cx: &mut gpui_kit::TestAppContext
             !content.read(cx).state_for_test().read(cx).shape_fill,
             "fill can turn off once stroke is on"
         );
-        // Opening another control dismisses the stroke popover: reopen it.
         window.click("opt-shape-stroke", cx);
         window.render_frame(cx);
         window.click("opt-stroke-enable", cx);

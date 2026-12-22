@@ -544,7 +544,6 @@ fn tab_hover_switches_documents_during_a_layer_drag(cx: &mut gpui_kit::TestAppCo
             Some(doc_a.as_str()),
             "an active drag highlights the hovered tab"
         );
-        // The drag ends before the 500 ms timer fires.
         state.update(cx, |s, _| s.layer_drag_active = false);
     })
     .expect("test window remains open");

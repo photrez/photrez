@@ -81,7 +81,7 @@ impl App {
                 original,
                 hex: to_hex(original),
                 preview: None,
-                preview_committed: false,
+                last_committed: None,
             });
         });
         window.focus(&self.picker_focus, cx);
@@ -111,7 +111,7 @@ impl App {
 
     /// Put the opening colour back after Cancel.
     fn revert_color(&mut self, session: ColorPickerSession, cx: &mut Context<Self>) {
-        if session.preview_committed {
+        if session.last_committed.is_some() {
             self.apply_color(session.target, session.original, true, cx);
         } else if session.preview.is_some() {
             self.preview_color(session.target, session.original, cx);
@@ -142,7 +142,6 @@ impl App {
                 let color = hsv_to_rgb(session.hsv);
                 session.hex = to_hex(color);
                 session.preview = Some(color);
-                session.preview_committed = false;
             }
         });
         let Some(session) = self.state.read(cx).color_picker.clone() else {
@@ -165,7 +164,7 @@ impl App {
         };
         self.state.update(cx, |state, _| {
             if let Some(session) = state.color_picker.as_mut() {
-                session.preview_committed = true;
+                session.last_committed = Some(preview);
             }
         });
         self.apply_color(target, preview, true, cx);
@@ -209,16 +208,16 @@ impl App {
 
     /// A layer-backed colour target refuses when its layer is locked.
     fn color_target_locked(&self, target: ColorTarget, cx: &Context<Self>) -> bool {
-        if !matches!(
-            target,
-            ColorTarget::Text
-                | ColorTarget::TextStroke
-                | ColorTarget::ShapeFill
-                | ColorTarget::ShapeStroke
-        ) {
-            return false;
-        }
-        self.selected_layer(cx).is_ok_and(|(_, layer)| layer.locked)
+        let edits_layer = {
+            let state = self.state.read(cx);
+            match target {
+                ColorTarget::Text => state.selected_text_color.is_some(),
+                ColorTarget::TextStroke => state.selected_layer_type.as_deref() == Some("text"),
+                ColorTarget::ShapeFill | ColorTarget::ShapeStroke => state.selected_shape.is_some(),
+                ColorTarget::Foreground | ColorTarget::Background => false,
+            }
+        };
+        edits_layer && self.selected_layer(cx).is_ok_and(|(_, layer)| layer.locked)
     }
 
     pub(crate) fn color_picker_key(
@@ -293,7 +292,8 @@ impl App {
                 self.release_color_picker_pointer(window);
                 self.state.update(cx, |state, _| state.color_picker = None);
                 // A released drag already wrote its colour; only a new value commits again.
-                self.apply_color(session.target, color, !session.preview_committed, cx);
+                let force = session.last_committed != Some(color);
+                self.apply_color(session.target, color, force, cx);
                 window.focus(&self.canvas_focus_handle, cx);
                 cx.notify();
             }
@@ -339,7 +339,10 @@ impl App {
                 if !force && self.state.read(cx).selected_text_color == Some(color) {
                     return;
                 }
-                let _ = self.edit_selected_text(cx, |data| data.color = to_hex(color));
+                let result = self.edit_selected_text(cx, |data| data.color = to_hex(color));
+                if let Err(error) = result {
+                    self.set_status_error(Some(format!("Text: {error}")), cx);
+                }
             } else {
                 self.state.update(cx, |state, _| state.fg_color = color);
             }

@@ -784,3 +784,35 @@ fn the_scale_percentage_box_is_editable(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// Cancelling the Scale edit keeps Scale to Fit as it was.
+#[gpui_kit::test]
+fn cancelling_the_scale_edit_keeps_scale_to_fit(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_print_dialog(&content, window, cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .print
+                .scale_to_fit
+        );
+        window.click("print-scale", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .print
+                .scale_to_fit,
+            "cancel must not turn Scale to Fit off"
+        );
+    })
+    .expect("test window remains open");
+}

@@ -87,8 +87,8 @@ pub struct ColorPickerSession {
     pub hex: String,
     /// The uncommitted drag colour: core is written once on release or OK.
     pub preview: Option<[u8; 4]>,
-    /// The drag colour was already written to core on release.
-    pub preview_committed: bool,
+    /// The drag colour already written to core on release, if any.
+    pub last_committed: Option<[u8; 4]>,
 }
 
 /// One in-flight inline numeric edit. Valid keystrokes commit live; Escape

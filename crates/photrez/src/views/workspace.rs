@@ -468,20 +468,29 @@ pub(crate) fn render(
                                                     ))
                                                 })
                                                 .when_some(gradient_cursor, |el, position| {
-                                                    let origin = canvas_bounds
-                                                        .get()
-                                                        .map(|bounds| {
+                                                    let canvas = canvas_bounds.get();
+                                                    let origin =
+                                                        canvas.map_or((0.0, 0.0), |bounds| {
                                                             (
                                                                 f32::from(bounds.origin.x),
                                                                 f32::from(bounds.origin.y),
                                                             )
-                                                        })
-                                                        .unwrap_or((0.0, 0.0));
+                                                        });
+                                                    let local = (
+                                                        position.0 - origin.0,
+                                                        position.1 - origin.1,
+                                                    );
+                                                    let flip =
+                                                        canvas.map_or((false, false), |bounds| {
+                                                            (
+                                                                local.0 + 12.0 + 18.0
+                                                                    > f32::from(bounds.size.width),
+                                                                local.1 + 10.0 + 7.0
+                                                                    > f32::from(bounds.size.height),
+                                                            )
+                                                        });
                                                     el.child(super::gradient_badge::render_cursor(
-                                                        (
-                                                            position.0 - origin.0,
-                                                            position.1 - origin.1,
-                                                        ),
+                                                        local, flip,
                                                     ))
                                                 })
                                                 .into_any_element()

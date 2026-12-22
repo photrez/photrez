@@ -920,8 +920,12 @@ impl App {
         let gradient_cursor = (tool == ToolId::Gradient
             && !self.state.read(cx).overlay_owns_canvas())
         .then_some((f32::from(event.position.x), f32::from(event.position.y)));
+        let previous_gradient = self.state.read(cx).gradient_cursor;
         self.state
             .update(cx, |state, _| state.gradient_cursor = gradient_cursor);
+        if previous_gradient != gradient_cursor {
+            cx.notify();
+        }
         let policy = self.canvas_cursor_policy(cx);
         crate::app::cursor::set_tool_cursor(crate::app::cursor::tool_cursor_index(tool, policy));
         if matches!(tool, ToolId::Brush | ToolId::Eraser) {
@@ -1053,6 +1057,7 @@ impl App {
                 self.state.read(cx).active_tool,
                 ToolId::Brush | ToolId::Eraser
             );
+        let had_gradient = self.state.read(cx).gradient_cursor.is_some();
         self.hover_pos = None;
         self.state
             .update(cx, |state, _| state.gradient_cursor = None);
@@ -1065,7 +1070,7 @@ impl App {
         if policy_changed {
             self.last_cursor = CursorPolicy::SystemDefault;
         }
-        if erase_brush_ring || policy_changed {
+        if erase_brush_ring || policy_changed || had_gradient {
             cx.notify();
         }
         self.release_photrez_system_pointer();
@@ -1083,8 +1088,12 @@ impl App {
             } else {
                 None
             };
+        let previous_gradient = self.state.read(cx).gradient_cursor;
         self.state
             .update(cx, |state, _| state.gradient_cursor = gradient_cursor);
+        if previous_gradient != gradient_cursor {
+            cx.notify();
+        }
         let policy = self.canvas_cursor_policy(cx);
         let rotate = matches!(tool, ToolId::Crop | ToolId::Move) && policy == CursorPolicy::Rotate;
         let direction = if rotate {
