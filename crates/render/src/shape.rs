@@ -98,11 +98,10 @@ pub(crate) fn shape_bitmap_dimensions(params: &ShapeParams) -> Result<(u32, u32)
     Ok((width, height))
 }
 
-/// Scale every document-space length so a preview rasterizes at display size.
-/// `shortcut: min stroke width clamps at 1 bitmap px`, upgrade if previews at
-/// low zoom need exact thin strokes.
+/// Scale every document-space length for a display-size preview.
 fn scaled_shape_params(params: &ShapeParams, scale: f64) -> ShapeParams {
     let mut scaled = params.clone();
+    // shortcut: stroke width clamps at 1 bitmap px, upgrade if low-zoom previews need exact thin strokes.
     scaled.width *= scale;
     scaled.height *= scale;
     scaled.radius *= scale;
@@ -117,8 +116,7 @@ fn scaled_shape_params(params: &ShapeParams, scale: f64) -> ShapeParams {
     scaled
 }
 
-/// Rasterize at `scale` (0 < scale <= 1): the bitmap is smaller and the caller
-/// stretches it back over the document rectangle. Scale 1 is the exact bitmap.
+/// Rasterize at `scale`; the caller stretches the smaller bitmap back over the document rect.
 pub(crate) fn rasterize_shape_scaled(
     params: &ShapeParams,
     scale: f64,

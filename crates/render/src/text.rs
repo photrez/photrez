@@ -2169,12 +2169,7 @@ pub fn layout_text_scaled(
     Some(lines)
 }
 
-/// An upper bound on the rasterized bitmap size, from layout alone.
-///
-/// Callers use it to skip rasterization of layers outside a composite region.
-/// It over-estimates (ink measurement is the exact step) but never
-/// under-estimates: it covers the padding, the stroke pad on both sides and the
-/// font-size reserves the ink pass can add.
+/// An upper bound on the rasterized bitmap size from layout alone: it covers padding, both stroke pads and the ink reserves, so a region outside it cannot hold glyphs.
 pub(crate) fn text_bitmap_dimensions_bound(
     data: &TextData,
     font_data: Option<&[u8]>,
