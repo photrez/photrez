@@ -185,7 +185,7 @@ impl App {
     fn toggle_active_row_visibility(&mut self, cx: &mut Context<Self>) {
         if self.state.read(cx).rename_layer.is_some() {
             cx.stop_propagation();
-            let _ = self.commit_rename_layer(cx);
+            self.commit_rename_layer_reporting(cx);
             return;
         }
         if self.state.read(cx).layer_tab != LayerTab::Layers {

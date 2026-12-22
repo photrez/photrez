@@ -121,6 +121,7 @@ impl App {
                     state.selected_layer = row;
                     state.multi_bounds = None;
                 });
+                self.project_layers(cx);
                 cx.notify();
             } else {
                 self.deselect_all_layers(cx);

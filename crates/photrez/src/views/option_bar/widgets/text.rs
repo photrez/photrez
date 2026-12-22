@@ -13,10 +13,13 @@ pub(in super::super) fn font_family_button(
     let families = crate::app::text::font_families();
     let (family, open, cursor) = {
         let s = state.read(cx);
+        let projected = if s.selected_layers.is_empty() {
+            None
+        } else {
+            s.selected_text_font_family.clone()
+        };
         (
-            s.selected_text_font_family
-                .clone()
-                .unwrap_or_else(|| s.text_font_family.clone()),
+            projected.unwrap_or_else(|| s.text_font_family.clone()),
             s.open_select == Some("opt-font-family"),
             s.select_cursor,
         )
@@ -58,7 +61,7 @@ pub(in super::super) fn font_size_field(
     numeric_field(
         "opt-text-size",
         String::new(),
-        SIZE_INPUT_W,
+        FieldWidth::Value(SIZE_INPUT_W),
         format!("{size:.0}"),
         "px", // i18n-exempt: technical token (unit)
         editing,

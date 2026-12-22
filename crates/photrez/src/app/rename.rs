@@ -72,6 +72,7 @@ impl App {
                 .layers
                 .iter()
                 .find(|row| row.id == state.selected_layer)
+                .filter(|row| state.selected_layers.contains(&row.id))
                 .and_then(|row| row.core_id.clone())
         };
         if let Some(core_id) = selected {
@@ -102,11 +103,7 @@ impl App {
                 true
             }
             "enter" => {
-                let result = self.commit_rename_layer(cx);
-                match result {
-                    Ok(()) => self.set_status_error(None, cx),
-                    Err(error) => self.set_status_error(Some(format!("Rename: {error}")), cx),
-                }
+                self.commit_rename_layer_reporting(cx);
                 true
             }
             "space" => {
@@ -188,6 +185,14 @@ impl App {
             true,
             cx,
         )
+    }
+
+    /// Commit and surface the result the way Enter does.
+    pub(crate) fn commit_rename_layer_reporting(&mut self, cx: &mut Context<Self>) {
+        match self.commit_rename_layer(cx) {
+            Ok(()) => self.set_status_error(None, cx),
+            Err(error) => self.set_status_error(Some(format!("Rename: {error}")), cx),
+        }
     }
 
     #[cfg(test)]

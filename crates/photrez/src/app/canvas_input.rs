@@ -119,6 +119,7 @@ impl App {
             || state.num_field.is_some()
             || state.crop.edit.is_some()
             || state.color_picker.is_some()
+            || state.rename_layer.is_some()
             || state.active_dialog.is_some()
             || state.loading.is_some()
     }

@@ -1355,7 +1355,6 @@ fn selection_inline_actions_carry_tooltips(cx: &mut gpui_kit::TestAppContext) {
     });
 }
 
-/// The Text bar's font selector lists real families and writes the layer and defaults.
 #[gpui_kit::test]
 fn text_font_family_select_lists_families_and_updates_the_layer(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

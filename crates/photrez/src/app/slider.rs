@@ -298,6 +298,7 @@ impl App {
         self.slider_dragging = false;
         self.slider_drag_opacity = false;
         self.crop_straighten_document_id = None;
+        self.crop_straighten_history_taken = false;
         if self.slider_preview.take().is_some() {
             self.discard_slider_preview_patches(cx);
         }

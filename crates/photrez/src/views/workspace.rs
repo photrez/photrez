@@ -301,7 +301,7 @@ pub(crate) fn render(
                         .get()
                         .is_some_and(|bounds| bounds.contains(&event.position));
                     if !inside && !on_canvas {
-                        let _ = app.commit_rename_layer(cx);
+                        app.commit_rename_layer_reporting(cx);
                     }
                 }
                 if brush_away_capture.read(cx).brush_menu.is_none() {

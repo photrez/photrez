@@ -302,7 +302,7 @@ pub(super) fn tolerance_num_field(
     numeric_field(
         "opt-tolerance",
         String::new(),
-        TOLERANCE_FIELD_W,
+        FieldWidth::Whole(TOLERANCE_FIELD_W),
         value.to_string(),
         "",
         editing,
@@ -516,7 +516,7 @@ pub(super) fn radius_field(
     numeric_field(
         "opt-shape-radius",
         String::from(t!("properties.cornerRadius")),
-        RADIUS_INPUT_W,
+        FieldWidth::Value(RADIUS_INPUT_W),
         format!("{radius:.0}"),
         "px", // i18n-exempt: technical token (unit)
         editing,
@@ -541,7 +541,7 @@ pub(super) fn selection_field(
     numeric_field(
         id,
         label.to_string(),
-        width,
+        FieldWidth::Whole(width),
         value,
         suffix,
         editing,
@@ -565,7 +565,7 @@ pub(super) fn transform_field(
     numeric_field(
         id,
         label.to_string(),
-        width,
+        FieldWidth::Whole(width),
         value,
         suffix,
         editing,
@@ -575,11 +575,17 @@ pub(super) fn transform_field(
     )
 }
 
+/// How a numeric field's width applies: the whole box or just its value run.
+pub(super) enum FieldWidth {
+    Whole(f32),
+    Value(f32),
+}
+
 #[allow(clippy::too_many_arguments)] // geometry, value, session and opener of one box
 pub(super) fn numeric_field(
     id: &'static str,
     label: String,
-    width: f32,
+    width: FieldWidth,
     value: String,
     suffix: &'static str,
     editing: Option<String>,
@@ -602,7 +608,13 @@ pub(super) fn numeric_field(
     };
     let mut field = toolbar_field(id, Some(ui::HOVER_FILL))
         .test_support()
-        .w(px(width))
+        .when_some(
+            match width {
+                FieldWidth::Whole(width) => Some(width),
+                FieldWidth::Value(_) => None,
+            },
+            |el, width| el.w(px(width)),
+        )
         .flex_shrink_0()
         .gap(px(ITEM_GAP))
         .shadow(ui::ring_cue(active))
@@ -618,8 +630,8 @@ pub(super) fn numeric_field(
             }),
         )
         .when(!label.is_empty(), |el| el.child(dim_span(&label)))
-        .child(
-            div()
+        .child(match width {
+            FieldWidth::Whole(_) => div()
                 .flex_1()
                 .min_w(px(0.))
                 .overflow_hidden()
@@ -629,7 +641,17 @@ pub(super) fn numeric_field(
                 .font_weight(FontWeight(600.))
                 .text_color(color::TEXT)
                 .child(text),
-        )
+            FieldWidth::Value(width) => div()
+                .w(px(width))
+                .flex_none()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .font_family(ui::FONT_MONO)
+                .text_size(px(TEXT_SM))
+                .font_weight(FontWeight(600.))
+                .text_color(color::TEXT)
+                .child(text),
+        })
         .when(!suffix.is_empty(), |el| el.child(dim_span(suffix)));
     if let Some(handle) = focus {
         field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(

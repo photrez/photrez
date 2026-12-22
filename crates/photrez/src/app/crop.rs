@@ -524,6 +524,7 @@ impl App {
     }
 
     pub(crate) fn apply_crop(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.crop_commit_edit(cx);
         let tool = self.state.read(cx).active_tool;
         if tool != ToolId::Crop {
             return Err("the crop tool is not active".to_string());
@@ -748,6 +749,8 @@ impl App {
     }
 
     fn crop_step(&mut self, direction: CropStep, cx: &mut Context<Self>) -> bool {
+        // A step outside the drag ends its snapshot group.
+        self.crop_straighten_history_taken = false;
         let updated = self.state.update(cx, |state, _| {
             let snapshot = match direction {
                 CropStep::Undo => state.crop.history.pop(),
@@ -1028,6 +1031,7 @@ impl App {
         unit: crate::crop_aspect::CropSizeUnit,
         cx: &mut Context<Self>,
     ) {
+        self.crop_commit_edit(cx);
         self.state.update(cx, |state, _| {
             state.crop.size_unit = unit;
             state.crop.unit_open = false;
@@ -1078,6 +1082,7 @@ impl App {
 
     /// Swap in Size mode: exchange the two target dimensions.
     pub(crate) fn crop_swap_size(&mut self, cx: &mut Context<Self>) {
+        self.crop_commit_edit(cx);
         let (mut target, w_text, h_text) = {
             let state = self.state.read(cx);
             (

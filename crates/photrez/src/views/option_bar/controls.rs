@@ -734,7 +734,7 @@ pub(super) fn brush_field(
     numeric_field(
         look.id,
         look.label,
-        look.width,
+        FieldWidth::Value(look.width),
         value,
         look.suffix,
         editing,

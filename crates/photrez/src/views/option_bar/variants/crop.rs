@@ -1005,7 +1005,7 @@ pub(super) fn crop_edit_field(
     numeric_field(
         id,
         label.to_string(),
-        FIELD_W_WH,
+        FieldWidth::Whole(FIELD_W_WH),
         value.to_string(),
         suffix,
         None,

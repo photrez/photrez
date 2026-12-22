@@ -101,7 +101,10 @@ impl App {
                 state.select_cursor = if active < count { active } else { 0 };
                 state.select_count = count;
                 // The brush preset and crop guide lists live inside the overflow panel.
-                if !matches!(id, "opt-brush-preset" | "crop-guide") {
+                if !matches!(
+                    id,
+                    "opt-brush-preset" | "crop-guide" | "opt-gradient-preset" | "opt-box-mode"
+                ) {
                     state.more_open = false;
                 }
             }

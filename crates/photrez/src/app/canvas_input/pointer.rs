@@ -97,7 +97,7 @@ impl App {
             .panels_at_press
             .is_some_and(|panels| panels.rename_was_open())
         {
-            let _ = self.commit_rename_layer(cx);
+            self.commit_rename_layer_reporting(cx);
             return;
         }
         if picker_was_open
@@ -501,15 +501,15 @@ impl App {
                 } else {
                     None
                 };
-                // Alt duplicates the layer under the press, so auto-select runs first.
-                if event.modifiers.alt && self.state.read(cx).move_auto_select {
-                    self.move_auto_select_click(x, y, false, cx);
-                }
-                // Alt duplicates only a move press over a layer.
+                // Alt auto-selects first, but a resize/rotate handle keeps its layer.
                 let on_move_handle = match active_handle {
                     Some(handle) => handle == crate::app::transform_geometry::Handle::Move,
                     None => self.layer_hit_at(x, y).is_some(),
                 };
+                if event.modifiers.alt && on_move_handle && self.state.read(cx).move_auto_select {
+                    self.move_auto_select_click(x, y, false, cx);
+                }
+                // Alt duplicates only a move press over a layer.
                 if event.modifiers.alt
                     && on_move_handle
                     && let Err(error) = self.duplicate_selected_layer_id(cx)

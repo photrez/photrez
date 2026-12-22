@@ -451,7 +451,6 @@ fn layer_row(
     let ghost_name = layer.name.clone();
     let ghost_thumb = thumb.cloned();
     let ghost_is_text = flags.is_some_and(|flags| flags.is_text);
-    let ghost_count = state.read(cx).selected_layers.len();
     let drag_payload = {
         let source_doc_id = state.read(cx).document_id.clone().unwrap_or_default();
         crate::app::cross_doc::LayerDragPayload {
@@ -476,7 +475,6 @@ fn layer_row(
                 name: ghost_name.clone(),
                 thumb: ghost_thumb.clone(),
                 is_text: ghost_is_text,
-                count: ghost_count,
             })
         }
     };
@@ -855,12 +853,11 @@ const ROW_BTN: f32 = 24.0;
 const ROW_EYE_ICON: f32 = 16.0;
 const ROW_LOCK_ICON: f32 = 14.0;
 
-/// The compact drag pill: thumbnail or text badge, truncated name and a count.
+/// The compact drag pill: thumbnail or text badge and a truncated name.
 struct LayerDragGhost {
     name: String,
     thumb: Option<std::sync::Arc<gpui_kit::RenderImage>>,
     is_text: bool,
-    count: usize,
 }
 
 impl Render for LayerDragGhost {
@@ -899,21 +896,6 @@ impl Render for LayerDragGhost {
                     .text_color(color::TEXT)
                     .child(self.name.clone()),
             )
-            .when(self.count > 1, |pill| {
-                pill.child(
-                    div()
-                        .h(px(16.0))
-                        .px(px(5.0))
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .bg(color::ACCENT_15)
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight(600.))
-                        .text_color(color::ACCENT)
-                        .child(self.count.to_string()),
-                )
-            })
     }
 }
 
