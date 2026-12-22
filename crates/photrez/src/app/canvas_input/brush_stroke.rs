@@ -831,7 +831,7 @@ impl App {
                     Some(crate::INTER),
                     requested,
                 ) {
-                    Ok(composite) => (composite, false),
+                    Ok(composite) => (composite, None),
                     Err(error) => return Err(error.to_string()),
                 }
             } else {
@@ -908,7 +908,7 @@ impl App {
                     Some(crate::INTER),
                     requested,
                 ) {
-                    Ok(composite) => (composite, true),
+                    Ok(composite) => (composite, Some((scale_x, scale_y))),
                     Err(error) => return Err(error.to_string()),
                 }
             }
@@ -920,14 +920,28 @@ impl App {
         if active.doc_id != doc_id {
             return Err("active document changed during the brush preview".to_string());
         }
-        if scaled {
+        if let Some((scale_x, scale_y)) = scaled {
+            // Map the rounded scaled bounds back to document space so every
+            // patch shares one global mapping and adjacent tiles cannot seam.
+            let (doc_width, doc_height) = active.canvas.dimensions();
+            let left = (f64::from(composite.region.x) / scale_x).floor().max(0.0);
+            let top = (f64::from(composite.region.y) / scale_y).floor().max(0.0);
+            let right = (f64::from(composite.region.x + composite.region.width) / scale_x)
+                .ceil()
+                .min(f64::from(doc_width));
+            let bottom = (f64::from(composite.region.y + composite.region.height) / scale_y)
+                .ceil()
+                .min(f64::from(doc_height));
+            if right <= left || bottom <= top {
+                return Ok(false);
+            }
             active
                 .canvas
                 .push_replacing_scaled_patch(
-                    document_region.0,
-                    document_region.1,
-                    document_region.2,
-                    document_region.3,
+                    left as u32,
+                    top as u32,
+                    (right - left) as u32,
+                    (bottom - top) as u32,
                     composite.region.width,
                     composite.region.height,
                     &composite.pixels,

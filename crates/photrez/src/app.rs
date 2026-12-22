@@ -846,20 +846,20 @@ impl App {
         let active_id = self.active_document.as_ref().map(|doc| doc.doc_id.clone());
         let recent_path = source_path.clone();
 
+        // Any install starts a fresh document instance: drop background results
+        // captured from the old one and clear their busy label.
+        self.heavy_op_generation = self.heavy_op_generation.wrapping_add(1);
+        self.stroke_preview = None;
+        self.state.update(cx, |state, cx| {
+            state.heavy_op = None;
+            cx.notify();
+        });
         if active_id.as_deref() == Some(doc_id.as_str()) {
             self.cancel_color_picker_for_document_change(cx);
             self.sessions
                 .replace(loaded, display_name, source_path)
                 .map_err(|error| format!("session replacement failed: {error:?}"))?;
             self.invalidate_projection_for_document_replacement(&doc_id);
-            // A same-ID replacement starts a fresh document: drop any
-            // background result captured from the old one.
-            self.heavy_op_generation = self.heavy_op_generation.wrapping_add(1);
-            self.stroke_preview = None;
-            self.state.update(cx, |state, cx| {
-                state.heavy_op = None;
-                cx.notify();
-            });
         } else {
             self.sessions
                 .open(loaded, display_name, source_path)
