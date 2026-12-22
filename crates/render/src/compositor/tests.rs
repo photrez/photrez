@@ -685,6 +685,48 @@ fn off_region_shape_and_text_layers_are_not_rasterized() {
 }
 
 #[test]
+fn rotated_text_is_never_pre_rejected() {
+    let mut registry = MapInput::default();
+    seed(&mut registry, "background", 120, 120, [0, 0, 255, 255]);
+    let mut text = raster_layer("text", 1.0, 1.0, 1.0, true);
+    text.layer_type = LayerType::Text;
+    text.transform = Transform2D {
+        rotation: 90.0,
+        ..identity_transform()
+    };
+    text.text_data = Some(TextData {
+        content: "Ag".to_owned(),
+        font_family: "Arial".to_owned(),
+        font_size: 16.0,
+        line_height: 1.2,
+        color: "#000000".to_owned(),
+        ..Default::default()
+    });
+    let content = PtzDocumentContent {
+        id: "rotated-text".to_owned(),
+        name: "rotated-text".to_owned(),
+        width: 120.0,
+        height: 120.0,
+        layers: vec![text, raster_layer("background", 120.0, 120.0, 1.0, true)],
+        selection: None,
+    };
+    crate::text::reset_rasterize_calls();
+    let region = CompositeRegion {
+        x: 1,
+        y: 1,
+        width: 4,
+        height: 4,
+    };
+    composite_layers_in_region_with_font_data(&content, &registry, None, region)
+        .expect("composite succeeds");
+    assert_eq!(
+        crate::text::rasterize_calls(),
+        1,
+        "a rotated Text estimate pivots differently, so it keeps the exact path"
+    );
+}
+
+#[test]
 fn an_on_region_shape_still_rasterizes() {
     let mut registry = MapInput::default();
     seed(&mut registry, "background", 60, 60, [0, 0, 255, 255]);

@@ -95,6 +95,10 @@ fn a_gpu_healthy_tab_switch_skips_the_cpu_composite(cx: &mut gpui_kit::TestAppCo
             Some(true),
             "the GPU composes the switched tab; the CPU base waits as a placeholder"
         );
+        assert!(
+            content.read(cx).projection_key.is_none(),
+            "a stale equal-key projection cannot skip the CPU rebuild"
+        );
     })
     .expect("test window remains open");
 }

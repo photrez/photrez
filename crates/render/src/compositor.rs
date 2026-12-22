@@ -442,8 +442,14 @@ fn resolve_layers<'a, L: Borrow<PtzLayer>>(
             continue;
         }
         // Shape and Text sources rasterize their whole bitmap; reject by cheap
-        // bounds before paying for pixels outside the requested region.
-        if matches!(layer.layer_type, LayerType::Shape | LayerType::Text)
+        // bounds before paying for pixels outside the requested region. A Text
+        // bound is an over-estimate, and a rotated estimate pivots about a
+        // different centre than the real ink, so rotated Text keeps the exact
+        // path.
+        let cheap_bounds_are_conservative =
+            layer.layer_type != LayerType::Text || layer.transform.rotation == 0.0;
+        if cheap_bounds_are_conservative
+            && matches!(layer.layer_type, LayerType::Shape | LayerType::Text)
             && let Some((candidate_width, candidate_height)) =
                 cheap_source_dimensions(layer, font_data)
         {
