@@ -1194,8 +1194,27 @@ fn the_shape_radius_field_seeds_the_selected_shape(cx: &mut gpui_kit::TestAppCon
             Some(selected_radius),
             "the field seeds the selected shape's radius"
         );
+        let next_default = selected_radius + 13.0;
+        window.press("1", cx);
         window.press("escape", cx);
         window.render_frame(cx);
+        {
+            let state = content.read(cx).state_for_test();
+            let state = state.read(cx);
+            assert_eq!(
+                state
+                    .selected_shape
+                    .as_ref()
+                    .expect("shape parameters")
+                    .radius,
+                selected_radius,
+                "Escape restores the shape's radius"
+            );
+            assert_eq!(
+                state.shape_radius, next_default,
+                "Escape keeps the next-shape radius default"
+            );
+        }
     })
     .expect("test window remains open");
 }

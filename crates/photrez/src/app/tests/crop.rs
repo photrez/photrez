@@ -6787,3 +6787,27 @@ fn crop_ratio_and_unit_lists_dismiss_on_pick_click_away_and_escape(
     })
     .expect("test window remains open");
 }
+
+/// Opening the guide list from the overflow keeps the overflow mounted.
+#[gpui_kit::test]
+fn the_guide_menu_stays_mounted_inside_more(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1536.0);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("crop-guide").is_some(),
+            "the narrow bar folds the guide selector into More"
+        );
+        window.click("crop-guide", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("crop-guide-panel").is_some(),
+            "the guide list survives the overflow staying open"
+        );
+    })
+    .expect("test window remains open");
+}

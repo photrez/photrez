@@ -130,11 +130,6 @@ where
     field
         .track_focus(handle)
         .focusable()
-        // Mouse focus paints no ring; focus_visible adds it back for keyboard.
-        .focus(|mut style| {
-            style.box_shadow = Some(Vec::new());
-            style
-        })
         .focus_visible(|mut style| {
             style.box_shadow = Some(vec![focus_band(color::ACCENT.opacity(0.7))]);
             style

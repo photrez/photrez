@@ -592,13 +592,22 @@ impl App {
         cx.notify();
     }
 
-    /// A picked path with no extension takes the chosen format's own suffix.
-    fn complete_export_path(path: &Path, format: crate::state::ExportFormat) -> std::path::PathBuf {
-        let mut path = path.to_path_buf();
-        if path.extension().is_none() {
-            path.set_extension(format.extension());
+    /// Complete the suffix, refusing a name the dialog did not confirm.
+    fn checked_export_path(
+        path: &Path,
+        format: crate::state::ExportFormat,
+    ) -> Result<std::path::PathBuf, String> {
+        let mut completed = path.to_path_buf();
+        if completed.extension().is_none() {
+            completed.set_extension(format.extension());
         }
-        path
+        if completed != path && completed.exists() {
+            return Err(format!(
+                "Export failed: {} already exists; pick another name",
+                completed.display()
+            ));
+        }
+        Ok(completed)
     }
 
     /// The dialog's Export button: pick a path and encode with the chosen format and quality.
@@ -625,7 +634,14 @@ impl App {
         let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
         cx.spawn(async move |this, cx| {
             let selected = match receiver.await {
-                Ok(Ok(Some(path))) => Self::complete_export_path(&path, format),
+                Ok(Ok(Some(path))) => match Self::checked_export_path(&path, format) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        this.update(cx, |app, cx| app.set_status_error(Some(error), cx))
+                            .ok();
+                        return;
+                    }
+                },
                 Ok(Ok(None)) => return,
                 Ok(Err(error)) => {
                     let status = format!("Export failed: {error:?}");
@@ -1087,13 +1103,32 @@ mod tests {
         use crate::state::ExportFormat;
         use std::path::{Path, PathBuf};
         assert_eq!(
-            App::complete_export_path(Path::new("shot"), ExportFormat::WebP),
-            PathBuf::from("shot.webp")
+            App::checked_export_path(Path::new("shot"), ExportFormat::WebP),
+            Ok(PathBuf::from("shot.webp"))
         );
         assert_eq!(
-            App::complete_export_path(Path::new("shot.png"), ExportFormat::Jpeg),
-            PathBuf::from("shot.png")
+            App::checked_export_path(Path::new("shot.png"), ExportFormat::Jpeg),
+            Ok(PathBuf::from("shot.png"))
         );
+    }
+
+    #[test]
+    fn a_completed_export_name_never_replaces_an_unconfirmed_file() {
+        use crate::state::ExportFormat;
+        let directory = std::env::temp_dir().join(format!("photrez-export-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let taken = directory.join("shot.png");
+        std::fs::write(&taken, b"keep").expect("seed file");
+        let refused = App::checked_export_path(&directory.join("shot"), ExportFormat::Png);
+        assert!(refused.is_err(), "the unconfirmed name is refused");
+        assert_eq!(std::fs::read(&taken).expect("seed survives"), b"keep");
+        let confirmed = App::checked_export_path(&taken, ExportFormat::Png);
+        assert_eq!(
+            confirmed,
+            Ok(taken.clone()),
+            "the dialog-confirmed path still writes"
+        );
+        std::fs::remove_dir_all(&directory).ok();
     }
     #[cfg(feature = "agent-bridge")]
     use crate::app::tests::{TestDirectory, mount_fixture_app};

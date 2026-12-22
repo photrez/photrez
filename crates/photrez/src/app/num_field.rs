@@ -103,6 +103,7 @@ impl App {
             return;
         }
         self.state.update(cx, |state, _| state.num_field = None);
+        self.shape_radius_before_edit = None;
         if id == "opt-crop-angle" {
             self.apply_num_field_value(id, &buffer, cx);
         } else {
@@ -180,6 +181,7 @@ impl App {
                 .as_ref()
                 .map_or(state.shape_radius, |params| params.radius)
         };
+        self.shape_radius_before_edit = Some(self.state.read(cx).shape_radius);
         self.begin_num_field("opt-shape-radius", radius, window, cx);
     }
 
@@ -322,7 +324,13 @@ impl App {
             return;
         };
         self.state.update(cx, |state, _| state.num_field = None);
-        if id != "opt-crop-angle" {
+        if id == "opt-shape-radius" {
+            self.apply_num_field_value(id, &original, cx);
+            if let Some(next_default) = self.shape_radius_before_edit.take() {
+                self.state
+                    .update(cx, |state, _| state.shape_radius = next_default);
+            }
+        } else if id != "opt-crop-angle" {
             self.apply_num_field_value(id, &original, cx);
         }
         cx.notify();

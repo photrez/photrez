@@ -963,11 +963,21 @@ fn window_menu_rows_reach_the_window(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
-/// Each top-level popup sits exactly under its trigger, in every locale.
 #[gpui_kit::test]
 fn every_menu_popup_aligns_under_its_trigger_in_each_locale(cx: &mut gpui_kit::TestAppContext) {
     use crate::i18n::Locale;
 
+    struct RestoreLocale;
+    impl Drop for RestoreLocale {
+        fn drop(&mut self) {
+            crate::i18n::set_locale(Locale::En);
+        }
+    }
+
+    let _guard = crate::i18n::TEST_LOCALE_LOCK
+        .lock()
+        .expect("locale lock is not poisoned");
+    let _restore = RestoreLocale;
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
@@ -988,7 +998,6 @@ fn every_menu_popup_aligns_under_its_trigger_in_each_locale(cx: &mut gpui_kit::T
             window.click("menus.file", cx);
             window.render_frame(cx);
         }
-        content.update(cx, |app, cx| app.set_locale(Locale::En, cx));
     })
     .expect("test window remains open");
 }

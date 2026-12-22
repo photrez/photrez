@@ -62,9 +62,8 @@ impl App {
                 // on the first row, as an unset selection does.
                 state.select_cursor = if active < count { active } else { 0 };
                 state.select_count = count;
-                // The brush preset list lives inside the overflow panel; any
-                // other bar dropdown replaces the overflow instead.
-                if id != "opt-brush-preset" {
+                // The brush preset and crop guide lists live inside the overflow panel.
+                if !matches!(id, "opt-brush-preset" | "crop-guide") {
                     state.more_open = false;
                 }
             }

@@ -123,7 +123,6 @@ pub fn live_num_field(
         .test_support()
         .flex_1()
         .min_w(px(0.0))
-        .shadow(super::ring_cue(editing.is_some()))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
                 open(app, id, window, cx);
@@ -132,6 +131,14 @@ pub fn live_num_field(
 
     let mut inner = h_flex().w_full();
     inner = field_chrome(PAD_X)(inner);
+    // The band lives on the box that paints the fill, so inset stays visible.
+    inner = inner.shadow(super::ring_cue(editing.is_some()));
+    if let Some(handle) = focus.as_ref() {
+        inner = inner.track_focus(handle).focus_visible(|mut style| {
+            style.box_shadow = Some(vec![super::focus_band(color::ACCENT.opacity(0.7))]);
+            style
+        });
+    }
 
     if let Some(l) = label {
         inner = inner.child(caption(l));

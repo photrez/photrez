@@ -2488,7 +2488,6 @@ fn releasing_shift_unsnaps_the_live_gradient(cx: &mut gpui_kit::TestAppContext) 
     .expect("test window remains open");
 }
 
-/// The overflow trigger hugs the row and its panel opens rightward.
 #[gpui_kit::test]
 fn more_options_sits_flush_after_the_row_and_anchors_left(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
