@@ -531,7 +531,7 @@ impl App {
     }
 
     /// Push dirty stroke tiles as whole display tiles, reading their layer-local inverse.
-    pub(super) fn push_brush_preview(&mut self, cx: &mut Context<Self>) -> Result<bool, String> {
+    pub(crate) fn push_brush_preview(&mut self, cx: &mut Context<Self>) -> Result<bool, String> {
         if self.gpu_viewport.healthy() {
             // The GPU frame carries the live stroke merged over canonical tiles,
             // so no CPU stack composite runs on the UI thread. The pending tile
@@ -556,6 +556,8 @@ impl App {
         else {
             return Ok(false);
         };
+        let scale = self.brush_preview_scale(doc_width, doc_height);
+        let scaled = scale < 0.999;
         let (layer_id, dirty) = {
             let Some(stroke) = self.input.active_brush_mut() else {
                 return Ok(false);
@@ -566,19 +568,26 @@ impl App {
             let layer_id = stroke.target.layer_id.clone();
             let (buffer_width, buffer_height) = stroke.buffer.dimensions();
             let stroke_tile = photrez_core::raster::brush::stroke_buffer::STROKE_TILE;
-            let dirty: Vec<(u32, u32, u32, u32)> = stroke
-                .buffer
-                .take_pending_tiles()
-                .into_iter()
-                .filter_map(|(tx, ty)| {
-                    let x = tx.saturating_mul(stroke_tile);
-                    let y = ty.saturating_mul(stroke_tile);
-                    let right = x.saturating_add(stroke_tile).min(buffer_width);
-                    let bottom = y.saturating_add(stroke_tile).min(buffer_height);
-                    (x < right && y < bottom).then_some((x, y, right - x, bottom - y))
-                })
-                .collect();
-            (layer_id, dirty)
+            if scaled {
+                // A display-scale patch replaces its tile whole, so every
+                // touched tile re-composites or earlier stroke sections drop.
+                stroke.buffer.take_pending_tiles();
+                (layer_id, stroke.buffer.populated_tiles())
+            } else {
+                let dirty: Vec<(u32, u32, u32, u32)> = stroke
+                    .buffer
+                    .take_pending_tiles()
+                    .into_iter()
+                    .filter_map(|(tx, ty)| {
+                        let x = tx.saturating_mul(stroke_tile);
+                        let y = ty.saturating_mul(stroke_tile);
+                        let right = x.saturating_add(stroke_tile).min(buffer_width);
+                        let bottom = y.saturating_add(stroke_tile).min(buffer_height);
+                        (x < right && y < bottom).then_some((x, y, right - x, bottom - y))
+                    })
+                    .collect();
+                (layer_id, dirty)
+            }
         };
         let (transform, layer_width, layer_height) = {
             let Some(session) = self.sessions.get(&doc_id) else {
@@ -602,10 +611,7 @@ impl App {
             }
         }
         let mut pushed = false;
-        let scale = self.brush_preview_scale(doc_width, doc_height);
-        if scale < 0.999
-            && let Some(active) = self.active_document.as_mut()
-        {
+        if scaled && let Some(active) = self.active_document.as_mut() {
             // A scaled preview is display-only: each frame replaces the last.
             let retired = active.canvas.discard_preview_patches();
             self.retired_textures.extend(retired);
@@ -676,6 +682,19 @@ impl App {
         else {
             return;
         };
+        let lock_transparency = self
+            .sessions
+            .get(&doc_id)
+            .and_then(|session| {
+                session
+                    .loaded_document()
+                    .content_snapshot()
+                    .layers
+                    .iter()
+                    .find(|candidate| candidate.id == layer_id)
+                    .map(|candidate| candidate.lock_transparency == Some(true))
+            })
+            .unwrap_or(false);
         let layer_epoch = layer.epoch();
         let rebuild = self.stroke_preview.as_ref().is_none_or(|preview| {
             preview.doc_id != doc_id
@@ -708,9 +727,24 @@ impl App {
                 .collect()
         };
         for (x, y, w, h) in rects {
-            let Some(rgba) = stroke.buffer.region_rgba(layer, x, y, w, h) else {
+            let Some(mut rgba) = stroke.buffer.region_rgba(layer, x, y, w, h) else {
                 continue;
             };
+            if lock_transparency {
+                // Same constraint as the CPU preview and the commit: the
+                // layer's alpha wins over the stroke's.
+                let row_bytes = w as usize * 4;
+                let mut canonical = vec![0u8; rgba.len()];
+                for row in 0..h {
+                    layer.read_row_into(
+                        x,
+                        y + row,
+                        w,
+                        &mut canonical[row as usize * row_bytes..][..row_bytes],
+                    );
+                }
+                super::tool_applies::preserve_locked_alpha(&canonical, &mut rgba);
+            }
             preview.grid.write_region(x, y, w, h, &rgba);
         }
         frame.override_layer_state(

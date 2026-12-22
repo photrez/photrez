@@ -724,6 +724,17 @@ impl App {
             let _ = self.preview_transform_group(&drag.members, &drag.previews, cx);
         }
         self.restore_cpu_slider_preview(cx);
+        // The refused GPU frame consumed the stroke's pending tiles; rebuild
+        // the CPU preview from every touched tile so no stroke section drops.
+        if self.input.has_active_brush() {
+            if let Some(stroke) = self.input.active_brush_mut() {
+                stroke.buffer.mark_all_pending();
+            }
+            self.stroke_preview = None;
+            if let Err(error) = self.push_brush_preview(cx) {
+                eprintln!("photrez: brush preview failed: {error}");
+            }
+        }
         // The GPU owned the live Crop preview; hand it back before the frame.
         self.maybe_schedule_crop_preview(cx);
         if self.state.read(cx).text_edit.is_some() && !self.gpu_viewport.healthy() {
@@ -841,6 +852,14 @@ impl App {
                 .replace(loaded, display_name, source_path)
                 .map_err(|error| format!("session replacement failed: {error:?}"))?;
             self.invalidate_projection_for_document_replacement(&doc_id);
+            // A same-ID replacement starts a fresh document: drop any
+            // background result captured from the old one.
+            self.heavy_op_generation = self.heavy_op_generation.wrapping_add(1);
+            self.stroke_preview = None;
+            self.state.update(cx, |state, cx| {
+                state.heavy_op = None;
+                cx.notify();
+            });
         } else {
             self.sessions
                 .open(loaded, display_name, source_path)

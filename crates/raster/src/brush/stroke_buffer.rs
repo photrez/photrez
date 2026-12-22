@@ -177,6 +177,13 @@ impl ActiveStrokeBuffer {
             .saturating_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
     }
 
+    /// Mark every touched tile for the next preview pass.
+    pub fn mark_all_pending(&mut self) {
+        for key in self.tiles.keys() {
+            self.pending_preview.insert(*key);
+        }
+    }
+
     /// The stroke tiles changed since the last call.
     pub fn take_pending_tiles(&mut self) -> Vec<(u32, u32)> {
         std::mem::take(&mut self.pending_preview)
@@ -908,6 +915,28 @@ mod tests {
         assert_eq!(
             buffer.populated_tiles(),
             vec![(0, 0, 256, 100), (256, 0, 44, 100)]
+        );
+    }
+
+    #[test]
+    fn mark_all_pending_replays_every_touched_tile() {
+        let tip_data = test_tip();
+        let tip = RasterTip {
+            width: 7,
+            height: 7,
+            data: &tip_data,
+        };
+        let layer = base_layer(300, 100);
+        let mut buffer = ActiveStrokeBuffer::new(layer.width, layer.height);
+        buffer.stamp(&layer, &[dab(20.0, 20.0, 1.0)], 24.0, false, &tip);
+        buffer.stamp(&layer, &[dab(280.0, 20.0, 1.0)], 24.0, false, &tip);
+        let _ = buffer.take_pending_tiles();
+        assert!(buffer.take_pending_tiles().is_empty());
+        buffer.mark_all_pending();
+        assert_eq!(
+            buffer.take_pending_tiles(),
+            vec![(0, 0), (1, 0)],
+            "every touched tile replays after a refused preview"
         );
     }
 

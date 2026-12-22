@@ -837,7 +837,7 @@ impl App {
 }
 
 /// Keep every destination pixel's original alpha while RGB blends.
-pub(super) fn preserve_locked_alpha(base: &[u8], painted: &mut [u8]) {
+pub(crate) fn preserve_locked_alpha(base: &[u8], painted: &mut [u8]) {
     for (dst, src) in painted
         .as_chunks_mut::<4>()
         .0

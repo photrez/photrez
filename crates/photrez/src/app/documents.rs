@@ -145,6 +145,11 @@ impl App {
             self.tab_cameras
                 .insert(previous.doc_id.clone(), previous.camera);
         }
+        // The installed canvas is a placeholder while the GPU is healthy, so a
+        // stale equal-key projection must rebuild after a refusal.
+        if gpu_healthy {
+            self.projection_key = None;
+        }
         let display_name = self
             .sessions
             .get(doc_id)
