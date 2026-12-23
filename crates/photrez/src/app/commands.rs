@@ -104,6 +104,14 @@ impl App {
 
     /// Called by the platform close request. `false` keeps the window open.
     pub(crate) fn should_close_window(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.document_job.is_some() {
+            self.show_toast(
+                "Wait for the running operation to finish".to_string(),
+                crate::state::ToastSeverity::Warn,
+                cx,
+            );
+            return false;
+        }
         // The text draft is UI state, so the dirty check cannot see it: commit first.
         if self.state.read(cx).text_edit.is_some()
             && let Err(error) = self.commit_text_edit(cx)

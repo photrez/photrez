@@ -412,6 +412,8 @@ pub struct App {
     loading_generation: u64,
     /// Identifies the newest background pixel job; older completions drop.
     heavy_op_generation: u64,
+    /// The document handed to a background command; its session is out of the registry meanwhile.
+    document_job: Option<heavy_ops::DocumentJob>,
     /// The live brush stroke merged over canonical tiles for the GPU frame.
     stroke_preview: Option<heavy_ops::StrokePreviewGrid>,
     /// The print boundary. Production uses the native print service; tests
@@ -582,6 +584,10 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Option<GpuPresent> {
         if !self.gpu_viewport.enabled() {
+            return None;
+        }
+        // A background document command owns its session; the stale canvas keeps painting.
+        if self.document_job.is_some() {
             return None;
         }
         // Recovery only follows the loss of a working GPU frame. Without this,

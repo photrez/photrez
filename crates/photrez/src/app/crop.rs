@@ -613,22 +613,52 @@ impl App {
         self.state.update(cx, |state, _| {
             state.crop.last_flags = Some((delete_pixels, fill_background));
         });
-        self.apply_core_command(
-            &doc_id,
-            Command::ApplyCrop {
-                x: request.x,
-                y: request.y,
-                width: request.width,
-                height: request.height,
-                rotation: request.rotation,
-                target_width: request.target.map(|(width, _)| width),
-                target_height: request.target.map(|(_, height)| height),
-                delete_cropped_pixels: request.delete_pixels,
-                fill_background: request.fill_background,
-            },
-            true,
-            cx,
-        )?;
+        let command = Command::ApplyCrop {
+            x: request.x,
+            y: request.y,
+            width: request.width,
+            height: request.height,
+            rotation: request.rotation,
+            target_width: request.target.map(|(width, _)| width),
+            target_height: request.target.map(|(_, height)| height),
+            delete_cropped_pixels: request.delete_pixels,
+            fill_background: request.fill_background,
+        };
+        let (doc_w, doc_h) = self.active_document_size()?;
+        if (doc_w * doc_h) as u64 >= super::heavy_ops::HEAVY_PIXELS {
+            // The destructive bake runs with the session handed to the background executor.
+            let finish_doc = doc_id.clone();
+            self.spawn_document_command(
+                doc_id,
+                "Crop",
+                command,
+                move |app, result, cx| match result {
+                    Ok(_) => {
+                        if let Err(error) = app.finish_cropped_document(&finish_doc, cx) {
+                            app.show_action_error(format!("Crop: {error}"), cx);
+                        }
+                    }
+                    Err(error) => app.show_action_error(format!("Crop: {error}"), cx),
+                },
+                cx,
+            )?;
+        } else {
+            self.apply_core_command(&doc_id, command, true, cx)?;
+            self.finish_crop_ui(&doc_id, cx);
+        }
+        Ok(())
+    }
+
+    /// The crop-tool UI reset after a crop lands on the active document.
+    fn finish_crop_ui(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        if !self
+            .active_document
+            .as_ref()
+            .is_some_and(|document| document.doc_id == doc_id)
+        {
+            cx.notify();
+            return;
+        }
         // A pending Move gesture holds pre-crop absolute transforms; releasing it
         // now must not restore them over the crop offset.
         self.cancel_transform_drag(cx);
@@ -659,6 +689,30 @@ impl App {
             document.camera = None;
         }
         self.refresh_smart_text_size(cx);
+        cx.notify();
+    }
+
+    /// Post-command projection for a crop that ran in the background.
+    fn finish_cropped_document(
+        &mut self,
+        doc_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.sessions
+            .mark_history_dirty(doc_id)
+            .map_err(|error| format!("dirty state failed: {error:?}"))?;
+        self.project_tabs(cx);
+        if self
+            .active_document
+            .as_ref()
+            .is_some_and(|document| document.doc_id == doc_id)
+        {
+            self.project_layers(cx);
+            self.project_history(cx);
+            self.refresh_after_edit(cx)?;
+            self.finish_crop_ui(doc_id, cx);
+        }
+        self.enforce_memory_policy();
         cx.notify();
         Ok(())
     }

@@ -552,8 +552,19 @@ impl App {
     }
 
     fn clear_selection_pixels(&mut self, cut: bool, cx: &mut Context<Self>) -> Result<(), String> {
-        // Read the fill colour before `selection_target` takes its mutable borrow.
+        // Read the fill colour and selection identity before the target borrow.
         let background = self.state.read(cx).bg_color;
+        let selection = self
+            .active_document
+            .as_ref()
+            .and_then(|active| self.sessions.get(&active.doc_id))
+            .and_then(|session| {
+                session
+                    .loaded_document()
+                    .content_snapshot()
+                    .selection
+                    .cloned()
+            });
         let SelectionTarget {
             doc_id,
             layer,
@@ -572,6 +583,48 @@ impl App {
         let (x0, y0, x1, y1) = mask.window(canonical.width, canonical.height);
         let region_w = (x1 - x0) as usize;
         let region_h = (y1 - y0) as usize;
+        let label = if cut { "Cut" } else { "Delete Selection" };
+        if u64::from(canonical.width) * u64::from(canonical.height)
+            >= super::heavy_ops::HEAVY_PIXELS
+        {
+            // The guard is the layer state plus the selection, never the whole document version.
+            let snapshot = super::heavy_ops::PaintSnapshot {
+                doc_id,
+                layer_id: layer.id.clone(),
+                state: canonical.current_state(),
+                width: canonical.width,
+                height: canonical.height,
+                transform: layer.transform.clone(),
+                lock_transparency: false,
+                selection: super::heavy_ops::selection_fingerprint(selection.as_ref()),
+            };
+            self.spawn_paint(
+                snapshot,
+                label,
+                move |snapshot, base| {
+                    let width = snapshot.width as usize;
+                    let mut filled = base.to_vec();
+                    let mut changed = false;
+                    for row in 0..region_h {
+                        let gy = y0 + row as u32;
+                        for col in 0..region_w {
+                            let gx = x0 + col as u32;
+                            if !mask.covers(gx, gy) {
+                                continue;
+                            }
+                            let index = (gy as usize * width + gx as usize) * 4;
+                            if filled[index..index + 4] != replacement {
+                                filled[index..index + 4].copy_from_slice(&replacement);
+                                changed = true;
+                            }
+                        }
+                    }
+                    changed.then_some(filled)
+                },
+                cx,
+            );
+            return Ok(());
+        }
         let mut pixels = canonical.read_region(x0, y0, x1 - x0, y1 - y0);
         let changed = photrez_core::raster::parallel::map_row_bands(
             &mut pixels,

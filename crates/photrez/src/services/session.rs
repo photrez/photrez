@@ -268,6 +268,18 @@ impl SessionRegistry {
             .filter(|session| !session.closed)
     }
 
+    /// Move one session out for exclusive background work.
+    pub(crate) fn take(&mut self, doc_id: &str) -> Option<DocumentSession> {
+        self.sessions
+            .remove(doc_id)
+            .filter(|session| !session.closed)
+    }
+
+    /// Put a session taken by [`Self::take`] back in place.
+    pub(crate) fn restore(&mut self, session: DocumentSession) {
+        self.sessions.insert(session.doc_id().to_owned(), session);
+    }
+
     /// Register `loaded` in place of the session with the same document ID.
     ///
     /// The replacement is constructed before the old session is removed, so a

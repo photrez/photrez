@@ -66,7 +66,8 @@ impl App {
                     || state.active_dialog.is_some()
                     || state.loading.is_some()
                     || state.num_field.is_some()
-                    || state.crop.edit.is_some(),
+                    || state.crop.edit.is_some()
+                    || self.document_job.is_some(),
                 state.text_edit.is_some(),
             )
         };
@@ -87,6 +88,9 @@ impl App {
     /// Undo enablement: a live
     /// transform session, the crop tool's mini undo, or core history.
     pub(crate) fn can_undo_document(&self, cx: &Context<Self>) -> bool {
+        if self.document_job.is_some() {
+            return false;
+        }
         let state = self.state.read(cx);
         if self.transform_drag.is_some() || self.group_transform_drag.is_some() {
             return true;
@@ -99,6 +103,9 @@ impl App {
 
     /// Redo enablement, mirroring [`Self::can_undo_document`].
     pub(crate) fn can_redo_document(&self, cx: &Context<Self>) -> bool {
+        if self.document_job.is_some() {
+            return false;
+        }
         let state = self.state.read(cx);
         if self.transform_drag.is_some() || self.group_transform_drag.is_some() {
             return true;
@@ -122,6 +129,9 @@ impl App {
     }
 
     fn history_action(&mut self, undo: bool, cx: &mut Context<Self>) {
+        if self.document_job.is_some() {
+            return;
+        }
         match self.step_history(undo, cx) {
             Ok(true) => self.set_status_error(None, cx),
             Ok(false) => {}

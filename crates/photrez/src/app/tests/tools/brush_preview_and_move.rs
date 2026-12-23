@@ -279,7 +279,14 @@ fn a_stale_background_paint_is_discarded(cx: &mut gpui_kit::TestAppContext) {
             content.update(cx, |app, cx| {
                 app.apply_gradient((100.0, 100.0), (1500.0, 1500.0), false, cx)
                     .expect("the gradient dispatches");
-                app.add_empty_layer(cx);
+                // A competing edit to the same layer supersedes the result.
+                app.sessions
+                    .get_mut(&doc_id)
+                    .expect("session")
+                    .loaded_document_mut()
+                    .document
+                    .write_region(&layer_id, 0, 0, 1, 1, vec![1, 2, 3, 255])
+                    .expect("a competing edit");
             });
             captured = (doc_id, layer_id, before);
         })
@@ -301,8 +308,14 @@ fn a_stale_background_paint_is_discarded(cx: &mut gpui_kit::TestAppContext) {
             })
             .expect("pixels");
         assert_eq!(
-            before, after,
-            "a result for an older document version never lands"
+            &after[..4],
+            &[1, 2, 3, 255],
+            "only the competing edit is present"
+        );
+        assert_eq!(
+            &after[4..],
+            &before[4..],
+            "a result for a superseded layer state never lands"
         );
         assert!(
             content
@@ -312,6 +325,93 @@ fn a_stale_background_paint_is_discarded(cx: &mut gpui_kit::TestAppContext) {
                 .heavy_op
                 .is_none(),
             "the busy label clears"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A Paste after a large Delete must not discard the pending clear.
+#[gpui_kit::test]
+fn a_paste_does_not_discard_a_pending_selection_clear(cx: &mut gpui_kit::TestAppContext) {
+    use photrez_core::document::content::{SelectionShape, SelectionState};
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let (doc_id, layer_id, before) = {
+        let mut captured = (String::new(), String::new(), [0u8; 4]);
+        cx.update_window(window.into(), |_, window, cx| {
+            content.update(cx, |app, cx| {
+                app.create_document(2048, 2048, cx).expect("large document");
+                app.set_core_selection_for_test(
+                    SelectionState {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 64.0,
+                        height: 64.0,
+                        angle: 0.0,
+                        shape: Some(SelectionShape::Rect),
+                        inverted: None,
+                    },
+                    cx,
+                )
+                .expect("core accepts the selection");
+                app.copy_selection(cx)
+                    .expect("copy populates the clipboard");
+                app.state_for_test()
+                    .update(cx, |state, _| state.bg_color = [0, 0, 255, 255]);
+                let doc_id = app
+                    .active_document
+                    .as_ref()
+                    .expect("document")
+                    .doc_id
+                    .clone();
+                let layer_id = app
+                    .sessions
+                    .get(&doc_id)
+                    .expect("session")
+                    .loaded_document()
+                    .content_snapshot()
+                    .layers
+                    .last()
+                    .map(|layer| layer.id.clone())
+                    .expect("bottom layer");
+                let before = app
+                    .sessions
+                    .get(&doc_id)
+                    .and_then(|session| {
+                        session
+                            .loaded_document()
+                            .document
+                            .get_layer(&layer_id)
+                            .map(|layer| layer.pixel_at(10, 10))
+                    })
+                    .expect("pixels");
+                app.delete_selection(cx).expect("the clear dispatches");
+                app.paste_selection(cx).expect("paste lands first");
+                captured = (doc_id, layer_id, before);
+            });
+            window.render_frame(cx);
+        })
+        .expect("test window remains open");
+        captured
+    };
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _, cx| {
+        let after = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .and_then(|session| {
+                session
+                    .loaded_document()
+                    .document
+                    .get_layer(&layer_id)
+                    .map(|layer| layer.pixel_at(10, 10))
+            })
+            .expect("pixels");
+        assert_ne!(
+            after, before,
+            "the pending clear lands even though Paste advanced the document"
         );
     })
     .expect("test window remains open");

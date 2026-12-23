@@ -1011,6 +1011,13 @@ impl App {
         mark_dirty: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if self
+            .document_job
+            .as_ref()
+            .is_some_and(|job| job.doc_id == doc_id)
+        {
+            return Err("the document is busy with another operation".to_string());
+        }
         // A lock change invalidates the slider preview's target set.
         if matches!(
             &command,

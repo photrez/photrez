@@ -638,6 +638,7 @@ impl App {
             crop_preview_test_gate: None,
             loading_generation: 0,
             heavy_op_generation: 0,
+            document_job: None,
             stroke_preview: None,
             print_backend: Arc::new(PrintService::default()),
             pending_window_close: false,
