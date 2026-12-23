@@ -81,6 +81,13 @@ impl App {
             return;
         }
         if active_tool == ToolId::Shape && fill_popover {
+            // The gradient selectors live inside the popover: close them with it.
+            if matches!(
+                self.state.read(cx).open_select,
+                Some("opt-gradient-type" | "opt-gradient-preset" | "opt-fill-mode")
+            ) {
+                self.state.update(cx, |state, _| state.open_select = None);
+            }
             self.close_fill_popover(cx);
             return;
         }

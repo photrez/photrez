@@ -322,6 +322,7 @@ pub(super) fn shape_items(
         cursor,
         open,
         reverse,
+        fg_transparent,
     };
     let kind_icon = shape_kind_icon(kind);
     let mut row = row
@@ -448,6 +449,7 @@ struct ShapeFillView {
     cursor: usize,
     open: Option<&'static str>,
     reverse: bool,
+    fg_transparent: bool,
 }
 
 /// `[<swatch> Fill ▾]`: one popover owns mode, colour and gradient, so nothing clips.
@@ -605,6 +607,7 @@ fn shape_fill_panel(
         ));
     }
     if view.mode == ShapeFillKind::Gradient {
+        let (from_target, to_target) = gradient_stop_targets(view.fg_transparent, view.reverse);
         panel = panel
             .child(live_select(
                 "opt-gradient-type",
@@ -636,7 +639,7 @@ fn shape_fill_panel(
                     .child(clickable_swatch(
                         "opt-shape-gradient-from",
                         view.from,
-                        crate::state::ColorTarget::ShapeFill,
+                        from_target,
                         cx,
                     ))
                     .child(
@@ -645,7 +648,7 @@ fn shape_fill_panel(
                             .test_support()
                             .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
                                 app.open_color_picker(
-                                    crate::state::ColorTarget::ShapeFill,
+                                    crate::state::ColorTarget::Foreground,
                                     window,
                                     cx,
                                 );
@@ -655,7 +658,7 @@ fn shape_fill_panel(
                     .child(clickable_swatch(
                         "opt-shape-gradient-to",
                         view.to,
-                        crate::state::ColorTarget::ShapeFill,
+                        to_target,
                         cx,
                     )),
             )

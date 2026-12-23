@@ -236,17 +236,13 @@ pub(super) fn gradient_items(
             cx,
         ))
         .child(divider())
-        .child(
+        .child({
+            let (from_target, to_target) = gradient_stop_targets(fg_transparent, reverse);
             h_flex()
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(GAP))
-                .child(clickable_swatch(
-                    "opt-gradient-from",
-                    from,
-                    crate::state::ColorTarget::Foreground,
-                    cx,
-                ))
+                .child(clickable_swatch("opt-gradient-from", from, from_target, cx))
                 .child(
                     div()
                         .id("opt-gradient-strip")
@@ -260,13 +256,8 @@ pub(super) fn gradient_items(
                         }))
                         .child(gradient_strip(from, to)),
                 )
-                .child(clickable_swatch(
-                    "opt-gradient-to",
-                    to,
-                    crate::state::ColorTarget::Background,
-                    cx,
-                )),
-        );
+                .child(clickable_swatch("opt-gradient-to", to, to_target, cx))
+        });
     if overflow {
         *more = Some(gradient_more_dropdown(
             state,
@@ -283,6 +274,24 @@ pub(super) fn gradient_items(
             .child(reverse_toggle());
     }
     row.child(group)
+}
+
+/// Which channel each displayed stop edits, following Reverse and the preset.
+pub(super) fn gradient_stop_targets(
+    fg_transparent: bool,
+    reverse: bool,
+) -> (crate::state::ColorTarget, crate::state::ColorTarget) {
+    use crate::state::ColorTarget;
+    // FG-to-transparent paints the foreground at both ends; Reverse swaps the display.
+    let (mut from, mut to) = if fg_transparent {
+        (ColorTarget::Foreground, ColorTarget::Foreground)
+    } else {
+        (ColorTarget::Foreground, ColorTarget::Background)
+    };
+    if reverse {
+        std::mem::swap(&mut from, &mut to);
+    }
+    (from, to)
 }
 
 /// A round gradient stop that opens the color picker for its channel.
@@ -324,4 +333,32 @@ fn gradient_more_dropdown(
         cx,
         body,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ColorTarget;
+
+    #[test]
+    fn gradient_stop_targets_follow_reverse_and_the_transparent_preset() {
+        assert_eq!(
+            gradient_stop_targets(false, false),
+            (ColorTarget::Foreground, ColorTarget::Background)
+        );
+        assert_eq!(
+            gradient_stop_targets(false, true),
+            (ColorTarget::Background, ColorTarget::Foreground),
+            "Reverse swaps the displayed stops"
+        );
+        assert_eq!(
+            gradient_stop_targets(true, false),
+            (ColorTarget::Foreground, ColorTarget::Foreground),
+            "the transparent preset paints the foreground at both ends"
+        );
+        assert_eq!(
+            gradient_stop_targets(true, true),
+            (ColorTarget::Foreground, ColorTarget::Foreground)
+        );
+    }
 }

@@ -10,7 +10,15 @@ pub(in super::super) fn font_family_button(
     state: &gpui_kit::Entity<AppState>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    font_picker_control("opt-font-family", false, false, false, state, cx)
+    let locked = {
+        let s = state.read(cx);
+        s.layers
+            .iter()
+            .position(|row| row.id == s.selected_layer)
+            .and_then(|index| s.layer_flags.get(index))
+            .is_some_and(|flags| flags.locked)
+    };
+    font_picker_control("opt-font-family", false, false, locked, state, cx)
 }
 
 /// The text bar's font-size field: click to edit, live commit, Enter, Escape restores.

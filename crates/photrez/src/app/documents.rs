@@ -184,6 +184,7 @@ impl App {
     /// frame or undo stack never crosses documents.
     pub(crate) fn reset_transient_for_active_document(&mut self, cx: &mut Context<Self>) {
         self.commit_num_field(cx);
+        self.reset_font_preview(cx);
         self.crop_drag = None;
         self.crop_straighten_document_id = None;
         self.selection_edit_mode = false;

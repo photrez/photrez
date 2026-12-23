@@ -105,7 +105,6 @@ impl App {
                 state.select_cursor = if active < count { active } else { 0 };
                 state.select_count = count;
                 state.font_search.clear();
-                state.font_cursor = state.select_cursor;
                 state.font_favorites_only = false;
                 // The brush preset and crop guide lists live inside the overflow panel.
                 if !matches!(
@@ -118,6 +117,18 @@ impl App {
         });
         // Any select change ends a font preview, whichever trigger was pressed.
         self.reset_font_preview(cx);
+        if !open && crate::app::font_picker::is_font_picker(id) {
+            let family = {
+                let state = self.state.read(cx);
+                state
+                    .selected_text_font_family
+                    .clone()
+                    .unwrap_or_else(|| state.text_font_family.clone())
+            };
+            let rows = self.current_font_rows(cx);
+            let index = crate::app::font_picker::font_family_index(&rows, &family);
+            self.state.update(cx, |state, _| state.font_cursor = index);
+        }
         if !open {
             // Escape is bound in the Canvas context; keep that context active
             // while the dropdown is open so it closes without changing focus

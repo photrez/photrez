@@ -119,6 +119,17 @@ pub(crate) fn font_cursor_family(rows: &[FontRow], cursor: usize) -> Option<Stri
         .cloned()
 }
 
+/// The cursor position of a family in the displayed rows.
+pub(crate) fn font_family_index(rows: &[FontRow], family: &str) -> usize {
+    rows.iter()
+        .filter_map(|row| match row {
+            FontRow::Family(name) => Some(name.as_str()),
+            FontRow::Caption(_) => None,
+        })
+        .position(|name| name == family)
+        .unwrap_or(0)
+}
+
 /// Symbol and dingbat faces render their name in the UI face, not their typeface.
 pub(crate) fn is_symbol_font(family: &str) -> bool {
     let name = family.to_lowercase();
@@ -208,9 +219,10 @@ impl App {
         }
         self.state
             .update(cx, |state, _| state.font_preview = Some(family.clone()));
-        let target = self.selected_text_target(cx);
-        if let Some((layer_id, committed)) = target {
-            let mut draft = committed.clone();
+        if let Some((layer_id, committed)) = self.selected_text_target(cx) {
+            let mut draft = self
+                .text_draft_for_layer(&layer_id, cx)
+                .unwrap_or_else(|| committed.clone());
             draft.font_family = family;
             if self.gpu_viewport.healthy() {
                 // The GPU frame substitutes the draft; a CPU patch would shadow it.
@@ -222,13 +234,52 @@ impl App {
         cx.notify();
     }
 
-    /// Drop the preview and restore the committed font.
+    /// The live draft for a layer: the typing session when it targets it, else the committed text.
+    fn text_draft_for_layer(&self, layer_id: &str, cx: &Context<Self>) -> Option<TextData> {
+        if let Some(session) = self
+            .state
+            .read(cx)
+            .text_edit
+            .as_ref()
+            .filter(|session| session.layer_id == layer_id)
+        {
+            let mut data = session.data.clone();
+            data.content = session.content.clone();
+            return Some(data);
+        }
+        let (_, layer) = self.selected_layer_for_cursor(cx).ok()?;
+        (layer.id == layer_id)
+            .then(|| layer.text_data.clone())
+            .flatten()
+    }
+
+    /// Reinstall the CPU text preview after a GPU refusal.
+    pub(crate) fn restore_text_cpu_preview(&mut self, cx: &mut Context<Self>) {
+        let preview = self.state.read(cx).font_preview.clone();
+        if let Some(family) = preview
+            && let Some((layer_id, committed)) = self.selected_text_target(cx)
+        {
+            let mut draft = self
+                .text_draft_for_layer(&layer_id, cx)
+                .unwrap_or_else(|| committed.clone());
+            draft.font_family = family;
+            self.refresh_layer_draft_cpu(&layer_id, &committed, &draft, cx);
+            return;
+        }
+        self.refresh_text_preview(cx);
+    }
+
+    /// Drop the preview and restore the committed font (or the typing draft).
     pub(crate) fn reset_font_preview(&mut self, cx: &mut Context<Self>) {
         if self.state.read(cx).font_preview.is_none() {
             return;
         }
         self.state.update(cx, |state, _| state.font_preview = None);
-        self.discard_text_preview();
+        if self.state.read(cx).text_edit.is_some() && !self.gpu_viewport.healthy() {
+            self.refresh_text_preview(cx);
+        } else {
+            self.discard_text_preview();
+        }
         cx.notify();
     }
 
@@ -239,20 +290,24 @@ impl App {
         Some((layer.id.clone(), data))
     }
 
-    /// Commit the picked family once, then close and record it as Recent.
+    /// Commit the picked family once; Recent follows only a successful apply.
     pub(crate) fn commit_font_family(&mut self, family: String, cx: &mut Context<Self>) {
         self.reset_font_preview(cx);
         self.state.update(cx, |state, _| {
-            state.recent_fonts.retain(|name| name != &family);
-            state.recent_fonts.insert(0, family.clone());
-            state.recent_fonts.truncate(MAX_RECENT_FONTS);
             state.open_select = None;
             state.font_search.clear();
             state.font_cursor = 0;
         });
-        self.persist_font_lists(cx);
-        if let Err(error) = self.set_text_font_family(family, cx) {
-            self.set_status_error(Some(format!("Text: {error}")), cx);
+        match self.set_text_font_family(family.clone(), cx) {
+            Ok(()) => {
+                self.state.update(cx, |state, _| {
+                    state.recent_fonts.retain(|name| name != &family);
+                    state.recent_fonts.insert(0, family);
+                    state.recent_fonts.truncate(MAX_RECENT_FONTS);
+                });
+                self.persist_font_lists(cx);
+            }
+            Err(error) => self.set_status_error(Some(format!("Text: {error}")), cx),
         }
         cx.notify();
     }
@@ -284,6 +339,10 @@ impl App {
         let key = event.keystroke.key.as_str();
         let control =
             crate::input_policy::secondary(&event.keystroke.modifiers, cfg!(target_os = "macos"));
+        // A control chord must never reach the live text editor behind the picker.
+        if control && key != "backspace" {
+            return true;
+        }
         match key {
             "escape" => {
                 self.reset_font_preview(cx);
@@ -408,6 +467,20 @@ mod tests {
         let rows = font_rows(&families(), "new", &[], &[]);
         assert_eq!(rows, vec![FontRow::Family("Courier New".to_string())]);
         assert!(font_rows(&families(), "zzz", &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn the_cursor_finds_the_active_family_in_grouped_rows() {
+        let rows = font_rows(
+            &families(),
+            "",
+            &["Georgia".to_string()],
+            &["Arial".to_string()],
+        );
+        assert_eq!(font_family_index(&rows, "Georgia"), 0, "pinned row");
+        assert_eq!(font_family_index(&rows, "Arial"), 1, "recent row");
+        assert_eq!(font_family_index(&rows, "Arial Black"), 2, "all-fonts row");
+        assert_eq!(font_family_index(&rows, "Unknown"), 0, "fallback");
     }
 
     #[test]
