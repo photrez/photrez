@@ -1,14 +1,15 @@
 //! The live brush/eraser right-click menu.
 //!
-//! The production overlay: a 200 px panel at the pointer,
-//! clamped into the window, with three live 14 px slider tracks, the 2-column
-//! preset grid and Reset. The panel reads and writes `AppState`'s paint
+//! A 244px panel at the pointer, clamped into the window: a live tip preview
+//! beside the size and hardness rows, the strength row, the 2-column preset
+//! grid and a centred Reset. The panel reads and writes `AppState`'s paint
 //! settings through the shared slider surface, so a drag keeps tracking
 //! outside the track.
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, Entity, FontWeight, TestSupportExt, div, px, relative};
+use photrez_core::raster::brush::tip::brush_alpha;
 
 use crate::app::tool_settings::BRUSH_PRESETS;
 use crate::components::ui::{self, SliderKind};
@@ -17,16 +18,19 @@ use crate::state::{AppState, SliderTarget, ToolId};
 use crate::tokens::color;
 use crate::views::option_bar::slider_surface::BarSliderSurface;
 
-const MENU_W: f32 = 200.0;
-const MENU_H: f32 = 260.0;
+const MENU_W: f32 = 244.0;
 const PAD: f32 = 12.0;
-const GAP: f32 = 12.0;
+const GAP: f32 = 10.0;
 const BLOCK_GAP: f32 = 4.0;
 const SLIDER_H: f32 = 18.0;
-const BTN_TEXT: f32 = 10.0;
-const BTN_PX: f32 = 8.0;
-const BTN_PY: f32 = 4.0;
+const LABEL_H: f32 = 17.0;
+const LABEL_TEXT: f32 = 11.0;
+const PREVIEW: f32 = 52.0;
+const PRESET_H: f32 = 30.0;
+const SWATCH: f32 = 18.0;
+const RESET_H: f32 = 26.0;
 const R3: f32 = 3.0;
+const R4: f32 = 4.0;
 
 const PRESET_NAMES: [&str; 6] = [
     "Hard Round",
@@ -37,6 +41,34 @@ const PRESET_NAMES: [&str; 6] = [
     "Soft Eraser",
 ]; // i18n-exempt: brush preset names (no catalog key)
 
+/// One slider block's height: header line plus the track.
+fn slider_block_h() -> f32 {
+    LABEL_H + BLOCK_GAP + SLIDER_H
+}
+
+/// A sampled circular tip: the real `brush_alpha` profile scaled by `strength`.
+fn tip_profile(hardness: f64, strength: f64, cells: usize, cell: f32) -> Vec<Div> {
+    let radius = (cells as f64 - 1.0) / 2.0;
+    let mut rows = Vec::with_capacity(cells);
+    for row in 0..cells {
+        let mut line = h_flex();
+        for col in 0..cells {
+            let dx = col as f64 - radius;
+            let dy = row as f64 - radius;
+            let r_norm = (dx * dx + dy * dy).sqrt() / radius;
+            let alpha = (brush_alpha(r_norm, hardness) * strength) as f32;
+            line = line.child(
+                div()
+                    .w(px(cell))
+                    .h(px(cell))
+                    .bg(gpui_kit::hsla(0.0, 0.0, 1.0, alpha)),
+            );
+        }
+        rows.push(line);
+    }
+    rows
+}
+
 pub(crate) fn render(
     state: &Entity<AppState>,
     window: &gpui_kit::Window,
@@ -45,9 +77,6 @@ pub(crate) fn render(
     let Some((x, y)) = state.read(cx).brush_menu else {
         return div();
     };
-    let viewport = window.viewport_size();
-    let left = x.min((f32::from(viewport.width) - (MENU_W + 20.0)).max(0.0));
-    let top = y.min((f32::from(viewport.height) - MENU_H).max(0.0));
 
     let (eraser, size, hardness, opacity, preset) = {
         let s = state.read(cx);
@@ -70,6 +99,30 @@ pub(crate) fn render(
             )
         }
     };
+    let visible: Vec<usize> = BRUSH_PRESETS
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| eraser || !spec.5)
+        .map(|(index, _)| index)
+        .collect();
+    let preset_rows = visible.len().div_ceil(2);
+
+    // The panel's own height, from the same blocks the layout below emits.
+    let header_h = PREVIEW.max(2.0 * slider_block_h() + BLOCK_GAP);
+    let content_h = PAD * 2.0
+        + header_h
+        + GAP
+        + slider_block_h()
+        + GAP
+        + preset_rows as f32 * PRESET_H
+        + preset_rows.saturating_sub(1) as f32 * BLOCK_GAP
+        + GAP
+        + 1.0
+        + GAP
+        + RESET_H;
+    let viewport = window.viewport_size();
+    let left = x.min((f32::from(viewport.width) - (MENU_W + 20.0)).max(0.0));
+    let top = y.min((f32::from(viewport.height) - content_h - 8.0).max(0.0));
 
     let stop = cx.listener(|_app, _: &gpui_kit::ClickEvent, _window, cx| {
         cx.stop_propagation();
@@ -90,7 +143,9 @@ pub(crate) fn render(
 
     let slider_row =
         |id: &'static str,
+         field_id: &'static str,
          label: String,
+         display: String,
          visual: Div,
          target: SliderTarget,
          bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>|
@@ -98,6 +153,50 @@ pub(crate) fn render(
             // A click focuses the track and arrows step the same 0..=100
             // position a drag sets.
             let focus = state.read(cx).slider_focus_for(target);
+            let session = state.read(cx).num_field.clone();
+            let editing = session
+                .as_ref()
+                .filter(|field| field.id == field_id)
+                .map(|field| field.buffer.clone());
+            let badge_text = match editing {
+                Some(buffer) if buffer.is_empty() => "|".to_string(),
+                Some(buffer) => format!("{buffer}|"),
+                None => display,
+            };
+            let badge_focus = state.read(cx).num_field_focus_for(field_id);
+            let mut badge = div()
+                .id(format!("{id}-value"))
+                .test_support()
+                .h(px(LABEL_H))
+                .px(px(4.0))
+                .flex()
+                .items_center()
+                .rounded(px(R3))
+                .font_family(ui::FONT_MONO)
+                .text_size(px(LABEL_TEXT))
+                .text_color(color::TEXT)
+                .cursor(gpui_kit::CursorStyle::IBeam)
+                .hover(|style| style.bg(ui::HOVER_FILL))
+                .on_click(
+                    cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        app.begin_brush_field(field_id, window, cx);
+                    }),
+                )
+                .child(badge_text);
+            if let Some(handle) = badge_focus {
+                badge = ui::tabbable_focus(badge, &handle).on_key_down(cx.listener(
+                    move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        app.num_field_key_in_row(
+                            field_id,
+                            event,
+                            window,
+                            |app, window, cx| app.begin_brush_field(field_id, window, cx),
+                            cx,
+                        );
+                    },
+                ));
+            }
             let track = div()
                 .id(id)
                 .test_support()
@@ -118,41 +217,61 @@ pub(crate) fn render(
                 .w_full()
                 .gap(px(BLOCK_GAP))
                 .child(
-                    div()
-                        .text_size(px(BTN_TEXT))
-                        .font_family(ui::FONT_UI)
-                        .font_weight(FontWeight(500.0))
-                        .line_height(relative(1.5))
-                        .text_color(color::TEXT_DIM)
-                        .child(label),
-                )
-                .child(
                     h_flex()
                         .w_full()
-                        .h(px(SLIDER_H))
+                        .h(px(LABEL_H))
                         .items_center()
-                        .child(track),
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(LABEL_TEXT))
+                                .font_family(ui::FONT_UI)
+                                .font_weight(FontWeight(500.0))
+                                .text_color(color::TEXT_DIM)
+                                .child(label),
+                        )
+                        .child(badge),
                 )
+                .child(track)
         };
 
+    let preview_well = v_flex()
+        .id("brush-menu-preview")
+        .test_support()
+        .size(px(PREVIEW))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(R4))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::CANVAS)
+        .children(tip_profile(hardness, opacity, 13, PREVIEW / 13.0));
+
     let mut presets = v_flex().w_full().gap(px(BLOCK_GAP));
-    let visible: Vec<usize> = BRUSH_PRESETS
-        .iter()
-        .enumerate()
-        .filter(|(_, preset)| eraser || !preset.5)
-        .map(|(index, _)| index)
-        .collect();
     for chunk in visible.chunks(2) {
         let mut row = h_flex().w_full().gap(px(BLOCK_GAP));
         for &index in chunk {
             let selected = preset == index;
+            let (_, preset_hardness, _, _, _, _) = BRUSH_PRESETS[index];
+            let swatch = h_flex()
+                .w(px(SWATCH))
+                .h(px(SWATCH))
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(2.0))
+                .bg(color::CANVAS)
+                .children(tip_profile(preset_hardness, 1.0, 9, SWATCH / 9.0));
             row = row.child(
                 h_flex()
                     .id(format!("brush-menu-preset-{index}"))
                     .test_support()
                     .flex_1()
+                    .h(px(PRESET_H))
                     .items_center()
-                    .rounded(px(R3))
+                    .gap(px(6.0))
+                    .rounded(px(R4))
                     .border_1()
                     .border_color(if selected {
                         gpui_kit::Hsla {
@@ -165,18 +284,20 @@ pub(crate) fn render(
                         color::FIELD_BORDER
                     })
                     .bg(color::FIELD)
-                    .px(px(BTN_PX))
-                    .py(px(BTN_PY))
-                    .text_size(px(BTN_TEXT))
+                    .px(px(6.0))
+                    .text_size(px(LABEL_TEXT))
                     .font_family(ui::FONT_UI)
                     .line_height(relative(1.5))
                     .text_color(if selected { color::ACCENT } else { color::TEXT })
+                    .hover(|style| style.bg(ui::HOVER_FILL))
+                    .active(|style| style.bg(ui::PRESS_FILL))
                     .on_click(
                         cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
                             app.brush_menu_apply_preset(index, cx);
                         }),
                     )
+                    .child(swatch)
                     .child(
                         PRESET_NAMES
                             .get(index)
@@ -193,16 +314,20 @@ pub(crate) fn render(
         .id("brush-menu-reset")
         .test_support()
         .w_full()
-        .rounded(px(R3))
+        .h(px(RESET_H))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(R4))
         .border_1()
         .border_color(color::FIELD_BORDER)
         .bg(color::FIELD)
-        .px(px(BTN_PX))
-        .py(px(BTN_PY))
-        .text_size(px(BTN_TEXT))
+        .text_size(px(LABEL_TEXT))
         .font_family(ui::FONT_UI)
-        .line_height(relative(1.5))
+        .text_center()
         .text_color(color::TEXT)
+        .hover(|style| style.bg(ui::HOVER_FILL))
+        .active(|style| style.bg(ui::PRESS_FILL))
         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
             cx.stop_propagation();
             app.brush_menu_reset(cx);
@@ -225,46 +350,56 @@ pub(crate) fn render(
         .bg(color::PANEL)
         .p(px(PAD))
         .occlude()
-        // Large drop shadow: 0 20px 25px -5px / 0 8px 10px -6px at 10% black.
-        // GPUI has no spread, so only the offsets and blurs carry over.
-        .shadow(vec![
-            gpui_kit::BoxShadow::new(px(0.0), px(20.0), gpui_kit::hsla(0.0, 0.0, 0.0, 0.10))
-                .blur_radius(px(25.0)),
-            gpui_kit::BoxShadow::new(px(0.0), px(8.0), gpui_kit::hsla(0.0, 0.0, 0.0, 0.10))
-                .blur_radius(px(10.0)),
-        ])
+        .shadow(ui::shadow_popover())
         .on_click(stop)
-        .child(slider_row(
-            "brush-menu-size",
-            format!("{}: {:.0}px", t("tools.options.size"), size),
-            ui::slider(size_percent, None, SliderKind::BrushSize, true),
-            SliderTarget::BrushMenuSize,
-            size_bounds,
-        ))
-        .child(slider_row(
-            "brush-menu-hardness",
-            format!(
-                "{}: {}%",
-                t("tools.options.hardness"),
-                hardness_percent as i32
-            ),
-            ui::slider(hardness_percent, None, SliderKind::BrushHardness, true),
-            SliderTarget::BrushMenuHardness,
-            hardness_bounds,
-        ))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(GAP))
+                .items_center()
+                .child(preview_well)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(BLOCK_GAP))
+                        .child(slider_row(
+                            "brush-menu-size",
+                            "opt-brush-size",
+                            t("tools.options.size").to_string(),
+                            format!("{size:.0} px"),
+                            ui::slider(size_percent, None, SliderKind::BrushSize, true),
+                            SliderTarget::BrushMenuSize,
+                            size_bounds,
+                        ))
+                        .child(slider_row(
+                            "brush-menu-hardness",
+                            "opt-brush-hardness",
+                            t("tools.options.hardness").to_string(),
+                            format!("{}%", hardness_percent as i32),
+                            ui::slider(hardness_percent, None, SliderKind::BrushHardness, true),
+                            SliderTarget::BrushMenuHardness,
+                            hardness_bounds,
+                        )),
+                ),
+        )
         .child(slider_row(
             "brush-menu-strength",
-            format!(
-                "{}: {}%",
-                t("tools.options.strength"),
-                strength_percent as i32
-            ),
+            "opt-brush-opacity",
+            t("tools.options.strength").to_string(),
+            format!("{}%", strength_percent as i32),
             ui::slider(strength_percent, None, SliderKind::Alpha, true),
             SliderTarget::BrushMenuStrength,
             strength_bounds,
         ))
         .child(presets)
-        .child(reset);
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(GAP))
+                .child(div().w_full().h(px(1.0)).bg(color::DIVIDER))
+                .child(reset),
+        );
 
     v_flex()
         .absolute()

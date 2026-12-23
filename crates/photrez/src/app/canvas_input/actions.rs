@@ -30,6 +30,7 @@ impl App {
             text_stroke_popover,
             open_menu,
             selection_flyout,
+            layers_opacity,
         ) = {
             let state = self.state.read(cx);
             (
@@ -43,6 +44,7 @@ impl App {
                 state.text_stroke_popover_open,
                 state.open_menu.is_some(),
                 state.selection_flyout_open,
+                state.layers_opacity_open,
             )
         };
         if open_menu || selection_flyout {
@@ -55,6 +57,12 @@ impl App {
         }
         if brush_menu {
             self.close_brush_menu(cx);
+            return;
+        }
+        if layers_opacity {
+            self.state
+                .update(cx, |state, _| state.layers_opacity_open = false);
+            cx.notify();
             return;
         }
         if context_menu {

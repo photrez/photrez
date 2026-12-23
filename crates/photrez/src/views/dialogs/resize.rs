@@ -181,7 +181,7 @@ fn resize_field(
                         app.focus_resize_field(field, window, cx);
                     }),
                 )
-                .child(format!("{value}|")),
+                .child(format!("{value}{}", if active { "|" } else { "" })),
             focus,
         ))
         .child(unit_wrapper)

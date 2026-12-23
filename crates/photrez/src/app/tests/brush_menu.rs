@@ -566,6 +566,60 @@ fn the_brush_menu_tracks_answer_arrow_keys(cx: &mut gpui_kit::TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_brush_menu_value_badge_commits_a_typed_size(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 20.0);
+        window.render_frame(cx);
+        let position = window.find("canvas-hitbox").bounds().center();
+        right_click(window, position, cx);
+        window.render_frame(cx);
+        window.click("brush-menu-size-value", cx);
+        window.render_frame(cx);
+        window.press("5", cx);
+        window.press("0", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).brush.size,
+            50.0,
+            "the typed size replaces the seeded value and commits on Enter"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The Eraser's 6 presets make its panel taller than the Brush's; both clamp on screen.
+#[gpui_kit::test]
+fn the_eraser_menu_clamps_inside_the_window(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Eraser, 72.0);
+        window.render_frame(cx);
+        let viewport = window.viewport_size();
+        let position = window.find("canvas-hitbox").bounds().center();
+        right_click(window, position, cx);
+        window.render_frame(cx);
+        let panel = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .bounds
+            .brush_menu_panel
+            .get()
+            .expect("the open eraser menu measured its panel");
+        assert!(
+            panel.origin.x + panel.size.width <= viewport.width
+                && panel.origin.y + panel.size.height <= viewport.height,
+            "the 6-preset panel stays inside the viewport: {panel:?}"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn first_drag_on_the_brush_menu_size_track_after_canvas_focus_drags(
     cx: &mut gpui_kit::TestAppContext,
 ) {

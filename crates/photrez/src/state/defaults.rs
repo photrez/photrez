@@ -157,6 +157,7 @@ impl Default for AppState {
             select_count: 0,
             stroke_popover_open: false,
             text_stroke_popover_open: false,
+            layers_opacity_open: false,
             brush_menu: None,
             tooltip: None,
             tooltip_since: None,

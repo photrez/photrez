@@ -979,29 +979,6 @@ impl App {
         self.report_layer_op(result, cx);
     }
 
-    /// Step opacity by `delta`, clamped to `0..=1`, for every selected layer; the
-    /// option bar steps and the panel's +/- buttons share this path.
-    pub(crate) fn adjust_selected_opacity(&mut self, delta: f64, cx: &mut Context<Self>) {
-        let result = (|| {
-            let (doc_id, layer) = self.selected_layer(cx)?;
-            if layer.locked {
-                return Ok(());
-            }
-            let opacity = (layer.opacity + delta).clamp(0.0, 1.0);
-            let ids = self.unlocked_selected_core_ids(cx, &doc_id, &layer.id);
-            if ids.is_empty() {
-                return Ok(());
-            }
-            self.apply_core_command(
-                &doc_id,
-                Command::SetLayersOpacity { ids, opacity },
-                true,
-                cx,
-            )
-        })();
-        self.report_layer_op(result, cx);
-    }
-
     /// Set opacity outright for unlocked selected layers; locked members answer
     /// nothing and no command is sent when none remain.
     pub(crate) fn set_selected_layer_opacity(

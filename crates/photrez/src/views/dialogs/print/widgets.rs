@@ -74,8 +74,9 @@ where
         .bg(color::FIELD)
         .text_size(px(11.5))
         .text_color(color::TEXT)
+        .hover(|style| style.border_color(color::TEXT_DIM))
         .on_click(cx.listener(handler))
-        .child(div().child(value))
+        .child(div().min_w(px(0.0)).truncate().child(value))
         .child(
             Icon::default()
                 .data(icons::CHEVRON_DOWN)
@@ -137,6 +138,7 @@ where
                 .text_color(color::TEXT)
                 .child(text.to_string()),
         )
+        .hover(|style| style.bg(crate::components::ui::HOVER_FILL))
         .on_click(cx.listener(handler))
 }
 
@@ -175,6 +177,7 @@ where
         .bg(if on { color::ACCENT } else { color::FIELD })
         .text_size(px(11.5))
         .text_color(if on { color::BG } else { color::TEXT })
+        .hover(|style| style.bg(crate::components::ui::HOVER_FILL))
         .on_click(cx.listener(handler));
     // The page shape leads the label.
     match glyph {
@@ -270,6 +273,7 @@ where
         .text_size(px(11.5))
         .text_color(color::TEXT)
         .aria_label(label.to_string())
+        .hover(|style| style.border_color(color::TEXT_DIM))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
                 cx.stop_propagation();
