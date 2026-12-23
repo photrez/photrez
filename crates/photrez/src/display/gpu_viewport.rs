@@ -31,6 +31,7 @@ use gpui_kit::GpuHandle;
 use photrez_gpu::GpuBackend;
 
 /// One composed viewport texture handed to the paint pass.
+#[derive(Clone)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct GpuPresent {
     #[cfg(windows)]

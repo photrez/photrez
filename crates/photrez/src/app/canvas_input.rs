@@ -105,11 +105,11 @@ impl App {
         self.canvas_capture.set(None);
     }
 
-    /// Whether a modal dialog owns the input: the canvas surface refuses
-    /// presses, wheel and in-flight gestures while one is open, so a drag on
-    /// a dialog can never double as a canvas gesture behind it.
+    /// Whether a modal dialog or a background document command owns the input.
     pub(crate) fn modal_input_active(&self, cx: &Context<Self>) -> bool {
-        self.state.read(cx).active_dialog.is_some() || self.state.read(cx).loading.is_some()
+        self.state.read(cx).active_dialog.is_some()
+            || self.state.read(cx).loading.is_some()
+            || self.document_job.is_some()
     }
 
     /// Window-global shortcuts stand down during text, numeric or dialog input.
