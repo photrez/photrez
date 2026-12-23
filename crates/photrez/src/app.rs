@@ -53,6 +53,7 @@ mod canvas_input;
 mod canvas_refresh;
 mod drop;
 mod edge_scroll;
+pub(crate) mod font_picker;
 mod heavy_ops;
 mod history;
 mod layer_marquee;
@@ -647,11 +648,18 @@ impl App {
             .clone()
             .or_else(|| self.selected_layer(cx).ok().map(|(_, layer)| layer.id));
         // The text buffer is UI state: the GPU paints it in place of the edited layer.
-        let text_draft = self.state.read(cx).text_edit.as_ref().map(|session| {
+        let font_preview = self.state.read(cx).font_preview.clone();
+        let mut text_draft = self.state.read(cx).text_edit.as_ref().map(|session| {
             let mut data = session.data.clone();
             data.content = session.content.clone();
             (session.layer_id.clone(), data)
         });
+        if text_draft.is_none() && font_preview.is_some() {
+            text_draft = self.selected_text_target(cx);
+        }
+        if let (Some(family), Some((_, data))) = (font_preview, text_draft.as_mut()) {
+            data.font_family = family;
+        }
         let frame = {
             let loaded = self.sessions.get(&doc_id)?.loaded_document();
             let content = loaded.content_snapshot();
@@ -757,10 +765,12 @@ impl App {
         }
         // The GPU owned the live Crop preview; hand it back before the frame.
         self.maybe_schedule_crop_preview(cx);
-        if self.state.read(cx).text_edit.is_some() && !self.gpu_viewport.healthy() {
+        if (self.state.read(cx).text_edit.is_some() || self.state.read(cx).font_preview.is_some())
+            && !self.gpu_viewport.healthy()
+        {
             // The draft lives only in UI state; reinstall its CPU patch after fallback.
             cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |app, cx| app.refresh_text_preview(cx));
+                let _ = this.update(cx, |app, cx| app.restore_text_cpu_preview(cx));
             })
             .detach();
         }

@@ -160,6 +160,20 @@ impl App {
             }
             return;
         }
+        if self.state.read(cx).fill_popover_open {
+            let inside = self
+                .state
+                .read(cx)
+                .bounds
+                .fill_panel
+                .get()
+                .map(|bounds| bounds.contains(&event.position))
+                .unwrap_or(false);
+            if !inside {
+                self.close_fill_popover(cx);
+            }
+            return;
+        }
         if self.state.read(cx).text_stroke_popover_open {
             let inside = self
                 .state

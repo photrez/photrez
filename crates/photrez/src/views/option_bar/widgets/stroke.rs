@@ -24,12 +24,13 @@ fn stroke_dot_color(enabled: bool, color_value: [u8; 4]) -> gpui_kit::Hsla {
     }
 }
 
-/// The stroke trigger pill shared by the Shape and Text bars.
+/// The stroke trigger pill shared by the Shape and Text bars; compact drops the caption.
 pub(super) fn stroke_pill(
     id: &'static str,
     active: bool,
     width: f64,
     color_value: [u8; 4],
+    compact: bool,
     cx: &Context<crate::app::App>,
     on_click: fn(&mut crate::app::App, &mut gpui_kit::Window, &mut Context<crate::app::App>),
 ) -> impl IntoElement {
@@ -37,7 +38,8 @@ pub(super) fn stroke_pill(
         .id(id)
         .test_support()
         .h(px(CTRL_H))
-        .w(px(STROKE_PILL_W))
+        .when(compact, |el| el.w(px(82.0)))
+        .when(!compact, |el| el.w(px(STROKE_PILL_W)))
         .flex_shrink_0()
         .h_flex()
         .items_center()
@@ -63,10 +65,12 @@ pub(super) fn stroke_pill(
                 .items_center()
                 .gap(px(GAP))
                 .child(stroke_dot(active, color_value))
-                .child(div().text_color(color::TEXT_DIM).child("Stroke:")) // i18n-exempt: not in catalog (catalog has "Stroke" without colon)
+                .when(!compact, |el| {
+                    el.child(div().text_color(color::TEXT_DIM).child("Stroke:")) // i18n-exempt: not in catalog (catalog has "Stroke" without colon)
+                })
                 .child(
                     div()
-                        .w(px(STROKE_VAL_W))
+                        .w(px(if compact { 22.0 } else { STROKE_VAL_W }))
                         .flex_none()
                         .font_family(ui::FONT_MONO)
                         .text_color(if active { color::TEXT } else { color::TEXT_DIM })
@@ -92,6 +96,7 @@ pub(super) fn shape_stroke_pill(
         enabled && width > 0.0,
         width,
         color_value,
+        false,
         cx,
         crate::app::App::toggle_stroke_popover,
     )
@@ -270,7 +275,7 @@ pub(super) fn stroke_color_row(
     let swatch = if enabled {
         crate::palette::hsla(color_value)
     } else {
-        crate::palette::hsla([0x2A, 0x2E, 0x37, 0xFF])
+        color::FIELD_BORDER
     };
     h_flex()
         .items_center()

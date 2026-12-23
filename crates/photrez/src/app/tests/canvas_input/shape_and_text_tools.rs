@@ -601,13 +601,13 @@ fn typography_controls_are_wired_and_font_selects(cx: &mut gpui_kit::TestAppCont
         assert_eq!(
             content.read(cx).state_for_test().read(cx).open_select,
             Some("prop-text-font"),
-            "the font row opens the family list"
+            "the font row opens the family picker"
         );
         let family = crate::app::text::font_families()
             .first()
             .cloned()
             .expect("the font database lists a family");
-        window.click("prop-text-font-option-0", cx);
+        window.click("font-picker-row-0", cx);
         window.render_frame(cx);
         assert_eq!(
             content
@@ -615,7 +615,7 @@ fn typography_controls_are_wired_and_font_selects(cx: &mut gpui_kit::TestAppCont
                 .text_layer_data_for_test()
                 .map(|data| data.font_family),
             Some(family),
-            "the family select edits the layer"
+            "the family picker edits the layer"
         );
     })
     .expect("test window remains open");
@@ -970,6 +970,66 @@ fn a_rejected_text_draft_blocks_document_activation(cx: &mut gpui_kit::TestAppCo
                 .is_some(),
             "the rejected draft survives"
         );
+    })
+    .expect("test window remains open");
+}
+
+/// A locked text layer keeps every typography trigger inert.
+#[gpui_kit::test]
+fn locked_text_layer_keeps_typography_triggers_inert(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        blank_document(&content, cx);
+        open_committed_text(window, &content, cx, "a");
+        content.update(cx, |app, cx| {
+            app.commit_text_edit(cx).expect("the text commits");
+        });
+        let core_id = content
+            .read(cx)
+            .selected_layer_for_cursor(cx)
+            .expect("the text layer is selected")
+            .1
+            .id;
+        content.update(cx, |app, cx| app.toggle_layer_locked(core_id, cx));
+        window.render_frame(cx);
+        let before = {
+            let state = content.read(cx).state_for_test();
+            let state = state.read(cx);
+            (state.selected_text_italic, state.selected_text_underline)
+        };
+
+        window.click("prop-text-italic", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selected_text_italic,
+            before.0,
+            "a locked layer ignores the italic toggle"
+        );
+        window.click("prop-text-underline", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selected_text_underline,
+            before.1,
+            "a locked layer ignores the underline toggle"
+        );
+        for id in ["prop-text-font", "prop-text-weight", "prop-text-box-mode"] {
+            window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(
+                content.read(cx).state_for_test().read(cx).open_select,
+                None,
+                "{id} opens no popover while locked"
+            );
+        }
     })
     .expect("test window remains open");
 }

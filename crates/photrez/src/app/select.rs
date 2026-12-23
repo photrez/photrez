@@ -12,6 +12,7 @@ pub(crate) struct OpenPanelsAtPress {
     select: Option<&'static str>,
     more: bool,
     stroke: bool,
+    fill: bool,
     text_stroke: bool,
     crop_ratio: bool,
     crop_unit: bool,
@@ -26,6 +27,7 @@ impl OpenPanelsAtPress {
             select: state.open_select,
             more: state.more_open,
             stroke: state.stroke_popover_open,
+            fill: state.fill_popover_open,
             text_stroke: state.text_stroke_popover_open,
             crop_ratio: state.crop.ratio_open,
             crop_unit: state.crop.unit_open,
@@ -102,6 +104,8 @@ impl App {
                 // on the first row, as an unset selection does.
                 state.select_cursor = if active < count { active } else { 0 };
                 state.select_count = count;
+                state.font_search.clear();
+                state.font_favorites_only = false;
                 // The brush preset and crop guide lists live inside the overflow panel.
                 if !matches!(
                     id,
@@ -111,6 +115,20 @@ impl App {
                 }
             }
         });
+        // Any select change ends a font preview, whichever trigger was pressed.
+        self.reset_font_preview(cx);
+        if !open && crate::app::font_picker::is_font_picker(id) {
+            let family = {
+                let state = self.state.read(cx);
+                state
+                    .selected_text_font_family
+                    .clone()
+                    .unwrap_or_else(|| state.text_font_family.clone())
+            };
+            let rows = self.current_font_rows(cx);
+            let index = crate::app::font_picker::font_family_index(&rows, &family);
+            self.state.update(cx, |state, _| state.font_cursor = index);
+        }
         if !open {
             // Escape is bound in the Canvas context; keep that context active
             // while the dropdown is open so it closes without changing focus
@@ -185,11 +203,17 @@ impl App {
 
     /// Moves the open dropdown's highlight; Enter commits it.
     pub(crate) fn select_arrow(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let Some(_id) = state.open_select else {
+        let Some(id) = self.state.read(cx).open_select else {
             return;
         };
-        let (count, cursor) = (state.select_count, state.select_cursor);
+        if crate::app::font_picker::is_font_picker(id) {
+            self.move_font_cursor(delta, cx);
+            return;
+        }
+        let (count, cursor) = {
+            let state = self.state.read(cx);
+            (state.select_count, state.select_cursor)
+        };
         if count == 0 {
             return;
         }
@@ -199,17 +223,28 @@ impl App {
     }
 
     pub(crate) fn select_confirm(&mut self, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let Some(id) = state.open_select else {
+        let Some(id) = self.state.read(cx).open_select else {
             return;
         };
-        let cursor = state.select_cursor;
+        if crate::app::font_picker::is_font_picker(id) {
+            let cursor = self.state.read(cx).font_cursor;
+            let rows = self.current_font_rows(cx);
+            if let Some(family) = crate::app::font_picker::font_cursor_family(&rows, cursor) {
+                self.commit_font_family(family, cx);
+            }
+            return;
+        }
+        let cursor = self.state.read(cx).select_cursor;
         self.choose_select(id, cursor, cx);
     }
 
     pub(crate) fn close_select(&mut self, cx: &mut Context<Self>) {
+        self.reset_font_preview(cx);
         self.state.update(cx, |state, _| {
             state.open_select = None;
+            state.font_search.clear();
+            state.font_cursor = 0;
+            state.font_favorites_only = false;
             state.more_open = false;
         });
         cx.notify();
@@ -229,7 +264,7 @@ impl App {
         let Some(pressed) = self.panels_at_press.take() else {
             return;
         };
-        let (select, more, stroke, text_stroke, ratio, unit, layers_opacity) = {
+        let (select, more, stroke, fill, text_stroke, ratio, unit, layers_opacity) = {
             let state = self.state.read(cx);
             let outside = |bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>| {
                 !bounds.is_some_and(|bounds| bounds.contains(&position))
@@ -242,6 +277,7 @@ impl App {
                 pressed.stroke
                     && state.stroke_popover_open
                     && outside(state.bounds.stroke_panel.get()),
+                pressed.fill && state.fill_popover_open && outside(state.bounds.fill_panel.get()),
                 pressed.text_stroke
                     && state.text_stroke_popover_open
                     && outside(state.bounds.text_stroke_panel.get()),
@@ -263,6 +299,9 @@ impl App {
         }
         if stroke {
             self.close_stroke_popover(cx);
+        }
+        if fill {
+            self.close_fill_popover(cx);
         }
         if text_stroke {
             self.close_text_stroke_popover(cx);

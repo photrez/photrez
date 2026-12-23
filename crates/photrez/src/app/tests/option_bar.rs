@@ -40,8 +40,6 @@ fn option_bar_steppers_change_the_live_tool_settings(cx: &mut gpui_kit::TestAppC
         window.render_frame(cx);
         let opacity = content.read(cx).state_for_test().read(cx).brush.opacity;
         assert!((opacity - 0.9).abs() < 1e-6, "opacity={opacity}");
-        window.click("opt-more", cx);
-        window.render_frame(cx);
         window.click("opt-brush-smoothing", cx);
         window.press("5", cx);
         window.press("enter", cx);
@@ -62,63 +60,39 @@ fn option_bar_steppers_change_the_live_tool_settings(cx: &mut gpui_kit::TestAppC
     })
     .expect("test window remains open");
 }
-/// Below the 880 px container breakpoint the brush bar folds Flow,
-/// Smoothing, Presets and the eraser's full-strength helper into `MoreDropdown`;
-/// at 1366x820 the bar resolves to 781 px, so this is the live layout.
+/// The Brush bar keeps its secondary controls inline at the real viewports.
 #[gpui_kit::test]
-fn brush_overflow_folds_into_the_more_dropdown_below_880(cx: &mut gpui_kit::TestAppContext) {
+fn brush_controls_stay_inline_at_the_real_viewports(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Brush, 1.0);
         window.render_frame(cx);
         assert!(
-            window.try_find("opt-more").is_some(),
-            "the overflow button mounts"
+            window.try_find("opt-more").is_none(),
+            "the brush bar folds nothing at 757 content px"
         );
-        for id in [
-            "opt-brush-flow",
-            "opt-brush-smoothing",
-            "opt-brush-preset",
-            "opt-brush-hard100",
-        ] {
+        for id in ["opt-brush-flow", "opt-brush-smoothing", "opt-brush-preset"] {
             assert!(
-                window.try_find(id).is_none(),
-                "{id} must stay in the overflow at 781 px"
-            );
-        }
-
-        window.click("opt-more", cx);
-        window.render_frame(cx);
-        for id in [
-            "opt-more-panel",
-            "opt-brush-flow",
-            "opt-brush-smoothing",
-            "opt-brush-preset",
-        ] {
-            assert!(
-                window.try_find(id).is_some(),
-                "the overflow panel carries {id}"
+                window.find(id).visible(),
+                "{id} must be inline at 757 content px"
             );
         }
         assert!(
-            window.try_find("opt-more-hard100").is_none(),
-            "the full-strength helper is eraser only"
-        );
-        window.press("escape", cx);
-        window.render_frame(cx);
-        assert!(
-            window.try_find("opt-more-panel").is_none(),
-            "Escape closes the overflow panel"
+            window.try_find("opt-brush-size-slider").is_none(),
+            "the size slider waits for its 820 px budget"
         );
 
         set_tool(&content, cx, ToolId::Eraser, 1.0);
         window.render_frame(cx);
-        window.click("opt-more", cx);
-        window.render_frame(cx);
+        assert!(window.try_find("opt-brush-flow").is_some());
+        let helper = window.try_find("opt-brush-hard100").expect("helper mounts");
+        let row = window.find("option-bar-eraser").bounds();
+        let helper_bounds = helper.bounds();
         assert!(
-            window.try_find("opt-more-hard100").is_some(),
-            "the eraser overflow carries Hard 100"
+            f32::from(helper_bounds.origin.x) + f32::from(helper_bounds.size.width)
+                <= f32::from(row.origin.x) + f32::from(row.size.width),
+            "the eraser helper stays inside the row: {helper_bounds:?} in {row:?}"
         );
         super::tools::set_state(&content, cx, |state| {
             state.eraser.hardness = 0.2;
@@ -127,7 +101,7 @@ fn brush_overflow_folds_into_the_more_dropdown_below_880(cx: &mut gpui_kit::Test
             state.eraser_preset_index = 2;
         });
         window.render_frame(cx);
-        window.click("opt-more-hard100", cx);
+        window.click("opt-brush-hard100", cx);
         window.render_frame(cx);
         let state = content.read(cx).state_for_test().read(cx);
         assert_eq!(state.eraser.hardness, 1.0, "Hard 100 sets full hardness");
@@ -140,12 +114,56 @@ fn brush_overflow_folds_into_the_more_dropdown_below_880(cx: &mut gpui_kit::Test
         );
     })
     .expect("test window remains open");
+
+    // 1000 px viewport: 415 px bar, 391 px content - below every brush budget.
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1200.0);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Eraser, 1.0);
+        window.render_frame(cx);
+        assert!(
+            window.find("opt-more").visible(),
+            "the overflow trigger mounts below the brush budget"
+        );
+        for id in [
+            "opt-brush-flow",
+            "opt-brush-smoothing",
+            "opt-brush-preset",
+            "opt-brush-hard100",
+        ] {
+            assert!(
+                window.try_find(id).is_none(),
+                "{id} must stay folded below the budget"
+            );
+        }
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        for id in [
+            "opt-more-panel",
+            "opt-brush-flow",
+            "opt-brush-smoothing",
+            "opt-brush-preset",
+            "opt-more-hard100",
+        ] {
+            assert!(
+                window.try_find(id).is_some(),
+                "the overflow panel carries {id}"
+            );
+        }
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("opt-more-panel").is_none(),
+            "Escape closes the overflow panel"
+        );
+    })
+    .expect("narrow test window remains open");
 }
 /// The brush overflow publishes its rect, so a click away dismisses it.
 #[gpui_kit::test]
 fn brush_overflow_closes_on_a_click_away(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    // 1000 px viewport: 391 px content, below the brush budget, so More exists.
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1200.0);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Brush, 1.0);
         window.render_frame(cx);
@@ -280,9 +298,13 @@ fn option_bar_controls_show_hover_tooltips(cx: &mut gpui_kit::TestAppContext) {
             window.try_find("opt-shape-kind-tooltip").is_none(),
             "leaving the control hides the tooltip"
         );
+        window.hover("canvas-hitbox", cx);
+        window.render_frame(cx);
+        window.click("opt-fill-popover", cx);
+        window.render_frame(cx);
         assert!(
             window.try_find("opt-fill-color").is_some(),
-            "Fill defaults on, so the swatch is mounted"
+            "Fill defaults on, so the popover mounts the swatch"
         );
         window.hover("opt-fill-color", cx);
         window.render_frame(cx);
@@ -301,6 +323,8 @@ fn option_bar_controls_show_hover_tooltips(cx: &mut gpui_kit::TestAppContext) {
         window.click("opt-shape-stroke", cx);
         window.render_frame(cx);
         window.click("opt-stroke-enable", cx);
+        window.render_frame(cx);
+        window.click("opt-fill-popover", cx);
         window.render_frame(cx);
         window.click("opt-fill-none", cx);
         window.render_frame(cx);
@@ -376,8 +400,6 @@ fn option_bar_controls_show_hover_tooltips(cx: &mut gpui_kit::TestAppContext) {
 
         set_tool(&content, cx, ToolId::Brush, 1.0);
         window.render_frame(cx);
-        window.click("opt-more", cx);
-        window.render_frame(cx);
         window.hover("opt-brush-preset", cx);
         window.render_frame(cx);
         assert!(
@@ -449,28 +471,22 @@ fn option_bar_controls_show_hover_tooltips(cx: &mut gpui_kit::TestAppContext) {
         );
     });
 }
-/// The bar's container breakpoints are evaluated live, not just pinned: at a
-/// content box of 880 px or more the brush Flow, Smoothing and preset controls
-/// and the eraser's full-strength helper mount inline and the overflow trigger
-/// is absent; below the breakpoint the same controls stay folded and the
-/// trigger is mounted.
+/// The bar's per-tool budgets are evaluated live, not just pinned.
 #[gpui_kit::test]
-fn option_bar_at_or_above_880_mounts_the_folded_controls_inline(cx: &mut gpui_kit::TestAppContext) {
+fn option_bar_mounts_controls_per_tool_budget(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    // 1600 px viewport: 52 px rail + 598 px dock leaves a 950 px bar, an
-    // 926 px content box - above the 880 px breakpoint.
     let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1600.0);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Brush, 1.0);
         window.render_frame(cx);
         assert!(
             window.try_find("opt-more").is_none(),
-            "the overflow trigger is absent at or above the breakpoint"
+            "the overflow trigger is absent at the wide viewport"
         );
         for id in ["opt-brush-flow", "opt-brush-smoothing", "opt-brush-preset"] {
             assert!(
                 window.try_find(id).is_some() && window.find(id).visible(),
-                "{id} must be inline at or above the breakpoint"
+                "{id} must be inline at the wide viewport"
             );
         }
 
@@ -479,20 +495,41 @@ fn option_bar_at_or_above_880_mounts_the_folded_controls_inline(cx: &mut gpui_ki
         assert!(
             window.try_find("opt-brush-hard100").is_some()
                 && window.find("opt-brush-hard100").visible(),
-            "the eraser's full-strength helper is inline at or above the breakpoint"
+            "the eraser's full-strength helper is inline at the wide viewport"
         );
     })
     .expect("wide test window remains open");
 
-    // Mirror: at 1366 px the bar resolves to a 757 px content box, below the
-    // breakpoint - the folded controls stay unmounted and the trigger mounts.
+    // 1366 px: 757 px content - Brush keeps its secondary controls inline.
     let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1366.0);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Brush, 1.0);
         window.render_frame(cx);
         assert!(
+            window.try_find("opt-more").is_none(),
+            "no overflow trigger at 757 content px for the brush"
+        );
+        for id in ["opt-brush-flow", "opt-brush-smoothing", "opt-brush-preset"] {
+            assert!(
+                window.find(id).visible(),
+                "{id} must be inline at 757 content px"
+            );
+        }
+        assert!(
+            window.try_find("opt-brush-size-slider").is_none(),
+            "the brush slider still waits for 820 px"
+        );
+    })
+    .expect("1366 test window remains open");
+
+    // Mirror at 1200 px: the folded controls stay unmounted and the trigger mounts.
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1200.0);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Brush, 1.0);
+        window.render_frame(cx);
+        assert!(
             window.find("opt-more").visible(),
-            "the overflow trigger is mounted below the breakpoint"
+            "the overflow trigger is mounted below the brush budget"
         );
         for id in [
             "opt-brush-flow",
@@ -502,7 +539,7 @@ fn option_bar_at_or_above_880_mounts_the_folded_controls_inline(cx: &mut gpui_ki
         ] {
             assert!(
                 window.try_find(id).is_none(),
-                "{id} must stay folded below the breakpoint"
+                "{id} must stay folded below the budget"
             );
         }
     })
@@ -805,10 +842,8 @@ fn text_box_mode_list_switches_the_layer_between_modes(cx: &mut gpui_kit::TestAp
 #[gpui_kit::test]
 fn selection_overflow_panel_reaches_the_clipboard_actions(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    // The target layout size: the bar column is 886 px wide, so the
-    // selection row folds (content box 861 px <= 880) and its overflow trigger
-    // still sits inside the column clip.
-    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1536.0);
+    // 1200 px viewport: the clipboard actions fold into the overflow trigger.
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1200.0);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Selection, 1.0);
         window.render_frame(cx);
@@ -1278,11 +1313,11 @@ fn scale_factor_change_keeps_the_bar_in_logical_pixels(cx: &mut gpui_kit::TestAp
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1536.0);
     cx.update_window(window.into(), |_, window, cx| {
-        set_tool(&content, cx, ToolId::Move, 1.0);
+        set_tool(&content, cx, ToolId::Crop, 1.0);
         window.render_frame(cx);
         assert!(
             window.find("opt-more").visible(),
-            "1536 logical px (1080p at 125%) is the overflow branch"
+            "1536 logical px (1080p at 125%) keeps Classic Crop in the overflow"
         );
         assert!(window.viewport_size().width == gpui_kit::px(1536.0));
     })
@@ -1366,12 +1401,16 @@ fn text_font_family_select_lists_families_and_updates_the_layer(cx: &mut gpui_ki
 
         window.click("opt-font-family", cx);
         window.render_frame(cx);
+        assert!(
+            window.try_find("font-picker-search").is_some(),
+            "the picker opens its search header"
+        );
         let families = crate::app::text::font_families();
         let family = families
             .first()
             .expect("the database lists a family")
             .clone();
-        window.click("opt-font-family-option-0", cx);
+        window.click("font-picker-row-0", cx);
         window.render_frame(cx);
 
         let state = content.read(cx).state_for_test().read(cx);
@@ -1382,6 +1421,335 @@ fn text_font_family_select_lists_families_and_updates_the_layer(cx: &mut gpui_ki
             "the projection carries the committed layer's family"
         );
         assert_eq!(state.open_select, None, "choosing closes the dropdown");
+        assert_eq!(
+            state.recent_fonts.first(),
+            Some(&family),
+            "the committed family tops the Recent list"
+        );
     })
     .expect("test window remains open");
+}
+
+/// The shared font picker filters by search, previews on arrows and commits once on Enter.
+#[gpui_kit::test]
+fn font_picker_filters_navigates_and_commits(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        create_typed_text_layer(window, &content, cx);
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        let families = crate::app::text::font_families().to_vec();
+        let history_before = history_cursor(&content, cx);
+
+        window.click("opt-font-family", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("font-picker-search").is_some(),
+            "the picker opens its search header"
+        );
+
+        for character in ["z", "z", "z", "q"] {
+            window.press(character, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).font_search,
+            "zzzq"
+        );
+        assert!(
+            window.try_find("font-picker-empty").is_some(),
+            "no family matches the query"
+        );
+        for _ in 0..4 {
+            window.press("backspace", cx);
+        }
+        window.render_frame(cx);
+        assert!(
+            window.try_find("font-picker-row-0").is_some(),
+            "clearing the query restores the list"
+        );
+
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).font_cursor,
+            1,
+            "the arrow keys move the highlight"
+        );
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .font_preview
+                .as_deref(),
+            families.get(1).map(String::as_str),
+            "the highlight previews its family"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            history_before,
+            "the preview writes no history"
+        );
+
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test();
+        let state = state.read(cx);
+        assert_eq!(state.text_font_family, families[1], "Enter commits once");
+        assert_eq!(state.open_select, None, "committing closes the picker");
+        assert_eq!(state.font_preview, None, "the preview clears on commit");
+        assert_eq!(
+            state.recent_fonts.first(),
+            Some(&families[1]),
+            "the committed family tops Recent"
+        );
+        assert_eq!(
+            history_cursor(&content, cx),
+            history_before + 1,
+            "the commit is one history entry"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Escape restores the committed font and closes the picker.
+#[gpui_kit::test]
+fn font_picker_escape_reverts_the_preview(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        create_typed_text_layer(window, &content, cx);
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        let before = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .text_font_family
+            .clone();
+
+        window.click("opt-font-family", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        let debug = {
+            let state = content.read(cx).state_for_test();
+            let state = state.read(cx);
+            (
+                state.open_select,
+                state.font_cursor,
+                state.font_search.clone(),
+                state.font_preview.clone(),
+            )
+        };
+        assert!(debug.3.is_some(), "the arrow previews a family: {debug:?}");
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let state = content.read(cx).state_for_test();
+        let state = state.read(cx);
+        assert_eq!(state.font_preview, None, "Escape reverts the preview");
+        assert_eq!(state.open_select, None, "Escape closes the picker");
+        assert_eq!(state.text_font_family, before, "the font is unchanged");
+    })
+    .expect("test window remains open");
+}
+
+/// The star pins a family into Favorites; the section caption appears.
+#[gpui_kit::test]
+fn font_picker_star_pins_a_favorite(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Text, 1.0);
+        window.render_frame(cx);
+        let first = crate::app::text::font_families()
+            .first()
+            .cloned()
+            .expect("the database lists a family");
+        window.click("opt-font-family", cx);
+        window.render_frame(cx);
+        window.click("font-picker-fav-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).favorite_fonts,
+            vec![first],
+            "the star pins the row's family"
+        );
+        window.click("font-picker-filter-favorites", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("font-picker-row-0").is_some(),
+            "the favorites filter keeps the pinned row"
+        );
+        assert!(
+            window.try_find("font-picker-row-1").is_none(),
+            "the favorites filter hides every other row"
+        );
+        window.click("font-picker-filter-all", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("font-picker-row-1").is_some(),
+            "the All filter restores the full list"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The Shape Fill popover dismisses on Escape and on an outside click.
+#[gpui_kit::test]
+fn shape_fill_popover_dismisses_on_escape_and_outside_click(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Shape, 1.0);
+        window.render_frame(cx);
+        window.click("opt-fill-popover", cx);
+        window.render_frame(cx);
+        assert!(
+            content.read(cx).state_for_test().read(cx).fill_popover_open,
+            "the trigger opens the fill popover"
+        );
+        assert!(window.try_find("opt-fill-mode").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            !content.read(cx).state_for_test().read(cx).fill_popover_open,
+            "Escape closes the fill popover"
+        );
+
+        window.click("opt-fill-popover", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("opt-fill-mode").is_some());
+        window.click("canvas-hitbox", cx);
+        window.render_frame(cx);
+        assert!(
+            !content.read(cx).state_for_test().read(cx).fill_popover_open,
+            "a canvas click closes the fill popover"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The overflow panel flips inside the canvas column instead of covering Properties.
+#[gpui_kit::test]
+fn more_panel_stays_inside_the_canvas_column(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1536.0);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        window.click("opt-more", cx);
+        window.render_frame(cx);
+        let panel = window.find("opt-more-panel").bounds();
+        let bar = window.find("option-bar-root").bounds();
+        assert!(
+            panel.origin.x + panel.size.width <= bar.origin.x + bar.size.width,
+            "the panel stays inside the canvas column: {panel:?} in {bar:?}"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// Every inline control ends inside its row at the real viewports.
+#[gpui_kit::test]
+fn inline_controls_fit_the_bar_at_the_real_viewports(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let cases: [(ToolId, &[&str]); 5] = [
+        (
+            ToolId::Text,
+            &[
+                "opt-font-family",
+                "opt-text-size",
+                "opt-weight",
+                "opt-italic",
+                "opt-underline",
+                "opt-text-color",
+                "opt-text-stroke",
+                "opt-box-mode",
+            ],
+        ),
+        (
+            ToolId::Brush,
+            &[
+                "opt-brush-size",
+                "opt-brush-hardness",
+                "opt-brush-opacity",
+                "opt-brush-flow",
+                "opt-brush-smoothing",
+                "opt-brush-preset",
+            ],
+        ),
+        (
+            ToolId::Eraser,
+            &[
+                "opt-brush-size",
+                "opt-brush-hardness",
+                "opt-brush-opacity",
+                "opt-brush-flow",
+                "opt-brush-smoothing",
+                "opt-brush-preset",
+            ],
+        ),
+        (
+            ToolId::Selection,
+            &[
+                "opt-select-shape",
+                "sel-x",
+                "sel-y",
+                "sel-w",
+                "sel-h",
+                "sel-r",
+            ],
+        ),
+        (
+            ToolId::Crop,
+            &[
+                "crop-ratio",
+                "opt-crop-delete",
+                "opt-crop-fill",
+                "opt-crop-use-bg",
+            ],
+        ),
+    ];
+    for viewport in [1366.0, 1536.0] {
+        for (tool, ids) in cases {
+            let (window, content, _source) = mount_fixture_app_sized(cx, &directory, viewport);
+            cx.update_window(window.into(), |_, window, cx| {
+                set_tool(&content, cx, tool, 1.0);
+                window.render_frame(cx);
+                let row = window
+                    .find(format!("option-bar-{}", tool_slug(tool)))
+                    .bounds();
+                let right = row.origin.x + row.size.width;
+                for id in ids {
+                    let Some(snapshot) = window.try_find(*id) else {
+                        continue;
+                    };
+                    let bounds = snapshot.bounds();
+                    assert!(
+                        bounds.origin.x + bounds.size.width <= right,
+                        "{id} clips at {viewport}px: {bounds:?} past {row:?}"
+                    );
+                }
+            })
+            .expect("test window remains open");
+        }
+    }
+}
+
+fn tool_slug(tool: ToolId) -> &'static str {
+    match tool {
+        ToolId::Move => "move",
+        ToolId::Selection => "selection",
+        ToolId::Crop => "crop",
+        ToolId::Eyedropper => "eyedropper",
+        ToolId::Brush => "brush",
+        ToolId::Eraser => "eraser",
+        ToolId::PaintBucket => "paint-bucket",
+        ToolId::Gradient => "gradient",
+        ToolId::Shape => "shape",
+        ToolId::Text => "text",
+    }
 }

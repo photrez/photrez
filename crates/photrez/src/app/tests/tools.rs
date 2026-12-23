@@ -1255,21 +1255,25 @@ fn selection_bar_shape_select_is_live(cx: &mut gpui_kit::TestAppContext) {
             content.read(cx).state_for_test().read(cx).selection_shape,
             crate::state::SelectionShape::Rect
         );
-        window.click("opt-select-ellipse", cx);
+        window.click("opt-select-shape", cx);
+        window.render_frame(cx);
+        window.click("opt-select-shape-option-1", cx);
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).selection_shape,
             crate::state::SelectionShape::Ellipse,
-            "the ellipse segment sets the marquee shape"
+            "the ellipse row sets the marquee shape"
         );
         assert_eq!(content.read(cx).state_for_test().read(cx).open_select, None);
 
-        window.click("opt-select-rect", cx);
+        window.click("opt-select-shape", cx);
+        window.render_frame(cx);
+        window.click("opt-select-shape-option-0", cx);
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).selection_shape,
             crate::state::SelectionShape::Rect,
-            "the rect segment switches back"
+            "the rect row switches back"
         );
     })
     .expect("test window remains open");
@@ -1292,8 +1296,6 @@ fn brush_bar_numeric_fields_are_live(cx: &mut gpui_kit::TestAppContext) {
         window.press("5", cx);
         window.press("enter", cx);
         assert!((content.read(cx).state_for_test().read(cx).brush.hardness - 0.25).abs() < 1e-6);
-        window.click("opt-more", cx);
-        window.render_frame(cx);
         window.click("opt-brush-flow", cx);
         window.press("5", cx);
         window.press("0", cx);
@@ -1330,8 +1332,6 @@ fn select_supports_arrow_navigation_and_click_away(cx: &mut gpui_kit::TestAppCon
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Brush, 1.0);
-        window.render_frame(cx);
-        window.click("opt-more", cx);
         window.render_frame(cx);
         window.click("opt-brush-preset", cx);
         window.render_frame(cx);
@@ -1375,7 +1375,8 @@ fn switching_tools_closes_the_overflow_and_select_popovers(cx: &mut gpui_kit::Te
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
-        set_tool(&content, cx, ToolId::Selection, 1.0);
+        // Text folds S/TT at 757 content px, so the overflow panel exists.
+        set_tool(&content, cx, ToolId::Text, 1.0);
         window.render_frame(cx);
         window.click("opt-more", cx);
         window.render_frame(cx);
@@ -1985,8 +1986,8 @@ fn move_overflow_reset_keeps_its_full_width(cx: &mut gpui_kit::TestAppContext) {
         let reset = window.find("opt-move-reset").bounds();
         assert_eq!(
             reset.size.width,
-            panel.size.width - gpui_kit::px(18.0),
-            "the reset row fills the panel's 8px inset and 1px border: {reset:?} in {panel:?}"
+            panel.size.width - gpui_kit::px(22.0),
+            "the reset row fills the panel's 10px inset and 1px border: {reset:?} in {panel:?}"
         );
     })
     .expect("test window remains open");
@@ -2569,15 +2570,16 @@ fn releasing_shift_unsnaps_the_live_gradient(cx: &mut gpui_kit::TestAppContext) 
     .expect("test window remains open");
 }
 
+/// The trigger sits flush after the row, and its panel stays in the canvas column.
 #[gpui_kit::test]
-fn more_options_sits_flush_after_the_row_and_anchors_left(cx: &mut gpui_kit::TestAppContext) {
+fn more_options_sits_flush_after_the_row(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1200.0);
     cx.update_window(window.into(), |_, window, cx| {
-        set_tool(&content, cx, ToolId::Eraser, 1.0);
+        set_tool(&content, cx, ToolId::PaintBucket, 1.0);
         window.render_frame(cx);
         let more = window.find("opt-more").bounds();
-        let row = window.find("option-bar-eraser").bounds();
+        let row = window.find("option-bar-paint-bucket").bounds();
         assert_eq!(
             more.origin.x,
             row.origin.x + row.size.width + gpui_kit::px(6.0),
@@ -2586,9 +2588,10 @@ fn more_options_sits_flush_after_the_row_and_anchors_left(cx: &mut gpui_kit::Tes
         window.click("opt-more", cx);
         window.render_frame(cx);
         let panel = window.find("opt-more-panel").bounds();
-        assert_eq!(
-            panel.origin.x, more.origin.x,
-            "the panel opens from the trigger's left edge"
+        let bar = window.find("option-bar-root").bounds();
+        assert!(
+            panel.origin.x + panel.size.width <= bar.origin.x + bar.size.width,
+            "the panel stays inside the canvas column: {panel:?} in {bar:?}"
         );
     })
     .expect("test window remains open");

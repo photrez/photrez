@@ -122,6 +122,9 @@ impl App {
             || state.rename_layer.is_some()
             || state.active_dialog.is_some()
             || state.loading.is_some()
+            || state
+                .open_select
+                .is_some_and(crate::app::font_picker::is_font_picker)
     }
 
     pub(crate) fn cancel_crop_gesture(&mut self, cx: &mut Context<Self>) -> bool {

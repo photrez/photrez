@@ -78,10 +78,17 @@ pub(super) fn brush_items(
             focus("opt-brush-size"),
             cx,
         ))
-        .when(show_paint_size_slider(), |el| {
-            let percent = crate::app::brush_menu::paint_size_to_slider(size) as f32;
-            el.child(brush_size_slider(percent, state, cx))
-        })
+        .when(
+            bar_fits(if eraser {
+                ERASER_SLIDER_MIN
+            } else {
+                BRUSH_SLIDER_MIN
+            }),
+            |el| {
+                let percent = crate::app::brush_menu::paint_size_to_slider(size) as f32;
+                el.child(brush_size_slider(percent, state, cx))
+            },
+        )
         .child(divider())
         .child(brush_field(
             FieldLook {
@@ -107,9 +114,14 @@ pub(super) fn brush_items(
             focus("opt-brush-opacity"),
             cx,
         ))
-        .when(show_main_controls(), |el| {
-            el.child(divider())
-                .child(brush_field(
+        .when(
+            bar_fits(if eraser {
+                ERASER_SECONDARY_MIN
+            } else {
+                BRUSH_SECONDARY_MIN
+            }),
+            |el| {
+                el.child(brush_field(
                     FieldLook {
                         id: "opt-brush-flow",
                         label: String::from(t!("tools.options.flow")),
@@ -156,16 +168,20 @@ pub(super) fn brush_items(
                     ),
                 ))
                 .when(eraser, |el| {
-                    el.child(hard100_button("opt-brush-hard100", cx))
+                    el.child(hard100_button("opt-brush-hard100", "Hard 100", cx)) // i18n-exempt: fixed control label, not in catalog
                 })
-        });
-    if show_more_dropdown() {
+            },
+        );
+    if !bar_fits(if eraser {
+        ERASER_SECONDARY_MIN
+    } else {
+        BRUSH_SECONDARY_MIN
+    }) {
         *more = Some(brush_more_dropdown(
             state,
             eraser,
             flow,
             smoothing,
-            preset_name,
             labels,
             preset_active,
             cx,
@@ -174,74 +190,128 @@ pub(super) fn brush_items(
     row
 }
 
-/// Narrow-bar overflow: Flow, Smoothing, presets and the eraser helper, reachable below 880 px.
+/// Narrow-bar overflow: Flow, Smoothing, a direct preset grid and the eraser helper.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn brush_more_dropdown(
     state: &gpui_kit::Entity<AppState>,
     eraser: bool,
     flow: f64,
     smoothing: f64,
-    preset_name: &str,
     labels: &'static [&'static str],
     preset_active: usize,
     cx: &Context<crate::app::App>,
 ) -> Div {
-    let (open, preset_open, cursor) = {
-        let s = state.read(cx);
-        (
-            s.more_open,
-            s.open_select == Some("opt-brush-preset"),
-            s.select_cursor,
-        )
-    };
+    let open = state.read(cx).more_open;
     let editing = |id: &'static str| editing_value(state.read(cx).num_field.as_ref(), id);
     let mut body = gpui_kit::base::v_flex()
-        .w(px(200.0))
         .gap(px(GAP))
-        .child(brush_field(
-            FieldLook {
-                id: "opt-brush-flow",
-                label: String::from(t!("tools.options.flow")),
-                width: PAINT_INPUT_W_SM,
-                suffix: "%",
-            },
-            format!("{:.0}", flow * 100.0),
-            editing("opt-brush-flow"),
-            state.read(cx).num_field_focus_for("opt-brush-flow"),
-            cx,
+        .child(inspector_field_row(
+            String::from(t!("tools.options.flow")),
+            numeric_field(
+                "opt-brush-flow",
+                String::new(),
+                FieldWidth::Value(PAINT_INPUT_W_SM),
+                format!("{:.0}", flow * 100.0),
+                "%",
+                editing("opt-brush-flow"),
+                state.read(cx).num_field_focus_for("opt-brush-flow"),
+                crate::app::App::begin_brush_field,
+                cx,
+            ),
         ))
-        .child(brush_field(
-            FieldLook {
-                id: "opt-brush-smoothing",
-                label: String::from(t!("tools.options.smooth")),
-                width: PAINT_INPUT_W_SM,
-                suffix: "%",
-            },
-            format!("{smoothing:.0}"),
-            editing("opt-brush-smoothing"),
-            state.read(cx).num_field_focus_for("opt-brush-smoothing"),
-            cx,
+        .child(inspector_field_row(
+            String::from(t!("tools.options.smoothing")),
+            numeric_field(
+                "opt-brush-smoothing",
+                String::new(),
+                FieldWidth::Value(PAINT_INPUT_W_SM),
+                format!("{smoothing:.0}"),
+                "%",
+                editing("opt-brush-smoothing"),
+                state.read(cx).num_field_focus_for("opt-brush-smoothing"),
+                crate::app::App::begin_brush_field,
+                cx,
+            ),
         ))
+        .child(overflow_divider())
         .child(tooltip(
             state,
             "opt-brush-preset",
             String::from(t!("tools.options.brushPresets")),
             None,
             cx,
-            live_select(
-                "opt-brush-preset",
-                None,
-                None,
-                preset_name.to_string(),
-                labels,
-                if preset_open { cursor } else { preset_active },
-                preset_open,
-                state.read(cx).bounds.select_panel.clone(),
-                cx,
-            ),
+            preset_grid(labels, preset_active, cx),
         ));
     if eraser {
-        body = body.child(hard100_button("opt-more-hard100", cx));
+        body = body.child(hard100_button(
+            "opt-more-hard100",
+            "Reset to Hard 100%", // i18n-exempt: fixed control label, not in catalog
+            cx,
+        ));
     }
-    more_dropdown_overflow(open, state, cx, body)
+    more_dropdown_overflow(
+        open,
+        preset_active != usize::MAX || flow != 1.0 || smoothing != 0.0,
+        236.0,
+        MoreSurface::Inspector,
+        state,
+        cx,
+        body,
+    )
+}
+
+/// A 2-column grid of direct preset buttons.
+fn preset_grid(
+    labels: &'static [&'static str],
+    active: usize,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let mut rows = gpui_kit::base::v_flex()
+        .id("opt-brush-preset")
+        .test_support()
+        .gap(px(ITEM_GAP));
+    let mut index = 0;
+    for pair in labels.chunks(2) {
+        let mut row = h_flex().gap(px(ITEM_GAP));
+        for label in pair {
+            let i = index;
+            row = row.child(
+                div()
+                    .id(format!("opt-brush-preset-{i}"))
+                    .test_support()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .text_size(px(TEXT_XS))
+                    .font_weight(FontWeight(600.))
+                    .text_color(if i == active {
+                        color::ACCENT
+                    } else {
+                        color::TEXT_DIM
+                    })
+                    .when(i == active, |el| {
+                        el.bg(color::ACCENT_15)
+                            .border_color(color::ACCENT.opacity(0.45))
+                    })
+                    .when(i != active, |el| {
+                        el.border_color(color::BORDER).bg(color::FIELD)
+                    })
+                    .hover(|el| el.bg(ui::HOVER_FILL))
+                    .on_click(
+                        cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                            app.apply_brush_preset(i, cx);
+                        }),
+                    )
+                    .child(*label),
+            );
+            index += 1;
+        }
+        rows = rows.child(row);
+    }
+    rows
 }

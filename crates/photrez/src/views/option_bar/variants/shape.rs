@@ -308,9 +308,26 @@ pub(super) fn shape_items(
         }
         GradientPresetSelection::Custom => (String::from(t!("crop.custom")), 2),
     };
-    let row = row
+    let fill_view = ShapeFillView {
+        mode: fill_mode,
+        solid: fill_color,
+        from: gradient_from,
+        to: gradient_to,
+        radial,
+        preset_label: gradient_preset_label,
+        preset_index: gradient_preset_index,
+        preset_prefix: gradient_preset_prefix,
+        type_options: gradient_type_options.as_slice(),
+        preset_options: gradient_preset_options.as_slice(),
+        cursor,
+        open,
+        reverse,
+        fg_transparent,
+    };
+    let kind_icon = shape_kind_icon(kind);
+    let mut row = row
         .child(tool_pill(
-            icons::with_stroke(icons::RECTANGLE, STROKE_PILL),
+            icons::with_stroke(kind_icon, STROKE_PILL),
             String::from(t!("tools.shape")),
         ))
         .child(divider())
@@ -322,7 +339,7 @@ pub(super) fn shape_items(
             cx,
             live_select(
                 "opt-shape-kind",
-                Some(icons::RECTANGLE),
+                Some(kind_icon),
                 None,
                 if kind == ShapeKind::Rect {
                     String::from(t!("tools.options.shapes.rect"))
@@ -341,110 +358,7 @@ pub(super) fn shape_items(
             ),
         ))
         .child(divider())
-        .child(tooltip(
-            state,
-            "opt-fill-mode",
-            String::from(t!("tools.options.fillMode")),
-            None,
-            cx,
-            {
-                let labels = fill_mode_option_labels(crate::i18n::locale());
-                div()
-                    .id("opt-fill-mode")
-                    .test_support()
-                    .flex_shrink_0()
-                    .child(bar_segmented(vec![
-                        bar_segment(
-                            "opt-fill-solid",
-                            labels.first().map(|label| label.to_string()),
-                            None,
-                            fill_mode == ShapeFillKind::Solid,
-                            cx,
-                            |app, cx| app.choose_select("opt-fill-mode", 0, cx),
-                        ),
-                        bar_segment(
-                            "opt-fill-gradient",
-                            labels.get(1).map(|label| label.to_string()),
-                            None,
-                            fill_mode == ShapeFillKind::Gradient,
-                            cx,
-                            |app, cx| app.choose_select("opt-fill-mode", 1, cx),
-                        ),
-                        bar_segment(
-                            "opt-fill-none",
-                            labels.get(2).map(|label| label.to_string()),
-                            None,
-                            fill_mode == ShapeFillKind::None,
-                            cx,
-                            |app, cx| app.choose_select("opt-fill-mode", 2, cx),
-                        ),
-                    ]))
-            },
-        ))
-        .when(fill_mode == ShapeFillKind::Solid, |el| {
-            el.child(tooltip(
-                state,
-                "opt-fill-color",
-                String::from(t!("tools.options.fillColor")),
-                None,
-                cx,
-                fill_swatch(fill_color, cx),
-            ))
-        })
-        .when(fill_mode == ShapeFillKind::Gradient, |el| {
-            el.child(divider())
-                .child(
-                    div()
-                        .id("opt-gradient-type")
-                        .test_support()
-                        .flex_shrink_0()
-                        .child(bar_segmented(vec![
-                            bar_segment(
-                                "opt-gradient-linear",
-                                gradient_type_options.first().map(|label| label.to_string()),
-                                None,
-                                !radial,
-                                cx,
-                                |app, cx| app.choose_select("opt-gradient-type", 0, cx),
-                            ),
-                            bar_segment(
-                                "opt-gradient-radial",
-                                gradient_type_options.get(1).map(|label| label.to_string()),
-                                None,
-                                radial,
-                                cx,
-                                |app, cx| app.choose_select("opt-gradient-type", 1, cx),
-                            ),
-                        ])),
-                )
-                .child(live_select(
-                    "opt-gradient-preset",
-                    None,
-                    Some(gradient_preset_prefix.as_str()),
-                    gradient_preset_label,
-                    gradient_preset_options,
-                    if open == Some("opt-gradient-preset") {
-                        cursor
-                    } else {
-                        gradient_preset_index
-                    },
-                    open == Some("opt-gradient-preset"),
-                    state.read(cx).bounds.select_panel.clone(),
-                    cx,
-                ))
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(ITEM_GAP))
-                        .child(round_swatch(gradient_from))
-                        .child(gradient_strip(gradient_from, gradient_to))
-                        .child(round_swatch(gradient_to)),
-                )
-                .when(show_main_controls(), |el| {
-                    el.child(reverse_button(reverse, cx))
-                })
-        })
+        .child(shape_fill_control(state, fill_view, cx))
         .child(divider())
         .child(tooltip(
             state,
@@ -462,29 +376,295 @@ pub(super) fn shape_items(
                 stroke_panel_bounds,
                 cx,
             ),
-        ))
-        .when(kind == ShapeKind::Rect, |el| {
-            el.child(divider()).child(radius_field(
+        ));
+    if bar_fits(SHAPE_MORE_MIN) {
+        if kind == ShapeKind::Rect {
+            row = row.child(divider()).child(radius_field(
                 radius,
-                editing,
+                editing.clone(),
                 state.read(cx).num_field_focus_for("opt-shape-radius"),
                 cx,
-            ))
-        })
-        .when(kind == ShapeKind::Line, |el| {
-            el.child(divider()).child(shape_arrow_toggle(arrow, cx))
-        });
-    if show_more_dropdown() && fill_mode == ShapeFillKind::Gradient {
-        // The inline row is clipped at the 0.1 build's width; Reverse stays
-        // reachable through the same More surface other variants use.
+            ));
+        }
+        if kind == ShapeKind::Line {
+            row = row.child(divider()).child(shape_arrow_toggle(arrow, cx));
+        }
+    } else if kind == ShapeKind::Rect || kind == ShapeKind::Line {
+        let mut body = gpui_kit::base::v_flex().gap(px(GAP));
+        if kind == ShapeKind::Rect {
+            body = body.child(inspector_field_row(
+                String::from(t!("properties.cornerRadius")),
+                radius_field(
+                    radius,
+                    editing,
+                    state.read(cx).num_field_focus_for("opt-shape-radius"),
+                    cx,
+                ),
+            ));
+        }
+        if kind == ShapeKind::Line {
+            body = body.child(shape_arrow_toggle(arrow, cx));
+        }
         *more = Some(more_dropdown_overflow(
             state.read(cx).more_open,
+            radius != 0.0 || arrow,
+            224.0,
+            MoreSurface::Inspector,
             state,
             cx,
-            gpui_kit::base::v_flex().child(reverse_button(reverse, cx)),
+            body,
         ));
     }
     row
+}
+
+/// The shape-kind icon that names the active kind.
+fn shape_kind_icon(kind: ShapeKind) -> &'static [u8] {
+    match kind {
+        ShapeKind::Rect => icons::RECTANGLE,
+        ShapeKind::Ellipse => icons::CIRCLE,
+        ShapeKind::Line => icons::SHAPE_LINE,
+        ShapeKind::Triangle => icons::SHAPE_TRIANGLE,
+        ShapeKind::Star => icons::SHAPE_STAR,
+        ShapeKind::BlockArrow => icons::SHAPE_ARROW,
+        ShapeKind::Heart => icons::SHAPE_HEART,
+        ShapeKind::Diamond => icons::SHAPE_DIAMOND,
+        ShapeKind::SpeechBubble => icons::SHAPE_BUBBLE,
+        ShapeKind::Hexagon => icons::SHAPE_HEXAGON,
+    }
+}
+
+/// Everything the unified Fill control renders from.
+struct ShapeFillView {
+    mode: ShapeFillKind,
+    solid: [u8; 4],
+    from: Hsla,
+    to: Hsla,
+    radial: bool,
+    preset_label: String,
+    preset_index: usize,
+    preset_prefix: String,
+    type_options: &'static [&'static str],
+    preset_options: &'static [&'static str],
+    cursor: usize,
+    open: Option<&'static str>,
+    reverse: bool,
+    fg_transparent: bool,
+}
+
+/// `[<swatch> Fill ▾]`: one popover owns mode, colour and gradient, so nothing clips.
+fn shape_fill_control(
+    state: &gpui_kit::Entity<AppState>,
+    view: ShapeFillView,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let open = state.read(cx).fill_popover_open;
+    let trigger = div()
+        .id("opt-fill-popover")
+        .test_support()
+        .h(px(CTRL_H))
+        .flex_shrink_0()
+        .h_flex()
+        .items_center()
+        .gap(px(GAP))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(if open {
+            color::FIELD_BORDER
+        } else {
+            color::BORDER
+        })
+        .bg(if open {
+            color::FIELD
+        } else {
+            color::FIELD.opacity(0.7)
+        })
+        .px(px(PILL_PX))
+        .text_size(px(TEXT_SM))
+        .font_weight(FontWeight(500.))
+        .hover(|el| el.bg(ui::HOVER_FILL))
+        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
+            app.toggle_fill_popover(window, cx);
+        }))
+        .child(fill_mode_swatch(view.mode, view.solid, view.from, view.to))
+        .child(
+            div()
+                .text_color(color::TEXT_DIM)
+                .child(String::from(t!("tools.fill"))),
+        )
+        .child(chevron_175());
+    let mut wrapper = div().relative().flex_shrink_0().child(trigger);
+    if open {
+        wrapper = wrapper.child(gpui_kit::deferred(SelectPanelSurface::new(
+            shape_fill_panel(state, view, cx),
+            state.read(cx).bounds.fill_panel.clone(),
+        )));
+    }
+    wrapper
+}
+
+/// The fill-mode glyph: a solid chip, a gradient chip or a hollow chip.
+fn fill_mode_swatch(mode: ShapeFillKind, solid: [u8; 4], from: Hsla, to: Hsla) -> Div {
+    let chip = div()
+        .size(px(14.0))
+        .flex_shrink_0()
+        .rounded(px(3.0))
+        .border_1()
+        .border_color(color::BORDER);
+    match mode {
+        ShapeFillKind::Solid => chip.bg(crate::palette::hsla(solid)),
+        ShapeFillKind::Gradient => chip.bg(linear_gradient(
+            90.0,
+            linear_color_stop(from, 0.0),
+            linear_color_stop(to, 1.0),
+        )),
+        ShapeFillKind::None => chip,
+    }
+}
+
+fn shape_fill_panel(
+    state: &gpui_kit::Entity<AppState>,
+    view: ShapeFillView,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let labels = fill_mode_option_labels(crate::i18n::locale());
+    let open = view.open;
+    let type_active = if open == Some("opt-gradient-type") {
+        view.cursor
+    } else {
+        usize::from(view.radial)
+    };
+    let preset_active = if open == Some("opt-gradient-preset") {
+        view.cursor
+    } else {
+        view.preset_index
+    };
+    let mode_row = div()
+        .id("opt-fill-mode")
+        .test_support()
+        .flex_shrink_0()
+        .child(bar_segmented(vec![
+            bar_segment(
+                "opt-fill-solid",
+                labels.first().map(|label| label.to_string()),
+                None,
+                view.mode == ShapeFillKind::Solid,
+                cx,
+                |app, cx| app.choose_select("opt-fill-mode", 0, cx),
+            ),
+            bar_segment(
+                "opt-fill-gradient",
+                labels.get(1).map(|label| label.to_string()),
+                None,
+                view.mode == ShapeFillKind::Gradient,
+                cx,
+                |app, cx| app.choose_select("opt-fill-mode", 1, cx),
+            ),
+            bar_segment(
+                "opt-fill-none",
+                labels.get(2).map(|label| label.to_string()),
+                None,
+                view.mode == ShapeFillKind::None,
+                cx,
+                |app, cx| app.choose_select("opt-fill-mode", 2, cx),
+            ),
+        ]));
+    let mut panel = div()
+        .id("opt-fill-panel")
+        .test_support()
+        .absolute()
+        .top(px(CTRL_H + 6.0))
+        .left(px(0.0))
+        .w(px(244.0))
+        .flex()
+        .flex_col()
+        .gap(px(GAP))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::PANEL)
+        .p(px(PILL_PX))
+        .occlude()
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(6.), SHADOW_XS).blur_radius(px(18.)),
+        ])
+        .child(tooltip(
+            state,
+            "opt-fill-mode",
+            String::from(t!("tools.options.fillMode")),
+            None,
+            cx,
+            mode_row,
+        ));
+    if view.mode == ShapeFillKind::Solid {
+        panel = panel.child(tooltip(
+            state,
+            "opt-fill-color",
+            String::from(t!("tools.options.fillColor")),
+            None,
+            cx,
+            fill_swatch(view.solid, cx),
+        ));
+    }
+    if view.mode == ShapeFillKind::Gradient {
+        let (from_target, to_target) = gradient_stop_targets(view.fg_transparent, view.reverse);
+        panel = panel
+            .child(live_select(
+                "opt-gradient-type",
+                None,
+                None,
+                view.type_options[usize::from(view.radial)].to_string(),
+                view.type_options,
+                type_active,
+                open == Some("opt-gradient-type"),
+                state.read(cx).bounds.select_panel.clone(),
+                cx,
+            ))
+            .child(live_select(
+                "opt-gradient-preset",
+                None,
+                Some(view.preset_prefix.as_str()),
+                view.preset_label.clone(),
+                view.preset_options,
+                preset_active,
+                open == Some("opt-gradient-preset"),
+                state.read(cx).bounds.select_panel.clone(),
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(ITEM_GAP))
+                    .child(clickable_swatch(
+                        "opt-shape-gradient-from",
+                        view.from,
+                        from_target,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .id("opt-shape-gradient-strip")
+                            .test_support()
+                            .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
+                                app.open_color_picker(
+                                    crate::state::ColorTarget::Foreground,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(gradient_strip(view.from, view.to)),
+                    )
+                    .child(clickable_swatch(
+                        "opt-shape-gradient-to",
+                        view.to,
+                        to_target,
+                        cx,
+                    )),
+            )
+            .child(reverse_button(view.reverse, cx));
+    }
+    panel
 }
 
 #[cfg(test)]

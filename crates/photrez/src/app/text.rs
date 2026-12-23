@@ -730,7 +730,7 @@ impl App {
             // The GPU frame substitutes this draft, so a CPU patch would only shadow it.
             self.discard_text_preview();
         } else {
-            self.refresh_text_preview_cpu(&session.layer_id, &session.data, &data, cx);
+            self.refresh_layer_draft_cpu(&session.layer_id, &session.data, &data, cx);
         }
         self.state.update(cx, |state, _| {
             if let Some(session) = state.text_edit.as_mut() {
@@ -740,8 +740,8 @@ impl App {
         cx.notify();
     }
 
-    /// Composite the draft in one tile-aligned region and push it as a preview patch.
-    fn refresh_text_preview_cpu(
+    /// Composite a draft in one tile-aligned region and push it as a preview patch.
+    pub(crate) fn refresh_layer_draft_cpu(
         &mut self,
         layer_id: &str,
         committed: &TextData,

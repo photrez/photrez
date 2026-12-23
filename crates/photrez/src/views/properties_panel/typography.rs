@@ -13,7 +13,6 @@ pub(super) fn typography_section(
     use photrez_core::document::layer_params::TextAlign;
 
     let (
-        font_family,
         font_size,
         font_weight,
         italic,
@@ -27,9 +26,6 @@ pub(super) fn typography_section(
     ) = {
         let s = state.read(cx);
         (
-            s.selected_text_font_family
-                .clone()
-                .unwrap_or_else(|| s.text_font_family.clone()),
             s.selected_text_font_size,
             s.selected_text_font_weight,
             s.selected_text_italic,
@@ -120,22 +116,12 @@ pub(super) fn typography_section(
         .child(
             v_flex().mt(px(HEADER_GAP)).gap(px(8.0)).w_full().children([
                 ui::prop_row(&String::from(t!("properties.font")), {
-                    let families = crate::app::text::font_families();
-                    let active = families
-                        .iter()
-                        .position(|candidate| candidate == &font_family)
-                        .unwrap_or(0);
-                    crate::views::option_bar::controls::live_select_owned_full_width(
+                    crate::views::option_bar::controls::font_picker_control(
                         "prop-text-font",
-                        font_family.clone(),
-                        families.to_vec(),
-                        if open == Some("prop-text-font") {
-                            cursor
-                        } else {
-                            active
-                        },
-                        open == Some("prop-text-font"),
-                        panel_bounds.clone(),
+                        true,
+                        true,
+                        locked,
+                        state,
                         cx,
                     )
                 })
@@ -165,6 +151,7 @@ pub(super) fn typography_section(
                                 weight_index
                             },
                             open == Some("prop-text-weight"),
+                            locked,
                             panel_bounds.clone(),
                             cx,
                         )),
@@ -193,11 +180,13 @@ pub(super) fn typography_section(
                                     color::FIELD_BORDER
                                 })
                                 .bg(color::FIELD)
-                                .on_click(cx.listener(
-                                    |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                                        let _ = app.toggle_text_italic(cx);
-                                    },
-                                ))
+                                .when(!locked, |el| {
+                                    el.on_click(cx.listener(
+                                        |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                            let _ = app.toggle_text_italic(cx);
+                                        },
+                                    ))
+                                })
                                 .child(
                                     div()
                                         .italic()
@@ -225,11 +214,13 @@ pub(super) fn typography_section(
                                     color::FIELD_BORDER
                                 })
                                 .bg(color::FIELD)
-                                .on_click(cx.listener(
-                                    |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                                        let _ = app.toggle_text_underline(cx);
-                                    },
-                                ))
+                                .when(!locked, |el| {
+                                    el.on_click(cx.listener(
+                                        |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                            let _ = app.toggle_text_underline(cx);
+                                        },
+                                    ))
+                                })
                                 .child(
                                     div()
                                         .underline()
@@ -274,6 +265,7 @@ pub(super) fn typography_section(
                         &["Auto Width", "Fixed Box"], // i18n-exempt: not in catalog
                         box_mode_active(open, cursor, area_active),
                         open == Some("prop-text-box-mode"),
+                        locked,
                         panel_bounds.clone(),
                         cx,
                     ),

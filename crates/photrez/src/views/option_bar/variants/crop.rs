@@ -83,19 +83,19 @@ pub(super) fn crop_items(
         let s = state.read(cx);
         (s.bounds.crop_ratio.clone(), s.bounds.crop_unit.clone())
     };
-    // The main crop group needs 880px, Classic joins at 960 and Angle at 1000.
-    let inline_controls = show_main_controls();
-    let classic_inline = bar_fits(960.0);
-    let angle_inline = bar_fits(1000.0);
+    // The main crop group needs 680px, Guides joins at 800 and Classic at 960.
+    let inline_controls = bar_fits(CROP_INLINE_MIN);
+    let guides_inline = bar_fits(CROP_GUIDES_MIN);
+    let classic_inline = bar_fits(CROP_CLASSIC_MIN);
     let p = crop_params();
-    let mut row = row
+    let row = row
         .child(tool_pill(
             icons::with_stroke(icons::CROP, STROKE_PILL),
             String::from(t!(p.pill_label)),
         ))
         .child(divider())
         .child(crop_ratio_control(
-            &String::from(t!(p.ratio_prefix)),
+            "",
             RatioMenu {
                 mode,
                 aspect,
@@ -151,7 +151,9 @@ pub(super) fn crop_items(
         .when(inline_controls, |row| {
             row.child(crop_straighten_control(state, false, cx))
                 .child(crop_rotation_control(false, cx))
-                .child(divider())
+        })
+        .when(guides_inline, |row| {
+            row.child(divider())
                 .child(crop_guide_control(state, guides, false, cx))
         })
         .when(classic_inline, |row| {
@@ -160,17 +162,16 @@ pub(super) fn crop_items(
                 interaction == crate::crop_geometry::CropInteraction::Classic,
                 cx,
             ))
-        })
-        .when(angle_inline, |row| {
-            row.child(divider()).child(crop_angle_field(state, cx))
         });
-    if !inline_controls || !classic_inline || !angle_inline {
+    if !inline_controls || !guides_inline || !classic_inline {
         let mut body = gpui_kit::base::v_flex().gap(px(ITEM_GAP));
         if !inline_controls {
             body = body
                 .child(crop_straighten_control(state, true, cx))
-                .child(crop_rotation_control(true, cx))
-                .child(crop_guide_control(state, guides, true, cx));
+                .child(crop_rotation_control(true, cx));
+        }
+        if !guides_inline {
+            body = body.child(crop_guide_control(state, guides, true, cx));
         }
         if !classic_inline {
             body = body.child(crop_classic_toggle(
@@ -179,16 +180,17 @@ pub(super) fn crop_items(
                 cx,
             ));
         }
-        if !angle_inline {
-            body = body.child(crop_angle_field(state, cx));
-        }
-        *more = Some(more_dropdown_overflow(more_open, state, cx, body));
-    }
-    if !crop_actions_pinned(state.read(cx)) {
-        row = row
-            .child(divider())
-            .child(cancel_button(cx))
-            .child(apply_button(cx));
+        *more = Some(more_dropdown_overflow(
+            more_open,
+            state.read(cx).crop.rotation != 0.0
+                || interaction == crate::crop_geometry::CropInteraction::Classic
+                || guides != crate::crop_geometry::CropGuides::Thirds,
+            244.0,
+            MoreSurface::Inspector,
+            state,
+            cx,
+            body,
+        ));
     }
     row
 }
@@ -354,6 +356,13 @@ fn crop_straighten_control(
             s.slider_focus_for(crate::state::SliderTarget::CropStraighten),
         )
     };
+    let angle_editing = state
+        .read(cx)
+        .num_field
+        .as_ref()
+        .filter(|field| field.id == "opt-crop-angle")
+        .map(|field| field.buffer.clone());
+    let angle_focus = state.read(cx).num_field_focus_for("opt-crop-angle");
     let position = (((rotation + 45.0) / 90.0).clamp(0.0, 1.0) * 100.0) as f32;
     let fill = (rotation / 45.0 * 100.0).clamp(-100.0, 100.0) as f32;
     let app = cx.entity().downgrade();
@@ -407,12 +416,16 @@ fn crop_straighten_control(
         capture,
         focus,
     );
-    let value = div()
-        .id("opt-crop-straighten-value")
-        .w(px(34.0))
-        .text_size(px(TEXT_XS))
-        .text_color(color::TEXT_DIM)
-        .child(format!("{rotation:.1}°"));
+    let value = crate::components::ui::live_num_field(
+        "opt-crop-angle",
+        None,
+        &format!("{rotation:.1}"),
+        Some("°"),
+        angle_editing.as_deref(),
+        angle_focus,
+        crate::app::num_field::begin_crop_angle_field,
+        cx,
+    );
 
     if full_width {
         gpui_kit::base::v_flex()
@@ -428,46 +441,13 @@ fn crop_straighten_control(
             )
     } else {
         h_flex()
+            .w(px(148.0))
+            .flex_shrink_0()
             .items_center()
             .gap(px(ITEM_GAP))
-            .child(
-                div()
-                    .text_size(px(TEXT_XS))
-                    .text_color(color::TEXT_DIM)
-                    .child(String::from(t!("crop.straighten"))),
-            )
             .child(slider)
-            .child(value)
+            .child(div().w(px(52.0)).child(value))
     }
-}
-
-fn crop_angle_field(
-    state: &gpui_kit::Entity<AppState>,
-    cx: &Context<crate::app::App>,
-) -> impl IntoElement {
-    let (rotation, editing, focus) = {
-        let s = state.read(cx);
-        (
-            s.crop.rotation,
-            s.num_field
-                .as_ref()
-                .filter(|field| field.id == "opt-crop-angle")
-                .map(|field| field.buffer.clone()),
-            s.num_field_focus_for("opt-crop-angle"),
-        )
-    };
-    let label = String::from(t!("crop.angle"));
-    let value = format!("{rotation:.1}");
-    crate::components::ui::live_num_field(
-        "opt-crop-angle",
-        Some(&label),
-        &value,
-        Some("°"),
-        editing.as_deref(),
-        focus,
-        crate::app::num_field::begin_crop_angle_field,
-        cx,
-    )
 }
 
 fn crop_rotation_control(full_width: bool, cx: &Context<crate::app::App>) -> gpui_kit::Div {
@@ -527,6 +507,15 @@ fn crop_rotation_button(
                 .size(px(ICON_MD))
                 .text_color(color::TEXT_DIM),
         )
+        .when(full_width, |el| {
+            el.child(
+                div()
+                    .text_size(px(TEXT_XS))
+                    .font_weight(FontWeight(600.))
+                    .text_color(color::TEXT_DIM)
+                    .child(label.clone()),
+            )
+        })
         .accessibility_label(label.clone())
         .tooltip(label)
         .on_click(
@@ -581,11 +570,13 @@ pub(super) fn crop_ratio_control(
         }))
         .child(
             h_flex()
-                .child(
-                    div()
-                        .text_color(color::TEXT_DIM)
-                        .child(format!("{prefix}: ")),
-                )
+                .when(!prefix.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_color(color::TEXT_DIM)
+                            .child(format!("{prefix}: ")),
+                    )
+                })
                 .child(
                     div()
                         .font_weight(FontWeight(600.))
@@ -765,7 +756,7 @@ pub(super) fn crop_ratio_action_row(
         })
         .when(active, |el| {
             el.border_l(px(2.0))
-                .border_color(color::BORDER)
+                .border_color(color::ACCENT)
                 .bg(color::ACCENT.opacity(0.2))
         });
     if let Some(icon) = icon {

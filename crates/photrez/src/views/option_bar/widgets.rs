@@ -84,7 +84,7 @@ pub(super) fn transform_cell(
             id,
             label,
             width,
-            super::variants::selection_field_value(value),
+            super::variants::compact_field_value(value),
             suffix,
             editing,
             focus,
@@ -95,7 +95,7 @@ pub(super) fn transform_cell(
             id,
             label,
             width,
-            super::variants::selection_field_value(value),
+            super::variants::compact_field_value(value),
             suffix,
         ))
         .into_any_element(),
@@ -267,8 +267,11 @@ pub(super) fn tolerance_preset(
         .test_support()
         .h(px(CTRL_H))
         .flex_shrink_0()
+        .flex_1()
+        .min_w(px(0.0))
         .h_flex()
         .items_center()
+        .justify_center()
         .rounded(px(RADIUS))
         .px(px(FIELD_PX))
         .font_family(ui::FONT_MONO)
@@ -699,14 +702,6 @@ pub(super) fn crop_fill_swatch_group(
                 .border_1()
                 .border_color(color::BORDER)
                 .bg(crate::palette::hsla(bg)),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(TEXT_XS))
-                .text_color(color::TEXT_DIM)
-                .font_weight(FontWeight(500.))
-                .child("Use BG"), // i18n-exempt: not in catalog
         );
     if fill_checked {
         group = group

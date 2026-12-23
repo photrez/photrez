@@ -407,6 +407,10 @@ impl App {
     }
 
     pub(crate) fn canvas_space_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        // The font picker owns typed text and its navigation keys.
+        if self.font_picker_key(event, cx) {
+            return;
+        }
         // An open menu owns navigation keys before the live text editor does.
         if self.state.read(cx).open_select.is_some() {
             match event.keystroke.key.as_str() {

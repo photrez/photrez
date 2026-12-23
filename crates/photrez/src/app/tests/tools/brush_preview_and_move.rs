@@ -10,9 +10,6 @@ fn brush_preset_button_cycles_the_pinned_presets(cx: &mut gpui_kit::TestAppConte
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Brush, 1.0);
         window.render_frame(cx);
-        // The fixture bar is 781 px: the preset control lives in the overflow.
-        window.click("opt-more", cx);
-        window.render_frame(cx);
         window.click("opt-brush-preset", cx);
         window.render_frame(cx);
         window.click("opt-brush-preset-option-1", cx);

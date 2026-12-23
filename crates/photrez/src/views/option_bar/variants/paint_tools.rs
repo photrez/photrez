@@ -66,8 +66,8 @@ pub(super) fn paint_bucket_items(
             s.num_field_focus_for("opt-tolerance"),
         )
     };
-    // Below 720px the quick presets fold into More instead of clipping.
-    let overflow = !bar_fits(720.0);
+    // Below its budget the quick presets fold into More instead of clipping.
+    let overflow = !bar_fits(PAINT_PRESETS_MIN);
     let presets = || {
         h_flex()
             .flex_shrink_0()
@@ -121,7 +121,7 @@ pub(super) fn paint_bucket_items(
                 .child(tolerance_num_field(tolerance, editing, focus, cx)),
         );
     if overflow {
-        *more = Some(paint_more_dropdown(state, presets(), cx));
+        *more = Some(paint_more_dropdown(state, tolerance, presets(), cx));
         group = group.child(divider()).child(contiguous);
     } else {
         group = group.child(presets()).child(divider()).child(contiguous);
@@ -132,6 +132,7 @@ pub(super) fn paint_bucket_items(
 /// Narrow-bar overflow for the paint bucket: the tolerance quick presets.
 fn paint_more_dropdown(
     state: &gpui_kit::Entity<AppState>,
+    tolerance: u32,
     presets: impl IntoElement,
     cx: &Context<crate::app::App>,
 ) -> Div {
@@ -141,8 +142,16 @@ fn paint_more_dropdown(
         .child(overflow_caption(&String::from(t!(
             "tools.options.tolerance"
         ))))
-        .child(presets);
-    more_dropdown_overflow(open, state, cx, body)
+        .child(overflow_group_row().w_full().child(presets));
+    more_dropdown_overflow(
+        open,
+        tolerance != 0,
+        204.0,
+        MoreSurface::Inspector,
+        state,
+        cx,
+        body,
+    )
 }
 
 // ── Gradient ───────────────────────────────────────────────────────────────────
@@ -176,8 +185,13 @@ pub(super) fn gradient_items(
     } else {
         0
     };
-    // Below 680px the preset list and Reverse fold into More.
-    let overflow = !bar_fits(680.0);
+    let type_active = if open == Some("opt-gradient-type") {
+        cursor
+    } else {
+        usize::from(radial)
+    };
+    // Below its budget the preset list and Reverse fold into More.
+    let overflow = !bar_fits(GRADIENT_SECONDARY_MIN);
     let preset_select = || {
         live_select(
             "opt-gradient-preset",
@@ -206,43 +220,48 @@ pub(super) fn gradient_items(
             String::from(t!(PILL_LABEL_GRADIENT_KEY)),
         ))
         .child(divider())
-        .child(
-            div()
-                .id("opt-gradient-type")
-                .test_support()
-                .flex_shrink_0()
-                .child(bar_segmented(vec![
-                    bar_segment(
-                        "opt-gradient-linear",
-                        gradient_type_options.first().map(|label| label.to_string()),
-                        None,
-                        !radial,
-                        cx,
-                        |app, cx| app.choose_select("opt-gradient-type", 0, cx),
-                    ),
-                    bar_segment(
-                        "opt-gradient-radial",
-                        gradient_type_options.get(1).map(|label| label.to_string()),
-                        None,
-                        radial,
-                        cx,
-                        |app, cx| app.choose_select("opt-gradient-type", 1, cx),
-                    ),
-                ])),
-        )
+        .child(live_select(
+            "opt-gradient-type",
+            None,
+            None,
+            gradient_type_options
+                .get(usize::from(radial))
+                .copied()
+                .unwrap_or_default()
+                .to_string(),
+            gradient_type_options,
+            type_active,
+            open == Some("opt-gradient-type"),
+            state.read(cx).bounds.select_panel.clone(),
+            cx,
+        ))
         .child(divider())
-        .child(
+        .child({
+            let (from_target, to_target) = gradient_stop_targets(fg_transparent, reverse);
             h_flex()
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(GAP))
-                .child(round_swatch(from))
-                .child(gradient_strip(from, to))
-                .child(round_swatch(to)),
-        );
+                .child(clickable_swatch("opt-gradient-from", from, from_target, cx))
+                .child(
+                    div()
+                        .id("opt-gradient-strip")
+                        .test_support()
+                        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
+                            app.open_color_picker(
+                                crate::state::ColorTarget::Foreground,
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(gradient_strip(from, to)),
+                )
+                .child(clickable_swatch("opt-gradient-to", to, to_target, cx))
+        });
     if overflow {
         *more = Some(gradient_more_dropdown(
             state,
+            reverse || fg_transparent,
             preset_select(),
             reverse_toggle(),
             cx,
@@ -257,9 +276,45 @@ pub(super) fn gradient_items(
     row.child(group)
 }
 
+/// Which channel each displayed stop edits, following Reverse and the preset.
+pub(super) fn gradient_stop_targets(
+    fg_transparent: bool,
+    reverse: bool,
+) -> (crate::state::ColorTarget, crate::state::ColorTarget) {
+    use crate::state::ColorTarget;
+    // FG-to-transparent paints the foreground at both ends; Reverse swaps the display.
+    let (mut from, mut to) = if fg_transparent {
+        (ColorTarget::Foreground, ColorTarget::Foreground)
+    } else {
+        (ColorTarget::Foreground, ColorTarget::Background)
+    };
+    if reverse {
+        std::mem::swap(&mut from, &mut to);
+    }
+    (from, to)
+}
+
+/// A round gradient stop that opens the color picker for its channel.
+pub(super) fn clickable_swatch(
+    id: &'static str,
+    fill: Hsla,
+    target: crate::state::ColorTarget,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    round_swatch(fill)
+        .id(id)
+        .test_support()
+        .on_click(
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+                app.open_color_picker(target, window, cx);
+            }),
+        )
+}
+
 /// Narrow-bar overflow for the gradient: its preset list and Reverse toggle.
 fn gradient_more_dropdown(
     state: &gpui_kit::Entity<AppState>,
+    hidden_active: bool,
     preset_select: gpui_kit::AnyElement,
     reverse_toggle: gpui_kit::AnyElement,
     cx: &Context<crate::app::App>,
@@ -269,5 +324,41 @@ fn gradient_more_dropdown(
         .gap(px(GAP))
         .child(preset_select)
         .child(reverse_toggle);
-    more_dropdown_overflow(open, state, cx, body)
+    more_dropdown_overflow(
+        open,
+        hidden_active,
+        224.0,
+        MoreSurface::Inspector,
+        state,
+        cx,
+        body,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ColorTarget;
+
+    #[test]
+    fn gradient_stop_targets_follow_reverse_and_the_transparent_preset() {
+        assert_eq!(
+            gradient_stop_targets(false, false),
+            (ColorTarget::Foreground, ColorTarget::Background)
+        );
+        assert_eq!(
+            gradient_stop_targets(false, true),
+            (ColorTarget::Background, ColorTarget::Foreground),
+            "Reverse swaps the displayed stops"
+        );
+        assert_eq!(
+            gradient_stop_targets(true, false),
+            (ColorTarget::Foreground, ColorTarget::Foreground),
+            "the transparent preset paints the foreground at both ends"
+        );
+        assert_eq!(
+            gradient_stop_targets(true, true),
+            (ColorTarget::Foreground, ColorTarget::Foreground)
+        );
+    }
 }
