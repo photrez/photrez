@@ -37,6 +37,8 @@ pub enum SliderTarget {
     PrintScale,
     /// The Properties panel's opacity track, 0..=100 % of the layer.
     LayerOpacity,
+    /// The Layers header's opacity popover track, 0..=100 % of the layer.
+    LayersHeaderOpacity,
     /// The Crop bar's straighten track, -45..=45 degrees.
     CropStraighten,
     /// The Brush/Eraser bar's wide Size track.
@@ -45,7 +47,7 @@ pub enum SliderTarget {
 
 impl SliderTarget {
     /// How many tracks exist, so the focus table can be built once and checked.
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 14;
 
     /// The track's slot in `AppState::slider_foci`. Spelled out rather than
     /// derived from the enum order, so adding a variant cannot silently point a
@@ -65,6 +67,7 @@ impl SliderTarget {
             SliderTarget::LayerOpacity => 10,
             SliderTarget::CropStraighten => 11,
             SliderTarget::BrushBarSize => 12,
+            SliderTarget::LayersHeaderOpacity => 13,
         }
     }
 }

@@ -57,11 +57,13 @@ pub(crate) fn render(
     focus: &FocusHandle,
     capture: Rc<Cell<Option<(PickerArea, HitboxId)>>>,
     viewport: gpui_kit::Size<gpui_kit::Pixels>,
+    window: &gpui_kit::Window,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let Some(session) = state.read(cx).color_picker.clone() else {
         return div().into_any_element();
     };
+    let focused = focus.is_focused(window);
     div()
         .id("color-picker-layer")
         .test_support()
@@ -73,7 +75,7 @@ pub(crate) fn render(
                 app.color_picker_key(event, window, cx);
             }),
         )
-        .child(panel(&session, capture, viewport, cx))
+        .child(panel(&session, capture, viewport, focused, cx))
         .into_any_element()
 }
 
@@ -81,6 +83,7 @@ fn panel(
     session: &ColorPickerSession,
     capture: Rc<Cell<Option<(PickerArea, HitboxId)>>>,
     viewport: gpui_kit::Size<gpui_kit::Pixels>,
+    focused: bool,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let title = match session.target {
@@ -101,7 +104,7 @@ fn panel(
         .overflow_hidden()
         .shadow_lg()
         .child(header(title, cx))
-        .child(body(session, capture, cx));
+        .child(body(session, capture, focused, cx));
 
     let (offset_x, offset_y) = drag::offset_at(drag::COLOR_PICKER_SLOT);
     let left = (PANEL_LEFT + offset_x).clamp(0.0, (f32::from(viewport.width) - 64.0).max(0.0));
@@ -170,6 +173,7 @@ fn header(title: String, cx: &Context<crate::app::App>) -> impl IntoElement {
 fn body(
     session: &ColorPickerSession,
     capture: Rc<Cell<Option<(PickerArea, HitboxId)>>>,
+    focused: bool,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     h_flex()
@@ -179,7 +183,7 @@ fn body(
         .items_start()
         .child(sv_box(session, Rc::clone(&capture), cx))
         .child(hue_strip(session, capture, cx))
-        .child(column(session, cx))
+        .child(column(session, focused, cx))
 }
 
 fn sv_box(
@@ -294,7 +298,11 @@ fn hue_strip(
         ))
 }
 
-fn column(session: &ColorPickerSession, cx: &Context<crate::app::App>) -> impl IntoElement {
+fn column(
+    session: &ColorPickerSession,
+    focused: bool,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
     let rgb = hsv_to_rgb(session.hsv);
     let readouts = channel_readouts(session);
     v_flex()
@@ -383,6 +391,7 @@ fn column(session: &ColorPickerSession, cx: &Context<crate::app::App>) -> impl I
                         .border_1()
                         .border_color(color::FIELD_BORDER)
                         .bg(color::FIELD)
+                        .font_family(crate::components::ui::FONT_MONO)
                         .text_size(px(11.0))
                         .text_color(color::TEXT)
                         .cursor(gpui_kit::CursorStyle::IBeam)
@@ -392,7 +401,7 @@ fn column(session: &ColorPickerSession, cx: &Context<crate::app::App>) -> impl I
                                 window.focus(&app.picker_focus, cx);
                             }),
                         )
-                        .child(format!("{}|", session.hex)),
+                        .child(format!("{}{}", session.hex, if focused { "|" } else { "" })),
                 ),
         )
 }
@@ -524,7 +533,10 @@ fn action_button(
         .rounded(px(4.0))
         .text_size(px(11.5));
     button = if primary {
-        button.bg(color::ACCENT).text_color(color::BG)
+        button
+            .bg(color::ACCENT)
+            .text_color(color::BG)
+            .hover(|s| s.bg(color::ACCENT.opacity(0.85)))
     } else {
         button
             .border_1()

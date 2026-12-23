@@ -77,6 +77,7 @@ fn catalog_matches_reference_plus_named_deltas() {
     const NATIVE_ONLY: &[&str] = &[
         // The native catalog carries the keys the release never had: the crop
         // guide and angle rows, and the loading overlay hint.
+        "common.height",
         "common.loadingHint",
         "crop.angle",
         "crop.guidesDiagonal",
@@ -477,7 +478,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            515,
+            516,
             "{} leaf count",
             locale.code()
         );

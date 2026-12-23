@@ -608,10 +608,30 @@ fn opacity_and_blend_controls_write_through_core(cx: &mut gpui_kit::TestAppConte
             content.read(cx).state_for_test().read(cx).layer_opacity,
             1.0
         );
-        window.click("layer-opacity-dec", cx);
+        window.click("layer-opacity-trigger", cx);
+        window.render_frame(cx);
+        let bounds = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .bounds
+            .layers_opacity_slider
+            .get()
+            .expect("the popover track records its bounds");
+        let width = f32::from(bounds.size.width);
+        assert!(width > 0.0, "the popover track is laid out");
+        let mid_y = gpui_kit::px(f32::from(bounds.size.height) * 0.5);
+        window.drag(
+            bounds.origin + gpui_kit::point(gpui_kit::px(width * 0.5), mid_y),
+            bounds.origin + gpui_kit::point(gpui_kit::px(width * 0.9), mid_y),
+            cx,
+        );
         window.render_frame(cx);
         let opacity = content.read(cx).state_for_test().read(cx).layer_opacity;
-        assert!((opacity - 0.9).abs() < 1e-6, "opacity={opacity}");
+        assert!(
+            (opacity - 0.9).abs() < 0.03,
+            "dragging to 90% writes it: {opacity}"
+        );
 
         assert_eq!(
             content.read(cx).state_for_test().read(cx).layer_blend,
@@ -633,6 +653,80 @@ fn opacity_and_blend_controls_write_through_core(cx: &mut gpui_kit::TestAppConte
         let state = content.read(cx).state_for_test().read(cx);
         assert_eq!(state.layer_blend, "Normal");
         assert_eq!(state.layer_opacity, 1.0);
+    })
+    .expect("test window remains open");
+}
+
+/// The popover closes on Escape and on an outside click.
+#[gpui_kit::test]
+fn the_layers_opacity_popover_dismisses_on_escape_and_outside_click(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("layer-opacity-trigger", cx);
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .layers_opacity_open
+        );
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            !content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .layers_opacity_open,
+            "Escape closes the popover"
+        );
+
+        window.click("layer-opacity-trigger", cx);
+        window.render_frame(cx);
+        window.click_at(
+            "canvas-hitbox",
+            gpui_kit::point(gpui_kit::px(4.0), gpui_kit::px(4.0)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            !content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .layers_opacity_open,
+            "an outside click closes the popover"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// The popover's percentage is a real inline edit that commits on Enter.
+#[gpui_kit::test]
+fn the_layers_opacity_popover_commits_a_typed_percentage(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("layer-opacity-trigger", cx);
+        window.render_frame(cx);
+        window.click("layer-opacity-value", cx);
+        window.render_frame(cx);
+        window.press("4", cx);
+        window.press("0", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let opacity = content.read(cx).state_for_test().read(cx).layer_opacity;
+        assert!(
+            (opacity - 0.4).abs() < 1e-6,
+            "the typed 40% writes the layer: {opacity}"
+        );
     })
     .expect("test window remains open");
 }
@@ -2013,8 +2107,7 @@ fn panel_controls_answer_nothing_while_no_document_is_open(cx: &mut gpui_kit::Te
         );
         for id in [
             "layer-blend-cycle",
-            "layer-opacity-inc",
-            "layer-opacity-dec",
+            "layer-opacity-trigger",
             "layer-lock-header-base",
             "layer-action-0",
         ] {

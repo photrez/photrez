@@ -270,6 +270,7 @@ pub(crate) fn render(
             cx.listener(|app, event: &gpui_kit::KeyDownEvent, window, cx| {
                 app.workspace_space_down(event, window, cx);
                 app.workspace_rename_shortcut(event, window, cx);
+                app.workspace_escape_popovers(event, cx);
             }),
         )
         .on_key_up(
@@ -641,6 +642,7 @@ pub(crate) fn render(
                     picker_focus,
                     Rc::clone(&color_picker_capture),
                     window.viewport_size(),
+                    window,
                     cx,
                 ))
             },

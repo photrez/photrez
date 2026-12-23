@@ -884,7 +884,7 @@ fn controls_with_no_selection_do_nothing(cx: &mut gpui_kit::TestAppContext) {
         );
         let history = history_cursor(&content, cx);
         window.click("layer-action-1", cx);
-        window.click("layer-opacity-dec", cx);
+        window.click("layer-opacity-trigger", cx);
         window.click("layer-blend-cycle", cx);
         window.render_frame(cx);
         assert_eq!(

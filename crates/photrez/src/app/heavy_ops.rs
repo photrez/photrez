@@ -7,8 +7,9 @@
 
 use super::*;
 use crate::input_policy::PaintTarget;
-use photrez_core::document::content::Transform2D;
-use photrez_core::document::content::{PtzDocumentContent, PtzLayer};
+use photrez_core::document::content::{
+    PtzDocumentContent, PtzLayer, SelectionShape, SelectionState, Transform2D,
+};
 use photrez_core::protocol::Command;
 use photrez_core::raster::state_node::StateNode;
 use std::sync::Arc;
@@ -21,23 +22,49 @@ pub(crate) const HEAVY_PIXELS: u64 = 2_500_000;
 pub(crate) struct PaintSnapshot {
     pub doc_id: String,
     pub layer_id: String,
-    pub version: u64,
-    pub epoch: u64,
     pub state: Arc<StateNode>,
     pub width: u32,
     pub height: u32,
     pub transform: Transform2D,
     pub lock_transparency: bool,
+    /// Identity of the committed selection the kernel was planned from.
+    pub selection: Option<u64>,
 }
 
 /// A finished background write: the guarded target plus its changed region.
 pub(crate) struct PaintOutcome {
     pub doc_id: String,
     pub layer_id: String,
-    pub version: u64,
-    pub epoch: u64,
+    pub state: Arc<StateNode>,
+    pub selection: Option<u64>,
+    pub transform: Transform2D,
+    pub lock_transparency: bool,
     pub region: (u32, u32, u32, u32),
     pub pixels: Vec<u8>,
+}
+
+/// Stable identity of one committed selection, for stale-mask guards.
+pub(crate) fn selection_fingerprint(selection: Option<&SelectionState>) -> Option<u64> {
+    let selection = selection?;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |value: u64| {
+        for byte in value.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    feed(selection.x.to_bits());
+    feed(selection.y.to_bits());
+    feed(selection.width.to_bits());
+    feed(selection.height.to_bits());
+    feed(selection.angle.to_bits());
+    feed(match selection.shape {
+        Some(SelectionShape::Rect) => 1,
+        Some(SelectionShape::Ellipse) => 2,
+        None => 0,
+    });
+    feed(u64::from(selection.inverted.unwrap_or(false)));
+    Some(hash)
 }
 
 /// The live stroke merged over canonical tiles, kept across frames so only
@@ -49,7 +76,69 @@ pub(crate) struct StrokePreviewGrid {
     pub grid: photrez_core::raster::state_node::TileGrid,
 }
 
+/// The document handed to a background command; its session is out of the registry meanwhile.
+pub(crate) struct DocumentJob {
+    pub doc_id: String,
+}
+
 impl App {
+    /// Run one document command on the background executor with its session handed off.
+    pub(crate) fn spawn_document_command<F>(
+        &mut self,
+        doc_id: String,
+        label: &'static str,
+        command: Command,
+        finish: F,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(
+                &mut App,
+                Result<photrez_core::protocol::CommandResult, String>,
+                &mut Context<Self>,
+            ) + 'static,
+    {
+        if self.document_job.is_some() {
+            return Err("another document operation is still running".to_string());
+        }
+        let session = self
+            .sessions
+            .take(&doc_id)
+            .ok_or_else(|| "active session is missing".to_string())?;
+        let generation = self.begin_heavy_op(label, cx);
+        self.document_job = Some(DocumentJob {
+            doc_id: doc_id.clone(),
+        });
+        cx.spawn(async move |this, cx| {
+            let (session, result) = cx
+                .background_spawn(async move {
+                    let mut session = session;
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        session
+                            .loaded_document_mut()
+                            .document
+                            .apply_command((command, None))
+                    }));
+                    let result = match result {
+                        Ok(Ok(result)) => Ok(result),
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(_) => Err("the operation did not complete".to_string()),
+                    };
+                    (session, result)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.sessions.restore(session);
+                app.document_job = None;
+                // Completion is mandatory; only the busy label is generation-scoped.
+                let _ = app.take_heavy_op(generation, cx);
+                finish(app, result, cx);
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
     /// Mark a background pixel job as the newest and show its label.
     pub(crate) fn begin_heavy_op(&mut self, label: &'static str, cx: &mut Context<Self>) -> u64 {
         self.heavy_op_generation = self.heavy_op_generation.wrapping_add(1);
@@ -91,13 +180,12 @@ impl App {
         Ok(PaintSnapshot {
             doc_id,
             layer_id: layer.id.clone(),
-            version: loaded.document.history_version(),
-            epoch: canonical.epoch(),
             state: canonical.current_state(),
             width: canonical.width,
             height: canonical.height,
             transform: layer.transform.clone(),
             lock_transparency: layer.lock_transparency.unwrap_or(false),
+            selection: selection_fingerprint(loaded.content_snapshot().selection),
         })
     }
 
@@ -133,8 +221,10 @@ impl App {
                     Some(PaintOutcome {
                         doc_id: snapshot.doc_id,
                         layer_id: snapshot.layer_id,
-                        version: snapshot.version,
-                        epoch: snapshot.epoch,
+                        state: snapshot.state.clone(),
+                        selection: snapshot.selection,
+                        transform: snapshot.transform.clone(),
+                        lock_transparency: snapshot.lock_transparency,
                         region: (x as u32, y as u32, region_w as u32, region_h as u32),
                         pixels,
                     })
@@ -154,9 +244,8 @@ impl App {
         label: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if !self.take_heavy_op(generation, cx) {
-            return;
-        }
+        // The write is guarded by captured state; the generation owns only the label.
+        let _ = self.take_heavy_op(generation, cx);
         let Some(outcome) = outcome else {
             return;
         };
@@ -171,14 +260,33 @@ impl App {
         let Some(session) = self.sessions.get_mut(&outcome.doc_id) else {
             return;
         };
-        let document = &mut session.loaded_document_mut().document;
-        if document.history_version() != outcome.version {
+        let current_selection =
+            selection_fingerprint(session.loaded_document().content_snapshot().selection);
+        if current_selection != outcome.selection {
             return;
         }
-        let Some(layer) = document.get_layer(&outcome.layer_id) else {
+        // A metadata edit keeps the pixel Arc but moves the mapping or lock the kernel captured.
+        let current_meta = session
+            .loaded_document()
+            .content_snapshot()
+            .layers
+            .iter()
+            .find(|layer| layer.id == outcome.layer_id)
+            .map(|layer| {
+                (
+                    layer.transform.clone(),
+                    layer.lock_transparency.unwrap_or(false),
+                )
+            });
+        if current_meta != Some((outcome.transform.clone(), outcome.lock_transparency)) {
             return;
-        };
-        if layer.epoch() != outcome.epoch {
+        }
+        let document = &mut session.loaded_document_mut().document;
+        // Identity, not just the epoch: a replaced layer restarts at epoch 0.
+        let same_state = document
+            .get_layer(&outcome.layer_id)
+            .is_some_and(|layer| Arc::ptr_eq(&layer.current_state(), &outcome.state));
+        if !same_state {
             return;
         }
         if document

@@ -109,6 +109,13 @@ fn new_doc_preset_card(
                 a: 0.15,
             }
         })
+        .hover(|style| {
+            style.border_color(if selected {
+                color::ACCENT
+            } else {
+                color::FIELD_BORDER
+            })
+        })
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
@@ -231,6 +238,7 @@ fn new_doc_select(
             cx.notify();
         }),
     );
+    field = field.hover(|style| style.border_color(color::TEXT_DIM));
     field = field.child(
         div()
             .flex_1()
@@ -259,9 +267,7 @@ fn new_doc_select(
             .border_color(color::BORDER)
             .bg(color::PANEL)
             .occlude()
-            .shadow(vec![
-                BoxShadow::new(px(0.0), px(8.0), hsla(0.0, 0.0, 0.0, 0.5)).blur_radius(px(20.0)),
-            ]);
+            .shadow(ui::shadow_popover());
         for (value, text, selected) in options {
             let pick_state = state.clone();
             panel = panel.child(
@@ -356,6 +362,9 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 .text_size(px(12.0))
                 .font_weight(FontWeight(500.))
                 .text_color(if active { color::TEXT } else { color::TEXT_DIM })
+                .when(!active, |tab| {
+                    tab.hover(|style| style.text_color(color::TEXT))
+                })
                 .on_click(
                     cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
@@ -434,7 +443,15 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 cx.stop_propagation();
                 app.focus_new_doc_field(NewDocField::Name, window, cx);
             }))
-            .child(format!("{}|", session.name)),
+            .child(format!(
+                "{}{}",
+                session.name,
+                if session.field == Some(NewDocField::Name) {
+                    "|"
+                } else {
+                    ""
+                }
+            )),
         &name_focus,
     );
 
@@ -447,7 +464,15 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 cx.stop_propagation();
                 app.focus_new_doc_field(NewDocField::Width, window, cx);
             }))
-            .child(format!("{}|", session.width_text)),
+            .child(format!(
+                "{}{}",
+                session.width_text,
+                if session.field == Some(NewDocField::Width) {
+                    "|"
+                } else {
+                    ""
+                }
+            )),
         &width_focus,
     );
 
@@ -460,7 +485,15 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
                 cx.stop_propagation();
                 app.focus_new_doc_field(NewDocField::Height, window, cx);
             }))
-            .child(format!("{}|", session.height_text)),
+            .child(format!(
+                "{}{}",
+                session.height_text,
+                if session.field == Some(NewDocField::Height) {
+                    "|"
+                } else {
+                    ""
+                }
+            )),
         &height_focus,
     );
 
@@ -638,6 +671,13 @@ fn new_doc_button(label: &str, primary: bool) -> Div {
         } else {
             color::TEXT
         })
+        .hover(move |style| {
+            if primary {
+                style.bg(color::ACCENT.opacity(0.85))
+            } else {
+                style.bg(crate::components::ui::HOVER_FILL)
+            }
+        })
         .child(label.to_string())
 }
 
@@ -662,9 +702,7 @@ pub(super) fn new_document_shell(
         .border_color(color::FIELD_BORDER)
         .bg(color::PANEL)
         .overflow_hidden()
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.45)).blur_radius(px(32.0)),
-        ])
+        .shadow(ui::shadow_dialog())
         .on_click(stop)
         .child(chrome::titlebar_live(
             &String::from(t!("dialogs.newDocument.title")),

@@ -168,6 +168,7 @@ fn dropdown_row(
         .bg(color::FIELD)
         .text_size(px(11.5))
         .text_color(color::TEXT)
+        .hover(|style| style.border_color(color::TEXT_DIM))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();

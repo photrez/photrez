@@ -53,7 +53,7 @@ pub(super) fn printer_setup(
                     210.0,
                     cx,
                 ),
-                Default::default(),
+                state.read(cx).bounds.print_select_panel.clone(),
             ),
         ));
     }
@@ -77,6 +77,7 @@ pub(super) fn printer_setup(
                     .rounded(px(4.0))
                     .border_1()
                     .border_color(color::FIELD_BORDER)
+                    .hover(|style| style.bg(crate::components::ui::HOVER_FILL))
                     .on_click(
                         cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                             cx.stop_propagation();
@@ -158,6 +159,7 @@ pub(super) fn printer_setup(
                     .bg(color::FIELD)
                     .text_size(px(11.0))
                     .text_color(color::TEXT)
+                    .hover(|style| style.bg(crate::components::ui::HOVER_FILL))
                     .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                         cx.stop_propagation();
                         app.show_toast(

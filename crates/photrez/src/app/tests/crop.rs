@@ -6553,6 +6553,70 @@ fn switching_documents_resets_the_crop_frame_and_history(cx: &mut gpui_kit::Test
     .expect("test window remains open");
 }
 
+/// A large destructive crop runs with the session handed to the background executor.
+#[gpui_kit::test]
+fn a_large_destructive_crop_runs_in_the_background(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(2000, 1500, cx).expect("large document");
+        });
+        set_tool(&content, cx, ToolId::Crop, 1.0);
+        window.render_frame(cx);
+        content.update(cx, |app, cx| {
+            app.state.update(cx, |state, _| {
+                state.crop.rect = Some([0.0, 0.0, 1000.0, 800.0]);
+            });
+            app.apply_crop(cx).expect("crop dispatches");
+            assert!(
+                app.document_job.is_some(),
+                "a large destructive crop leaves the UI thread"
+            );
+            assert!(
+                !app.should_close_window(cx),
+                "the window refuses to close while the document is out"
+            );
+            assert!(
+                !app.can_undo_document(cx),
+                "history is unavailable while the document is out"
+            );
+        });
+        // A newer tool choice during the job must survive the completion.
+        set_tool(&content, cx, ToolId::Brush, 1.0);
+    })
+    .expect("test window remains open");
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let app = content.read(cx);
+        assert!(app.document_job.is_none(), "the job lands");
+        assert!(
+            app.state_for_test().read(cx).heavy_op.is_none(),
+            "the busy label clears"
+        );
+        let doc_id = app
+            .active_document
+            .as_ref()
+            .expect("document")
+            .doc_id
+            .clone();
+        let session = app.sessions.get(&doc_id).expect("the session is restored");
+        let content_view = session.loaded_document().content_snapshot();
+        assert_eq!(
+            (content_view.width, content_view.height),
+            (1000.0, 800.0),
+            "the crop applied in the background"
+        );
+        assert_eq!(
+            app.state_for_test().read(cx).active_tool,
+            ToolId::Brush,
+            "a newer tool choice survives the completion"
+        );
+    })
+    .expect("test window remains open");
+}
+
 #[gpui_kit::test]
 fn apply_crop_clears_layer_selection(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();

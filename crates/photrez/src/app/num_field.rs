@@ -10,7 +10,7 @@ use super::App;
 /// Every inline numeric field the app opens. A row whose id is absent here gets no focus
 /// handle, so Tab cannot reach it; adding a field means adding its id here as well.
 /// Traversal order comes from the view tree, not from this list.
-pub(crate) const NUM_FIELD_IDS: [&str; 31] = [
+pub(crate) const NUM_FIELD_IDS: [&str; 32] = [
     "opt-text-size",
     "opt-text-stroke-width",
     "opt-tolerance",
@@ -42,6 +42,7 @@ pub(crate) const NUM_FIELD_IDS: [&str; 31] = [
     "print-height",
     "print-copies",
     "print-scale",
+    "layers-opacity",
 ];
 
 pub(crate) fn begin_crop_angle_field(
@@ -105,7 +106,7 @@ impl App {
         }
         self.state.update(cx, |state, _| state.num_field = None);
         self.shape_radius_before_edit = None;
-        if id == "opt-crop-angle" {
+        if id == "opt-crop-angle" || id == "layers-opacity" {
             self.apply_num_field_value(id, &buffer, cx);
         } else {
             cx.notify();
@@ -331,7 +332,8 @@ impl App {
                 self.state
                     .update(cx, |state, _| state.shape_radius = next_default);
             }
-        } else if id != "opt-crop-angle" {
+        } else if id != "opt-crop-angle" && id != "layers-opacity" {
+            // These two apply only on commit, so cancelling has nothing to restore.
             self.apply_num_field_value(id, &original, cx);
         }
         cx.notify();
@@ -397,7 +399,7 @@ impl App {
         else {
             return;
         };
-        if id == "opt-crop-angle" {
+        if id == "opt-crop-angle" || id == "layers-opacity" {
             cx.notify();
             return;
         }
@@ -454,6 +456,10 @@ impl App {
                     });
                 }
                 Ok(())
+            }
+            "layers-opacity" => {
+                let percent = value.clamp(0.0, 100.0) / 100.0;
+                self.set_selected_layer_opacity(percent, cx)
             }
             "opt-brush-size" => {
                 self.set_brush_value(crate::app::tool_settings::BrushField::Size, value, cx);

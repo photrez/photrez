@@ -8,7 +8,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnimationExt, BoxShadow, Div, Entity, FontWeight, Hsla, TestSupportExt, div, hsla, px, relative,
+    AnimationExt, BoxShadow, Div, Entity, FontWeight, Hsla, TestSupportExt, div, hsla, px,
 };
 
 use super::title_bar;
@@ -371,7 +371,7 @@ pub fn render_dialog(
     let (offset_x, offset_y) = drag::offset(dialog);
     let offset_x = offset_x.clamp(-limit_x, limit_x);
     let offset_y = offset_y.clamp(-limit_y, limit_y);
-    div()
+    let overlay = div()
         .id("dialog-overlay")
         .test_support()
         .absolute()
@@ -453,15 +453,20 @@ pub fn render_dialog(
                         .into_any_element(),
                     None => framed.into_any_element(),
                 }),
-        )
-        // The backdrop paints transparent, so fading this group fades only the panel.
-        .with_animation(
-            "dialog-fade-in",
-            gpui_kit::Animation::new(std::time::Duration::from_millis(200))
-                .with_easing(gpui_kit::ease_out_quint()),
-            |overlay, progress| overlay.opacity(progress),
-        )
-        .into_any_element()
+        );
+
+    if cx.reduce_motion() {
+        overlay.into_any_element()
+    } else {
+        overlay
+            .with_animation(
+                "dialog-fade-in",
+                gpui_kit::Animation::new(std::time::Duration::from_millis(200))
+                    .with_easing(gpui_kit::ease_out_quint()),
+                |overlay, progress| overlay.opacity(progress),
+            )
+            .into_any_element()
+    }
 }
 
 /// Save/Discard/Cancel: Save keeps the save path reachable from the close decision; frame 420x171 at 473,324.

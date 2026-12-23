@@ -111,7 +111,10 @@ impl App {
             self.crop_straighten_document_id = Some(doc_id);
         }
         self.slider_dragging = true;
-        self.slider_drag_opacity = target == SliderTarget::LayerOpacity;
+        self.slider_drag_opacity = matches!(
+            target,
+            SliderTarget::LayerOpacity | SliderTarget::LayersHeaderOpacity
+        );
         self.set_slider_from_x(target, x, window, cx);
     }
 
@@ -139,6 +142,13 @@ impl App {
             return;
         }
         self.set_slider_from_x(target, x, window, cx);
+    }
+
+    /// Finish an active drag before its track unmounts: no release will arrive.
+    pub(crate) fn finish_slider_drag_if_any(&mut self, cx: &mut Context<Self>) {
+        if self.slider_dragging {
+            self.slider_pointer_up(cx);
+        }
     }
 
     pub(crate) fn slider_pointer_up(&mut self, cx: &mut Context<Self>) {
@@ -842,7 +852,7 @@ impl App {
                 };
                 self.set_print_scale_percent(value.round() as u32, cx);
             }
-            SliderTarget::LayerOpacity => {
+            SliderTarget::LayerOpacity | SliderTarget::LayersHeaderOpacity => {
                 let current = self.state.read(cx).layer_opacity * 100.0;
                 let Some(value) = Self::stepped(current, key, 0.0, 100.0) else {
                     return false;
@@ -921,6 +931,7 @@ impl App {
                 SliderTarget::AdjustmentSaturation => state.bounds.adjustment_sliders[2].get(),
                 SliderTarget::PrintScale => state.bounds.print_scale_slider.get(),
                 SliderTarget::LayerOpacity => state.bounds.opacity_slider.get(),
+                SliderTarget::LayersHeaderOpacity => state.bounds.layers_opacity_slider.get(),
                 SliderTarget::CropStraighten => state.bounds.crop_straighten_slider.get(),
             }
         };
@@ -970,7 +981,7 @@ impl App {
                     cx,
                 );
             }
-            SliderTarget::LayerOpacity => {
+            SliderTarget::LayerOpacity | SliderTarget::LayersHeaderOpacity => {
                 self.queue_slider_update(
                     PendingSliderUpdate::Opacity { value: fraction },
                     window,

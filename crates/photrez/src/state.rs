@@ -511,10 +511,16 @@ pub struct MeasuredBounds {
     pub brush_bar_size: BoundsCell,
     /// The Properties panel's opacity track.
     pub opacity_slider: BoundsCell,
+    /// The Layers header's opacity popover panel (click-away).
+    pub layers_opacity_panel: BoundsCell,
+    /// The Layers header's opacity popover track.
+    pub layers_opacity_slider: BoundsCell,
     /// Pointer capture held by the bar slider while dragging.
     pub slider_capture: SliderCaptureCell,
     /// The open option-bar dropdown panel (click-away).
     pub select_panel: BoundsCell,
+    /// The open Print dialog dropdown (printer, paper or unit).
+    pub print_select_panel: BoundsCell,
     /// The overflow panel itself (click-away), held apart from the dropdown
     /// cell because a preset list opens inside the overflow.
     pub more_panel: BoundsCell,
@@ -556,8 +562,11 @@ impl Default for MeasuredBounds {
             tolerance_slider: BoundsCell::default(),
             brush_bar_size: BoundsCell::default(),
             opacity_slider: BoundsCell::default(),
+            layers_opacity_slider: BoundsCell::default(),
+            layers_opacity_panel: BoundsCell::default(),
             slider_capture: SliderCaptureCell::default(),
             select_panel: BoundsCell::default(),
+            print_select_panel: BoundsCell::default(),
             more_panel: BoundsCell::default(),
             more_trigger: BoundsCell::default(),
             stroke_panel: BoundsCell::default(),
@@ -817,6 +826,8 @@ pub struct AppState {
     pub fill_popover_open: bool,
     /// The text bar's stroke popover is open.
     pub text_stroke_popover_open: bool,
+    /// The Layers header's opacity popover is open.
+    pub layers_opacity_open: bool,
     /// The brush/eraser right-click menu's anchor in window pixels, if open.
     pub brush_menu: Option<(f32, f32)>,
     /// Control whose tooltip is showing, if any. A `String` because layer-row
@@ -869,6 +880,7 @@ impl AppState {
         self.stroke_popover_open = false;
         self.fill_popover_open = false;
         self.text_stroke_popover_open = false;
+        self.layers_opacity_open = false;
         self.crop.ratio_open = false;
         self.crop.unit_open = false;
         self.clear_dialog_transient_selectors();
@@ -887,6 +899,7 @@ impl AppState {
             || self.stroke_popover_open
             || self.fill_popover_open
             || self.text_stroke_popover_open
+            || self.layers_opacity_open
             || self.crop.ratio_open
             || self.crop.unit_open
             || self.brush_menu.is_some()

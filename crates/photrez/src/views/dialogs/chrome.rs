@@ -1,9 +1,7 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    BoxShadow, Div, FocusHandle, FontWeight, Hsla, Stateful, TestSupportExt, div, hsla, px,
-};
+use gpui_kit::{Div, FocusHandle, FontWeight, Hsla, Stateful, TestSupportExt, div, hsla, px};
 
 use super::drag;
 use crate::components::ui;
@@ -59,9 +57,7 @@ fn dialog_frame(
             |_, _, cx: &mut gpui_kit::App| cx.stop_propagation(),
         )
         .overflow_hidden()
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.45)).blur_radius(px(32.0)),
-        ]);
+        .shadow(ui::shadow_dialog());
     let (shell, body) = match h {
         Some(h) => (
             shell.h(px(h)),

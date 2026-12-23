@@ -413,6 +413,10 @@ pub struct App {
     loading_generation: u64,
     /// Identifies the newest background pixel job; older completions drop.
     heavy_op_generation: u64,
+    /// The document handed to a background command; its session is out of the registry meanwhile.
+    document_job: Option<heavy_ops::DocumentJob>,
+    /// The last composed GPU frame per document, kept so a busy handoff still paints.
+    last_gpu_present: Option<(String, GpuPresent)>,
     /// The live brush stroke merged over canonical tiles for the GPU frame.
     stroke_preview: Option<heavy_ops::StrokePreviewGrid>,
     /// The print boundary. Production uses the native print service; tests
@@ -585,6 +589,19 @@ impl App {
         if !self.gpu_viewport.enabled() {
             return None;
         }
+        // Keep the last frame drawable while a background command owns the session.
+        if self.document_job.is_some() {
+            let active = self
+                .active_document
+                .as_ref()
+                .map(|document| document.doc_id.clone());
+            return match (&self.last_gpu_present, active) {
+                (Some((doc_id, present)), Some(active)) if doc_id == &active => {
+                    Some(present.clone())
+                }
+                _ => None,
+            };
+        }
         // Recovery only follows the loss of a working GPU frame. Without this,
         // a permanently refused document would recompose its preview on every
         // render and request frames forever.
@@ -717,6 +734,9 @@ impl App {
         }
         if presented.is_none() && was_healthy && self.recover_cpu_after_gpu_refusal(cx) {
             window.request_animation_frame();
+        }
+        if let Some(present) = &presented {
+            self.last_gpu_present = Some((doc_id, present.clone()));
         }
         presented
     }

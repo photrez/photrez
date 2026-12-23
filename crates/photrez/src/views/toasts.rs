@@ -4,7 +4,7 @@
 
 use gpui_kit::base::v_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, BoxShadow, Div, Hsla, TestSupportExt, div, px};
+use gpui_kit::{AnyElement, Div, TestSupportExt, div, px};
 
 use crate::components::ui;
 use crate::state::AppState;
@@ -50,16 +50,6 @@ const TEXT_SIZE: f32 = 12.5;
 /// Line box for the toast text: 12.5 x 1.5. GPUI's default is not 18.75, and the
 /// 36.75 box height hangs on it, so it must be exact rather than stylistic.
 const LINE_H: f32 = 18.75;
-
-/// Black at 10%: the alpha of both large-shadow layers, read from the recorded
-/// pixels. No token names it yet; consolidate next to `BLACK_40` if a second
-/// component needs a shadow.
-const SHADOW_10: Hsla = Hsla {
-    h: 0.0,
-    s: 0.0,
-    l: 0.0,
-    a: 0.1,
-};
 
 /// The production host: the live queue from [`AppState::toasts`] in the
 /// bottom-right stack. Rows carry their queue id as element id for mounted
@@ -120,7 +110,7 @@ fn render_toast(id: u64, message: &str, animate: bool) -> AnyElement {
         .text_color(color::TEXT)
         // Both layers show: the 8px gaps sit inside the element and reveal the
         // shadow on the dock.
-        .shadow(shadow_lg())
+        .shadow(ui::shadow_popover())
         .child(message.to_string());
     if animate {
         toast
@@ -134,19 +124,6 @@ fn render_toast(id: u64, message: &str, animate: bool) -> AnyElement {
     } else {
         toast.into_any_element()
     }
-}
-
-/// The theme's large shadow as GPUI layers, both at 10% black. Measured at gap 2:
-/// a `#333333` rule under a toast reads `#2E2E2E`.
-fn shadow_lg() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.), px(10.), SHADOW_10)
-            .blur_radius(px(15.))
-            .spread_radius(px(-3.)),
-        BoxShadow::new(px(0.), px(4.), SHADOW_10)
-            .blur_radius(px(6.))
-            .spread_radius(px(-4.)),
-    ]
 }
 
 #[cfg(test)]

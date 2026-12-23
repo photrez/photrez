@@ -235,7 +235,18 @@ fn tool_button(
         });
     }
     button
-        .when(active, |el| el.bg(color::WHITE_5).text_color(color::TEXT))
+        .when(active, |el| {
+            el.bg(color::WHITE_5).text_color(color::TEXT).child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(6.0))
+                    .bottom(px(6.0))
+                    .w(px(2.0))
+                    .rounded_full()
+                    .bg(color::ACCENT),
+            )
+        })
         .when(!active, |el| {
             el.text_color(color::ICON)
                 .hover(|s| s.bg(color::WHITE_5).text_color(color::TEXT))
@@ -291,6 +302,7 @@ pub fn render_flyout(
         .on_mouse_down(MouseButton::Left, |_, _, cx: &mut gpui_kit::App| {
             cx.stop_propagation()
         })
+        .shadow(crate::components::ui::shadow_popover())
         .overflow_hidden();
     for (shape, id, icon, label) in variants {
         let state = state.clone();

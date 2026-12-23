@@ -276,7 +276,14 @@ fn a_stale_background_paint_is_discarded(cx: &mut gpui_kit::TestAppContext) {
             content.update(cx, |app, cx| {
                 app.apply_gradient((100.0, 100.0), (1500.0, 1500.0), false, cx)
                     .expect("the gradient dispatches");
-                app.add_empty_layer(cx);
+                // A competing edit to the same layer supersedes the result.
+                app.sessions
+                    .get_mut(&doc_id)
+                    .expect("session")
+                    .loaded_document_mut()
+                    .document
+                    .write_region(&layer_id, 0, 0, 1, 1, vec![1, 2, 3, 255])
+                    .expect("a competing edit");
             });
             captured = (doc_id, layer_id, before);
         })
@@ -298,8 +305,14 @@ fn a_stale_background_paint_is_discarded(cx: &mut gpui_kit::TestAppContext) {
             })
             .expect("pixels");
         assert_eq!(
-            before, after,
-            "a result for an older document version never lands"
+            &after[..4],
+            &[1, 2, 3, 255],
+            "only the competing edit is present"
+        );
+        assert_eq!(
+            &after[4..],
+            &before[4..],
+            "a result for a superseded layer state never lands"
         );
         assert!(
             content
@@ -310,6 +323,233 @@ fn a_stale_background_paint_is_discarded(cx: &mut gpui_kit::TestAppContext) {
                 .is_none(),
             "the busy label clears"
         );
+    })
+    .expect("test window remains open");
+}
+
+/// A Paste after a large Delete must not discard the pending clear.
+#[gpui_kit::test]
+fn a_paste_does_not_discard_a_pending_selection_clear(cx: &mut gpui_kit::TestAppContext) {
+    use photrez_core::document::content::{SelectionShape, SelectionState};
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let (doc_id, layer_id, before) = {
+        let mut captured = (String::new(), String::new(), [0u8; 4]);
+        cx.update_window(window.into(), |_, window, cx| {
+            content.update(cx, |app, cx| {
+                app.create_document(2048, 2048, cx).expect("large document");
+                app.set_core_selection_for_test(
+                    SelectionState {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 64.0,
+                        height: 64.0,
+                        angle: 0.0,
+                        shape: Some(SelectionShape::Rect),
+                        inverted: None,
+                    },
+                    cx,
+                )
+                .expect("core accepts the selection");
+                app.copy_selection(cx)
+                    .expect("copy populates the clipboard");
+                app.state_for_test()
+                    .update(cx, |state, _| state.bg_color = [0, 0, 255, 255]);
+                let doc_id = app
+                    .active_document
+                    .as_ref()
+                    .expect("document")
+                    .doc_id
+                    .clone();
+                let layer_id = app
+                    .sessions
+                    .get(&doc_id)
+                    .expect("session")
+                    .loaded_document()
+                    .content_snapshot()
+                    .layers
+                    .last()
+                    .map(|layer| layer.id.clone())
+                    .expect("bottom layer");
+                let before = app
+                    .sessions
+                    .get(&doc_id)
+                    .and_then(|session| {
+                        session
+                            .loaded_document()
+                            .document
+                            .get_layer(&layer_id)
+                            .map(|layer| layer.pixel_at(10, 10))
+                    })
+                    .expect("pixels");
+                app.delete_selection(cx).expect("the clear dispatches");
+                app.paste_selection(cx).expect("paste lands first");
+                captured = (doc_id, layer_id, before);
+            });
+            window.render_frame(cx);
+        })
+        .expect("test window remains open");
+        captured
+    };
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _, cx| {
+        let after = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .and_then(|session| {
+                session
+                    .loaded_document()
+                    .document
+                    .get_layer(&layer_id)
+                    .map(|layer| layer.pixel_at(10, 10))
+            })
+            .expect("pixels");
+        assert_ne!(
+            after, before,
+            "the pending clear lands even though Paste advanced the document"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A metadata edit keeps the pixel Arc, so the guard must compare it too.
+#[gpui_kit::test]
+fn a_metadata_edit_discards_a_pending_paint(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let (doc_id, layer_id, before) = {
+        let mut captured = (String::new(), String::new(), Vec::new());
+        cx.update_window(window.into(), |_, window, cx| {
+            content.update(cx, |app, cx| {
+                app.create_document(2048, 2048, cx).expect("large document");
+                app.add_empty_layer(cx);
+            });
+            set_tool(&content, cx, ToolId::Gradient, 1.0);
+            window.render_frame(cx);
+            let (rows, _) = layer_rows(&content, cx);
+            content.update(cx, |app, cx| {
+                let doc_id = app
+                    .active_document
+                    .as_ref()
+                    .expect("document")
+                    .doc_id
+                    .clone();
+                let row = rows.first().expect("a layer row").clone();
+                let layer_id = row.core_id.clone().expect("core id");
+                app.state_for_test().update(cx, |state, _| {
+                    state.selected_layers = vec![row.id];
+                    state.selected_layer = row.id;
+                });
+                let before = app
+                    .sessions
+                    .get(&doc_id)
+                    .and_then(|session| {
+                        session
+                            .loaded_document()
+                            .document
+                            .get_layer(&layer_id)
+                            .map(|layer| layer.to_row_major())
+                    })
+                    .expect("pixels");
+                app.apply_gradient((100.0, 100.0), (1500.0, 1500.0), false, cx)
+                    .expect("the gradient dispatches");
+                app.apply_core_command(
+                    &doc_id,
+                    photrez_core::protocol::Command::TransformLayer {
+                        id: layer_id.clone(),
+                        transform: photrez_core::protocol::TransformPatch {
+                            x: 5.0,
+                            y: 0.0,
+                            scale_x: 1.0,
+                            scale_y: 1.0,
+                            rotation: 0.0,
+                            flip_h: None,
+                            flip_v: None,
+                        },
+                    },
+                    true,
+                    cx,
+                )
+                .expect("the metadata edit applies");
+                captured = (doc_id, layer_id, before);
+            });
+        })
+        .expect("test window remains open");
+        captured
+    };
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _, cx| {
+        let after = content
+            .read(cx)
+            .sessions
+            .get(&doc_id)
+            .and_then(|session| {
+                session
+                    .loaded_document()
+                    .document
+                    .get_layer(&layer_id)
+                    .map(|layer| layer.to_row_major())
+            })
+            .expect("pixels");
+        assert_eq!(
+            before, after,
+            "a paint planned from an older transform never lands"
+        );
+    })
+    .expect("test window remains open");
+}
+
+/// A second paint on another layer must not drop the first one's result.
+#[gpui_kit::test]
+fn two_background_paints_on_different_layers_both_land(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let (first, second, before) = {
+        let mut captured = (String::new(), String::new(), Vec::new());
+        cx.update_window(window.into(), |_, window, cx| {
+            content.update(cx, |app, cx| {
+                app.create_document(2048, 2048, cx).expect("large document");
+                app.add_empty_layer(cx);
+            });
+            set_tool(&content, cx, ToolId::Gradient, 1.0);
+            window.render_frame(cx);
+            let (rows, _) = layer_rows(&content, cx);
+            assert!(rows.len() >= 2, "two raster layers");
+            content.update(cx, |app, cx| {
+                let first = rows[0].core_id.clone().expect("first core id");
+                let second = rows[1].core_id.clone().expect("second core id");
+                let before = vec![
+                    app.core_layer_pixels_for_test(&first).expect("pixels").2,
+                    app.core_layer_pixels_for_test(&second).expect("pixels").2,
+                ];
+                app.state_for_test().update(cx, |state, _| {
+                    state.selected_layers = vec![rows[0].id];
+                    state.selected_layer = rows[0].id;
+                });
+                app.apply_gradient((0.0, 0.0), (1000.0, 1000.0), false, cx)
+                    .expect("the first gradient dispatches");
+                // A second paint starts before the first lands.
+                app.state_for_test().update(cx, |state, _| {
+                    state.selected_layers = vec![rows[1].id];
+                    state.selected_layer = rows[1].id;
+                });
+                app.apply_gradient((0.0, 0.0), (1000.0, 1000.0), false, cx)
+                    .expect("the second gradient dispatches");
+                captured = (first, second, before);
+            });
+        })
+        .expect("test window remains open");
+        captured
+    };
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, _, cx| {
+        let app = content.read(cx);
+        let after_first = app.core_layer_pixels_for_test(&first).expect("pixels").2;
+        let after_second = app.core_layer_pixels_for_test(&second).expect("pixels").2;
+        assert_ne!(before[0], after_first, "the first paint still lands");
+        assert_ne!(before[1], after_second, "the second paint lands");
     })
     .expect("test window remains open");
 }
