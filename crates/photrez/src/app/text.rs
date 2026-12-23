@@ -154,7 +154,7 @@ impl App {
     pub(crate) fn text_edit_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let key = event.keystroke.key.as_str();
         let modifiers = &event.keystroke.modifiers;
-        let control = modifiers.control || modifiers.platform;
+        let control = crate::input_policy::secondary(modifiers, cfg!(target_os = "macos"));
         let shift = modifiers.shift;
         if control && matches!(key, "z" | "y") {
             let redo = key == "y" || shift;

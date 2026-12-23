@@ -490,7 +490,8 @@ impl App {
             ToolId::PaintBucket => self.fill_bucket(x, y, cx),
             ToolId::Eyedropper => self.sample_eyedropper(x, y, cx),
             ToolId::Move => {
-                let modify = event.modifiers.shift || event.modifiers.control;
+                let modify = event.modifiers.shift
+                    || crate::input_policy::secondary(&event.modifiers, cfg!(target_os = "macos"));
                 // The live zoom drives both the priority query and the drag start.
                 let handle_zoom = self
                     .effective_camera()
@@ -587,7 +588,8 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.pointer_alt = event.modifiers.alt;
-        self.pointer_modify = event.modifiers.shift || event.modifiers.control;
+        self.pointer_modify = event.modifiers.shift
+            || crate::input_policy::secondary(&event.modifiers, cfg!(target_os = "macos"));
         if self.update_pan(event, cx) {
             return;
         }
@@ -959,7 +961,8 @@ impl App {
         let _ = bounds;
         let _ = doc_size;
         self.hover_pos = Some(event.position);
-        self.pointer_modify = event.modifiers.shift || event.modifiers.control;
+        self.pointer_modify = event.modifiers.shift
+            || crate::input_policy::secondary(&event.modifiers, cfg!(target_os = "macos"));
         let tool = self.state.read(cx).active_tool;
         let gradient_cursor = (tool == ToolId::Gradient
             && !self.state.read(cx).overlay_owns_canvas())

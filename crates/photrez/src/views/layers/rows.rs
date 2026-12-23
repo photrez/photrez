@@ -354,7 +354,7 @@ fn layer_row(
               _,
               cx: &mut Context<crate::app::App>| {
             let modifiers = event.modifiers();
-            let toggle = modifiers.control || modifiers.platform;
+            let toggle = crate::input_policy::secondary(&modifiers, cfg!(target_os = "macos"));
             // Selecting another layer commits an open text session first, so the
             // overlay never edits a layer the panel has stopped highlighting.
             let clicked_core = state_for_click

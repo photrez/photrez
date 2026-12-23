@@ -26,9 +26,14 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | ahash | 0.8.12 | MIT OR Apache-2.0 |
 | aho-corasick | 1.1.4 | Unlicense OR MIT |
 | allocator-api2 | 0.2.21 | MIT OR Apache-2.0 |
+| ambient-authority | 0.0.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | android_system_properties | 0.1.5 | MIT OR Apache-2.0 |
 | annotate-snippets | 0.12.17 | MIT OR Apache-2.0 |
+| anstream | 1.0.0 | MIT OR Apache-2.0 |
 | anstyle | 1.0.14 | MIT OR Apache-2.0 |
+| anstyle-parse | 1.0.0 | MIT OR Apache-2.0 |
+| anstyle-query | 1.1.5 | MIT OR Apache-2.0 |
+| anstyle-wincon | 3.0.11 | MIT OR Apache-2.0 |
 | anyhow | 1.0.103 | MIT OR Apache-2.0 |
 | arc-swap | 1.9.3 | MIT OR Apache-2.0 |
 | arraydeque | 0.5.1 | MIT OR Apache-2.0 |
@@ -58,14 +63,14 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | backtrace | 0.3.77 | MIT OR Apache-2.0 |
 | base62 | 2.2.6 | MIT |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
-| bit-set | 0.9.1 | Apache-2.0 OR MIT |
+| base64 | 0.23.1 | MIT OR Apache-2.0 |
+| bit-set | 0.10.0 | Apache-2.0 OR MIT |
 | bit-set | 0.11.1 | Apache-2.0 OR MIT |
 | bit-vec | 0.9.1 | Apache-2.0 OR MIT |
 | bit-vec | 0.10.1 | Apache-2.0 OR MIT |
 | bit_field | 0.10.3 | Apache-2.0 OR MIT |
 | bitflags | 1.3.2 | MIT OR Apache-2.0 |
 | bitflags | 2.13.0 | MIT OR Apache-2.0 |
-| block | 0.1.6 | MIT |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 |
 | block-padding | 0.3.3 | MIT OR Apache-2.0 |
@@ -80,6 +85,8 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | bytes | 1.12.1 | MIT |
 | calloop | 0.14.5 | MIT |
 | calloop-wayland-source | 0.4.1 | MIT |
+| cap-primitives | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| cap-std | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | cbc | 0.1.2 | MIT OR Apache-2.0 |
 | cbindgen | 0.28.0 | MPL-2.0 |
 | cc | 1.2.67 | MIT OR Apache-2.0 |
@@ -88,15 +95,18 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
 | cipher | 0.4.4 | MIT OR Apache-2.0 |
-| cocoa | 0.26.1 | MIT OR Apache-2.0 |
-| cocoa-foundation | 0.2.1 | MIT OR Apache-2.0 |
+| clap | 4.6.10 | MIT OR Apache-2.0 |
+| clap_builder | 4.6.10 | MIT OR Apache-2.0 |
+| clap_lex | 1.1.1 | MIT OR Apache-2.0 |
 | codespan-reporting | 0.13.1 | Apache-2.0 |
 | color_quant | 1.1.0 | MIT |
+| colorchoice | 1.0.5 | MIT OR Apache-2.0 |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT |
 | console_error_panic_hook | 0.1.7 | Apache-2.0 OR MIT |
 | const-oid | 0.10.2 | Apache-2.0 OR MIT |
 | const-random | 0.1.18 | MIT OR Apache-2.0 |
 | const-random-macro | 0.1.16 | MIT OR Apache-2.0 |
+| constant_time_eq | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | convert_case | 0.10.0 | MIT |
 | convert_case | 0.11.0 | MIT |
 | core-foundation | 0.9.4 | MIT OR Apache-2.0 |
@@ -110,7 +120,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | cosmic-text | 0.19.0 | MIT OR Apache-2.0 |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 |
-| crc32fast | 1.5.0 | MIT OR Apache-2.0 |
+| crc32fast | 1.5.5 | MIT OR Apache-2.0 |
 | crossbeam-deque | 0.8.7 | MIT OR Apache-2.0 |
 | crossbeam-epoch | 0.9.20 | MIT OR Apache-2.0 |
 | crossbeam-queue | 0.3.14 | MIT OR Apache-2.0 |
@@ -119,6 +129,9 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 |
 | ctor | 1.0.13 | Apache-2.0 OR MIT |
+| darling | 0.24.1 | MIT |
+| darling_core | 0.24.1 | MIT |
+| darling_macro | 0.24.1 | MIT |
 | data-url | 0.3.2 | MIT OR Apache-2.0 |
 | deranged | 0.5.8 | MIT OR Apache-2.0 |
 | derive_more | 2.1.1 | MIT |
@@ -167,18 +180,17 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | fluent-uri | 0.1.4 | MIT |
 | flume | 0.12.0 | Apache-2.0 OR MIT |
 | fnv | 1.0.7 | Apache-2.0  OR  MIT |
-| foldhash | 0.1.5 | Zlib |
 | foldhash | 0.2.0 | Zlib |
 | font-types | 0.11.3 | MIT OR Apache-2.0 |
 | font-types | 0.12.7 | MIT OR Apache-2.0 |
 | fontconfig-parser | 0.5.8 | MIT |
-| fontdb | 0.20.0 | MIT |
 | fontdb | 0.23.0 | MIT |
 | foreign-types | 0.5.0 | MIT OR Apache-2.0 |
 | foreign-types-macros | 0.2.3 | MIT OR Apache-2.0 |
 | foreign-types-shared | 0.3.1 | MIT OR Apache-2.0 |
-| form_urlencoded | 1.2.2 | MIT OR Apache-2.0 |
+| form_urlencoded | 1.2.3 | MIT OR Apache-2.0 |
 | freetype-sys | 0.20.1 | MIT |
+| fs-set-times | 0.20.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | futf | 0.1.5 | MIT  OR  Apache-2.0 |
 | futures | 0.3.34 | MIT OR Apache-2.0 |
 | futures-channel | 0.3.34 | MIT OR Apache-2.0 |
@@ -195,7 +207,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | gethostname | 1.1.0 | Apache-2.0 |
 | getrandom | 0.2.17 | MIT OR Apache-2.0 |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 |
-| getrandom | 0.4.3 | MIT OR Apache-2.0 |
+| getrandom | 0.4.4 | MIT OR Apache-2.0 |
 | gif | 0.13.3 | MIT OR Apache-2.0 |
 | gif | 0.14.2 | MIT OR Apache-2.0 |
 | gimli | 0.34.0 | MIT OR Apache-2.0 |
@@ -206,40 +218,47 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | glow | 0.17.0 | MIT OR Apache-2.0 OR Zlib |
 | glutin_wgl_sys | 0.6.1 | Apache-2.0 |
 | gpu-allocator | 0.28.0 | MIT OR Apache-2.0 |
-| gpu-descriptor | 0.3.2 | MIT OR Apache-2.0 |
-| gpu-descriptor-types | 0.2.0 | MIT OR Apache-2.0 |
-| gpui-base | 0.7.3 | Apache-2.0 |
-| gpui-component | 0.7.3 | Apache-2.0 |
-| gpui-component-macros | 0.7.3 | Apache-2.0 |
-| gpui-kit | 0.7.3 | Apache-2.0 |
-| gpui-kit-assets | 0.7.3 | Apache-2.0 |
-| gpui-pre | 0.3.9 | Apache-2.0 |
-| gpui-pre-apple | 0.3.9 | Apache-2.0 |
-| gpui-pre-collections | 0.3.9 | Apache-2.0 |
-| gpui-pre-derive-refineable | 0.3.9 | Apache-2.0 |
-| gpui-pre-http-client | 0.3.9 | Apache-2.0 |
-| gpui-pre-linux | 0.3.9 | Apache-2.0 |
-| gpui-pre-macos | 0.3.9 | Apache-2.0 |
-| gpui-pre-macros | 0.3.9 | Apache-2.0 |
-| gpui-pre-platform | 0.3.9 | Apache-2.0 |
-| gpui-pre-refineable | 0.3.9 | Apache-2.0 |
+| gpui-base | 0.9.0 | Apache-2.0 |
+| gpui-component | 0.9.0 | Apache-2.0 |
+| gpui-component-macros | 0.9.0 | Apache-2.0 |
+| gpui-fast | 0.1.13 | Apache-2.0 |
+| gpui-fast-apple | 0.1.13 | Apache-2.0 |
+| gpui-fast-linux | 0.1.13 | Apache-2.0 |
+| gpui-fast-macos | 0.1.13 | Apache-2.0 |
+| gpui-fast-macros | 0.1.13 | Apache-2.0 |
+| gpui-fast-platform | 0.1.13 | Apache-2.0 |
+| gpui-fast-web | 0.1.13 | Apache-2.0 |
+| gpui-fast-wgpu | 0.1.13 | Apache-2.0 |
+| gpui-fast-windows | 0.1.13 | Apache-2.0 |
+| gpui-kit | 0.9.0 | Apache-2.0 |
+| gpui-kit-assets | 0.9.0 | Apache-2.0 |
+| gpui-pre | 0.3.11 | Apache-2.0 |
+| gpui-pre-apple | 0.3.11 | Apache-2.0 |
+| gpui-pre-collections | 0.3.11 | Apache-2.0 |
+| gpui-pre-derive-refineable | 0.3.11 | Apache-2.0 |
+| gpui-pre-http-client | 0.3.11 | Apache-2.0 |
+| gpui-pre-ios | 0.3.11 | Apache-2.0 |
+| gpui-pre-linux | 0.3.11 | Apache-2.0 |
+| gpui-pre-macos | 0.3.11 | Apache-2.0 |
+| gpui-pre-macros | 0.3.11 | Apache-2.0 |
+| gpui-pre-platform | 0.3.11 | Apache-2.0 |
+| gpui-pre-refineable | 0.3.11 | Apache-2.0 |
 | gpui-pre-reqwest | 0.12.15 | MIT OR Apache-2.0 |
-| gpui-pre-scheduler | 0.3.9 | Apache-2.0 |
-| gpui-pre-shared-string | 0.3.9 | Apache-2.0 |
-| gpui-pre-sum-tree | 0.3.9 | Apache-2.0 |
-| gpui-pre-util | 0.3.9 | Apache-2.0 |
-| gpui-pre-web | 0.3.9 | Apache-2.0 |
-| gpui-pre-wgpu | 0.3.9 | Apache-2.0 |
-| gpui-pre-windows | 0.3.9 | Apache-2.0 |
-| gpui-pre-ztracing | 0.3.9 | Apache-2.0 |
-| gpui-pre-ztracing-macro | 0.3.9 | Apache-2.0 |
+| gpui-pre-scheduler | 0.3.11 | Apache-2.0 |
+| gpui-pre-shared-string | 0.3.11 | Apache-2.0 |
+| gpui-pre-sum-tree | 0.3.11 | Apache-2.0 |
+| gpui-pre-util | 0.3.11 | Apache-2.0 |
+| gpui-pre-web | 0.3.11 | Apache-2.0 |
+| gpui-pre-wgpu | 0.3.11 | Apache-2.0 |
+| gpui-pre-windows | 0.3.11 | Apache-2.0 |
+| gpui-pre-ztracing | 0.3.11 | Apache-2.0 |
+| gpui-pre-ztracing-macro | 0.3.11 | Apache-2.0 |
 | granit-parser | 1.3.0 | MIT OR Apache-2.0 |
 | h2 | 0.4.20 | MIT |
 | half | 2.7.1 | MIT OR Apache-2.0 |
 | harfrust | 0.5.2 | MIT |
 | hash32 | 0.3.1 | MIT OR Apache-2.0 |
 | hashbrown | 0.14.5 | MIT OR Apache-2.0 |
-| hashbrown | 0.15.5 | MIT OR Apache-2.0 |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 |
 | hdrhistogram | 7.6.0 | MIT OR Apache-2.0 |
@@ -248,7 +267,6 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | heck | 0.5.0 | MIT OR Apache-2.0 |
 | hermit-abi | 0.5.3 | MIT OR Apache-2.0 |
 | hex | 0.4.3 | MIT OR Apache-2.0 |
-| hexf-parse | 0.2.1 | CC0-1.0 |
 | hkdf | 0.12.4 | MIT OR Apache-2.0 |
 | hmac | 0.12.1 | MIT OR Apache-2.0 |
 | html5ever | 0.27.0 | MIT OR Apache-2.0 |
@@ -262,13 +280,18 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | hyper-util | 0.1.20 | MIT |
 | iana-time-zone | 0.1.65 | MIT OR Apache-2.0 |
 | iana-time-zone-haiku | 0.1.2 | MIT OR Apache-2.0 |
-| icu_collections | 2.2.0 | Unicode-3.0 |
-| icu_locale_core | 2.2.0 | Unicode-3.0 |
-| icu_normalizer | 2.2.0 | Unicode-3.0 |
-| icu_normalizer_data | 2.2.0 | Unicode-3.0 |
-| icu_properties | 2.2.0 | Unicode-3.0 |
-| icu_properties_data | 2.2.0 | Unicode-3.0 |
-| icu_provider | 2.2.0 | Unicode-3.0 |
+| icu_collections | 2.4.0 | Unicode-3.0 |
+| icu_locale_core | 2.4.0 | Unicode-3.0 |
+| icu_locale_fallback | 2.4.0 | Unicode-3.0 |
+| icu_locale_fallback_data | 2.4.0 | Unicode-3.0 |
+| icu_normalizer | 2.4.0 | Unicode-3.0 |
+| icu_normalizer_data | 2.4.0 | Unicode-3.0 |
+| icu_properties | 2.4.0 | Unicode-3.0 |
+| icu_properties_data | 2.4.0 | Unicode-3.0 |
+| icu_provider | 2.4.0 | Unicode-3.0 |
+| icu_segmenter | 2.4.0 | Unicode-3.0 |
+| icu_segmenter_data | 2.4.0 | Unicode-3.0 |
+| ident_case | 1.0.1 | MIT OR Apache-2.0 |
 | idna | 1.1.0 | MIT OR Apache-2.0 |
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT |
 | ignore | 0.4.33 | Unlicense OR MIT |
@@ -282,9 +305,13 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | inout | 0.1.4 | MIT OR Apache-2.0 |
 | instant | 0.1.13 | BSD-3-Clause |
 | inventory | 0.3.25 | MIT OR Apache-2.0 |
+| io-extras | 0.19.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| io-lifetimes | 2.0.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| io-lifetimes | 3.0.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | ipnet | 2.12.0 | MIT OR Apache-2.0 |
 | is-docker | 0.2.0 | MIT |
 | is-wsl | 0.4.0 | MIT |
+| is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 |
 | itertools | 0.11.0 | MIT OR Apache-2.0 |
 | itertools | 0.13.0 | MIT OR Apache-2.0 |
 | itertools | 0.14.0 | MIT OR Apache-2.0 |
@@ -301,8 +328,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | kurbo | 0.13.1 | Apache-2.0 OR MIT |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 |
 | lebe | 0.5.3 | BSD-3-Clause |
-| libc | 0.2.186 | MIT OR Apache-2.0 |
-| libloading | 0.7.4 | ISC |
+| libc | 0.2.192 | MIT OR Apache-2.0 |
 | libloading | 0.8.9 | ISC |
 | libm | 0.2.16 | MIT |
 | libredox | 0.1.18 | MIT |
@@ -313,7 +339,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | litemap | 0.8.2 | Unicode-3.0 |
 | litrs | 1.0.1 | MIT OR Apache-2.0 |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 |
-| log | 0.4.33 | MIT OR Apache-2.0 |
+| log | 0.4.35 | MIT OR Apache-2.0 |
 | lsp-types | 0.97.0 | MIT |
 | lyon | 1.0.19 | MIT OR Apache-2.0 |
 | lyon_algorithms | 1.0.22 | MIT OR Apache-2.0 |
@@ -323,15 +349,14 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | mac | 0.1.1 | MIT OR Apache-2.0 |
 | mac-notification-sys | 0.6.15 | MIT OR Apache-2.0 |
 | mach2 | 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 |
-| malloc_buf | 0.0.6 | MIT |
 | markdown | 1.0.0 | MIT |
 | markup5ever | 0.12.1 | MIT OR Apache-2.0 |
 | markup5ever_rcdom | 0.3.0 | MIT OR Apache-2.0 |
+| maybe-owned | 0.3.4 | MIT OR Apache-2.0 |
 | md-5 | 0.10.6 | MIT OR Apache-2.0 |
 | memchr | 2.8.3 | Unlicense OR MIT |
 | memmap2 | 0.9.11 | MIT OR Apache-2.0 |
 | memoffset | 0.9.1 | MIT |
-| metal | 0.33.0 | MIT OR Apache-2.0 |
 | mime | 0.3.17 | MIT OR Apache-2.0 |
 | mime_guess | 2.0.5 | MIT |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
@@ -339,7 +364,8 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | mio | 1.2.1 | MIT |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
-| naga | 29.0.4 | MIT OR Apache-2.0 |
+| naga | 30.0.1 | MIT OR Apache-2.0 |
+| naga-types | 30.0.1 | MIT OR Apache-2.0 |
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | new_debug_unreachable | 1.0.6 | MIT |
 | nix | 0.31.3 | MIT |
@@ -358,10 +384,9 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | num-rational | 0.4.2 | MIT OR Apache-2.0 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
 | num_cpus | 1.17.0 | MIT OR Apache-2.0 |
-| objc | 0.2.7 | MIT |
 | objc-sys | 0.3.5 | MIT |
 | objc2 | 0.5.3 | MIT |
-| objc2 | 0.6.4 | MIT |
+| objc2 | 0.6.5 | MIT |
 | objc2-app-kit | 0.2.2 | MIT |
 | objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-cloud-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
@@ -378,9 +403,12 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | objc2-metal | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-security | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| objc2-ui-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-user-notifications | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | object | 0.40.0 | Apache-2.0 OR MIT |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
+| once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 |
 | oo7 | 0.6.0 | MIT |
 | open | 5.4.0 | MIT |
 | openssl-probe | 0.2.2 | MIT OR Apache-2.0 |
@@ -391,6 +419,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
 | paste | 1.0.15 | MIT OR Apache-2.0 |
+| pastey | 0.2.3 | MIT OR Apache-2.0 |
 | pathfinder_geometry | 0.5.1 | MIT OR Apache-2.0 |
 | pathfinder_simd | 0.5.6 | MIT OR Apache-2.0 |
 | pbkdf2 | 0.12.2 | MIT OR Apache-2.0 |
@@ -438,7 +467,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | quick-xml | 0.41.0 | MIT |
 | quote | 1.0.46 | MIT OR Apache-2.0 |
 | r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
-| r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
+| r-efi | 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | rand | 0.8.8 | MIT OR Apache-2.0 |
 | rand | 0.9.5 | MIT OR Apache-2.0 |
 | rand | 0.10.3 | MIT OR Apache-2.0 |
@@ -470,6 +499,8 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | resvg | 0.46.0 | Apache-2.0 OR MIT |
 | rgb | 0.8.53 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
+| rmcp | 3.11.0 | Apache-2.0 |
+| rmcp-macros | 3.11.0 | Apache-2.0 |
 | ropey | 2.0.0-beta.1 | MIT OR Apache-2.0 |
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 |
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 |
@@ -484,6 +515,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| rustix-linux-procfs | 0.1.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT |
 | rustls-native-certs | 0.8.5 | Apache-2.0 OR ISC OR MIT |
 | rustls-pemfile | 2.2.0 | Apache-2.0 OR ISC OR MIT |
@@ -504,13 +536,13 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | security-framework-sys | 2.17.0 | MIT OR Apache-2.0 |
 | self_cell | 1.3.0 | Apache-2.0 OR GPL-2.0-only |
 | semver | 1.0.28 | MIT OR Apache-2.0 |
-| serde | 1.0.229 | MIT OR Apache-2.0 |
+| serde | 1.0.230 | MIT OR Apache-2.0 |
 | serde-saphyr | 1.3.0 | MIT OR Apache-2.0 |
 | serde_bytes | 0.11.19 | MIT OR Apache-2.0 |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 |
 | serde_derive_internals | 0.29.1 | MIT OR Apache-2.0 |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | serde_repr | 0.1.20 | MIT OR Apache-2.0 |
 | serde_spanned | 0.6.9 | MIT OR Apache-2.0 |
 | serde_spanned | 1.1.1 | MIT OR Apache-2.0 |
@@ -521,7 +553,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | shellexpand | 3.1.2 | MIT OR Apache-2.0 |
 | shlex | 2.0.1 | MIT OR Apache-2.0 |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |
-| simd-adler32 | 0.3.9 | MIT |
+| simd-adler32 | 0.3.10 | MIT |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
 | similar | 2.7.0 | Apache-2.0 |
 | simplecss | 0.2.2 | Apache-2.0 OR MIT |
@@ -543,6 +575,7 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | strict-num | 0.1.1 | MIT |
 | string_cache | 0.8.9 | MIT OR Apache-2.0 |
 | string_cache_codegen | 0.5.4 | MIT OR Apache-2.0 |
+| strsim | 0.11.1 | MIT |
 | strum | 0.28.0 | MIT |
 | strum_macros | 0.28.0 | MIT |
 | subtle | 2.6.1 | BSD-3-Clause |
@@ -554,10 +587,11 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | syn | 3.0.0 | MIT OR Apache-2.0 |
 | sync_wrapper | 1.0.2 | Apache-2.0 |
 | synstructure | 0.13.2 | MIT |
+| synstructure | 0.14.0 | MIT |
 | sys-locale | 0.3.2 | MIT OR Apache-2.0 |
 | system-configuration | 0.6.1 | MIT OR Apache-2.0 |
 | system-configuration-sys | 0.6.0 | MIT OR Apache-2.0 |
-| taffy | 0.13.0 | MIT |
+| taffy | 0.15.0 | MIT |
 | tauri-winrt-notification | 0.8.1 | MIT OR Apache-2.0 |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 |
 | tendril | 0.4.3 | MIT OR Apache-2.0 |
@@ -571,10 +605,11 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | tiny-keccak | 2.0.2 | CC0-1.0 |
 | tiny-skia | 0.11.4 | BSD-3-Clause |
 | tiny-skia-path | 0.11.4 | BSD-3-Clause |
-| tinystr | 0.8.3 | Unicode-3.0 |
+| tinystr | 0.8.5 | Unicode-3.0 |
 | tinyvec | 1.12.0 | Zlib OR Apache-2.0 OR MIT |
 | tinyvec_macros | 0.1.1 | MIT OR Apache-2.0 OR Zlib |
-| tokio | 1.52.3 | MIT |
+| tokio | 1.54.2 | MIT |
+| tokio-macros | 2.7.2 | MIT |
 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 |
 | tokio-socks | 0.5.3 | MIT |
 | tokio-util | 0.7.18 | MIT |
@@ -595,9 +630,8 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | tracing-core | 0.1.36 | MIT |
 | triomphe | 0.1.17 | MIT OR Apache-2.0 |
 | try-lock | 0.2.5 | MIT |
-| ttf-parser | 0.24.1 | MIT OR Apache-2.0 |
 | ttf-parser | 0.25.1 | MIT OR Apache-2.0 |
-| typed-path | 0.12.3 | MIT OR Apache-2.0 |
+| typed-path | 0.13.0 | MIT OR Apache-2.0 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
 | uds_windows | 1.2.1 | MIT |
 | unarray | 0.1.4 | MIT OR Apache-2.0 |
@@ -605,21 +639,24 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
 | unicode-bidi-mirroring | 0.4.0 | MIT OR Apache-2.0 |
 | unicode-ccc | 0.4.0 | MIT OR Apache-2.0 |
+| unicode-general-category | 1.1.0 | Apache-2.0 |
 | unicode-id | 0.3.7 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-linebreak | 0.1.5 | Apache-2.0 |
+| unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-properties | 0.1.3 | MIT OR Apache-2.0 |
 | unicode-script | 0.5.8 | MIT OR Apache-2.0 |
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 |
 | unicode-vo | 0.1.0 | MIT OR Apache-2.0 |
 | unicode-width | 0.2.2 | MIT OR Apache-2.0 |
 | untrusted | 0.9.0 | ISC |
-| url | 2.5.8 | MIT OR Apache-2.0 |
+| url | 2.5.9 | MIT OR Apache-2.0 |
 | usvg | 0.45.1 | Apache-2.0 OR MIT |
 | usvg | 0.46.0 | Apache-2.0 OR MIT |
 | utf-8 | 0.7.6 | MIT OR Apache-2.0 |
 | utf8_iter | 1.0.4 | Apache-2.0 OR MIT |
-| uuid | 1.24.0 | Apache-2.0 OR MIT |
+| utf8parse | 0.2.2 | Apache-2.0 OR MIT |
+| uuid | 1.29.3 | Apache-2.0 OR MIT |
 | version_check | 0.9.5 | MIT OR Apache-2.0 |
 | vswhom | 0.1.0 | MIT |
 | vswhom-sys | 0.1.3 | MIT |
@@ -647,29 +684,25 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | web-sys | 0.3.106 | MIT OR Apache-2.0 |
 | web-time | 1.1.0 | MIT OR Apache-2.0 |
 | weezl | 0.1.12 | MIT OR Apache-2.0 |
-| wgpu | 29.0.4 | MIT OR Apache-2.0 |
-| wgpu-core | 29.0.4 | MIT OR Apache-2.0 |
-| wgpu-core-deps-apple | 29.0.4 | MIT OR Apache-2.0 |
-| wgpu-core-deps-emscripten | 29.0.4 | MIT OR Apache-2.0 |
-| wgpu-core-deps-wasm | 29.0.4 | MIT OR Apache-2.0 |
-| wgpu-core-deps-windows-linux-android | 29.0.4 | MIT OR Apache-2.0 |
-| wgpu-hal | 29.0.4 | MIT OR Apache-2.0 |
-| wgpu-naga-bridge | 29.0.4 | MIT OR Apache-2.0 |
-| wgpu-types | 29.0.4 | MIT OR Apache-2.0 |
+| wgpu | 30.0.1 | MIT OR Apache-2.0 |
+| wgpu-core | 30.0.1 | MIT OR Apache-2.0 |
+| wgpu-core-deps-apple | 30.0.1 | MIT OR Apache-2.0 |
+| wgpu-core-deps-emscripten | 30.0.1 | MIT OR Apache-2.0 |
+| wgpu-core-deps-wasm | 30.0.1 | MIT OR Apache-2.0 |
+| wgpu-core-deps-windows-linux-android | 30.0.1 | MIT OR Apache-2.0 |
+| wgpu-hal | 30.0.1 | MIT OR Apache-2.0 |
+| wgpu-naga-bridge | 30.0.1 | MIT OR Apache-2.0 |
+| wgpu-types | 30.0.1 | MIT OR Apache-2.0 |
 | which | 8.0.6 | MIT |
 | winapi | 0.3.9 | MIT OR Apache-2.0 |
 | winapi-i686-pc-windows-gnu | 0.4.0 | MIT OR Apache-2.0 |
 | winapi-util | 0.1.11 | Unlicense OR MIT |
 | winapi-x86_64-pc-windows-gnu | 0.4.0 | MIT OR Apache-2.0 |
 | windows | 0.58.0 | MIT OR Apache-2.0 |
-| windows | 0.61.3 | MIT OR Apache-2.0 |
 | windows | 0.62.2 | MIT OR Apache-2.0 |
-| windows-collections | 0.2.0 | MIT OR Apache-2.0 |
 | windows-collections | 0.3.2 | MIT OR Apache-2.0 |
 | windows-core | 0.58.0 | MIT OR Apache-2.0 |
-| windows-core | 0.61.2 | MIT OR Apache-2.0 |
 | windows-core | 0.62.2 | MIT OR Apache-2.0 |
-| windows-future | 0.2.1 | MIT OR Apache-2.0 |
 | windows-future | 0.3.2 | MIT OR Apache-2.0 |
 | windows-implement | 0.58.0 | MIT OR Apache-2.0 |
 | windows-implement | 0.60.2 | MIT OR Apache-2.0 |
@@ -677,7 +710,6 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | windows-interface | 0.59.3 | MIT OR Apache-2.0 |
 | windows-link | 0.1.3 | MIT OR Apache-2.0 |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 |
-| windows-numerics | 0.2.0 | MIT OR Apache-2.0 |
 | windows-numerics | 0.3.1 | MIT OR Apache-2.0 |
 | windows-registry | 0.4.0 | MIT OR Apache-2.0 |
 | windows-registry | 0.6.1 | MIT OR Apache-2.0 |
@@ -686,7 +718,6 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | windows-result | 0.4.1 | MIT OR Apache-2.0 |
 | windows-strings | 0.1.0 | MIT OR Apache-2.0 |
 | windows-strings | 0.3.1 | MIT OR Apache-2.0 |
-| windows-strings | 0.4.2 | MIT OR Apache-2.0 |
 | windows-strings | 0.5.1 | MIT OR Apache-2.0 |
 | windows-sys | 0.48.0 | MIT OR Apache-2.0 |
 | windows-sys | 0.52.0 | MIT OR Apache-2.0 |
@@ -695,7 +726,6 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | windows-targets | 0.48.5 | MIT OR Apache-2.0 |
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 |
 | windows-targets | 0.53.5 | MIT OR Apache-2.0 |
-| windows-threading | 0.1.0 | MIT OR Apache-2.0 |
 | windows-threading | 0.2.1 | MIT OR Apache-2.0 |
 | windows-version | 0.1.7 | MIT OR Apache-2.0 |
 | windows_aarch64_gnullvm | 0.48.5 | MIT OR Apache-2.0 |
@@ -724,9 +754,10 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | winnow | 0.7.15 | MIT |
 | winnow | 1.0.3 | MIT |
 | winreg | 0.55.0 | MIT |
+| winx | 0.36.4 | Apache-2.0 WITH LLVM-exception |
 | wio | 0.2.2 | MIT OR Apache-2.0 |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| writeable | 0.6.3 | Unicode-3.0 |
+| writeable | 0.6.4 | Unicode-3.0 |
 | x11rb | 0.13.2 | MIT OR Apache-2.0 |
 | x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 |
 | xcursor | 0.3.11 | MIT |
@@ -739,8 +770,8 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | xmlwriter | 0.1.0 | MIT |
 | yazi | 0.2.1 | Apache-2.0 OR MIT |
 | yeslogic-fontconfig-sys | 6.0.1 | MIT |
-| yoke | 0.8.3 | Unicode-3.0 |
-| yoke-derive | 0.8.2 | Unicode-3.0 |
+| yoke | 0.8.4 | Unicode-3.0 |
+| yoke-derive | 0.8.4 | Unicode-3.0 |
 | zbus | 5.19.0 | MIT |
 | zbus-lockstep | 0.5.2 | MIT |
 | zbus-lockstep-macros | 0.5.2 | MIT |
@@ -757,13 +788,12 @@ cargo about generate about.hbs -o THIRD_PARTY.md
 | zerofrom-derive | 0.1.7 | Unicode-3.0 |
 | zeroize | 1.9.1 | Apache-2.0 OR MIT |
 | zeroize_derive | 1.5.0 | Apache-2.0 OR MIT |
-| zerotrie | 0.2.4 | Unicode-3.0 |
-| zerovec | 0.11.6 | Unicode-3.0 |
-| zerovec-derive | 0.11.3 | Unicode-3.0 |
-| zip | 9.0.4 | MIT |
-| zlib-rs | 0.6.6 | Zlib |
+| zerotrie | 0.2.5 | Unicode-3.0 |
+| zerovec | 0.11.9 | Unicode-3.0 |
+| zerovec-derive | 0.11.7 | Unicode-3.0 |
+| zip | 9.9.0 | MIT |
+| zlib-rs | 0.6.8 | Zlib |
 | zmij | 1.0.21 | MIT |
-| zopfli | 0.8.3 | Apache-2.0 |
 | zune-core | 0.4.12 | MIT OR Apache-2.0 OR Zlib |
 | zune-core | 0.5.1 | MIT OR Apache-2.0 OR Zlib |
 | zune-inflate | 0.2.54 | MIT OR Apache-2.0 OR Zlib |

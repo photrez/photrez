@@ -4,6 +4,20 @@
 use super::*;
 use gpui_kit::test::TestWindowExt as _;
 
+#[test]
+fn secondary_chords_resolve_to_command_on_macos_and_control_elsewhere() {
+    let mac = gpui_kit::Keystroke::parse_with_os("secondary-n", gpui_kit::OperatingSystem::Mac)
+        .expect("secondary chord parses");
+    assert!(mac.modifiers.platform, "macOS binds Command");
+    assert!(!mac.modifiers.control);
+
+    let windows =
+        gpui_kit::Keystroke::parse_with_os("secondary-n", gpui_kit::OperatingSystem::Windows)
+            .expect("secondary chord parses");
+    assert!(windows.modifiers.control, "Windows binds Control");
+    assert!(!windows.modifiers.platform);
+}
+
 /// Tabs until the named element reports keyboard focus. A numeric row with no
 /// tab stop never enters the traversal, so the caller's assertion names the row
 /// that stayed out.
