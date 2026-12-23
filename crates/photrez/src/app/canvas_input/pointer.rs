@@ -1011,7 +1011,8 @@ impl App {
         modifiers: gpui_kit::Modifiers,
         cx: &mut Context<Self>,
     ) {
-        let modify = modifiers.shift || modifiers.control;
+        let modify = modifiers.shift
+            || crate::input_policy::secondary(&modifiers, cfg!(target_os = "macos"));
         let modify_changed = self.pointer_modify != modify;
         let shape_changed = self
             .pending_gesture
