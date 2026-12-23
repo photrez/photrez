@@ -12,7 +12,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, FontWeight, Hsla, TestSupportExt, div, px, relative};
+use gpui_kit::{Div, FontWeight, TestSupportExt, div, px, relative};
 
 /// InspectorDock's width: 272px.
 #[expect(
@@ -29,7 +29,7 @@ const PANEL_W: f32 = 272.0;
 const PANEL_H: f32 = 712.0;
 
 /// 12px: each section's horizontal inset, the first ink pixel at crop x=12.
-const PAD_X: f32 = 12.0;
+const PAD_X: f32 = 14.0;
 
 /// 10px — the inset around each section's content.
 const PAD_Y: f32 = 10.0;
@@ -112,42 +112,6 @@ const CHEVRON: f32 = 16.0;
 /// icon.
 const RESET: f32 = 20.0;
 const RESET_ICON: f32 = 14.0;
-
-// Coming-soon icons use raw Tailwind colors, not editor tokens.
-
-/// The HSL Color section icon's blue — measured core: `#00bcff`.
-const SKY_400: Hsla = Hsla {
-    h: 0.543791,
-    s: 1.0,
-    l: 0.5,
-    a: 1.0,
-};
-
-/// The Detail section icon's lighter blue — measured core: `#74d4ff`.
-const SKY_300: Hsla = Hsla {
-    h: 0.551559,
-    s: 1.0,
-    l: 0.727451,
-    a: 1.0,
-};
-
-/// The Color Grading icon's amber — measured core: `#fcb701` (within anti-aliasing
-/// tolerance).
-const AMBER_400: Hsla = Hsla {
-    h: 0.120915,
-    s: 1.0,
-    l: 0.5,
-    a: 1.0,
-};
-
-/// The Lens Corrections icon's green — measured core: `#01d291` (within anti-aliasing
-/// tolerance).
-const EMERALD_400: Hsla = Hsla {
-    h: 0.448113,
-    s: 1.0,
-    l: 0.415686,
-    a: 1.0,
-};
 
 /// Formats an adjustment the way the value box shows it.
 pub fn format_display_value(value: i32) -> String {
@@ -266,7 +230,7 @@ pub fn render(
                     .child(coming_soon_section(
                         "adj-hsl-color",
                         icons::with_stroke(icons::PALETTE, 1.75),
-                        SKY_400,
+                        color::TEXT_DIM,
                         &t("adjustments.hslColor"),
                         is_open("adj-hsl-color"),
                         cx,
@@ -274,7 +238,7 @@ pub fn render(
                     .child(coming_soon_section(
                         "adj-color-grading",
                         icons::with_stroke(icons::SWATCH, 1.75),
-                        AMBER_400,
+                        color::TEXT_DIM,
                         &t("adjustments.colorGrading"),
                         is_open("adj-color-grading"),
                         cx,
@@ -282,7 +246,7 @@ pub fn render(
                     .child(coming_soon_section(
                         "adj-detail",
                         icons::with_stroke(icons::SPARKLES, 1.75),
-                        SKY_300,
+                        color::TEXT_DIM,
                         &t("adjustments.detail"),
                         is_open("adj-detail"),
                         cx,
@@ -290,7 +254,7 @@ pub fn render(
                     .child(coming_soon_section(
                         "adj-lens-corrections",
                         icons::with_stroke(icons::APERTURE, 1.75),
-                        EMERALD_400,
+                        color::TEXT_DIM,
                         &t("adjustments.lensCorrections"),
                         is_open("adj-lens-corrections"),
                         cx,

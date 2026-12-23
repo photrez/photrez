@@ -173,35 +173,18 @@ pub(super) fn export_body(
 
     if format == ExportFormat::Jpeg {
         let percent = f32::from(quality.clamp(1, 100)) / 100.0;
-        let track = div().w_full().h(px(14.0)).flex().items_center().child(
+        let track =
             div()
-                .relative()
                 .w_full()
-                .h(px(4.0))
-                .rounded(px(2.0))
-                .bg(color::BORDER)
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .h(px(4.0))
-                        .w(relative(percent))
-                        .rounded(px(2.0))
-                        .bg(color::ACCENT),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(-4.0))
-                        .left(relative(percent))
-                        .ml(px(-6.0))
-                        .w(px(12.0))
-                        .h(px(12.0))
-                        .rounded_full()
-                        .bg(color::ACCENT),
-                ),
-        );
+                .h(px(14.0))
+                .flex()
+                .items_center()
+                .child(crate::components::ui::slider(
+                    percent * 100.0,
+                    None,
+                    crate::components::ui::SliderKind::Default,
+                    true,
+                ));
         let (bounds, capture, focus) = {
             let s = state.read(cx);
             (

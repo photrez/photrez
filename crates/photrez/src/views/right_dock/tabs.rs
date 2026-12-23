@@ -163,6 +163,8 @@ fn tab_button(
             .font_family(ui::FONT_UI)
             .font_weight(FontWeight(500.))
             .text_color(if active { color::TEXT } else { color::TEXT_DIM })
+            // The label paints its own text colour, so the hover must sit here.
+            .when(!active, |label| label.hover(|s| s.text_color(color::TEXT)))
             .child(label),
     );
     if active {

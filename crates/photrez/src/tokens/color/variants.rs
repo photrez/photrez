@@ -247,23 +247,6 @@ pub const ZINC_300: Hsla = Hsla {
     a: 1.0,
 };
 
-/// Pink - the start of the `saturation` fill, paired with
-/// [`ROSE_500`].
-pub const PINK_500: Hsla = Hsla {
-    h: 0.917683,
-    s: 0.811881,
-    l: 0.603922,
-    a: 1.0,
-};
-
-/// Rose - the end of the `saturation` fill.
-pub const ROSE_500: Hsla = Hsla {
-    h: 0.971455,
-    s: 0.891626,
-    l: 0.601961,
-    a: 1.0,
-};
-
 /// Text at 55% - the `Slider` fill when `accent={false}`:
 /// [`TEXT`] at 55% alpha.
 pub const TEXT_55: Hsla = Hsla {

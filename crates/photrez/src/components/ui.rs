@@ -85,6 +85,26 @@ pub fn inset_well() -> gpui_kit::BoxShadow {
         .inset()
 }
 
+/// The one floating-popover shadow: menus, dropdowns and popovers.
+pub fn shadow_popover() -> Vec<gpui_kit::BoxShadow> {
+    vec![
+        gpui_kit::BoxShadow::new(px(0.), px(8.), gpui_kit::hsla(0.0, 0.0, 0.0, 0.45))
+            .blur_radius(px(20.)),
+        gpui_kit::BoxShadow::new(px(0.), px(2.), gpui_kit::hsla(0.0, 0.0, 0.0, 0.28))
+            .blur_radius(px(6.)),
+    ]
+}
+
+/// The one modal-dialog shadow, heavier than [`shadow_popover`].
+pub fn shadow_dialog() -> Vec<gpui_kit::BoxShadow> {
+    vec![
+        gpui_kit::BoxShadow::new(px(0.), px(16.), gpui_kit::hsla(0.0, 0.0, 0.0, 0.5))
+            .blur_radius(px(40.)),
+        gpui_kit::BoxShadow::new(px(0.), px(4.), gpui_kit::hsla(0.0, 0.0, 0.0, 0.3))
+            .blur_radius(px(12.)),
+    ]
+}
+
 /// The 28px dialog field well, one step deeper than [`inset_well`].
 pub fn field_well() -> gpui_kit::BoxShadow {
     gpui_kit::BoxShadow::new(px(0.), px(1.), gpui_kit::hsla(0.0, 0.0, 0.0, 0.35))
@@ -379,6 +399,29 @@ mod tests {
         assert_eq!((accent.offset.x, accent.offset.y), (px(0.), px(1.)));
         assert_eq!(accent.blur_radius, px(2.));
         assert_eq!(accent.color, crate::tokens::color::ACCENT_15);
+    }
+
+    /// The one popover shadow is the spec's two layers, not a per-module guess.
+    #[test]
+    fn the_popover_shadow_is_the_shared_two_layer_spec() {
+        use gpui_kit::{hsla, px};
+
+        let popover = super::shadow_popover();
+        assert_eq!(popover.len(), 2);
+        assert_eq!(popover[0].color, hsla(0.0, 0.0, 0.0, 0.45));
+        assert_eq!(popover[0].blur_radius, px(20.));
+        assert_eq!(popover[0].offset.y, px(8.));
+        assert!(
+            !popover[0].inset,
+            "a floating panel's shadow sits outside it"
+        );
+
+        let dialog = super::shadow_dialog();
+        assert_eq!(dialog.len(), 2);
+        assert!(
+            dialog[0].blur_radius > popover[0].blur_radius,
+            "the modal lift is heavier than a popover's"
+        );
     }
 
     /// An inset ring is a 1px spread shadow with no offset or blur, drawn

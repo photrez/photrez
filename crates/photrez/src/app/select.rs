@@ -17,6 +17,7 @@ pub(crate) struct OpenPanelsAtPress {
     crop_unit: bool,
     color_picker: bool,
     rename: bool,
+    layers_opacity: bool,
 }
 
 impl OpenPanelsAtPress {
@@ -30,6 +31,7 @@ impl OpenPanelsAtPress {
             crop_unit: state.crop.unit_open,
             color_picker: state.color_picker.is_some(),
             rename: state.rename_layer.is_some(),
+            layers_opacity: state.layers_opacity_open,
         }
     }
 
@@ -118,6 +120,51 @@ impl App {
         cx.notify();
     }
 
+    /// Escape closes the Layers opacity popover from any focused descendant.
+    pub(crate) fn workspace_escape_popovers(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key != "escape" || !self.state.read(cx).layers_opacity_open {
+            return;
+        }
+        self.finish_slider_drag_if_any(cx);
+        self.state
+            .update(cx, |state, _| state.layers_opacity_open = false);
+        cx.notify();
+    }
+
+    /// The Layers header's opacity popover, exclusive with other floating panels.
+    pub(crate) fn toggle_layers_opacity(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.state.read(cx).layers_opacity_open;
+        self.commit_num_field(cx);
+        if open {
+            self.finish_slider_drag_if_any(cx);
+        }
+        self.state.update(cx, |state, _| {
+            state.layers_opacity_open = !open;
+            if state.layers_opacity_open {
+                state.open_select = None;
+                state.more_open = false;
+            }
+        });
+        // Focus the track so Escape and the arrow keys work without a second click.
+        if !open
+            && let Some(handle) = self
+                .state
+                .read(cx)
+                .slider_focus_for(crate::state::SliderTarget::LayersHeaderOpacity)
+        {
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
     /// The dialog-field variant: same toggle without the canvas focus handoff,
     /// which would pull focus out of the dialog's own trap.
     pub(crate) fn toggle_select_stay(
@@ -182,7 +229,7 @@ impl App {
         let Some(pressed) = self.panels_at_press.take() else {
             return;
         };
-        let (select, more, stroke, text_stroke, ratio, unit) = {
+        let (select, more, stroke, text_stroke, ratio, unit, layers_opacity) = {
             let state = self.state.read(cx);
             let outside = |bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>| {
                 !bounds.is_some_and(|bounds| bounds.contains(&position))
@@ -202,6 +249,9 @@ impl App {
                     && state.crop.ratio_open
                     && outside(state.bounds.crop_ratio.get()),
                 pressed.crop_unit && state.crop.unit_open && outside(state.bounds.crop_unit.get()),
+                pressed.layers_opacity
+                    && state.layers_opacity_open
+                    && outside(state.bounds.layers_opacity_panel.get()),
             )
         };
         if select {
@@ -226,6 +276,12 @@ impl App {
                     state.crop.unit_open = false;
                 }
             });
+            cx.notify();
+        }
+        if layers_opacity {
+            self.finish_slider_drag_if_any(cx);
+            self.state
+                .update(cx, |state, _| state.layers_opacity_open = false);
             cx.notify();
         }
     }

@@ -108,7 +108,10 @@ fn the_properties_opacity_row_follows_the_layer(cx: &mut gpui_kit::TestAppContex
             "the panel carries its opacity readout"
         );
 
-        content.update(cx, |app, cx| app.adjust_selected_opacity(-0.4, cx));
+        content.update(cx, |app, cx| {
+            app.set_selected_layer_opacity(0.6, cx)
+                .expect("the fixture layer accepts an opacity write");
+        });
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).layer_opacity,
@@ -703,9 +706,9 @@ fn properties_panel_scrolls_under_the_wheel(cx: &mut gpui_kit::TestAppContext) {
     .expect("test window remains open");
 }
 
-/// The Layers panel's opacity step refuses a locked layer, like its slider.
+/// The Layers panel's opacity trigger refuses a locked layer, like its slider.
 #[gpui_kit::test]
-fn the_opacity_step_refuses_a_locked_layer(cx: &mut gpui_kit::TestAppContext) {
+fn the_opacity_trigger_refuses_a_locked_layer(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
@@ -716,7 +719,7 @@ fn the_opacity_step_refuses_a_locked_layer(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         let before = content.read(cx).state_for_test().read(cx).layer_opacity;
         let cursor = super::canvas_input::history_cursor(&content, cx);
-        window.click("layer-opacity-inc", cx);
+        window.click("layer-opacity-trigger", cx);
         window.render_frame(cx);
         assert_eq!(
             content.read(cx).state_for_test().read(cx).layer_opacity,

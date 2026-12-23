@@ -154,7 +154,7 @@ fn inspector_dock(
     };
     dock.child(tab_bar(
         active,
-        &["properties", "adjustments", "presets"],
+        &["properties", "adjustments"],
         write_inspector_tab,
         state,
         cx,

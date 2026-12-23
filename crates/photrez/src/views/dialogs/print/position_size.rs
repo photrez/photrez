@@ -72,7 +72,7 @@ pub(super) fn position_size(
                     120.0,
                     cx,
                 ),
-                Default::default(),
+                state.read(cx).bounds.print_select_panel.clone(),
             ),
         ));
     }
@@ -102,7 +102,11 @@ pub(super) fn position_size(
                 .gap(px(6.0))
                 .child(
                     Icon::default()
-                        .data(icons::CHEVRON_DOWN)
+                        .data(if position_open {
+                            icons::CHEVRON_DOWN
+                        } else {
+                            icons::CHEVRON_RIGHT
+                        })
                         .size(px(10.0))
                         .text_color(color::TEXT_DIM),
                 )
@@ -192,7 +196,7 @@ pub(super) fn position_size(
                         report,
                         cx,
                     ),
-                    Default::default(),
+                    state.read(cx).bounds.print_select_panel.clone(),
                 ),
             ));
         }
@@ -272,35 +276,19 @@ pub(super) fn position_size(
                 }),
         );
 
-        let track = div().w_full().h(px(14.0)).flex().items_center().child(
+        let percent = ((scale - 10) as f32 / 390.0) * 100.0;
+        let track =
             div()
-                .relative()
                 .w_full()
-                .h(px(4.0))
-                .rounded(px(2.0))
-                .bg(color::BORDER)
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .h(px(4.0))
-                        .w(relative(((scale - 10) as f32) / 390.0))
-                        .rounded(px(2.0))
-                        .bg(color::ACCENT),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(-4.0))
-                        .left(relative(((scale - 10) as f32) / 390.0))
-                        .ml(px(-6.0))
-                        .w(px(12.0))
-                        .h(px(12.0))
-                        .rounded_full()
-                        .bg(color::ACCENT),
-                ),
-        );
+                .h(px(14.0))
+                .flex()
+                .items_center()
+                .child(crate::components::ui::slider(
+                    percent,
+                    None,
+                    crate::components::ui::SliderKind::Default,
+                    true,
+                ));
         // The surface focuses this wrapper on a click; arrows step one percent
         // across the same 10..=400 range and clear Scale to Fit.
         let mut scale_track = div()
@@ -371,9 +359,11 @@ pub(super) fn position_size(
         // a longer number than the row can display.
         let width_typed = (to_unit(width_mm, &unit) * 10.0).round() / 10.0;
         let height_typed = (to_unit(height_mm, &unit) * 10.0).round() / 10.0;
+        let width_label = String::from(t!("common.width"));
+        let height_label = String::from(t!("common.height"));
         let width_box = num_box(
             "print-width",
-            "Width", // i18n-exempt: copy not in catalog
+            &width_label,
             68.0,
             format!("{width_typed:.1}"),
             super::widgets::NumFieldEdit {
@@ -387,7 +377,7 @@ pub(super) fn position_size(
         );
         let height_box = num_box(
             "print-height",
-            "Height", // i18n-exempt: copy not in catalog
+            &height_label,
             68.0,
             format!("{height_typed:.1}"),
             super::widgets::NumFieldEdit {
@@ -410,7 +400,7 @@ pub(super) fn position_size(
                         .w(px(42.0))
                         .text_size(px(11.0))
                         .text_color(color::TEXT_DIM)
-                        .child("Width"), // i18n-exempt: copy not in catalog
+                        .child(width_label.clone()),
                 )
                 .child(width_box)
                 .child(
@@ -424,7 +414,7 @@ pub(super) fn position_size(
                     div()
                         .text_size(px(11.0))
                         .text_color(color::TEXT_DIM)
-                        .child("Height"), // i18n-exempt: copy not in catalog
+                        .child(height_label.clone()),
                 )
                 .child(height_box)
                 .child(

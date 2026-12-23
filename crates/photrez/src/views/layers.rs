@@ -5,6 +5,7 @@ use crate::icons;
 use crate::state::{AppState, LayerRow};
 use crate::tokens::color;
 use crate::views::option_bar::controls::{floating_options_panel, tooltip};
+use crate::views::option_bar::slider_surface::BarSliderSurface;
 
 use photrez_core::protocol::LockKind;
 
@@ -48,6 +49,9 @@ const CHECKER_MEAN: Hsla = Hsla {
 
 const R4: f32 = 4.0;
 const R3: f32 = 3.0;
+
+/// The Opacity trigger's height, matching the blend select's inner control.
+const OPACITY_TRIGGER_H: f32 = 24.0;
 
 const SELECT_TEXT: f32 = 11.0;
 
@@ -142,14 +146,22 @@ pub(crate) fn disabled_row_opacity() -> f32 {
 }
 
 fn blend_header(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
-    let (blend, opacity, active_document) = {
+    let (blend, opacity, active_document, selected_locked) = {
         let s = state.read(cx);
+        let selected_locked = s
+            .layers
+            .iter()
+            .zip(s.layer_flags.iter())
+            .find(|(row, _)| row.id == s.selected_layer && s.selected_layers.contains(&row.id))
+            .is_some_and(|(_, flags)| flags.locked);
         (
             s.layer_blend.clone(),
             s.layer_opacity,
             !s.layers.is_empty() && !s.selected_layers.is_empty(),
+            selected_locked,
         )
     };
+    let editable = active_document && !selected_locked;
     let mut row = h_flex()
         .w_full()
         .flex_shrink_0()
@@ -158,79 +170,190 @@ fn blend_header(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div 
         .px(px(PAD_X))
         .pt(px(PAD_T))
         .child(blend_select(blend, active_document, state, cx))
-        .child(
-            h_flex()
-                .ml_auto()
-                .items_center()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(TEXT_12))
-                        .font_family(ui::FONT_UI)
-                        .text_color(color::TEXT_DIM)
-                        .child(t("tools.options.opacity")),
-                )
-                .child(opacity_button(
-                    "layer-opacity-dec",
-                    "-",
-                    active_document,
-                    cx,
-                    -0.1,
-                ))
-                .child(
-                    div()
-                        .id("layer-opacity-value")
-                        .test_support()
-                        .text_size(px(TEXT_12))
-                        .font_family(ui::FONT_UI)
-                        .font_weight(FontWeight(500.))
-                        .text_color(color::TEXT)
-                        .child(format!("{:.0}%", opacity * 100.0)),
-                )
-                .child(opacity_button(
-                    "layer-opacity-inc",
-                    "+",
-                    active_document,
-                    cx,
-                    0.1,
-                )),
-        );
+        .child(opacity_control(opacity, editable, state, cx));
     if !active_document {
         row = row.opacity(disabled_row_opacity());
     }
     row
 }
 
-fn opacity_button(
-    id: &'static str,
-    label: &'static str,
-    enabled: bool,
+/// The `Opacity 100% ▾` trigger and its right-aligned floating slider popover.
+fn opacity_control(
+    opacity: f64,
+    editable: bool,
+    state: &Entity<AppState>,
     cx: &Context<crate::app::App>,
-    delta: f64,
 ) -> impl IntoElement {
-    let mut button = div()
-        .id(id)
+    let open = state.read(cx).layers_opacity_open;
+    let percent = (opacity * 100.0).round() as i32;
+    let mut trigger = h_flex()
+        .id("layer-opacity-trigger")
         .test_support()
-        .w(px(16.0))
-        .h(px(16.0))
+        .h(px(OPACITY_TRIGGER_H))
+        .items_center()
+        .gap(px(4.0))
+        .px(px(6.0))
+        .rounded(px(R4))
+        .text_size(px(TEXT_12))
+        .font_family(ui::FONT_UI)
+        .text_color(color::TEXT_DIM);
+    if editable {
+        trigger = trigger
+            .hover(|style| style.bg(ui::HOVER_FILL).text_color(color::TEXT))
+            .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                app.toggle_layers_opacity(window, cx);
+            }));
+    }
+    trigger = trigger
+        .child(t("tools.options.opacity").to_string())
+        .child(
+            // Fixed width keeps a shrinking percentage from sliding the popover mid-drag.
+            div()
+                .w(px(32.0))
+                .flex_none()
+                .text_right()
+                .font_family(ui::FONT_MONO)
+                .text_color(color::TEXT)
+                .child(format!("{percent}%")),
+        )
+        .child(
+            Icon::default()
+                .data(icons::CHEVRON_DOWN)
+                .size(px(10.0))
+                .text_color(color::FIELD_CAPTION),
+        );
+    let mut wrapper = div().relative().ml_auto().child(trigger);
+    if editable && open {
+        wrapper = wrapper.child(gpui_kit::deferred(
+            crate::views::option_bar::SelectPanelSurface::new(
+                opacity_popover(opacity, state, cx),
+                state.read(cx).bounds.layers_opacity_panel.clone(),
+            ),
+        ));
+    }
+    wrapper
+}
+
+fn opacity_popover(
+    opacity: f64,
+    state: &Entity<AppState>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let percent = (opacity * 100.0).round() as f32;
+    let (bounds, capture, focus) = {
+        let s = state.read(cx);
+        (
+            s.bounds.layers_opacity_slider.clone(),
+            s.bounds.slider_capture.clone(),
+            s.slider_focus_for(crate::state::SliderTarget::LayersHeaderOpacity),
+        )
+    };
+    let editing = state
+        .read(cx)
+        .num_field
+        .clone()
+        .filter(|field| field.id == "layers-opacity")
+        .map(|field| field.buffer);
+    let badge_text = match editing {
+        Some(buffer) if buffer.is_empty() => "|".to_string(),
+        Some(buffer) => format!("{buffer}|"),
+        None => format!("{percent:.0}"),
+    };
+    let badge_focus = state.read(cx).num_field_focus_for("layers-opacity");
+    let mut badge = div()
+        .id("layer-opacity-value")
+        .test_support()
+        .h(px(18.0))
+        .px(px(4.0))
         .flex()
         .items_center()
-        .justify_center()
-        .rounded(px(3.0))
-        .border_1()
-        .border_color(color::BORDER)
-        .text_size(px(10.0))
-        .text_color(color::TEXT_DIM);
-    if enabled {
-        button = button
-            .hover(|style| style.text_color(color::TEXT))
-            .on_click(
-                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                    app.adjust_selected_opacity(delta, cx);
-                }),
-            );
+        .rounded(px(R3))
+        .font_family(ui::FONT_MONO)
+        .text_size(px(11.0))
+        .text_color(color::TEXT)
+        .cursor(gpui_kit::CursorStyle::IBeam)
+        .hover(|style| style.bg(ui::HOVER_FILL))
+        .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
+            cx.stop_propagation();
+            let value = (app.state.read(cx).layer_opacity * 100.0).round();
+            app.begin_num_field("layers-opacity", value, window, cx);
+        }))
+        .child(badge_text);
+    if let Some(handle) = badge_focus {
+        badge = ui::tabbable_focus(badge, &handle).on_key_down(cx.listener(
+            |app, event: &gpui_kit::KeyDownEvent, window, cx| {
+                app.num_field_key_in_row(
+                    "layers-opacity",
+                    event,
+                    window,
+                    |app, window, cx| {
+                        let value = (app.state.read(cx).layer_opacity * 100.0).round();
+                        app.begin_num_field("layers-opacity", value, window, cx);
+                    },
+                    cx,
+                );
+            },
+        ));
     }
-    button.child(label)
+    let track = div()
+        .id("layer-opacity-slider")
+        .test_support()
+        .w_full()
+        .h(px(18.0))
+        .aria_label(t("tools.options.opacity").to_string());
+    let track = crate::views::option_bar::slider_surface::track_focus_and_keys(
+        track,
+        &focus,
+        crate::state::SliderTarget::LayersHeaderOpacity,
+        cx,
+    );
+    let track = track.child(BarSliderSurface::new(
+        ui::slider(percent, None, ui::SliderKind::Alpha, true),
+        cx.entity().downgrade(),
+        crate::state::SliderTarget::LayersHeaderOpacity,
+        bounds,
+        capture,
+        focus,
+    ));
+    v_flex()
+        .id("layer-opacity-popover")
+        .test_support()
+        .absolute()
+        .top(px(OPACITY_TRIGGER_H + 4.0))
+        .right(px(0.0))
+        .w(px(188.0))
+        .p(px(10.0))
+        .gap(px(8.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(color::FIELD_BORDER)
+        .bg(color::PANEL)
+        .occlude()
+        .shadow(ui::shadow_popover())
+        .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(color::TEXT_DIM)
+                        .child(t("tools.options.opacity").to_string()),
+                )
+                .child(
+                    h_flex().items_center().gap(px(2.0)).child(badge).child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_family(ui::FONT_MONO)
+                            .text_color(color::TEXT_DIM)
+                            .child("%"),
+                    ),
+                ),
+        )
+        .child(track)
 }
 
 /// Enabled controls open the shared dropdown; disabled controls keep their chrome but do not accept clicks.

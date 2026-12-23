@@ -180,10 +180,9 @@ fn dock_tabs_click_update_selected_tab(cx: &mut TestAppContext) {
         });
         window.render_frame(cx);
 
-        // InspectorDock: Adjustments -> Presets -> Properties.
+        // InspectorDock: Adjustments -> Properties.
         let inspector_clicks = [
             ("adjustments", InspectorTab::Adjustments),
-            ("presets", InspectorTab::Presets),
             ("properties", InspectorTab::Properties),
         ];
         for (id, expected) in inspector_clicks {
@@ -489,18 +488,13 @@ fn dock_tab_clicks_mount_only_selected_panel(cx: &mut TestAppContext) {
                 InspectorTab::Adjustments,
                 "inspector-body-adjustments",
             ),
-            ("presets", InspectorTab::Presets, "inspector-body-presets"),
             (
                 "properties",
                 InspectorTab::Properties,
                 "inspector-body-properties",
             ),
         ];
-        let inspector_bodies = [
-            "inspector-body-properties",
-            "inspector-body-adjustments",
-            "inspector-body-presets",
-        ];
+        let inspector_bodies = ["inspector-body-properties", "inspector-body-adjustments"];
         for (tab_id, expected, body_id) in inspector_clicks {
             window.click(tab_id, cx);
             window.render_frame(cx);

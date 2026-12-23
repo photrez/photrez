@@ -57,8 +57,8 @@ pub fn slider(percent: f32, value: Option<f32>, kind: SliderKind, accent: bool) 
         SliderKind::BrushHardness => {
             track = track.bg(linear_gradient(
                 90.0,
-                linear_color_stop(color::ACCENT.opacity(0.15), 0.0),
-                linear_color_stop(color::ACCENT, 1.0),
+                linear_color_stop(color::ACCENT.opacity(0.10), 0.0),
+                linear_color_stop(color::ACCENT.opacity(0.55), 1.0),
             ));
         }
         SliderKind::BrushSize => {
@@ -86,21 +86,7 @@ pub fn slider(percent: f32, value: Option<f32>, kind: SliderKind, accent: bool) 
             let fill: Background = match kind {
                 SliderKind::Brightness => color::ZINC_100.into(),
                 SliderKind::Contrast => color::ZINC_300.into(),
-                SliderKind::Straighten => color::ACCENT.into(),
-                // Pink to rose — a two-stop
-                // gradient, which `linear_gradient` happens to support
-                // natively, so it is not split like the wider track fills are.
-                _ => linear_gradient(
-                    90.0,
-                    linear_color_stop(color::PINK_500, 0.0),
-                    linear_color_stop(color::ROSE_500, 1.0),
-                ),
-            };
-            let glow = match kind {
-                SliderKind::Brightness => hsla(0.0, 0.0, 1.0, 0.45),
-                SliderKind::Contrast => hsla(0.666667, 0.048780, 0.839216, 0.35),
-                SliderKind::Straighten => hsla(0.0553, 0.8145, 0.4863, 0.45),
-                _ => hsla(0.971455, 0.891626, 0.601961, 0.45),
+                _ => color::ACCENT.into(),
             };
 
             track = track.child(
@@ -111,10 +97,7 @@ pub fn slider(percent: f32, value: Option<f32>, kind: SliderKind, accent: bool) 
                     .top(px(0.))
                     .bottom(px(0.))
                     .rounded_full()
-                    .bg(fill)
-                    .shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), glow).blur_radius(px(8.)),
-                    ]),
+                    .bg(fill),
             );
             // The neutral centre tick — a 1px white bar at 45%, centred. The
             // `_PCT` matters: `WHITE_45` is 4.5% and this is 45%.
@@ -128,24 +111,22 @@ pub fn slider(percent: f32, value: Option<f32>, kind: SliderKind, accent: bool) 
                     .bg(color::WHITE_45_PCT),
             );
         }
-    } else if kind != SliderKind::Alpha
-        && kind != SliderKind::BrushHardness
-        && kind != SliderKind::BrushSize
-    {
-        track = track.child(
-            div()
-                .absolute()
-                .left(px(0.))
-                .top(px(0.))
-                .bottom(px(0.))
-                .w(relative(percent / 100.0))
-                .rounded_full()
-                .bg(if accent {
-                    color::ACCENT
-                } else {
-                    color::TEXT_55
-                }),
-        );
+    } else if kind != SliderKind::Alpha && kind != SliderKind::BrushHardness {
+        let mut fill = div()
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .bottom(px(0.))
+            .w(relative(percent / 100.0))
+            .bg(if accent {
+                color::ACCENT
+            } else {
+                color::TEXT_55
+            });
+        if kind != SliderKind::BrushSize {
+            fill = fill.rounded_full();
+        }
+        track = track.child(fill);
     }
 
     // A 12px dot centred on the fill edge: GPUI has no

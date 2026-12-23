@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::Hsla;
 use rust_i18n::t;
 
 /// Section-header row: 16px icon box,
@@ -274,8 +275,8 @@ fn slider_row(
         crate::views::option_bar::slider_surface::track_focus_and_keys(track, &focus, target, cx);
     let track = track.child(
         BarSliderSurface::new(
-            // Centre-origin: no fill, the centre tick and thumb.
-            ui::slider(percent, Some(0.0), kind, true),
+            // Centre-origin: the signed value seeds the fill from the tick.
+            ui::slider(percent, Some(value as f32), kind, true),
             cx.entity().downgrade(),
             target,
             bounds,
