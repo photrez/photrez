@@ -525,6 +525,7 @@ impl App {
         let crop_guide_focus = cx.focus_handle().tab_stop(true);
         let crop_unit_focus = cx.focus_handle().tab_stop(true);
         let crop_classic_focus = cx.focus_handle().tab_stop(true);
+        let more_trigger_focus = cx.focus_handle().tab_stop(true);
         let layers_tab_focus = cx.focus_handle().tab_stop(true);
         let history_tab_focus = cx.focus_handle().tab_stop(true);
         let dialog_trap_focus = cx.focus_handle();
@@ -543,6 +544,7 @@ impl App {
                 state.focus.crop_guide = Some(crop_guide_focus);
                 state.focus.crop_unit = Some(crop_unit_focus);
                 state.focus.crop_classic = Some(crop_classic_focus);
+                state.focus.more_trigger = Some(more_trigger_focus);
                 state.focus.dialog_trap = Some(dialog_trap_focus);
                 state
             }),
@@ -736,6 +738,7 @@ impl App {
         app.apply_startup_locale();
         app.start_autosave_timer(cx);
         app.load_recent_files(cx);
+        app.load_font_preferences(cx);
         // The shortcuts are window-global: they must fire wherever focus sits,
         // so they are registered on the app rather than on a focusable element.
         // A modal or loading window owns the keyboard: file shortcuts stand down.

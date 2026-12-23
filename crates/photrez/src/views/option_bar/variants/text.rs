@@ -103,82 +103,80 @@ pub(super) fn text_items(
             s.slider_focus_for(crate::state::SliderTarget::TextStrokeWidth),
         )
     };
-    // Below 880px the style toggles, Box and Stroke fold into More.
-    let overflow = !bar_fits(880.0);
-    let secondary = || -> Vec<gpui_kit::AnyElement> {
-        vec![
-            tooltip(
-                state,
-                "opt-strikethrough",
-                String::from(t!("tools.options.strikethrough")),
-                None,
+    // Stroke is Tier 1 from 580px; Box and S/TT fold only when their budget fails.
+    let stroke_control = || -> gpui_kit::AnyElement {
+        tooltip(
+            state,
+            "opt-text-stroke",
+            String::from(t!("tools.options.strokeOptions")),
+            None,
+            cx,
+            text_stroke_control(
+                stroke_width,
+                stroke_color,
+                stroke_align,
+                stroke_open,
+                stroke_editing,
+                state.read(cx).num_field_focus_for("opt-text-stroke-width"),
+                stroke_slider_focus,
+                stroke_panel_bounds,
+                stroke_slider_bounds,
+                stroke_capture,
                 cx,
-                text_toggle_action(
-                    "opt-strikethrough",
-                    div()
-                        .line_through()
-                        .font_weight(FontWeight(700.))
-                        .text_size(px(TEXT_MD))
-                        .child("S"), // i18n-exempt: glyph or symbol
-                    strikethrough,
-                    cx,
-                    |app, cx| {
-                        let _ = app.toggle_text_strikethrough(cx);
-                    },
-                ),
-            )
-            .into_any_element(),
-            tooltip(
-                state,
-                "opt-uppercase",
-                String::from(t!("tools.options.uppercase")),
-                None,
-                cx,
-                text_toggle_action(
-                    "opt-uppercase",
-                    div()
-                        .font_weight(FontWeight(700.))
-                        .text_size(px(TEXT_XS))
-                        .child("TT"), // i18n-exempt: glyph or symbol
-                    uppercase,
-                    cx,
-                    |app, cx| {
-                        let _ = app.toggle_text_uppercase(cx);
-                    },
-                ),
-            )
-            .into_any_element(),
-            tooltip(
-                state,
-                "opt-box-mode",
-                String::from(t!("tools.options.boxModeDesc")),
-                None,
-                cx,
-                box_mode_control(state, cx),
-            )
-            .into_any_element(),
-            tooltip(
-                state,
-                "opt-text-stroke",
-                String::from(t!("tools.options.strokeOptions")),
-                None,
-                cx,
-                text_stroke_control(
-                    stroke_width,
-                    stroke_color,
-                    stroke_align,
-                    stroke_open,
-                    stroke_editing,
-                    state.read(cx).num_field_focus_for("opt-text-stroke-width"),
-                    stroke_slider_focus,
-                    stroke_panel_bounds,
-                    stroke_slider_bounds,
-                    stroke_capture,
-                    cx,
-                ),
-            )
-            .into_any_element(),
-        ]
+            ),
+        )
+        .into_any_element()
+    };
+    let box_control = |full_width: bool| -> gpui_kit::AnyElement {
+        tooltip(
+            state,
+            "opt-box-mode",
+            String::from(t!("tools.options.boxModeDesc")),
+            None,
+            cx,
+            box_mode_control(state, full_width, cx),
+        )
+        .into_any_element()
+    };
+    let style_toggle = |id: &'static str, label: String, glyph: Div, active: bool| {
+        tooltip(
+            state,
+            id,
+            label,
+            None,
+            cx,
+            text_toggle_action(id, glyph, active, cx, move |app, cx| {
+                let _ = if id == "opt-strikethrough" {
+                    app.toggle_text_strikethrough(cx)
+                } else {
+                    app.toggle_text_uppercase(cx)
+                };
+            }),
+        )
+        .into_any_element()
+    };
+    let strikethrough_toggle = || {
+        style_toggle(
+            "opt-strikethrough",
+            String::from(t!("tools.options.strikethrough")),
+            div()
+                .line_through()
+                .font_weight(FontWeight(700.))
+                .text_size(px(TEXT_MD))
+                .child("S"), // i18n-exempt: glyph or symbol
+            strikethrough,
+        )
+    };
+    let uppercase_toggle = || {
+        style_toggle(
+            "opt-uppercase",
+            String::from(t!("tools.options.uppercase")),
+            div()
+                .font_weight(FontWeight(700.))
+                .text_size(px(TEXT_XS))
+                .child("TT"), // i18n-exempt: glyph or symbol
+            uppercase,
+        )
     };
     let align_group = bar_segmented(vec![
         tooltip(
@@ -241,6 +239,7 @@ pub(super) fn text_items(
         )
         .into_any_element(),
     ]);
+    let mut folded: Vec<gpui_kit::AnyElement> = Vec::new();
     let mut row = row
         .child(tool_pill(
             icons::with_stroke(icons::TYPE, STROKE_PILL),
@@ -317,15 +316,8 @@ pub(super) fn text_items(
                     let _ = app.toggle_text_underline(cx);
                 },
             ),
-        ));
-    if overflow {
-        *more = Some(text_more_dropdown(state, secondary(), cx));
-    } else {
-        for control in secondary() {
-            row = row.child(control);
-        }
-    }
-    row.child(divider())
+        ))
+        .child(divider())
         .child(align_group)
         .child(divider())
         .child(tooltip(
@@ -335,19 +327,112 @@ pub(super) fn text_items(
             None,
             cx,
             text_color_swatch(state, cx),
+        ));
+    if bar_fits(TEXT_STROKE_MIN) {
+        row = row.child(stroke_control());
+    } else {
+        folded.push(stroke_control());
+    }
+    if bar_fits(TEXT_BOX_MIN) {
+        row = row.child(box_control(false));
+    } else {
+        folded.push(box_control(true));
+    }
+    if bar_fits(TEXT_STYLE_MIN) {
+        row = row.child(strikethrough_toggle()).child(uppercase_toggle());
+    } else {
+        folded.push(text_style_row(strikethrough, uppercase, cx));
+    }
+    if !folded.is_empty() {
+        let hidden_active = strikethrough || uppercase || stroke_width > 0.0;
+        *more = Some(text_more_dropdown(state, hidden_active, folded, cx));
+    }
+    row
+}
+
+/// The folded style row: two equal labeled chips, never stacked squares.
+fn text_style_row(
+    strikethrough: bool,
+    uppercase: bool,
+    cx: &Context<crate::app::App>,
+) -> gpui_kit::AnyElement {
+    let chip = |id: &'static str,
+                glyph: Div,
+                label: String,
+                active: bool,
+                on_click: fn(&mut crate::app::App, &mut Context<crate::app::App>)| {
+        div()
+            .id(id)
+            .test_support()
+            .flex_1()
+            .min_w(px(0.0))
+            .h(px(CTRL_H))
+            .h_flex()
+            .items_center()
+            .justify_center()
+            .gap(px(ITEM_GAP))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(if active { color::ACCENT } else { color::BORDER })
+            .bg(if active { ACCENT_20 } else { color::FIELD })
+            .text_size(px(TEXT_XS))
+            .font_weight(FontWeight(600.))
+            .text_color(if active {
+                color::ACCENT
+            } else {
+                color::TEXT_DIM
+            })
+            .hover(|el| el.bg(ui::HOVER_FILL))
+            .on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)),
+            )
+            .child(glyph)
+            .child(label)
+            .into_any_element()
+    };
+    h_flex()
+        .w_full()
+        .gap(px(ITEM_GAP))
+        .child(chip(
+            "opt-strikethrough",
+            div()
+                .line_through()
+                .font_weight(FontWeight(700.))
+                .child("S"), // i18n-exempt: glyph or symbol
+            String::from(t!("tools.options.strikethrough")),
+            strikethrough,
+            |app, cx| {
+                let _ = app.toggle_text_strikethrough(cx);
+            },
         ))
+        .child(chip(
+            "opt-uppercase",
+            div().font_weight(FontWeight(700.)).child("TT"), // i18n-exempt: glyph or symbol
+            String::from(t!("tools.options.uppercase")),
+            uppercase,
+            |app, cx| {
+                let _ = app.toggle_text_uppercase(cx);
+            },
+        ))
+        .into_any_element()
 }
 
 /// Narrow-bar overflow for the text bar: style toggles, Box and Stroke.
 fn text_more_dropdown(
     state: &gpui_kit::Entity<AppState>,
+    hidden_active: bool,
     controls: Vec<gpui_kit::AnyElement>,
     cx: &Context<crate::app::App>,
 ) -> Div {
     let open = state.read(cx).more_open;
-    let body = gpui_kit::base::v_flex()
-        .w(px(200.0))
-        .gap(px(GAP))
-        .children(controls);
-    more_dropdown_overflow(open, state, cx, body)
+    let body = gpui_kit::base::v_flex().gap(px(GAP)).children(controls);
+    more_dropdown_overflow(
+        open,
+        hidden_active,
+        220.0,
+        MoreSurface::Inspector,
+        state,
+        cx,
+        body,
+    )
 }

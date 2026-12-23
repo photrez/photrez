@@ -229,11 +229,12 @@ fn cross_document_paste_adds_the_clipboard_to_the_active_document(
     .expect("test window remains open");
 }
 
-/// Paste follows the clipboard after Deselect, and the grid splits 228px evenly.
+/// Paste follows the clipboard after Deselect, and the action rows span the panel.
 #[gpui_kit::test]
 fn selection_overflow_pastes_from_the_clipboard_after_deselect(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    // 1200 px viewport: 591 px content, below the selection's 720 px budget.
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1200.0);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         set_tool(&content, cx, ToolId::Selection, 1.0);
@@ -268,8 +269,8 @@ fn selection_overflow_pastes_from_the_clipboard_after_deselect(cx: &mut gpui_kit
 
         let panel = window.find("opt-more-panel").bounds();
         assert!(
-            panel.size.width >= gpui_kit::px(228.0),
-            "the selection popover is wide enough for two columns: {panel:?}"
+            (f32::from(panel.size.width) - 224.0).abs() < 0.5,
+            "the selection action menu is 224px wide: {panel:?}"
         );
         let right = panel.origin.x + panel.size.width;
         for id in [
@@ -286,8 +287,8 @@ fn selection_overflow_pastes_from_the_clipboard_after_deselect(cx: &mut gpui_kit
                 "{id} stays inside the popover border: {cell:?} in {panel:?}"
             );
             assert!(
-                cell.size.width >= gpui_kit::px(100.0),
-                "{id} takes its half of the 228px grid: {cell:?}"
+                cell.size.width >= gpui_kit::px(196.0),
+                "{id} spans the full action-menu row: {cell:?}"
             );
         }
 

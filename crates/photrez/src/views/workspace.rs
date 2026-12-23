@@ -153,11 +153,6 @@ pub(crate) fn render(
     cx: &mut Context<crate::app::App>,
 ) -> impl IntoElement {
     // One read of the live state; every field the shell branches on is `Copy`.
-    state
-        .read(cx)
-        .bounds
-        .window_width
-        .set(f32::from(window.viewport_size().width));
     let (
         dock_open,
         has_document,

@@ -5604,9 +5604,14 @@ fn crop_guide_menu_is_keyboard_operable_and_updates_the_canvas_overlay(
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
+        let state = content.read(cx).state_for_test();
+        let state = state.read(cx);
         assert_eq!(
-            content.read(cx).state_for_test().read(cx).crop.guides,
-            crate::crop_geometry::CropGuides::Grid
+            state.crop.guides,
+            crate::crop_geometry::CropGuides::Grid,
+            "open={:?} cursor={}",
+            state.open_select,
+            state.select_cursor
         );
         assert_eq!(
             content.update(cx, |app, cx| app.canvas_overlay(cx).crop_guides),

@@ -41,6 +41,7 @@ pub(crate) enum BrushField {
 #[derive(Clone, Copy)]
 pub(crate) enum Popover {
     Stroke,
+    Fill,
     TextStroke,
 }
 
@@ -48,6 +49,7 @@ impl Popover {
     fn is_open(self, state: &crate::state::AppState) -> bool {
         match self {
             Popover::Stroke => state.stroke_popover_open,
+            Popover::Fill => state.fill_popover_open,
             Popover::TextStroke => state.text_stroke_popover_open,
         }
     }
@@ -55,6 +57,7 @@ impl Popover {
     fn set_open(self, state: &mut crate::state::AppState, open: bool) {
         match self {
             Popover::Stroke => state.stroke_popover_open = open,
+            Popover::Fill => state.fill_popover_open = open,
             Popover::TextStroke => state.text_stroke_popover_open = open,
         }
     }
@@ -546,6 +549,18 @@ impl App {
 
     pub(crate) fn close_stroke_popover(&mut self, cx: &mut Context<Self>) {
         self.close_popover(Popover::Stroke, cx);
+    }
+
+    pub(crate) fn toggle_fill_popover(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_popover(Popover::Fill, window, cx);
+    }
+
+    pub(crate) fn close_fill_popover(&mut self, cx: &mut Context<Self>) {
+        self.close_popover(Popover::Fill, cx);
     }
 
     /// Preset entries marked eraser-only are skipped while the brush is active.

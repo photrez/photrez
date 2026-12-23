@@ -478,6 +478,8 @@ pub struct FocusHandles {
     pub crop_guide: Option<gpui_kit::FocusHandle>,
     pub crop_unit: Option<gpui_kit::FocusHandle>,
     pub crop_classic: Option<gpui_kit::FocusHandle>,
+    /// The option bar's overflow trigger.
+    pub more_trigger: Option<gpui_kit::FocusHandle>,
     /// Holds the open dialog's subtree in the keyboard cycle, so Tab cannot
     /// reach the shell behind a modal.
     pub dialog_trap: Option<gpui_kit::FocusHandle>,
@@ -518,10 +520,10 @@ pub struct MeasuredBounds {
     pub more_panel: BoundsCell,
     /// The overflow trigger, so its panel can flip before it leaves the column.
     pub more_trigger: BoundsCell,
-    /// The window's logical width, refreshed each frame for edge decisions.
-    pub window_width: std::rc::Rc<std::cell::Cell<f32>>,
     /// The shape bar's stroke popover (click-away).
     pub stroke_panel: BoundsCell,
+    /// The shape bar's fill popover (click-away).
+    pub fill_panel: BoundsCell,
     /// The text bar's stroke popover and width slider.
     pub text_stroke_panel: BoundsCell,
     pub text_stroke_slider: BoundsCell,
@@ -558,8 +560,8 @@ impl Default for MeasuredBounds {
             select_panel: BoundsCell::default(),
             more_panel: BoundsCell::default(),
             more_trigger: BoundsCell::default(),
-            window_width: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             stroke_panel: BoundsCell::default(),
+            fill_panel: BoundsCell::default(),
             text_stroke_panel: BoundsCell::default(),
             text_stroke_slider: BoundsCell::default(),
             brush_menu_size: BoundsCell::default(),
@@ -782,6 +784,18 @@ pub struct AppState {
     pub bounds: MeasuredBounds,
     /// The option-bar dropdown currently open, if any.
     pub open_select: Option<&'static str>,
+    /// The font picker's live search query.
+    pub font_search: String,
+    /// The font picker's keyboard-highlighted row.
+    pub font_cursor: usize,
+    /// Whether the font picker lists only pinned favorites.
+    pub font_favorites_only: bool,
+    /// The family previewed on the canvas without committing.
+    pub font_preview: Option<String>,
+    /// Recently used font families, newest first.
+    pub recent_fonts: Vec<String>,
+    /// Pinned favorite font families.
+    pub favorite_fonts: Vec<String>,
     /// The option bar's overflow (`MoreDropdown`) panel, independent of
     /// `open_select` so a preset list can open inside it.
     pub more_open: bool,
@@ -799,6 +813,8 @@ pub struct AppState {
     pub select_count: usize,
     /// The shape bar's stroke popover is open.
     pub stroke_popover_open: bool,
+    /// The shape bar's fill popover is open.
+    pub fill_popover_open: bool,
     /// The text bar's stroke popover is open.
     pub text_stroke_popover_open: bool,
     /// The brush/eraser right-click menu's anchor in window pixels, if open.
@@ -851,6 +867,7 @@ impl AppState {
         self.brush_menu = None;
         self.selection_flyout_open = false;
         self.stroke_popover_open = false;
+        self.fill_popover_open = false;
         self.text_stroke_popover_open = false;
         self.crop.ratio_open = false;
         self.crop.unit_open = false;
@@ -868,6 +885,7 @@ impl AppState {
             || self.color_picker.is_some()
             || self.selection_flyout_open
             || self.stroke_popover_open
+            || self.fill_popover_open
             || self.text_stroke_popover_open
             || self.crop.ratio_open
             || self.crop.unit_open

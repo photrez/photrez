@@ -53,6 +53,7 @@ mod canvas_input;
 mod canvas_refresh;
 mod drop;
 mod edge_scroll;
+pub(crate) mod font_picker;
 mod heavy_ops;
 mod history;
 mod layer_marquee;
@@ -630,11 +631,18 @@ impl App {
             .clone()
             .or_else(|| self.selected_layer(cx).ok().map(|(_, layer)| layer.id));
         // The text buffer is UI state: the GPU paints it in place of the edited layer.
-        let text_draft = self.state.read(cx).text_edit.as_ref().map(|session| {
+        let font_preview = self.state.read(cx).font_preview.clone();
+        let mut text_draft = self.state.read(cx).text_edit.as_ref().map(|session| {
             let mut data = session.data.clone();
             data.content = session.content.clone();
             (session.layer_id.clone(), data)
         });
+        if text_draft.is_none() && font_preview.is_some() {
+            text_draft = self.selected_text_target(cx);
+        }
+        if let (Some(family), Some((_, data))) = (font_preview, text_draft.as_mut()) {
+            data.font_family = family;
+        }
         let frame = {
             let loaded = self.sessions.get(&doc_id)?.loaded_document();
             let content = loaded.content_snapshot();

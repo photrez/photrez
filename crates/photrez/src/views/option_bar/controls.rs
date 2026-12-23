@@ -1,4 +1,5 @@
 use super::*;
+use rust_i18n::t;
 
 /// A floating options panel stops growing here and scrolls instead.
 const PANEL_MAX_H: f32 = 320.0;
@@ -77,7 +78,7 @@ pub(super) fn option_checkbox_action(
     el
 }
 
-/// The checked square: accent fill with dark ink and a 1px shadow.
+/// The checked square: a neutral high-contrast fill keeps routine flags quiet.
 pub(super) fn checked_box() -> Div {
     div()
         .h_flex()
@@ -86,7 +87,7 @@ pub(super) fn checked_box() -> Div {
         .items_center()
         .justify_center()
         .rounded(px(RADIUS_SM))
-        .bg(color::ACCENT)
+        .bg(color::FIELD_BORDER)
         .shadow(vec![
             BoxShadow::new(px(0.), px(1.), SHADOW_XS).blur_radius(px(2.)),
         ])
@@ -94,7 +95,7 @@ pub(super) fn checked_box() -> Div {
             Icon::default()
                 .data(icons::with_stroke(icons::CHECK, STROKE_CHECK))
                 .size(px(ICON_SM))
-                .text_color(color::TOPBAR),
+                .text_color(color::TEXT),
         )
 }
 
@@ -145,7 +146,7 @@ pub(super) fn editable_field_text(
         .bg(color::FIELD)
         .px(px(FIELD_PX))
         // These fields keep their resting border under the pointer.
-        .when(show_field_labels(), |el| el.child(dim_span(label)))
+        .child(dim_span(label))
         .child(div().flex_1().min_w(px(0.)).child(value_text(value)))
         .child(suffix_span(suffix))
 }
@@ -165,7 +166,7 @@ pub(super) fn num_field(
         .rounded(px(RADIUS))
         .bg(color::FIELD.opacity(0.5))
         .px(px(FIELD_PX))
-        .when(show_field_labels(), |el| el.child(dim_span(label)))
+        .child(dim_span(label))
         .child(
             div()
                 .font_family(ui::FONT_MONO)
@@ -316,57 +317,9 @@ pub(crate) fn live_select(
         owned,
         active,
         open,
-        panel_bounds,
-        false,
-        cx,
-    )
-}
-
-/// [`live_select`] over a runtime-built option list, e.g. the font families.
-#[allow(clippy::too_many_arguments)] // flat args mirror the dropdown's option props
-pub(crate) fn live_select_owned(
-    id: &'static str,
-    value: String,
-    options: Vec<String>,
-    active: usize,
-    open: bool,
-    panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    cx: &Context<crate::app::App>,
-) -> impl IntoElement {
-    live_select_sized(
-        id,
-        None,
-        None,
-        value,
-        options,
-        active,
-        open,
-        panel_bounds,
-        false,
-        cx,
-    )
-}
-
-/// [`live_select_owned`] stretched to its slot, for inspector rows.
-pub(crate) fn live_select_owned_full_width(
-    id: &'static str,
-    value: String,
-    options: Vec<String>,
-    active: usize,
-    open: bool,
-    panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
-    cx: &Context<crate::app::App>,
-) -> impl IntoElement {
-    live_select_sized(
-        id,
-        None,
-        None,
-        value,
-        options,
-        active,
-        open,
-        panel_bounds,
         true,
+        panel_bounds,
+        false,
         cx,
     )
 }
@@ -379,6 +332,7 @@ pub(crate) fn live_select_full_width(
     options: &'static [&'static str],
     active: usize,
     open: bool,
+    locked: bool,
     panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
@@ -391,6 +345,7 @@ pub(crate) fn live_select_full_width(
         owned,
         active,
         open,
+        !locked,
         panel_bounds,
         true,
         cx,
@@ -406,6 +361,7 @@ fn live_select_sized(
     options: Vec<String>,
     active: usize,
     open: bool,
+    enabled: bool,
     panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     full_width: bool,
     cx: &Context<crate::app::App>,
@@ -455,17 +411,21 @@ fn live_select_sized(
             .text_color(color::TEXT_DIM),
     );
     let option_count = options.len();
-    let trigger = trigger.on_click(cx.listener(
-        move |app, _: &gpui_kit::ClickEvent, window, cx| {
-            app.toggle_select(id, active, option_count, window, cx);
-        },
-    ));
+    let trigger = if enabled {
+        trigger.on_click(
+            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+                app.toggle_select(id, active, option_count, window, cx);
+            }),
+        )
+    } else {
+        trigger
+    };
     let mut wrapper = div()
         .relative()
         .flex_shrink_0()
         .when(full_width, |el| el.flex_1().min_w(px(0.0)))
         .child(trigger);
-    if open {
+    if open && enabled {
         let panel = floating_options_panel(id, &options, active, CTRL_H + 4.0, 0.0, 140.0, cx);
         wrapper = wrapper.child(gpui_kit::deferred(SelectPanelSurface::new(
             panel,
@@ -760,3 +720,388 @@ pub(super) fn field_pair(first: impl IntoElement, second: impl IntoElement) -> D
 }
 
 // ── Paint Bucket ───────────────────────────────────────────────────────────────
+
+// ── Font picker ────────────────────────────────────────────────────────────────
+
+/// The shared rich font picker: search, sectioned list, per-row typeface and specimen.
+pub(crate) fn font_picker_control(
+    id: &'static str,
+    full_width: bool,
+    right_aligned: bool,
+    locked: bool,
+    state: &gpui_kit::Entity<AppState>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    let families = crate::app::text::font_families();
+    let (family, open, search, cursor, favorites, favorites_only) = {
+        let s = state.read(cx);
+        let projected = if s.selected_layers.is_empty() {
+            None
+        } else {
+            s.selected_text_font_family.clone()
+        };
+        (
+            projected.unwrap_or_else(|| s.text_font_family.clone()),
+            s.open_select == Some(id),
+            s.font_search.clone(),
+            s.font_cursor,
+            s.favorite_fonts.clone(),
+            s.font_favorites_only,
+        )
+    };
+    let active = families
+        .iter()
+        .position(|candidate| candidate == &family)
+        .unwrap_or(0);
+    let trigger = div()
+        .id(id)
+        .test_support()
+        .h(px(CTRL_H))
+        .when(full_width, |el| el.w_full())
+        .when(!full_width, |el| el.max_w(px(136.0)))
+        .flex_shrink_0()
+        .h_flex()
+        .items_center()
+        .justify_between()
+        .gap(px(GAP))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::FIELD)
+        .px(px(PILL_PX))
+        .text_size(px(TEXT_SM))
+        .font_weight(FontWeight(500.))
+        .when(!locked, |el| {
+            el.on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+                    app.toggle_select(id, active, families.len(), window, cx);
+                }),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_color(color::WHITE)
+                .child(family),
+        )
+        .child(chevron_175());
+    let mut wrapper = div().relative().flex_shrink_0();
+    if full_width {
+        wrapper = wrapper.flex_1().min_w(px(0.0));
+    }
+    wrapper = wrapper.child(trigger);
+    if open && !locked {
+        wrapper = wrapper.child(gpui_kit::deferred(SelectPanelSurface::new(
+            font_picker_panel(
+                id,
+                right_aligned,
+                FontPickerView {
+                    search: &search,
+                    cursor,
+                    favorites: &favorites,
+                    favorites_only,
+                },
+                state,
+                cx,
+            ),
+            state.read(cx).bounds.select_panel.clone(),
+        )));
+    }
+    wrapper
+}
+
+/// The list state the font picker panel renders.
+struct FontPickerView<'a> {
+    search: &'a str,
+    cursor: usize,
+    favorites: &'a [String],
+    favorites_only: bool,
+}
+
+fn font_picker_panel(
+    id: &'static str,
+    right_aligned: bool,
+    view: FontPickerView<'_>,
+    state: &gpui_kit::Entity<AppState>,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    use crate::app::font_picker::{FontRow, font_picker_rows, is_symbol_font};
+    let FontPickerView {
+        search,
+        cursor,
+        favorites,
+        favorites_only,
+    } = view;
+    let (recents, active_family) = {
+        let s = state.read(cx);
+        (
+            s.recent_fonts.clone(),
+            s.selected_text_font_family
+                .clone()
+                .unwrap_or_else(|| s.text_font_family.clone()),
+        )
+    };
+    let rows = font_picker_rows(
+        crate::app::text::font_families(),
+        search,
+        favorites,
+        &recents,
+        favorites_only,
+    );
+    let search_row = h_flex()
+        .id("font-picker-search")
+        .test_support()
+        .h(px(28.0))
+        .w_full()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(GAP))
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(color::BORDER)
+        .bg(color::FIELD)
+        .px(px(PILL_PX))
+        .text_size(px(TEXT_SM))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .when(search.is_empty(), |el| el.text_color(color::TEXT_DIM))
+                .when(!search.is_empty(), |el| el.text_color(color::TEXT))
+                .child(if search.is_empty() {
+                    String::from(t!("tools.options.searchFonts"))
+                } else {
+                    format!("{search}|")
+                }),
+        )
+        .when(!search.is_empty(), |el| {
+            el.child(
+                div()
+                    .id("font-picker-clear")
+                    .test_support()
+                    .size(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS_SM))
+                    .text_color(color::TEXT_DIM)
+                    .hover(|s| s.bg(ui::HOVER_FILL).text_color(color::TEXT))
+                    .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
+                        app.clear_font_search(cx);
+                    }))
+                    .child(Icon::default().data(icons::X).size(px(10.0))),
+            )
+        });
+    let mut list = gpui_kit::base::v_flex()
+        .id("font-picker-list")
+        .test_support()
+        .w_full()
+        .max_h(px(330.0))
+        .overflow_y_scroll();
+    let mut family_index = 0;
+    for row in rows {
+        match row {
+            FontRow::Caption(key) => {
+                list = list.child(
+                    div()
+                        .px(px(6.0))
+                        .pt(px(4.0))
+                        .pb(px(2.0))
+                        .text_size(px(9.0))
+                        .font_weight(FontWeight(700.))
+                        .text_color(color::TEXT_DIM)
+                        .child(String::from(t!(key)).to_uppercase()),
+                );
+            }
+            FontRow::Family(family) => {
+                let index = family_index;
+                family_index += 1;
+                let symbol = is_symbol_font(&family);
+                let selected = family == active_family;
+                let highlighted = index == cursor;
+                let favorite = favorites.contains(&family);
+                let hover_family = family.clone();
+                let click_family = family.clone();
+                let favorite_family = family.clone();
+                let label_family = family.clone();
+                let specimen_family = family.clone();
+                list = list.child(
+                    div()
+                        .id(format!("font-picker-row-{index}"))
+                        .test_support()
+                        .h(px(30.0))
+                        .w_full()
+                        .flex_shrink_0()
+                        .h_flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .rounded(px(RADIUS_SM))
+                        .when(highlighted, |el| el.bg(color::FIELD))
+                        .hover(|s| s.bg(ui::MENU_ROW_HOVER_FILL))
+                        .on_hover(cx.listener(move |app, hovered: &bool, _window, cx| {
+                            if *hovered {
+                                app.preview_font_family(hover_family.clone(), cx);
+                            }
+                        }))
+                        .on_click(
+                            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                app.commit_font_family(click_family.clone(), cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .id(format!("font-picker-fav-{index}"))
+                                .test_support()
+                                .size(px(14.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(11.0))
+                                .text_color(if favorite {
+                                    color::ACCENT
+                                } else {
+                                    color::TEXT_DIM
+                                })
+                                .hover(|s| s.text_color(color::TEXT))
+                                .on_click(cx.listener(
+                                    move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                                        cx.stop_propagation();
+                                        app.toggle_favorite_font(favorite_family.clone(), cx);
+                                    },
+                                ))
+                                .child(if favorite { "★" } else { "☆" }), // i18n-exempt: glyph or symbol
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(px(12.0))
+                                .text_color(if selected { color::ACCENT } else { color::TEXT })
+                                .when(symbol, |el| el.font_family(ui::FONT_UI))
+                                .when(!symbol, |el| el.font_family(label_family))
+                                .child(family),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.0))
+                                .text_color(color::TEXT_DIM)
+                                .when(symbol, |el| el.font_family(ui::FONT_UI))
+                                .when(!symbol, |el| el.font_family(specimen_family))
+                                .child("Aa"), // i18n-exempt: glyph or symbol
+                        )
+                        .when(selected, |el| {
+                            el.child(
+                                Icon::default()
+                                    .data(icons::CHECK)
+                                    .size(px(ICON_SM))
+                                    .text_color(color::ACCENT),
+                            )
+                        }),
+                );
+            }
+        }
+    }
+    if family_index == 0 {
+        list = list.child(
+            div()
+                .id("font-picker-empty")
+                .test_support()
+                .p(px(12.0))
+                .text_size(px(TEXT_SM))
+                .text_color(color::TEXT_DIM)
+                .child(String::from(t!("tools.options.noMatchingFonts"))),
+        );
+    }
+    div()
+        .id(format!("{id}-panel"))
+        .test_support()
+        .absolute()
+        .top(px(CTRL_H + 6.0))
+        .when(right_aligned, |el| el.right(px(0.0)))
+        .when(!right_aligned, |el| el.left(px(0.0)))
+        .w(px(276.0))
+        .max_h(px(380.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(color::FIELD_BORDER)
+        .bg(color::PANEL)
+        .p(px(6.0))
+        .occlude()
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(8.), hsla(0.0, 0.0, 0.0, 0.45)).blur_radius(px(20.)),
+            BoxShadow::new(px(0.), px(2.), hsla(0.0, 0.0, 0.0, 0.28)).blur_radius(px(6.)),
+        ])
+        .child(search_row)
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(4.0))
+                .child(font_filter_chip(
+                    "font-picker-filter-all",
+                    String::from(t!("fontPicker.allFonts")),
+                    !favorites_only,
+                    |app, cx| app.set_font_filter(false, cx),
+                    cx,
+                ))
+                .child(font_filter_chip(
+                    "font-picker-filter-favorites",
+                    format!("★ {}", t!("fontPicker.favorites")), // i18n-exempt: glyph or symbol
+                    favorites_only,
+                    |app, cx| app.set_font_filter(true, cx),
+                    cx,
+                )),
+        )
+        .child(list)
+}
+
+/// One compact filter pill under the font search row.
+fn font_filter_chip(
+    id: &'static str,
+    label: String,
+    active: bool,
+    on_click: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
+    cx: &Context<crate::app::App>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .h(px(20.0))
+        .flex_shrink_0()
+        .h_flex()
+        .items_center()
+        .rounded(px(10.0))
+        .px(px(8.0))
+        .text_size(px(TEXT_XS))
+        .font_weight(FontWeight(600.))
+        .border_1()
+        .border_color(if active {
+            color::FIELD_BORDER
+        } else {
+            color::BORDER.opacity(0.6)
+        })
+        .bg(if active {
+            color::FIELD
+        } else {
+            color::FIELD.opacity(0.35)
+        })
+        .text_color(if active { color::TEXT } else { color::TEXT_DIM })
+        .hover(|el| el.text_color(color::TEXT))
+        .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)))
+        .child(label)
+}

@@ -13,6 +13,7 @@ pub(super) fn text_stroke_pill(
         width > 0.0,
         width,
         color_value,
+        true,
         cx,
         crate::app::App::toggle_text_stroke_popover,
     )

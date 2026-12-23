@@ -720,6 +720,8 @@ fn shape_fill_swatch_opens_the_picker_and_edits_the_selected_shape(
         window.render_frame(cx);
         drag_doc(window, (200, 150), (10.0, 10.0), (80.0, 80.0), cx);
         window.render_frame(cx);
+        window.click("opt-fill-popover", cx);
+        window.render_frame(cx);
         window.click("opt-fill-color", cx);
         window.render_frame(cx);
         content.update(cx, |app, cx| {

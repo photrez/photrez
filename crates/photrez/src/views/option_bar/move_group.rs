@@ -30,7 +30,7 @@ pub(super) fn align_group(
         .flex_shrink_0()
         .items_center()
         .gap(px(ICON_GAP))
-        .when(show_field_labels(), |el| {
+        .when(show_group_labels_960(), |el| {
             el.child(group_label(&String::from(t!("properties.align"))))
         })
         .child(square_icon_button(
@@ -82,7 +82,7 @@ pub(super) fn flip_group(enabled: bool, cx: &Context<crate::app::App>) -> impl I
         .flex_shrink_0()
         .items_center()
         .gap(px(ICON_GAP))
-        .when(show_field_labels(), |el| {
+        .when(show_group_labels_960(), |el| {
             el.child(group_label(&String::from(t!("properties.flip"))))
         })
         .child(square_icon_button(

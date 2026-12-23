@@ -27,6 +27,7 @@ impl App {
             more_open,
             active_tool,
             stroke_popover,
+            fill_popover,
             text_stroke_popover,
             open_menu,
             selection_flyout,
@@ -40,6 +41,7 @@ impl App {
                 state.more_open,
                 state.active_tool,
                 state.stroke_popover_open,
+                state.fill_popover_open,
                 state.text_stroke_popover_open,
                 state.open_menu.is_some(),
                 state.selection_flyout_open,
@@ -69,13 +71,16 @@ impl App {
             self.close_text_stroke_popover(cx);
             return;
         }
+        if active_tool == ToolId::Shape && fill_popover {
+            self.close_fill_popover(cx);
+            return;
+        }
         if active_tool == ToolId::Shape && stroke_popover {
             self.close_stroke_popover(cx);
             return;
         }
         if open_select {
-            self.state.update(cx, |state, _| state.open_select = None);
-            cx.notify();
+            self.close_select(cx);
             return;
         }
         if more_open {
@@ -262,6 +267,7 @@ impl App {
             state.layer_context_menu = None;
             state.selection_flyout_open = false;
             state.stroke_popover_open = false;
+            state.fill_popover_open = false;
             state.text_stroke_popover_open = false;
             state.crop.ratio_open = false;
             state.crop.unit_open = false;
@@ -283,6 +289,7 @@ impl App {
             }
             state.selection_drag = None;
         });
+        self.reset_font_preview(cx);
         self.refresh_smart_text_size(cx);
         self.sync_hover_cursor(cx);
         cx.notify();

@@ -66,17 +66,15 @@ const TEXT_XS: f32 = 10.0;
 
 const TEXT_MD: f32 = 12.0;
 
-const TEXT_13: f32 = 13.0;
+const FIELD_W_XY: f32 = 82.0;
 
-const FIELD_W_XY: f32 = 74.0;
-
-const FIELD_W_WH: f32 = 70.0;
+const FIELD_W_WH: f32 = 78.0;
 
 const FIELD_W_R: f32 = 58.0;
 
-const PAINT_INPUT_W: f32 = 48.0;
+const PAINT_INPUT_W: f32 = 44.0;
 
-const PAINT_INPUT_W_SM: f32 = 44.0;
+const PAINT_INPUT_W_SM: f32 = 36.0;
 
 const TOLERANCE_FIELD_W: f32 = 44.0;
 
@@ -202,24 +200,29 @@ fn bar_content_width() -> f32 {
     (bar_width() - 2.0 * BAR_PAD_X).max(0.0)
 }
 
-/// Show align, flip, and reset controls at content widths of 880px or more.
-pub(super) fn show_main_controls() -> bool {
-    bar_content_width() >= 880.0
-}
+/// The tool rail's width: the option bar starts at its right edge.
+pub(super) const RAIL_W: f32 = 52.0;
+
+/// Per-tool content-width budgets, measured from each bar's control set.
+pub(super) const MOVE_MAIN_MIN: f32 = 760.0;
+pub(super) const SELECTION_ACTIONS_MIN: f32 = 720.0;
+pub(super) const BRUSH_SECONDARY_MIN: f32 = 640.0;
+pub(super) const BRUSH_SLIDER_MIN: f32 = 820.0;
+pub(super) const ERASER_SECONDARY_MIN: f32 = 700.0;
+pub(super) const ERASER_SLIDER_MIN: f32 = 850.0;
+pub(super) const CROP_INLINE_MIN: f32 = 680.0;
+pub(super) const CROP_GUIDES_MIN: f32 = 800.0;
+pub(super) const CROP_CLASSIC_MIN: f32 = 960.0;
+pub(super) const TEXT_BOX_MIN: f32 = 720.0;
+pub(super) const TEXT_STYLE_MIN: f32 = 830.0;
+pub(super) const TEXT_STROKE_MIN: f32 = 580.0;
+pub(super) const PAINT_PRESETS_MIN: f32 = 660.0;
+pub(super) const GRADIENT_SECONDARY_MIN: f32 = 620.0;
+pub(super) const SHAPE_MORE_MIN: f32 = 480.0;
 
 /// Whether the bar can afford a group that needs `min_width` content pixels.
 pub(super) fn bar_fits(min_width: f32) -> bool {
     bar_content_width() >= min_width
-}
-
-/// Show overflow below 880px content; exactly 880px stays inline (viewports 1489px and 1555px).
-pub(super) fn show_more_dropdown() -> bool {
-    bar_content_width() < 880.0
-}
-
-/// Show field and Align/Flip captions at 900px or more; exactly 900px stays visible (viewports 1509px and 1575px).
-pub(super) fn show_field_labels() -> bool {
-    bar_content_width() >= 900.0
 }
 
 /// Show selection and group captions at content widths of 960px or more.
@@ -227,15 +230,14 @@ pub(super) fn show_group_labels_960() -> bool {
     bar_content_width() >= 960.0
 }
 
-/// Show the brush size slider at content widths of 900px or more.
-pub(super) fn show_paint_size_slider() -> bool {
-    bar_content_width() >= 900.0
+/// The canvas column's right edge in window coordinates.
+pub(super) fn canvas_right() -> f32 {
+    RAIL_W + bar_width()
 }
 
-/// Whether the Crop bar's Cancel/Apply sit in the pinned right zone.
+/// Whether the Crop bar's Cancel/Apply sit in the pinned right zone; they always do.
 pub(super) fn crop_actions_pinned(state: &AppState) -> bool {
     state.active_tool == ToolId::Crop
-        && (state.crop.mode == crate::crop_aspect::CropMode::Size || !show_main_controls())
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -298,12 +300,18 @@ pub fn render(
         .px(px(BAR_PX))
         .font_family(ui::FONT_UI)
         // The controls zone gives way first; More and the pinned actions stay.
-        .child(div().flex_1().min_w(px(0.0)).overflow_hidden().child(row));
+        .child(
+            div()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .child(row),
+        );
     if let Some(trigger) = more {
         bar = bar.child(trigger);
     }
     if active_tool == ToolId::Crop && crop_actions_pinned(state.read(cx)) {
-        bar = bar.child(
+        bar = bar.child(div().flex_1()).child(
             h_flex()
                 .flex_shrink_0()
                 .items_center()
@@ -341,7 +349,7 @@ mod tests {
         let p = brush_params(false);
         assert!(p.icon == icons::BRUSH, "brush must use the BRUSH icon");
         assert_eq!(p.label, PILL_LABEL_BRUSH_KEY);
-        assert_eq!(t(p.label), "Brush Tool");
+        assert_eq!(t(p.label), "Brush");
         assert_eq!(p.size, "20");
         assert_eq!(p.hardness, "80");
     }
@@ -351,7 +359,7 @@ mod tests {
         let p = brush_params(true);
         assert!(p.icon == icons::ERASER, "eraser must use the ERASER icon");
         assert_eq!(p.label, PILL_LABEL_ERASER_KEY);
-        assert_eq!(t(p.label), "Eraser Tool");
+        assert_eq!(t(p.label), "Eraser");
         assert_eq!(p.size, "32");
         assert_eq!(p.hardness, "100");
         let b = brush_params(false);
@@ -384,7 +392,7 @@ mod tests {
     fn crop_bar_resting_state() {
         let p = super::variants::crop_params();
         assert_eq!(p.pill_label, PILL_LABEL_CROP_KEY);
-        assert_eq!(t(p.pill_label), "Crop Tool");
+        assert_eq!(t(p.pill_label), "Crop");
         assert_eq!(p.ratio_prefix, "tools.options.aspectRatio");
         assert_eq!(t("tools.options.aspectRatio"), "Aspect Ratio");
         assert_eq!(t(p.ratio_value), "Free", "resting cropMode is 'free'");
@@ -471,37 +479,49 @@ mod bar_width_tests {
     use super::*;
 
     #[test]
-    fn container_queries_match_the_pinned_widths() {
+    fn per_tool_budgets_follow_the_real_viewports() {
+        // 1366 px viewport: 781 px bar, 757 px content.
         set_bar_width(781.0);
-        assert!(!show_main_controls(), "main controls are hidden below 880");
-        assert!(show_more_dropdown(), "the overflow button shows below 880");
-        assert!(!show_field_labels(), "field labels hide at <= 900");
+        assert_eq!(bar_content_width(), 757.0);
+        for min in [
+            SELECTION_ACTIONS_MIN,
+            BRUSH_SECONDARY_MIN,
+            ERASER_SECONDARY_MIN,
+            CROP_INLINE_MIN,
+            TEXT_BOX_MIN,
+            TEXT_STROKE_MIN,
+            PAINT_PRESETS_MIN,
+            GRADIENT_SECONDARY_MIN,
+        ] {
+            assert!(bar_fits(min), "757 px carries the {min} group");
+        }
+        assert!(!bar_fits(MOVE_MAIN_MIN), "Move's main group waits for 760");
+        assert!(!bar_fits(BRUSH_SLIDER_MIN), "the brush slider needs 820");
+        assert!(!bar_fits(ERASER_SLIDER_MIN), "the eraser slider needs 850");
+        assert!(!bar_fits(TEXT_STYLE_MIN), "S/TT wait for 830");
+        assert!(!bar_fits(CROP_GUIDES_MIN), "Guides wait for 800");
         assert!(!show_group_labels_960(), "group captions need 960");
-        assert!(!show_paint_size_slider(), "the brush slider needs 900");
 
-        set_bar_width(1200.0);
-        assert!(show_main_controls());
-        assert!(!show_more_dropdown());
-        assert!(show_field_labels());
-        assert!(show_group_labels_960());
-        assert!(show_paint_size_slider());
-
-        set_bar_width(880.0 + 2.0 * BAR_PAD_X);
-        assert!(!show_more_dropdown(), "exactly 880 has no overflow button");
-        assert!(show_main_controls(), "exactly 880 shows the inline group");
-
-        set_bar_width(900.0 + 2.0 * BAR_PAD_X);
-        assert!(show_field_labels(), "exactly 900 shows the captions");
-        assert!(show_paint_size_slider(), "exactly 900 shows the slider");
-
-        set_bar_width(885.0);
-        assert!(
-            !show_main_controls(),
-            "the align/flip/reset group hides at an 861 px content box"
-        );
-        assert!(
-            show_more_dropdown(),
-            "the overflow button carries the group below 880 content px"
-        );
+        // 1536 px viewport: 886 px bar, 862 px content.
+        set_bar_width(886.0);
+        assert_eq!(bar_content_width(), 862.0);
+        for min in [
+            MOVE_MAIN_MIN,
+            SELECTION_ACTIONS_MIN,
+            BRUSH_SECONDARY_MIN,
+            BRUSH_SLIDER_MIN,
+            ERASER_SECONDARY_MIN,
+            ERASER_SLIDER_MIN,
+            CROP_INLINE_MIN,
+            CROP_GUIDES_MIN,
+            TEXT_BOX_MIN,
+            TEXT_STYLE_MIN,
+            TEXT_STROKE_MIN,
+            PAINT_PRESETS_MIN,
+            GRADIENT_SECONDARY_MIN,
+        ] {
+            assert!(bar_fits(min), "862 px carries the {min} group");
+        }
+        assert!(!bar_fits(CROP_CLASSIC_MIN), "Classic Crop waits for 960");
     }
 }

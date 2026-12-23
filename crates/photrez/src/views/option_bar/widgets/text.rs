@@ -5,50 +5,12 @@ const BOX_MODE_AREA: &str = "Fixed Box"; // i18n-exempt: not in catalog
 
 // ── Text ───────────────────────────────────────────────────────────────────────
 
-/// The text bar's font-family trigger over the system plus bundled families.
+/// The text bar's font-family trigger, opening the shared rich picker.
 pub(in super::super) fn font_family_button(
     state: &gpui_kit::Entity<AppState>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let families = crate::app::text::font_families();
-    let (family, open, cursor) = {
-        let s = state.read(cx);
-        let projected = if s.selected_layers.is_empty() {
-            None
-        } else {
-            s.selected_text_font_family.clone()
-        };
-        (
-            projected.unwrap_or_else(|| s.text_font_family.clone()),
-            s.open_select == Some("opt-font-family"),
-            s.select_cursor,
-        )
-    };
-    let active = families
-        .iter()
-        .position(|candidate| candidate == &family)
-        .unwrap_or(0);
-    let select = live_select_owned(
-        "opt-font-family",
-        family,
-        families.to_vec(),
-        if open { cursor } else { active },
-        open,
-        state.read(cx).bounds.select_panel.clone(),
-        cx,
-    );
-    h_flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(GAP))
-        .child(
-            div()
-                .text_size(px(TEXT_13))
-                .font_weight(FontWeight(700.))
-                .text_color(color::ACCENT)
-                .child("Aa"), // i18n-exempt: glyph or symbol
-        )
-        .child(select)
+    font_picker_control("opt-font-family", false, false, false, state, cx)
 }
 
 /// The text bar's font-size field: click to edit, live commit, Enter, Escape restores.
@@ -113,6 +75,7 @@ pub(in super::super) fn text_toggle_action(
 /// The text bar's box-mode control: trigger plus a two-item list in the select slot.
 pub(in super::super) fn box_mode_control(
     state: &gpui_kit::Entity<AppState>,
+    full_width: bool,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
     use photrez_core::document::layer_params::TextBoxMode;
@@ -142,6 +105,7 @@ pub(in super::super) fn box_mode_control(
         .items_center()
         .justify_between()
         .gap(px(GAP))
+        .when(full_width, |el| el.w_full())
         .rounded(px(RADIUS))
         .border_1()
         .border_color(color::BORDER)

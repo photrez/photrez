@@ -137,7 +137,7 @@ pub const MAXIMIZE: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"
 
 pub const MINUS: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"5\" y1=\"12\" x2=\"19\" y2=\"12\"/></svg>";
 
-pub const MORE: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"5.5\" cy=\"12\" r=\"1\" fill=\"#ffffff\" stroke=\"none\"/><circle cx=\"12\" cy=\"12\" r=\"1\" fill=\"#ffffff\" stroke=\"none\"/><circle cx=\"18.5\" cy=\"12\" r=\"1\" fill=\"#ffffff\" stroke=\"none\"/></svg>";
+pub const MORE: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"5.5\" cy=\"12\" r=\"1.5\" fill=\"#ffffff\" stroke=\"none\"/><circle cx=\"12\" cy=\"12\" r=\"1.5\" fill=\"#ffffff\" stroke=\"none\"/><circle cx=\"18.5\" cy=\"12\" r=\"1.5\" fill=\"#ffffff\" stroke=\"none\"/></svg>";
 
 pub const MOVE: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"12\" y1=\"6\" x2=\"12\" y2=\"18\"/><line x1=\"6\" y1=\"12\" x2=\"18\" y2=\"12\"/><polygon points=\"12,2.8 9.2,6.8 14.8,6.8\" fill=\"#ffffff\" stroke=\"none\"/><polygon points=\"12,21.2 9.2,17.2 14.8,17.2\" fill=\"#ffffff\" stroke=\"none\"/><polygon points=\"2.8,12 6.8,9.2 6.8,14.8\" fill=\"#ffffff\" stroke=\"none\"/><polygon points=\"21.2,12 17.2,9.2 17.2,14.8\" fill=\"#ffffff\" stroke=\"none\"/></svg>";
 
@@ -156,6 +156,22 @@ pub const PLUS: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\"
 pub const RECTANGLE: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"12\" rx=\"1.5\"/><circle cx=\"4.6\" cy=\"7.6\" r=\"1.05\" fill=\"#ffffff\" stroke=\"none\"/><circle cx=\"19.4\" cy=\"7.6\" r=\"1.05\" fill=\"#ffffff\" stroke=\"none\"/><circle cx=\"4.6\" cy=\"16.4\" r=\"1.05\" fill=\"#ffffff\" stroke=\"none\"/><circle cx=\"19.4\" cy=\"16.4\" r=\"1.05\" fill=\"#ffffff\" stroke=\"none\"/></svg>";
 
 pub const REDO: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polyline points=\"15.5 5.5 19.5 9.5 15.5 13.5\"/><path d=\"M19.5 9.5h-10a4.5 4.5 0 0 0 0 9H14\"/></svg>";
+
+pub const SHAPE_LINE: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"4.5\" y1=\"19.5\" x2=\"19.5\" y2=\"4.5\"/></svg>";
+
+pub const SHAPE_TRIANGLE: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 4.5 20 19.5H4Z\"/></svg>";
+
+pub const SHAPE_STAR: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z\"/></svg>";
+
+pub const SHAPE_HEART: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 20.5C9.5 18.6 4 14.6 4 9.8 4 6.8 6.3 4.5 9.2 4.5c1.4 0 2.6.7 2.8 1.8.2-1.1 1.4-1.8 2.8-1.8 2.9 0 5.2 2.3 5.2 5.3 0 4.8-5.5 8.8-8 10.7z\"/></svg>";
+
+pub const SHAPE_DIAMOND: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3.5 20.5 12 12 20.5 3.5 12Z\"/></svg>";
+
+pub const SHAPE_BUBBLE: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 5h16v10.5H9l-5 4z\"/></svg>";
+
+pub const SHAPE_HEXAGON: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8.2 4.5h7.6L20 12l-4.2 7.5H8.2L4 12z\"/></svg>";
+
+pub const SHAPE_ARROW: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 12h13\"/><path d=\"M12.5 6.5 18 12l-5.5 5.5\"/></svg>";
 
 pub const ROTATE: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5.05 9.47A7.4 7.4 0 0 1 18.13 7.86\"/><path d=\"M18.95 14.53A7.4 7.4 0 0 1 5.87 16.14\"/><polygon points=\"19.36,11.23 19.09,4.66 15.2,8.69\" fill=\"#ffffff\" stroke=\"none\"/><polygon points=\"4.64,12.77 4.91,19.34 8.8,15.31\" fill=\"#ffffff\" stroke=\"none\"/><circle cx=\"12\" cy=\"12\" r=\"1.6\" fill=\"#ffffff\" stroke=\"none\"/></svg>";
 
@@ -254,6 +270,14 @@ mod tests {
         ("ROTATE", ROTATE),
         ("ROTATE_CCW", ROTATE_CCW),
         ("ROTATE_CW", ROTATE_CW),
+        ("SHAPE_ARROW", SHAPE_ARROW),
+        ("SHAPE_BUBBLE", SHAPE_BUBBLE),
+        ("SHAPE_DIAMOND", SHAPE_DIAMOND),
+        ("SHAPE_HEART", SHAPE_HEART),
+        ("SHAPE_HEXAGON", SHAPE_HEXAGON),
+        ("SHAPE_LINE", SHAPE_LINE),
+        ("SHAPE_STAR", SHAPE_STAR),
+        ("SHAPE_TRIANGLE", SHAPE_TRIANGLE),
         ("SLICE", SLICE),
         ("SLIDERS", SLIDERS),
         ("SMARTPHONE", SMARTPHONE),
@@ -275,7 +299,7 @@ mod tests {
 
     #[test]
     fn icons_are_well_formed() {
-        assert_eq!(NON_BRAND_ICONS.len(), 69, "expected all 69 non-brand icons");
+        assert_eq!(NON_BRAND_ICONS.len(), 77, "expected all 77 non-brand icons");
         for &(name, bytes) in NON_BRAND_ICONS {
             let text =
                 std::str::from_utf8(bytes).unwrap_or_else(|_| panic!("{name} must be valid UTF-8"));

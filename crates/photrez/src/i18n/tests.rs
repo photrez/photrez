@@ -107,6 +107,9 @@ fn catalog_matches_reference_plus_named_deltas() {
         "dialogs.recovery.description",
         "dialogs.recovery.restore",
         "dialogs.recovery.title",
+        "fontPicker.allFonts",
+        "fontPicker.favorites",
+        "fontPicker.recent",
         "locale.name",
         "menus.items.flipHorizontal",
         "menus.items.flipVertical",
@@ -139,6 +142,7 @@ fn catalog_matches_reference_plus_named_deltas() {
         "tools.options.fillGradient",
         "tools.options.fillNone",
         "tools.options.fillSolid",
+        "tools.options.noMatchingFonts",
         "tools.options.none",
         // In the fixture `tools.text` is an object, so it has no leaf for the
         // tool's own name; the two action strings move to `tools.textActions`.
@@ -163,6 +167,14 @@ fn catalog_matches_reference_plus_named_deltas() {
             "Lossless WebP. Compact files with full transparency support.",
             "WebP lossless. Berkas ringkas dengan dukungan transparansi penuh.",
         ),
+        // Tool headers drop the "Tool" suffix; bjn shares the id wording here.
+        ("tools.brush", "Brush", "Kuas"),
+        ("tools.crop", "Crop", "Pangkas"),
+        ("tools.eraser", "Eraser", "Penghapus"),
+        ("tools.eyedropper", "Eyedropper", "Pipet Warna"),
+        ("tools.move", "Move", "Pindah"),
+        ("tools.shape", "Shape", "Bentuk"),
+        ("tools.text", "Text", "Teks"),
     ];
 
     for locale in [Locale::En, Locale::Id, Locale::Bjn] {
@@ -465,7 +477,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            511,
+            515,
             "{} leaf count",
             locale.code()
         );
