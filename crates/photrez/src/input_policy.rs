@@ -20,6 +20,20 @@ use photrez_core::raster::paint::raster::{RasterTip, rasterize_dabs};
 
 use crate::state::ToolId;
 
+/// The primary shortcut modifier: Command on macOS (plus Control), Control elsewhere.
+pub(crate) fn secondary(modifiers: &gpui_kit::Modifiers, is_mac: bool) -> bool {
+    if is_mac {
+        modifiers.platform || modifiers.control
+    } else {
+        modifiers.control
+    }
+}
+
+/// True when a keystroke carries a command or Alt modifier, so it is a chord.
+pub(crate) fn shortcut_chord(modifiers: &gpui_kit::Modifiers, is_mac: bool) -> bool {
+    secondary(modifiers, is_mac) || modifiers.alt || modifiers.platform
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CursorPolicy {
     SystemDefault,

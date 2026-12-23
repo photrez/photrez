@@ -16,7 +16,7 @@ members = ["crates/*"]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 image = { version = "0.25", default-features = false }
-zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 cap-std = "4.0.3"
 
 [workspace.package]
@@ -85,10 +85,24 @@ inherits = "dev"
 [profile.dev-ui.package]
 photrez = { opt-level = 0 }
 
-# The profile that 'dist' will build with
+# The profile that 'dist' will build with: size-first for the UI shell, with
+# the pixel/engine crates kept at full optimisation.
+# Measured on Windows GNU: 43.36 -> 17.22 MB exe, 14.79 -> 7.88 MB zip.
 [profile.dist]
 inherits = "release"
-lto = "thin"
+lto = "fat"
+codegen-units = 1
+strip = true
+opt-level = "s"
+
+[profile.dist.package]
+photrez-core = { opt-level = 3 }
+photrez-raster = { opt-level = 3 }
+photrez-render = { opt-level = 3 }
+photrez-format = { opt-level = 3 }
+photrez-gpu = { opt-level = 3 }
+photrez-document = { opt-level = 3 }
+photrez-storage = { opt-level = 3 }
 
 
 

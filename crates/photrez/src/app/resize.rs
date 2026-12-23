@@ -168,10 +168,10 @@ impl App {
                 true
             }
             _ => {
-                if event.keystroke.modifiers.control
-                    || event.keystroke.modifiers.alt
-                    || event.keystroke.modifiers.platform
-                {
+                if crate::input_policy::shortcut_chord(
+                    &event.keystroke.modifiers,
+                    cfg!(target_os = "macos"),
+                ) {
                     return false;
                 }
                 let text = event

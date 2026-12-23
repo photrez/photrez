@@ -516,10 +516,7 @@ fn num_field_error_prefix(id: &str) -> &'static str {
 /// that only moves focus or ends the edit. One classifier keeps the row-adopt
 /// test and the buffer test from drifting apart.
 fn numeric_key(event: &KeyDownEvent) -> Option<String> {
-    if event.keystroke.modifiers.control
-        || event.keystroke.modifiers.alt
-        || event.keystroke.modifiers.platform
-    {
+    if crate::input_policy::shortcut_chord(&event.keystroke.modifiers, cfg!(target_os = "macos")) {
         return None;
     }
     let text = event

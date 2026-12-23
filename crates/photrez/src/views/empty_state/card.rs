@@ -423,7 +423,10 @@ fn kbd() -> Div {
                 .font_family(ui::FONT_UI)
                 .font_weight(FontWeight(400.))
                 .text_color(color::TEXT_DIM)
-                .child("Ctrl+O"), // i18n-exempt: shortcut chord
+                .child(crate::views::menus::shortcut_label(
+                    "Ctrl+O",
+                    cfg!(target_os = "macos"),
+                )), // i18n-exempt: shortcut chord
         )
 }
 

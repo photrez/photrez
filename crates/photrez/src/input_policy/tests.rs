@@ -37,6 +37,41 @@ fn stroke() -> BrushStroke {
 }
 
 #[test]
+fn secondary_modifier_follows_the_platform() {
+    let control = gpui_kit::Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    assert!(secondary(&control, false));
+    assert!(secondary(&control, true), "macOS keeps Control too");
+
+    let command = gpui_kit::Modifiers {
+        platform: true,
+        ..Default::default()
+    };
+    assert!(
+        !secondary(&command, false),
+        "the Windows key is not primary"
+    );
+    assert!(secondary(&command, true), "macOS uses Command");
+
+    assert!(!secondary(&gpui_kit::Modifiers::default(), true));
+
+    let alt = gpui_kit::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    assert!(shortcut_chord(&alt, false));
+    assert!(shortcut_chord(&alt, true));
+    assert!(!shortcut_chord(&gpui_kit::Modifiers::default(), true));
+    let shift = gpui_kit::Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    assert!(!shortcut_chord(&shift, true), "Shift types text");
+}
+
+#[test]
 fn gesture_lifecycle_reaches_cleanup_and_idle() {
     let mut input = InputState::new();
     assert_eq!(input.phase(), GesturePhase::Idle);

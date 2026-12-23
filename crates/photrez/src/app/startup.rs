@@ -3,6 +3,43 @@
 
 use super::*;
 
+/// Binds a primary-modifier chord; macOS also keeps the legacy Ctrl chord.
+fn primary_bindings<A: gpui_kit::Action>(
+    cx: &gpui_kit::App,
+    chord: &str,
+    action: A,
+    context: Option<&str>,
+) -> Vec<KeyBinding> {
+    let mut bindings = Vec::new();
+    if cx.platform_info().is_mac()
+        && let Some(rest) = chord.strip_prefix("secondary-")
+    {
+        bindings.push(key_binding(
+            cx,
+            &format!("ctrl-{rest}"),
+            action.boxed_clone(),
+            context,
+        ));
+    }
+    bindings.push(key_binding(cx, chord, Box::new(action), context));
+    bindings
+}
+
+#[allow(clippy::expect_used)] // chords and contexts are compile-time literals
+fn key_binding(
+    cx: &gpui_kit::App,
+    chord: &str,
+    action: Box<dyn gpui_kit::Action>,
+    context: Option<&str>,
+) -> KeyBinding {
+    let context = context.map(|context| {
+        let predicate =
+            gpui_kit::KeyBindingContextPredicate::parse(context).expect("binding context is valid");
+        std::rc::Rc::new(predicate)
+    });
+    KeyBinding::load(chord, action, context, false, None, cx).expect("binding chord is valid")
+}
+
 impl App {
     /// The cache a launch may recover from: only a settings-backed one owns the
     /// real user cache directory.
@@ -116,17 +153,31 @@ impl App {
             .as_ref()
             .is_some_and(|settings| services::clipboard::auto_copy_hex_enabled(settings));
 
-        cx.bind_keys([
-            KeyBinding::new("ctrl-n", NewDocumentAction, None),
-            KeyBinding::new("ctrl-shift-p", ToggleSidePanelsAction, None),
-            KeyBinding::new("ctrl-s", SaveDocument, None),
-            KeyBinding::new("ctrl-shift-s", SaveDocumentAs, None),
-            KeyBinding::new("ctrl-o", OpenDocument, None),
-            KeyBinding::new("ctrl-alt-e", ExportDocument, None),
-            KeyBinding::new("ctrl-p", PrintDocument, None),
-            KeyBinding::new("ctrl-w", CloseDocument, None),
-        ]);
-        cx.bind_keys([
+        let mut bindings = Vec::new();
+        bindings.extend(primary_bindings(cx, "secondary-n", NewDocumentAction, None));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-p",
+            ToggleSidePanelsAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(cx, "secondary-s", SaveDocument, None));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-s",
+            SaveDocumentAs,
+            None,
+        ));
+        bindings.extend(primary_bindings(cx, "secondary-o", OpenDocument, None));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-alt-e",
+            ExportDocument,
+            None,
+        ));
+        bindings.extend(primary_bindings(cx, "secondary-p", PrintDocument, None));
+        bindings.extend(primary_bindings(cx, "secondary-w", CloseDocument, None));
+        bindings.extend([
             KeyBinding::new(
                 "v",
                 canvas_input::SetCanvasTool(ToolId::Move),
@@ -215,23 +266,9 @@ impl App {
                 layer_nav::LayersPanelToggleLock,
                 Some("LayersPanel"),
             ),
-            KeyBinding::new(
-                "ctrl-a",
-                layer_nav::LayersPanelSelectAll,
-                Some("LayersPanel"),
-            ),
             KeyBinding::new("home", layer_nav::LayersPanelFirst, Some("LayersPanel")),
             KeyBinding::new("end", layer_nav::LayersPanelLast, Some("LayersPanel")),
-            KeyBinding::new("ctrl-z", history::UndoDocument, None),
-            KeyBinding::new("ctrl-shift-z", history::RedoDocument, None),
             KeyBinding::new("ctrl-y", history::RedoDocument, None),
-            KeyBinding::new("ctrl-0", viewport::FitToScreenAction, None),
-            KeyBinding::new("ctrl-1", viewport::ActualSizeAction, None),
-            KeyBinding::new("ctrl-alt-0", viewport::ZoomToSelectionAction, None),
-            KeyBinding::new("ctrl-=", viewport::ZoomInAction, None),
-            KeyBinding::new("ctrl-shift-=", viewport::ZoomInAction, None),
-            KeyBinding::new("ctrl--", viewport::ZoomOutAction, None),
-            KeyBinding::new("ctrl-shift--", viewport::ZoomOutAction, None),
             KeyBinding::new("enter", crop::ApplyCropAction, Some("Canvas")),
             KeyBinding::new("left", crop::NudgeCropLeft, Some("Canvas")),
             KeyBinding::new("right", crop::NudgeCropRight, Some("Canvas")),
@@ -241,24 +278,6 @@ impl App {
             KeyBinding::new("shift-right", crop::NudgeCropRightLarge, Some("Canvas")),
             KeyBinding::new("shift-up", crop::NudgeCropUpLarge, Some("Canvas")),
             KeyBinding::new("shift-down", crop::NudgeCropDownLarge, Some("Canvas")),
-            KeyBinding::new("ctrl-j", layers::DuplicateLayerAction, None),
-            KeyBinding::new("ctrl-shift-n", NewLayerAction, None),
-            KeyBinding::new("ctrl-alt-a", SelectAllLayersAction, None),
-            KeyBinding::new("ctrl-shift-alt-e", StampVisibleAction, None),
-            KeyBinding::new("ctrl-shift-;", tool_settings::ToggleSnapAction, None),
-            KeyBinding::new("ctrl-e", layers::MergeLayerDownAction, None),
-            KeyBinding::new("ctrl-shift-e", layers::FlattenDocumentAction, None),
-            KeyBinding::new("ctrl-a", selection::SelectAllAction, Some("Canvas")),
-            KeyBinding::new("ctrl-d", selection::DeselectAction, None),
-            KeyBinding::new(
-                "ctrl-t",
-                selection::ToggleSelectionEditModeAction,
-                Some("Canvas"),
-            ),
-            KeyBinding::new("ctrl-shift-i", selection::InvertSelectionAction, None),
-            KeyBinding::new("ctrl-c", selection::CopySelectionAction, Some("Canvas")),
-            KeyBinding::new("ctrl-x", selection::CutSelectionAction, Some("Canvas")),
-            KeyBinding::new("ctrl-v", selection::PasteSelectionAction, Some("Canvas")),
             KeyBinding::new("delete", selection::DeleteSelectionAction, Some("Canvas")),
             KeyBinding::new(
                 "backspace",
@@ -270,9 +289,7 @@ impl App {
             KeyBinding::new("ctrl-tab", documents::NextDocumentTab, None),
             KeyBinding::new("ctrl-shift-tab", documents::PreviousDocumentTab, None),
             KeyBinding::new("alt-backspace", FillForegroundAction, None),
-            KeyBinding::new("ctrl-backspace", FillBackgroundAction, None),
             KeyBinding::new("alt-delete", FillForegroundAction, None),
-            KeyBinding::new("ctrl-delete", FillBackgroundAction, None),
             KeyBinding::new("[", canvas_input::DecreaseBrushSize, Some("Canvas")),
             KeyBinding::new("]", canvas_input::IncreaseBrushSize, Some("Canvas")),
             KeyBinding::new(
@@ -286,6 +303,163 @@ impl App {
                 Some("Canvas"),
             ),
         ]);
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-a",
+            layer_nav::LayersPanelSelectAll,
+            Some("LayersPanel"),
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-z",
+            history::UndoDocument,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-z",
+            history::RedoDocument,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-0",
+            viewport::FitToScreenAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-1",
+            viewport::ActualSizeAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-alt-0",
+            viewport::ZoomToSelectionAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-=",
+            viewport::ZoomInAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-=",
+            viewport::ZoomInAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary--",
+            viewport::ZoomOutAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift--",
+            viewport::ZoomOutAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-j",
+            layers::DuplicateLayerAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-n",
+            NewLayerAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-alt-a",
+            SelectAllLayersAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-alt-e",
+            StampVisibleAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-;",
+            tool_settings::ToggleSnapAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-e",
+            layers::MergeLayerDownAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-e",
+            layers::FlattenDocumentAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-a",
+            selection::SelectAllAction,
+            Some("Canvas"),
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-d",
+            selection::DeselectAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-t",
+            selection::ToggleSelectionEditModeAction,
+            Some("Canvas"),
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-shift-i",
+            selection::InvertSelectionAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-c",
+            selection::CopySelectionAction,
+            Some("Canvas"),
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-x",
+            selection::CutSelectionAction,
+            Some("Canvas"),
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-v",
+            selection::PasteSelectionAction,
+            Some("Canvas"),
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-backspace",
+            FillBackgroundAction,
+            None,
+        ));
+        bindings.extend(primary_bindings(
+            cx,
+            "secondary-delete",
+            FillBackgroundAction,
+            None,
+        ));
+        cx.bind_keys(bindings);
 
         let mut window_watch = Vec::new();
         // Resizes (and any bounds notification) are throttled; the settle

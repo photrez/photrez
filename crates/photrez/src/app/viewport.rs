@@ -359,8 +359,7 @@ impl App {
         }
     }
 
-    /// Wheel over the canvas: Ctrl/Alt zooms at the cursor, plain wheel pans
-    /// and Shift pans horizontally.
+    /// Wheel over the canvas: primary/Alt zooms, plain wheel pans, Shift pans sideways.
     pub(crate) fn canvas_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         // A modal dialog owns the input: the wheel behind it neither zooms
         // nor pans.
@@ -378,7 +377,9 @@ impl App {
         let Some(mut camera) = self.effective_camera() else {
             return;
         };
-        if event.modifiers.control || event.modifiers.alt {
+        if crate::input_policy::secondary(&event.modifiers, cfg!(target_os = "macos"))
+            || event.modifiers.alt
+        {
             // A wheel-up delta is positive on every backend, and wheel-up zooms in.
             if delta_y != 0. {
                 let factor = if delta_y > 0. {

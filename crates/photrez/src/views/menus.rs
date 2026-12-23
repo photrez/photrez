@@ -10,6 +10,15 @@ use photrez_core::protocol::CanvasTransform;
 
 const MENU_W: f32 = 224.0;
 
+/// Shortcut hints use the host's primary modifier: Command on macOS, Control elsewhere.
+pub(crate) fn shortcut_label(label: &str, is_mac: bool) -> String {
+    if is_mac {
+        label.replace("Ctrl+", "Cmd+")
+    } else {
+        label.to_owned()
+    }
+}
+
 /// Measured minimum width for pointer-anchored context menus.
 pub const CTX_W: f32 = 210.0;
 
@@ -287,7 +296,8 @@ fn disabled_command_row(
     id: &'static str,
     cx: &Context<crate::app::App>,
 ) -> gpui_kit::AnyElement {
-    ui::menu_row(label, shortcut, true, None)
+    let shortcut = shortcut.map(|shortcut| shortcut_label(shortcut, cfg!(target_os = "macos")));
+    ui::menu_row(label, shortcut.as_deref(), true, None)
         .id(id)
         .test_support()
         .on_click(cx.listener(
@@ -319,7 +329,8 @@ fn command_row_window(
     run: impl Fn(&mut crate::app::App, &mut gpui_kit::Window, &mut Context<crate::app::App>) + 'static,
 ) -> gpui_kit::AnyElement {
     let click = menu_row_click(state, run, cx);
-    ui::menu_row(label, shortcut, false, None)
+    let shortcut = shortcut.map(|shortcut| shortcut_label(shortcut, cfg!(target_os = "macos")));
+    ui::menu_row(label, shortcut.as_deref(), false, None)
         .id(id)
         .test_support()
         .active(|style| style.bg(ui::MENU_ROW_HOVER_FILL))
@@ -1205,6 +1216,14 @@ pub fn render_layer_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_labels_follow_the_host_primary_modifier() {
+        assert_eq!(shortcut_label("Ctrl+Shift+N", true), "Cmd+Shift+N");
+        assert_eq!(shortcut_label("Shift+Ctrl+;", true), "Shift+Cmd+;");
+        assert_eq!(shortcut_label("Ctrl+Shift+N", false), "Ctrl+Shift+N");
+        assert_eq!(shortcut_label("Shift+Ctrl+;", false), "Shift+Ctrl+;");
+    }
 
     #[test]
     fn trigger_origins_match_manifest() {

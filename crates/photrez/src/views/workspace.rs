@@ -889,7 +889,10 @@ fn text_editor_overlay(
                             div()
                                 .font_weight(gpui_kit::FontWeight(600.))
                                 .text_color(color::ACCENT)
-                                .child("Ctrl+Enter"), // i18n-exempt: keyboard token in the overlay legend
+                                .child(menus::shortcut_label(
+                                    "Ctrl+Enter",
+                                    cfg!(target_os = "macos"),
+                                )), // i18n-exempt: keyboard token in the overlay legend
                         )
                         .child("Commit"), // i18n-exempt: overlay legend
                 )
