@@ -60,6 +60,7 @@ impl App {
             return;
         }
         if layers_opacity {
+            self.finish_slider_drag_if_any(cx);
             self.state
                 .update(cx, |state, _| state.layers_opacity_open = false);
             cx.notify();

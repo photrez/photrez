@@ -254,7 +254,7 @@ pub(crate) fn render(
         for &index in chunk {
             let selected = preset == index;
             let (_, preset_hardness, _, _, _, _) = BRUSH_PRESETS[index];
-            let swatch = h_flex()
+            let swatch = v_flex()
                 .w(px(SWATCH))
                 .h(px(SWATCH))
                 .flex_none()

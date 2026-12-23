@@ -129,6 +129,7 @@ impl App {
         if event.keystroke.key != "escape" || !self.state.read(cx).layers_opacity_open {
             return;
         }
+        self.finish_slider_drag_if_any(cx);
         self.state
             .update(cx, |state, _| state.layers_opacity_open = false);
         cx.notify();
@@ -142,6 +143,9 @@ impl App {
     ) {
         let open = self.state.read(cx).layers_opacity_open;
         self.commit_num_field(cx);
+        if open {
+            self.finish_slider_drag_if_any(cx);
+        }
         self.state.update(cx, |state, _| {
             state.layers_opacity_open = !open;
             if state.layers_opacity_open {
@@ -275,6 +279,7 @@ impl App {
             cx.notify();
         }
         if layers_opacity {
+            self.finish_slider_drag_if_any(cx);
             self.state
                 .update(cx, |state, _| state.layers_opacity_open = false);
             cx.notify();

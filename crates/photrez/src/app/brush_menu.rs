@@ -46,8 +46,22 @@ impl App {
         if self.state.read(cx).brush_menu.is_none() {
             return;
         }
+        self.commit_brush_menu_edit(cx);
         self.state.update(cx, |state, _| state.brush_menu = None);
         cx.notify();
+    }
+
+    /// A live inline edit on a menu slider ends with the menu.
+    fn commit_brush_menu_edit(&mut self, cx: &mut Context<Self>) {
+        let is_brush_field = self.state.read(cx).num_field.as_ref().is_some_and(|field| {
+            matches!(
+                field.id,
+                "opt-brush-size" | "opt-brush-hardness" | "opt-brush-opacity"
+            )
+        });
+        if is_brush_field {
+            self.commit_num_field(cx);
+        }
     }
 
     /// The menu writes the active tool's settings and clears the preset id,
@@ -107,6 +121,7 @@ impl App {
         if eraser_only && !eraser {
             return;
         }
+        self.commit_brush_menu_edit(cx);
         self.apply_brush_preset(index, cx);
         self.state.update(cx, |state, _| state.brush_menu = None);
         cx.notify();
@@ -115,6 +130,7 @@ impl App {
     /// Reset: tool defaults with flow 1, smoothing 0 and no
     /// preset, then close.
     pub(crate) fn brush_menu_reset(&mut self, cx: &mut Context<Self>) {
+        self.commit_brush_menu_edit(cx);
         self.state.update(cx, |state, _| {
             if state.active_tool == ToolId::Eraser {
                 state.eraser_preset_index = usize::MAX;

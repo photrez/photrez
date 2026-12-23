@@ -177,7 +177,14 @@ where
         .bg(if on { color::ACCENT } else { color::FIELD })
         .text_size(px(11.5))
         .text_color(if on { color::BG } else { color::TEXT })
-        .hover(|style| style.bg(crate::components::ui::HOVER_FILL))
+        .hover(move |style| {
+            if on {
+                // Keep the inverted label readable over the selected accent.
+                style.bg(color::ACCENT.opacity(0.85))
+            } else {
+                style.bg(crate::components::ui::HOVER_FILL)
+            }
+        })
         .on_click(cx.listener(handler));
     // The page shape leads the label.
     match glyph {

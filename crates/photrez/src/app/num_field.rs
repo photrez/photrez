@@ -106,7 +106,7 @@ impl App {
         }
         self.state.update(cx, |state, _| state.num_field = None);
         self.shape_radius_before_edit = None;
-        if id == "opt-crop-angle" {
+        if id == "opt-crop-angle" || id == "layers-opacity" {
             self.apply_num_field_value(id, &buffer, cx);
         } else {
             cx.notify();
@@ -332,7 +332,8 @@ impl App {
                 self.state
                     .update(cx, |state, _| state.shape_radius = next_default);
             }
-        } else if id != "opt-crop-angle" {
+        } else if id != "opt-crop-angle" && id != "layers-opacity" {
+            // These two apply only on commit, so cancelling has nothing to restore.
             self.apply_num_field_value(id, &original, cx);
         }
         cx.notify();
@@ -398,7 +399,7 @@ impl App {
         else {
             return;
         };
-        if id == "opt-crop-angle" {
+        if id == "opt-crop-angle" || id == "layers-opacity" {
             cx.notify();
             return;
         }

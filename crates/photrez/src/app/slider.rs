@@ -144,6 +144,13 @@ impl App {
         self.set_slider_from_x(target, x, window, cx);
     }
 
+    /// Finish an active drag before its track unmounts: no release will arrive.
+    pub(crate) fn finish_slider_drag_if_any(&mut self, cx: &mut Context<Self>) {
+        if self.slider_dragging {
+            self.slider_pointer_up(cx);
+        }
+    }
+
     pub(crate) fn slider_pointer_up(&mut self, cx: &mut Context<Self>) {
         self.slider_dragging = false;
         self.slider_drag_opacity = false;
