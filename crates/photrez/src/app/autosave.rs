@@ -262,13 +262,16 @@ impl App {
         let store = AutosaveStore::new(cache_root);
         match outcome {
             Ok(AutosaveArchive { warning }) => {
-                let keep = self.sessions.get(&job.doc_id).is_some_and(|session| {
-                    !session.is_closed()
-                        && session.is_dirty()
-                        && session.saved_revision() <= job.revision
-                        && session.session_id() == job.session_id
-                        && session.save_count() == job.save_count
-                });
+                // A session out for background work is still live; keep its recovery archive.
+                let reserved = self.sessions.is_reserved(&job.doc_id);
+                let keep = reserved
+                    || self.sessions.get(&job.doc_id).is_some_and(|session| {
+                        !session.is_closed()
+                            && session.is_dirty()
+                            && session.saved_revision() <= job.revision
+                            && session.session_id() == job.session_id
+                            && session.save_count() == job.save_count
+                    });
                 if !keep {
                     match store.remove_orphan_archive(&job.doc_id) {
                         Ok(()) => self.set_autosave_saved(cx),

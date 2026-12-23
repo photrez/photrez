@@ -37,6 +37,8 @@ pub(crate) struct PaintOutcome {
     pub layer_id: String,
     pub state: Arc<StateNode>,
     pub selection: Option<u64>,
+    pub transform: Transform2D,
+    pub lock_transparency: bool,
     pub region: (u32, u32, u32, u32),
     pub pixels: Vec<u8>,
 }
@@ -128,9 +130,8 @@ impl App {
             let _ = this.update(cx, |app, cx| {
                 app.sessions.restore(session);
                 app.document_job = None;
-                if !app.take_heavy_op(generation, cx) {
-                    return;
-                }
+                // Completion is mandatory; only the busy label is generation-scoped.
+                let _ = app.take_heavy_op(generation, cx);
                 finish(app, result, cx);
             });
         })
@@ -222,6 +223,8 @@ impl App {
                         layer_id: snapshot.layer_id,
                         state: snapshot.state.clone(),
                         selection: snapshot.selection,
+                        transform: snapshot.transform.clone(),
+                        lock_transparency: snapshot.lock_transparency,
                         region: (x as u32, y as u32, region_w as u32, region_h as u32),
                         pixels,
                     })
@@ -241,9 +244,8 @@ impl App {
         label: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if !self.take_heavy_op(generation, cx) {
-            return;
-        }
+        // The write is guarded by captured state; the generation owns only the label.
+        let _ = self.take_heavy_op(generation, cx);
         let Some(outcome) = outcome else {
             return;
         };
@@ -261,6 +263,22 @@ impl App {
         let current_selection =
             selection_fingerprint(session.loaded_document().content_snapshot().selection);
         if current_selection != outcome.selection {
+            return;
+        }
+        // A metadata edit keeps the pixel Arc but moves the mapping or lock the kernel captured.
+        let current_meta = session
+            .loaded_document()
+            .content_snapshot()
+            .layers
+            .iter()
+            .find(|layer| layer.id == outcome.layer_id)
+            .map(|layer| {
+                (
+                    layer.transform.clone(),
+                    layer.lock_transparency.unwrap_or(false),
+                )
+            });
+        if current_meta != Some((outcome.transform.clone(), outcome.lock_transparency)) {
             return;
         }
         let document = &mut session.loaded_document_mut().document;

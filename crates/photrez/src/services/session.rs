@@ -237,6 +237,8 @@ impl DocumentSession {
 #[derive(Default)]
 pub(crate) struct SessionRegistry {
     sessions: HashMap<String, DocumentSession>,
+    /// Document ids whose session is out for exclusive background work.
+    reserved: std::collections::HashSet<String>,
 }
 
 impl SessionRegistry {
@@ -248,7 +250,7 @@ impl SessionRegistry {
     ) -> Result<(), ServiceError> {
         let doc_id = loaded.document_id().to_owned();
         ptz_limits::validate_layer_id(&doc_id)?;
-        if self.sessions.contains_key(&doc_id) {
+        if self.sessions.contains_key(&doc_id) || self.reserved.contains(&doc_id) {
             return Err(ServiceError::Conflict(
                 "Document session is already open".into(),
             ));
@@ -270,14 +272,23 @@ impl SessionRegistry {
 
     /// Move one session out for exclusive background work.
     pub(crate) fn take(&mut self, doc_id: &str) -> Option<DocumentSession> {
-        self.sessions
+        let session = self
+            .sessions
             .remove(doc_id)
-            .filter(|session| !session.closed)
+            .filter(|session| !session.closed)?;
+        self.reserved.insert(doc_id.to_owned());
+        Some(session)
     }
 
     /// Put a session taken by [`Self::take`] back in place.
     pub(crate) fn restore(&mut self, session: DocumentSession) {
+        self.reserved.remove(session.doc_id());
         self.sessions.insert(session.doc_id().to_owned(), session);
+    }
+
+    /// Whether a document id is reserved by an in-flight background job.
+    pub(crate) fn is_reserved(&self, doc_id: &str) -> bool {
+        self.reserved.contains(doc_id)
     }
 
     /// Register `loaded` in place of the session with the same document ID.
@@ -293,6 +304,9 @@ impl SessionRegistry {
     ) -> Result<(), ServiceError> {
         let doc_id = loaded.document_id().to_owned();
         ptz_limits::validate_layer_id(&doc_id)?;
+        if self.reserved.contains(&doc_id) {
+            return Err(ServiceError::Conflict("Document session is busy".into()));
+        }
         if self
             .sessions
             .get(&doc_id)

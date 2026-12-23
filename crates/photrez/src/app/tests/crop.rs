@@ -6577,6 +6577,8 @@ fn a_large_destructive_crop_runs_in_the_background(cx: &mut gpui_kit::TestAppCon
                 "history is unavailable while the document is out"
             );
         });
+        // A newer tool choice during the job must survive the completion.
+        set_tool(&content, cx, ToolId::Brush, 1.0);
     })
     .expect("test window remains open");
     cx.run_until_parked();
@@ -6600,6 +6602,11 @@ fn a_large_destructive_crop_runs_in_the_background(cx: &mut gpui_kit::TestAppCon
             (content_view.width, content_view.height),
             (1000.0, 800.0),
             "the crop applied in the background"
+        );
+        assert_eq!(
+            app.state_for_test().read(cx).active_tool,
+            ToolId::Brush,
+            "a newer tool choice survives the completion"
         );
     })
     .expect("test window remains open");

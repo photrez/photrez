@@ -682,7 +682,10 @@ impl App {
             state.crop.offset = (0.0, 0.0);
             state.crop.rotation = 0.0;
             state.selection_drag = None;
-            state.active_tool = ToolId::Move;
+            // A newer tool choice made while the crop ran wins over the reset.
+            if state.active_tool == ToolId::Crop {
+                state.active_tool = ToolId::Move;
+            }
         });
         // Applying the crop refits the viewport and leaves no active selection.
         if let Some(document) = self.active_document.as_mut() {
@@ -711,6 +714,9 @@ impl App {
             self.project_history(cx);
             self.refresh_after_edit(cx)?;
             self.finish_crop_ui(doc_id, cx);
+        } else {
+            // The parked camera belongs to the pre-crop canvas: refit on return.
+            self.tab_cameras.insert(doc_id.to_string(), None);
         }
         self.enforce_memory_policy();
         cx.notify();

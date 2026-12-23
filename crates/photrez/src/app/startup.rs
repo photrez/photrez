@@ -639,6 +639,7 @@ impl App {
             loading_generation: 0,
             heavy_op_generation: 0,
             document_job: None,
+            last_gpu_present: None,
             stroke_preview: None,
             print_backend: Arc::new(PrintService::default()),
             pending_window_close: false,
