@@ -139,23 +139,31 @@ impl App {
         Ok(())
     }
 
-    /// Mark a background pixel job as the newest and show its label.
+    /// Track a background pixel job and show the newest active label.
     pub(crate) fn begin_heavy_op(&mut self, label: &'static str, cx: &mut Context<Self>) -> u64 {
         self.heavy_op_generation = self.heavy_op_generation.wrapping_add(1);
+        let id = self.heavy_op_generation;
+        self.heavy_ops_active.push((id, label));
         self.state.update(cx, |state, cx| {
             state.heavy_op = Some(label);
             cx.notify();
         });
-        self.heavy_op_generation
+        id
     }
 
-    /// True while `generation` is the newest job; clears its busy label.
+    /// Finish one tracked background job, keeping the label while others run.
     pub(crate) fn take_heavy_op(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
-        if generation != self.heavy_op_generation {
+        let Some(pos) = self
+            .heavy_ops_active
+            .iter()
+            .position(|(id, _)| *id == generation)
+        else {
             return false;
-        }
+        };
+        self.heavy_ops_active.remove(pos);
+        let next_label = self.heavy_ops_active.last().map(|(_, label)| *label);
         self.state.update(cx, |state, cx| {
-            state.heavy_op = None;
+            state.heavy_op = next_label;
             cx.notify();
         });
         true
@@ -201,6 +209,8 @@ impl App {
         F: FnOnce(&PaintSnapshot, &[u8]) -> Option<Vec<u8>> + Send + 'static,
     {
         let generation = self.begin_heavy_op(label, cx);
+        let paint_key = (snapshot.doc_id.clone(), snapshot.layer_id.clone());
+        self.paint_job_generations.insert(paint_key, generation);
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
@@ -244,11 +254,19 @@ impl App {
         label: &'static str,
         cx: &mut Context<Self>,
     ) {
-        // The write is guarded by captured state; the generation owns only the label.
-        let _ = self.take_heavy_op(generation, cx);
+        if !self.take_heavy_op(generation, cx) {
+            return;
+        }
         let Some(outcome) = outcome else {
+            self.paint_job_generations
+                .retain(|_, active| *active != generation);
             return;
         };
+        let paint_key = (outcome.doc_id.clone(), outcome.layer_id.clone());
+        if self.paint_job_generations.get(&paint_key).copied() != Some(generation) {
+            return;
+        }
+        self.paint_job_generations.remove(&paint_key);
         if self
             .active_document
             .as_ref()
@@ -474,5 +492,116 @@ impl App {
             self.show_toast(error, crate::state::ToastSeverity::Warn, cx);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::mount_fixture_app;
+    use crate::test_support::ScratchDirectory as TestDirectory;
+
+    #[gpui_kit::test]
+    fn concurrent_heavy_ops_keep_busy_label_until_all_finish(cx: &mut gpui_kit::TestAppContext) {
+        let directory = TestDirectory::new();
+        let (window, content, _source) = mount_fixture_app(cx, &directory);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                let first = app.begin_heavy_op("Apply Adjustment", cx);
+                let second = app.begin_heavy_op("Fill", cx);
+                assert_eq!(app.state.read(cx).heavy_op, Some("Fill"));
+
+                assert!(app.take_heavy_op(first, cx), "first op must complete");
+                assert_eq!(app.state.read(cx).heavy_op, Some("Fill"));
+
+                assert!(app.take_heavy_op(second, cx), "second op must complete");
+                assert_eq!(app.state.read(cx).heavy_op, None);
+                assert!(!app.take_heavy_op(first, cx), "duplicate take is rejected");
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    #[gpui_kit::test]
+    fn stale_paint_completion_cannot_commit_over_newer_generation(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let directory = TestDirectory::new();
+        let (window, content, _source) = mount_fixture_app(cx, &directory);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                let snapshot = app.capture_paint(true, cx).expect("paint snapshot");
+                let doc_id = snapshot.doc_id.clone();
+                let layer_id = snapshot.layer_id.clone();
+                let version_before = app
+                    .sessions
+                    .get(&doc_id)
+                    .expect("session")
+                    .loaded_document()
+                    .document
+                    .history_version();
+                let older = app.begin_heavy_op("Fill", cx);
+                let key = (doc_id.clone(), layer_id.clone());
+                app.paint_job_generations.insert(key.clone(), older);
+                let newer = app.begin_heavy_op("Fill", cx);
+                app.paint_job_generations.insert(key.clone(), newer);
+
+                let stale_outcome = PaintOutcome {
+                    doc_id: doc_id.clone(),
+                    layer_id,
+                    state: snapshot.state,
+                    selection: snapshot.selection,
+                    transform: snapshot.transform,
+                    lock_transparency: snapshot.lock_transparency,
+                    region: (0, 0, 1, 1),
+                    pixels: vec![1, 2, 3, 255],
+                };
+                app.finish_paint(older, Some(stale_outcome), "Fill", cx);
+                let version_after = app
+                    .sessions
+                    .get(&doc_id)
+                    .expect("session")
+                    .loaded_document()
+                    .document
+                    .history_version();
+                assert_eq!(version_after, version_before, "stale paint must not commit");
+                assert_eq!(
+                    app.paint_job_generations.get(&key).copied(),
+                    Some(newer),
+                    "stale completion must leave newer generation active"
+                );
+            });
+        })
+        .expect("test window remains open");
+    }
+
+    #[gpui_kit::test]
+    fn noop_paint_completion_prunes_matching_generation_only(cx: &mut gpui_kit::TestAppContext) {
+        let directory = TestDirectory::new();
+        let (window, content, _source) = mount_fixture_app(cx, &directory);
+        cx.update_window(window.into(), |_, _, cx| {
+            content.update(cx, |app, cx| {
+                let first_key = ("doc-a".to_string(), "layer-1".to_string());
+                let second_key = ("doc-a".to_string(), "layer-2".to_string());
+                let first_gen = app.begin_heavy_op("Fill", cx);
+                app.paint_job_generations
+                    .insert(first_key.clone(), first_gen);
+                let second_gen = app.begin_heavy_op("Fill", cx);
+                app.paint_job_generations
+                    .insert(second_key.clone(), second_gen);
+
+                app.finish_paint(first_gen, None, "Fill", cx);
+                assert!(
+                    !app.paint_job_generations.contains_key(&first_key),
+                    "none outcome must prune its matching generation"
+                );
+                assert_eq!(
+                    app.paint_job_generations.get(&second_key).copied(),
+                    Some(second_gen),
+                    "none outcome must keep unrelated generations"
+                );
+            });
+        })
+        .expect("test window remains open");
     }
 }

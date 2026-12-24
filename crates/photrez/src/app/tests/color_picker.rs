@@ -111,6 +111,7 @@ fn opening_a_modal_during_color_picker_drag_stops_later_pointer_updates(
 
         let _ = window.dispatch_event(
             gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                pressed_button: Some(gpui_kit::MouseButton::Left),
                 position: at(0.8, 0.2),
                 ..Default::default()
             }),

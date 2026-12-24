@@ -37,6 +37,7 @@ use crate::services::settings::{FileSettings, SettingsStore};
 use crate::services::window_state::{self, WindowGeometry};
 use crate::state::{AppState, DialogId, ToolId};
 use crate::views::workspace;
+use layer_projection::LayerThumbCache;
 
 mod apply_adjustment;
 mod autosave;
@@ -255,6 +256,8 @@ pub struct App {
     tab_cameras: HashMap<String, Option<Camera>>,
     /// Layer thumbnails aligned with the projected layer rows.
     layer_thumbs: Vec<Option<Arc<RenderImage>>>,
+    /// Per-layer thumbnail cache keyed by `(doc_id, layer_id)`.
+    layer_thumb_cache: LayerThumbCache,
     /// Bounded low-resolution Navigator preview, rebuilt off the window thread.
     navigator_preview: Option<crate::display::canvas_bridge::NavigatorPreview>,
     /// The `(doc_id, history_version)` the preview is built for or shows.
@@ -413,6 +416,10 @@ pub struct App {
     loading_generation: u64,
     /// Identifies the newest background pixel job; older completions drop.
     heavy_op_generation: u64,
+    /// Per-layer paint generation so a slower older job never beats a newer one.
+    paint_job_generations: HashMap<(String, String), u64>,
+    /// Active background jobs keeping `state.heavy_op` visible until all finish.
+    heavy_ops_active: Vec<(u64, &'static str)>,
     /// The document handed to a background command; its session is out of the registry meanwhile.
     document_job: Option<heavy_ops::DocumentJob>,
     /// The last composed GPU frame per document, kept so a busy handoff still paints.
@@ -879,6 +886,9 @@ impl App {
         // Any install starts a fresh document instance: drop background results
         // captured from the old one and clear their busy label.
         self.heavy_op_generation = self.heavy_op_generation.wrapping_add(1);
+        self.heavy_ops_active.clear();
+        self.paint_job_generations
+            .retain(|(job_doc_id, _), _| job_doc_id != &doc_id);
         self.stroke_preview = None;
         self.state.update(cx, |state, cx| {
             state.heavy_op = None;
@@ -911,6 +921,7 @@ impl App {
         // A loaded document can reuse serialized ids and epochs.
         self.viewport_cache.evict_document(&doc_id);
         self.gpu_viewport.evict_document(&doc_id);
+        self.evict_layer_thumb_cache(&doc_id);
         // A replacement can keep the id but change the pixels: drop the preview.
         self.clear_navigator_preview();
 
@@ -1138,6 +1149,10 @@ impl Render for App {
             crate::app::cursor::set_rotate(false, 0);
             crate::app::cursor::set_brush_hidden(false);
             crate::app::cursor::set_tool_cursor(None);
+            self.release_photrez_system_pointer();
+            if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+                cx.set_pointer_hidden(false);
+            }
             crate::app::ring_overlay::hide();
             self.native_ring_active = false;
         }

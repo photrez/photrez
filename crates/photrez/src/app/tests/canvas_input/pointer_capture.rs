@@ -129,6 +129,110 @@ fn lost_capture_drops_the_inflight_stroke_without_commit(cx: &mut gpui_kit::Test
 }
 
 #[gpui_kit::test]
+fn window_deactivation_releases_non_canvas_captures_and_guards_hover_moves(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let track = window.find("navigator-zoom-track").bounds();
+        let left = point(track.origin.x + px(4.0), track.center().y);
+        let right = point(
+            track.origin.x + track.size.width - px(4.0),
+            track.center().y,
+        );
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: left,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(
+            window.captured_hitbox().is_some(),
+            "zoom track press must capture the pointer"
+        );
+        let zoom_after_down = content.read(cx).camera_for_test().map(|c| c.zoom);
+        content.update(cx, |app, cx| {
+            app.state_for_test()
+                .update(cx, |state, _| state.layer_drag_active = true);
+            app.handle_window_deactivated(window, cx);
+        });
+        assert!(
+            window.captured_hitbox().is_none(),
+            "deactivation must release non-canvas pointer capture"
+        );
+        assert!(
+            !content.read(cx).state_for_test().read(cx).layer_drag_active,
+            "deactivation must clear layer_drag_active"
+        );
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .bounds
+                .nav_zoom_capture
+                .get()
+                .is_none(),
+            "deactivation must clear nav_zoom_capture"
+        );
+
+        // Hovering with no button held must not scrub zoom.
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: right,
+                pressed_button: None,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).camera_for_test().map(|c| c.zoom),
+            zoom_after_down,
+            "hover move after deactivation must not scrub zoom"
+        );
+
+        // Re-arm capture and verify an unpressed move releases it instead of scrubbing.
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: left,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(window.captured_hitbox().is_some());
+        let zoom_after_rearm = content.read(cx).camera_for_test().map(|c| c.zoom);
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: right,
+                pressed_button: None,
+                ..Default::default()
+            }),
+            cx,
+        );
+        assert!(
+            window.captured_hitbox().is_none(),
+            "unpressed move over captured zoom track must release capture"
+        );
+        assert_eq!(
+            content.read(cx).camera_for_test().map(|c| c.zoom),
+            zoom_after_rearm,
+            "unpressed move must not scrub zoom"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn bracket_keys_step_size_and_hardness_only_for_paint_tools(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);

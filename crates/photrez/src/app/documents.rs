@@ -275,6 +275,9 @@ impl App {
         }
         self.viewport_cache.evict_document(doc_id);
         self.gpu_viewport.evict_document(doc_id);
+        self.evict_layer_thumb_cache(doc_id);
+        self.paint_job_generations
+            .retain(|(cached_doc, _), _| cached_doc != doc_id);
         self.document_tabs.remove(index);
         self.tab_cameras.remove(doc_id);
         if self

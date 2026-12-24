@@ -10,7 +10,12 @@ impl App {
     /// core layer id so a reprojection after a command does not move the user
     /// to another layer.
     pub(crate) fn project_layers(&mut self, cx: &mut Context<Self>) {
-        self.project_layers_with_selection(None, cx);
+        self.project_layers_inner(None, true, cx);
+    }
+
+    /// Reproject selection and row state without rebuilding layer thumbnails.
+    pub(crate) fn project_layers_selection_only(&mut self, cx: &mut Context<Self>) {
+        self.project_layers_inner(None, false, cx);
     }
 
     /// Project the layers and force `selected` as the selected core layer.
@@ -19,6 +24,15 @@ impl App {
     pub(crate) fn project_layers_with_selection(
         &mut self,
         selected: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_layers_inner(selected, true, cx);
+    }
+
+    fn project_layers_inner(
+        &mut self,
+        selected: Option<&str>,
+        refresh_thumbs: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(doc_id) = self
@@ -249,7 +263,9 @@ impl App {
             self.discard_text_preview();
             self.state.update(cx, |state, _| state.text_edit = None);
         }
-        self.refresh_layer_thumbs(&doc_id);
+        if refresh_thumbs {
+            self.refresh_layer_thumbs(&doc_id);
+        }
     }
 
     #[cfg(test)]
@@ -260,6 +276,14 @@ impl App {
             .filter(|thumb| thumb.is_some())
             .count();
         (self.layer_thumbs.len(), with_image)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layer_thumb_ptrs_for_test(&self) -> Vec<Option<usize>> {
+        self.layer_thumbs
+            .iter()
+            .map(|thumb| thumb.as_ref().map(|arc| Arc::as_ptr(arc) as usize))
+            .collect()
     }
 
     /// The axis-aligned multi-selection frame, using live previews while a
@@ -341,13 +365,52 @@ impl App {
         })
     }
 
-    /// Rebuild 34x34 row thumbnails: raster grids and shape params; others stay checker.
+    /// Drop cached thumbnails for `doc_id` and retire their GPU textures.
+    pub(super) fn evict_layer_thumb_cache(&mut self, doc_id: &str) {
+        let retired = &mut self.retired_textures;
+        self.layer_thumb_cache
+            .retain(|(cached_doc, _), (_, image)| {
+                if cached_doc == doc_id {
+                    if let Some(arc) = image.take() {
+                        retired.push(arc);
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+    }
+
+    /// Rebuild 34x34 row thumbnails when a layer's epoch or shape params change.
     pub(super) fn refresh_layer_thumbs(&mut self, doc_id: &str) {
         let mut thumbs = Vec::new();
+        let mut live_ids = std::collections::HashSet::new();
         if let Some(session) = self.sessions.get(doc_id) {
             let loaded = session.loaded_document();
             let content = loaded.content_snapshot();
             for layer in content.layers {
+                let key = match layer.layer_type {
+                    LayerType::Raster => loaded
+                        .document
+                        .get_layer(&layer.id)
+                        .map(|canonical| LayerThumbKey::Raster(canonical.epoch()))
+                        .unwrap_or(LayerThumbKey::Other),
+                    LayerType::Shape => layer
+                        .shape_params
+                        .as_ref()
+                        .and_then(|params| serde_json::to_vec(params).ok())
+                        .map(LayerThumbKey::Shape)
+                        .unwrap_or(LayerThumbKey::Other),
+                    _ => LayerThumbKey::Other,
+                };
+                let cache_id = (doc_id.to_owned(), layer.id.clone());
+                live_ids.insert(cache_id.clone());
+                if let Some((cached_key, cached_image)) = self.layer_thumb_cache.get(&cache_id)
+                    && *cached_key == key
+                {
+                    thumbs.push(cached_image.clone());
+                    continue;
+                }
                 let image = match layer.layer_type {
                     LayerType::Raster => {
                         loaded.document.get_layer(&layer.id).and_then(|canonical| {
@@ -371,13 +434,41 @@ impl App {
                         }),
                     _ => None,
                 };
+                if let Some((_, Some(old))) = self
+                    .layer_thumb_cache
+                    .insert(cache_id, (key, image.clone()))
+                {
+                    self.retired_textures.push(old);
+                }
                 thumbs.push(image);
             }
         }
-        let replaced = std::mem::replace(&mut self.layer_thumbs, thumbs);
-        self.retired_textures.extend(replaced.into_iter().flatten());
+        let retired = &mut self.retired_textures;
+        self.layer_thumb_cache.retain(|cache_id, (_, image)| {
+            if cache_id.0 == doc_id && !live_ids.contains(cache_id) {
+                if let Some(arc) = image.take() {
+                    retired.push(arc);
+                }
+                false
+            } else {
+                true
+            }
+        });
+        self.layer_thumbs = thumbs;
     }
 }
+
+/// Cache key distinguishing thumbnail inputs for one layer.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum LayerThumbKey {
+    Raster(u64),
+    Shape(Vec<u8>),
+    Other,
+}
+
+/// Cached layer thumbnails keyed by `(doc_id, layer_id)`.
+pub(super) type LayerThumbCache =
+    HashMap<(String, String), (LayerThumbKey, Option<Arc<RenderImage>>)>;
 
 /// Scale a shape to a thumbnail-sized raster so a huge shape allocates little.
 fn thumbnail_shape_params(

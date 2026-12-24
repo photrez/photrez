@@ -5,10 +5,6 @@ use super::*;
 /// given and falls back to capitalizing the id when the catalog has no entry.
 /// The locale is a parameter so this holds while other tests mount apps that
 /// write the process-wide locale.
-///
-/// RED proof: drop the catalog lookup and every Indonesian assertion fails;
-/// remove the `to_uppercase()` fallback and `tab_label_for(_, "unknown-tab")`
-/// fails.
 #[test]
 fn tab_label_reads_the_catalog_per_locale() {
     use crate::i18n::Locale;
@@ -29,19 +25,13 @@ fn tab_label_reads_the_catalog_per_locale() {
 
 /// `inspector_tab_id` maps each `InspectorTab` variant to the string id
 /// the tab bar uses to light its button.
-///
-/// RED proof: swap any arm (e.g. `Adjustments` → "properties") and this
-/// fails — `inspector_dock` uses this id to decide which tab is active.
 #[test]
 fn inspector_tab_id_maps_each_variant() {
     assert_eq!(inspector_tab_id(&InspectorTab::Properties), "properties");
     assert_eq!(inspector_tab_id(&InspectorTab::Adjustments), "adjustments");
-    assert_eq!(inspector_tab_id(&InspectorTab::Presets), "presets");
 }
 
 /// `layer_tab_id` maps each `LayerTab` variant to its string id.
-///
-/// RED proof: swap any arm and this fails.
 #[test]
 fn layer_tab_id_maps_each_variant() {
     assert_eq!(layer_tab_id(&LayerTab::Layers), "layers");
@@ -51,8 +41,6 @@ fn layer_tab_id_maps_each_variant() {
 /// The id→label chain must agree: `tab_label(inspector_tab_id(tab))`
 /// produces the display name the tab bar renders. If the two mappings
 /// disagree, the lit tab's underline would sit under the wrong label.
-///
-/// RED proof: change `tab_label` to lowercase the rest and this fails.
 #[test]
 fn inspector_tab_label_round_trips() {
     use crate::i18n::Locale;
@@ -64,10 +52,6 @@ fn inspector_tab_label_round_trips() {
         tab_label_for(Locale::En, inspector_tab_id(&InspectorTab::Adjustments)),
         "Adjustments"
     );
-    assert_eq!(
-        tab_label_for(Locale::En, inspector_tab_id(&InspectorTab::Presets)),
-        "Presets"
-    );
 }
 
 /// The id→enum direction must invert the enum→id direction: every tab id
@@ -77,16 +61,9 @@ fn inspector_tab_label_round_trips() {
 /// This is what the click handler relies on — `write_inspector_tab` /
 /// `write_layer_tab` look the clicked id up here before writing it onto
 /// `AppState`.
-///
-/// RED proof: swap an arm of `inspector_tab_from_id` (e.g. `adjustments`
-/// → `presets`) and this fails.
 #[test]
 fn tab_id_from_id_round_trips() {
-    for tab in [
-        InspectorTab::Properties,
-        InspectorTab::Adjustments,
-        InspectorTab::Presets,
-    ] {
+    for tab in [InspectorTab::Properties, InspectorTab::Adjustments] {
         assert_eq!(
             inspector_tab_from_id(inspector_tab_id(&tab)),
             Some(tab),
@@ -101,8 +78,9 @@ fn tab_id_from_id_round_trips() {
         );
     }
 
-    // Unknown ids are ignored by the writers, not silently mapped.
+    // Unknown and removed ids are ignored by the writers, not silently mapped.
     assert_eq!(inspector_tab_from_id("nope"), None);
+    assert_eq!(inspector_tab_from_id("presets"), None);
     assert_eq!(layer_tab_from_id("nope"), None);
     // An inspector id must not resolve as a layer tab.
     assert_eq!(layer_tab_from_id("adjustments"), None);
@@ -110,8 +88,6 @@ fn tab_id_from_id_round_trips() {
 }
 
 /// Pin the measured geometry constants from the baseline manifest.
-///
-/// RED proof: change any constant and this fails.
 #[test]
 fn geometry_constants_are_pinned() {
     assert_eq!(DOCK_W, 533.0);

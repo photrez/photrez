@@ -653,32 +653,34 @@ fn canvas_element_inner(
                     // Marching ants: black/white 4/4 dashes on the shared 500 ms clock.
                     let phase = paint_phase.get() * 8.0;
                     let ants = |window: &mut gpui_kit::Window, ring: &[(f32, f32)]| {
-                        painted_ants(window, ring, 1.0, phase);
+                        painted_ants(window, ring, 1.0, phase, bounds);
                     };
                     if selection.angle.abs() < 1e-6 {
                         let rect = (selection.x, selection.y, selection.w, selection.h);
-                        if let Some(bounds) =
+                        if let Some(selection_bounds) =
                             doc_rect_to_window(page_x, page_y, w, h, doc_w, doc_h, rect)
                         {
                             if selection.ellipse {
                                 let center = (
-                                    f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0,
-                                    f32::from(bounds.origin.y)
-                                        + f32::from(bounds.size.height) / 2.0,
+                                    f32::from(selection_bounds.origin.x)
+                                        + f32::from(selection_bounds.size.width) / 2.0,
+                                    f32::from(selection_bounds.origin.y)
+                                        + f32::from(selection_bounds.size.height) / 2.0,
                                 );
                                 painted_ants_ellipse(
                                     window,
                                     center,
-                                    f32::from(bounds.size.width) / 2.0,
-                                    f32::from(bounds.size.height) / 2.0,
+                                    f32::from(selection_bounds.size.width) / 2.0,
+                                    f32::from(selection_bounds.size.height) / 2.0,
                                     1.0,
                                     phase,
+                                    bounds,
                                 );
                             } else {
-                                let left = f32::from(bounds.origin.x);
-                                let top = f32::from(bounds.origin.y);
-                                let right = left + f32::from(bounds.size.width);
-                                let bottom = top + f32::from(bounds.size.height);
+                                let left = f32::from(selection_bounds.origin.x);
+                                let top = f32::from(selection_bounds.origin.y);
+                                let right = left + f32::from(selection_bounds.size.width);
+                                let bottom = top + f32::from(selection_bounds.size.height);
                                 let ring = [
                                     (left, top),
                                     (right, top),
@@ -785,7 +787,16 @@ fn canvas_element_inner(
                                 f32::from(top.y) + unit.1 * 24.0,
                             );
                             let rim = (pin.0 - unit.0 * 5.0, pin.1 - unit.1 * 5.0);
-                            painted_dashed_line(window, anchor, rim, 1.0, 2.0, 2.0, color::ACCENT);
+                            painted_dashed_line(
+                                window,
+                                anchor,
+                                rim,
+                                1.0,
+                                2.0,
+                                2.0,
+                                bounds,
+                                color::ACCENT,
+                            );
                             painted_circle(window, pin, 5.0, None, hsla(0., 0., 1., 1.));
                             painted_circle(window, pin, 5.0, Some(1.5), color::ACCENT);
                         }
@@ -894,6 +905,7 @@ fn canvas_element_inner(
                                 1.5,
                                 4.0,
                                 2.0,
+                                bounds,
                                 guide_color,
                             );
                         }
@@ -1035,11 +1047,21 @@ fn canvas_element_inner(
                             1.5,
                             4.0,
                             4.0,
+                            bounds,
                             color::ACCENT.opacity(0.9),
                         );
                     }
-                    painted_dashed_line(window, s, e, 3.0, 1.0e6, 0.0, hsla(0., 0., 0., 0.5));
-                    painted_dashed_line(window, s, e, 2.0, 6.0, 3.0, color::ACCENT);
+                    painted_dashed_line(
+                        window,
+                        s,
+                        e,
+                        3.0,
+                        1.0e6,
+                        0.0,
+                        bounds,
+                        hsla(0., 0., 0., 0.5),
+                    );
+                    painted_dashed_line(window, s, e, 2.0, 6.0, 3.0, bounds, color::ACCENT);
                     painted_circle(window, s, 6.0, None, color::ACCENT);
                     painted_circle(window, s, 6.0, Some(2.0), white);
                     painted_circle(window, e, 5.0, None, white);
@@ -1390,7 +1412,16 @@ fn canvas_element_inner(
                                 ((right, bottom), (left, bottom)),
                                 ((left, bottom), (left, top)),
                             ] {
-                                painted_dashed_line(window, from, to, 1.5, 4.0, 2.0, color::ACCENT);
+                                painted_dashed_line(
+                                    window,
+                                    from,
+                                    to,
+                                    1.5,
+                                    4.0,
+                                    2.0,
+                                    bounds,
+                                    color::ACCENT,
+                                );
                             }
                         });
                     }

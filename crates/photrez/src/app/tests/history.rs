@@ -151,3 +151,48 @@ fn history_fills_the_wide_dock_and_scrolls(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+/// Jumping across multiple history entries refreshes display and layers once.
+#[gpui_kit::test]
+fn jump_history_batches_multiple_steps_into_one_refresh(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(128, 128, cx).expect("blank document");
+            for _ in 0..5 {
+                app.add_empty_layer(cx);
+            }
+        });
+        window.render_frame(cx);
+        assert_eq!(content.read(cx).state_for_test().read(cx).layers.len(), 6);
+
+        let before_refreshes = content.read(cx).refresh_after_edits.get();
+        let before_composites = content.read(cx).full_composites.get();
+        content.update(cx, |app, cx| app.jump_history(0, cx));
+        window.render_frame(cx);
+
+        assert_eq!(content.read(cx).state_for_test().read(cx).layers.len(), 1);
+        assert_eq!(
+            content.read(cx).refresh_after_edits.get() - before_refreshes,
+            1,
+            "5-step undo jump must trigger a single display refresh"
+        );
+        assert!(
+            content.read(cx).full_composites.get() - before_composites <= 1,
+            "5-step undo jump must perform at most one full composite"
+        );
+
+        let before_redo = content.read(cx).refresh_after_edits.get();
+        content.update(cx, |app, cx| app.jump_history(5, cx));
+        window.render_frame(cx);
+
+        assert_eq!(content.read(cx).state_for_test().read(cx).layers.len(), 6);
+        assert_eq!(
+            content.read(cx).refresh_after_edits.get() - before_redo,
+            1,
+            "5-step redo jump must trigger a single display refresh"
+        );
+    })
+    .expect("test window remains open");
+}

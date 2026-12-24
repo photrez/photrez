@@ -156,6 +156,11 @@ impl Element for PointerCaptureSurface {
             if phase != DispatchPhase::Bubble || !owns_capture(window, &move_capture) {
                 return;
             }
+            if event.pressed_button != Some(MouseButton::Left) {
+                move_capture.set(None);
+                window.release_pointer();
+                return;
+            }
             if let Some(app) = move_app.upgrade() {
                 let blocked = app.update(cx, |app, cx| app.modal_input_active(cx));
                 if blocked {

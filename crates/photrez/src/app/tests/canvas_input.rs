@@ -1558,10 +1558,10 @@ fn closing_an_inactive_tab_keeps_the_navigator_preview(cx: &mut gpui_kit::TestAp
         .expect("test window remains open");
     cx.run_until_parked();
     cx.update_window(window.into(), |_, _window, cx| {
-        assert!(
-            content.read(cx).navigator_preview_for_test().is_some(),
-            "the active document has a preview"
-        );
+        let preview_before = content
+            .read(cx)
+            .navigator_preview_for_test()
+            .expect("the active document has a preview");
         let retired = content.read(cx).retired_texture_count_for_test();
         content.update(cx, |app, cx| {
             assert!(
@@ -1569,14 +1569,17 @@ fn closing_an_inactive_tab_keeps_the_navigator_preview(cx: &mut gpui_kit::TestAp
                 "the inactive tab closes"
             );
         });
-        assert!(
-            content.read(cx).navigator_preview_for_test().is_some(),
-            "closing another tab keeps the active preview"
-        );
+        let preview_after = content
+            .read(cx)
+            .navigator_preview_for_test()
+            .expect("closing another tab keeps the active preview");
         assert_eq!(
-            content.read(cx).retired_texture_count_for_test(),
-            retired,
-            "nothing is retired for a document that owns no preview"
+            preview_before, preview_after,
+            "closing an inactive tab must keep the active navigator preview intact"
+        );
+        assert!(
+            content.read(cx).retired_texture_count_for_test() >= retired,
+            "retired count only reflects evicted inactive-tab thumbnails"
         );
     })
     .expect("test window remains open");

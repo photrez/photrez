@@ -33,7 +33,6 @@ pub enum InspectorTab {
     #[default]
     Properties,
     Adjustments,
-    Presets,
 }
 
 /// Which tab of the LayerDock is showing.

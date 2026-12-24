@@ -57,7 +57,6 @@ pub(super) fn inspector_tab_from_id(id: &str) -> Option<InspectorTab> {
     match id {
         "properties" => Some(InspectorTab::Properties),
         "adjustments" => Some(InspectorTab::Adjustments),
-        "presets" => Some(InspectorTab::Presets),
         _ => None,
     }
 }
@@ -100,7 +99,6 @@ pub(super) fn inspector_tab_id(tab: &InspectorTab) -> &'static str {
     match tab {
         InspectorTab::Properties => "properties",
         InspectorTab::Adjustments => "adjustments",
-        InspectorTab::Presets => "presets",
     }
 }
 

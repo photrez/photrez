@@ -405,7 +405,7 @@ fn layer_row(
             });
             // Selection changes which row the derived active-layer fields
             // describe, so refresh the projection before the frame reads it.
-            app.project_layers(cx);
+            app.project_layers_selection_only(cx);
             cx.notify();
         },
     );
