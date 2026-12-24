@@ -98,7 +98,11 @@ impl SettingsStore for FileSettings {
 
     fn write(&self, key: &str, value: &str) {
         if let Err(error) = self.try_write(key, value) {
-            eprintln!("photrez: failed to persist setting {key}: {error}");
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "photrez: failed to persist setting {key}: {error}"
+            );
         }
     }
 }

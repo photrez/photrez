@@ -83,7 +83,9 @@ impl App {
 
     /// Drop the hover timer, if any. Idempotent.
     pub(crate) fn cancel_tab_hover_switch(&mut self, cx: &mut Context<Self>) {
-        if self.tab_hover_task.take().is_some() || self.tab_hover_doc.take().is_some() {
+        let had_task = self.tab_hover_task.take().is_some();
+        let had_doc = self.tab_hover_doc.take().is_some();
+        if had_task || had_doc {
             cx.notify();
         }
     }

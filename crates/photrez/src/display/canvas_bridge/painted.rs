@@ -182,7 +182,7 @@ fn collect_dashed_line_segments(
     }
     let (ux, uy) = (dx / length, dy / length);
     let period = dash + gap;
-    let phase = (offset + start_dist).rem_euclid(period);
+    let phase = (offset - start_dist).rem_euclid(period);
     let mut travelled = -(period - phase);
     while travelled < length {
         let start = travelled.max(0.0);
@@ -408,6 +408,27 @@ fn collect_dashed_ellipse_polylines(
     let step = std::f32::consts::TAU / raw_segments as f32;
     let on = step * dash / period;
     let phase = (offset / period).rem_euclid(1.0) * step;
+    let total_dashes: i64 = intervals
+        .iter()
+        .map(|(iv_start, iv_end)| {
+            let first_idx = ((iv_start - phase - on) / step).floor() as i64;
+            let last_idx = ((iv_end - phase) / step).ceil() as i64;
+            (last_idx - first_idx + 1).max(0)
+        })
+        .sum();
+    if total_dashes > MAX_ELLIPSE_DASHES as i64 {
+        const FALLBACK_SUBDIVS: usize = 64;
+        for (iv_start, iv_end) in intervals {
+            let mut poly = Vec::with_capacity(FALLBACK_SUBDIVS + 1);
+            for sub in 0..=FALLBACK_SUBDIVS {
+                let t = iv_start + (iv_end - iv_start) * sub as f32 / FALLBACK_SUBDIVS as f32;
+                let (sin, cos) = t.sin_cos();
+                poly.push((center.0 + rx * cos, center.1 + ry * sin));
+            }
+            out.push(poly);
+        }
+        return out;
+    }
     for (iv_start, iv_end) in intervals {
         let first_idx = ((iv_start - phase - on) / step).floor() as i64;
         let last_idx = ((iv_end - phase) / step).ceil() as i64;
@@ -586,5 +607,44 @@ mod tests {
         );
         assert!(!edge_ellipse.is_empty());
         assert!(edge_ellipse.len() <= MAX_ELLIPSE_DASHES);
+    }
+
+    #[test]
+    fn clipped_dashed_line_preserves_world_dash_phase() {
+        let segs = collect_dashed_line_segments(
+            (0.0, 50.0),
+            (100.0, 50.0),
+            4.0,
+            2.0,
+            0.0,
+            (6.5, 0.0, 20.0, 100.0),
+        );
+        let dash_at_12 = segs.iter().find(|(a, b)| a.0 <= 12.01 && b.0 >= 15.99);
+        assert!(
+            dash_at_12.is_some(),
+            "expected dash at 12..16, got {segs:?}"
+        );
+    }
+
+    #[test]
+    fn extreme_ellipse_budget_fallback_keeps_all_visible_arcs() {
+        let rect = (0.0, 0.0, 1280.0, 720.0);
+        let polylines = collect_dashed_ellipse_polylines(
+            (-818_560.0, 360.0),
+            819_200.0,
+            100.0,
+            4.0,
+            4.0,
+            0.0,
+            rect,
+        );
+        assert!(
+            polylines.len() >= 2 && polylines.len() <= MAX_ELLIPSE_DASHES,
+            "expected both visible arcs within budget, got {}",
+            polylines.len()
+        );
+        let has_upper = polylines.iter().any(|p| p.iter().any(|(_, y)| *y < 360.0));
+        let has_lower = polylines.iter().any(|p| p.iter().any(|(_, y)| *y > 360.0));
+        assert!(has_upper && has_lower, "missing upper or lower visible arc");
     }
 }
