@@ -54,8 +54,12 @@ fn png_ihdr_dimensions(png_bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn png_decode_max_alloc(dst_len: usize, png_len: usize) -> Result<u64, String> {
+    // Allow 4x input bytes for png 0.18 text-chunk double-accounting while bounding bombs.
+    let chunk_headroom = png_len
+        .checked_mul(4)
+        .ok_or_else(|| "PNG decode allocation limit too large".to_string())?;
     let budget = dst_len
-        .checked_add(png_len)
+        .checked_add(chunk_headroom)
         .ok_or_else(|| "PNG decode allocation limit too large".to_string())?;
     u64::try_from(budget).map_err(|_| "PNG decode allocation limit too large".to_string())
 }
@@ -87,10 +91,12 @@ pub fn decode_png_into(png_bytes: &[u8], dst: &mut [u8]) -> Result<DecodedImageM
         .into_decoder()
         .map_err(|e| format!("PNG decode failed: {}", e))?;
     let decoded_bytes = image::ImageDecoder::total_bytes(&decoder);
-    if decoded_bytes > destination_limit {
+    // Allow up to 16-bit RGBA native decode before `to_rgba8()` converts to 4 bytes/px.
+    let native_limit = destination_limit.saturating_mul(2);
+    if decoded_bytes > native_limit {
         return Err(format!(
             "PNG decoded allocation too large: {} > {}",
-            decoded_bytes, destination_limit
+            decoded_bytes, native_limit
         ));
     }
 

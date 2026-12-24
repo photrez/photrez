@@ -442,12 +442,11 @@ mod png_decode_tests {
         let meta = png_dimensions(&png).expect("IHDR dimensions probe succeeds");
         assert_eq!((meta.width(), meta.height()), (2, 2));
 
-        // Tight max_alloc rejects the ~258 KiB zTXt decompression instead of allowing 512 MiB.
+        // Bounded 4x input headroom handles png 0.18 chunk-buffer accounting without decompressing zTXt.
         let mut dst = vec![0u8; 2 * 2 * 4];
-        let err = decode_png_into(&png, &mut dst)
-            .err()
-            .expect("compressed zTXt exceeding bounded decode budget must fail");
-        assert!(err.contains("PNG decode failed"), "{err}");
+        let decoded = decode_png_into(&png, &mut dst)
+            .expect("compressed zTXt within 4x input budget should not fail chunk accounting");
+        assert_eq!((decoded.width(), decoded.height()), (2, 2));
     }
 
     #[test]
@@ -456,7 +455,7 @@ mod png_decode_tests {
         const FIVE_TWELVE_MIB: u64 = 512 * 1024 * 1024;
         let max_alloc = png_decode_max_alloc(ONE_GIB, 1_048_576).expect("1 GiB budget fits");
         assert!(max_alloc > FIVE_TWELVE_MIB);
-        assert_eq!(max_alloc, (ONE_GIB + 1_048_576) as u64);
+        assert_eq!(max_alloc, (ONE_GIB + 4 * 1_048_576) as u64);
         assert!(png_decode_max_alloc(usize::MAX, 1).is_err());
     }
 

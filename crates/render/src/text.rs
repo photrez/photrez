@@ -105,6 +105,7 @@ impl CachedFontSystem {
 }
 
 const MAX_BOUNDS_CACHE_ENTRIES: usize = 512;
+const MAX_SWASH_CACHE_ENTRIES: usize = 2048;
 
 /// Shaping happens on every keystroke while a text layer is edited, and
 /// `FontSystem::new()` reloads the system font database each time (~160 ms
@@ -136,6 +137,10 @@ fn cached_font_system(
         *guard = CachedFontSystem::new();
         guard.font_system.db_mut().load_font_data(bytes.to_vec());
         guard.font_hash = Some(hash);
+    } else if guard.swash_cache.image_cache.len() + guard.swash_cache.outline_command_cache.len()
+        > MAX_SWASH_CACHE_ENTRIES
+    {
+        guard.swash_cache = SwashCache::new();
     }
     guard
 }
@@ -219,20 +224,28 @@ fn text_bounds_fingerprint(data: &TextData) -> u64 {
 /// Memoized ink dimensions `(width, height)` for one text layer at 1:1 scale.
 pub fn measure_text_bounds(data: &TextData, font_data: Option<&[u8]>) -> Option<(u32, u32)> {
     let key = text_bounds_fingerprint(data);
-    {
+    let expected_font_hash = {
         let guard = cached_font_system(font_data);
         if let Some(cached) = guard.bounds_cache.get(&key) {
             return *cached;
         }
-    }
+        guard.font_hash
+    };
     let measured = rasterize_text(data, font_data, 1.0)
         .ok()
         .map(|bitmap| (bitmap.width, bitmap.height));
-    let mut guard = cached_font_system(font_data);
-    if guard.bounds_cache.len() >= MAX_BOUNDS_CACHE_ENTRIES {
-        guard.bounds_cache.clear();
+    if let Some(mutex) = FONT_SYSTEM.get() {
+        let mut guard = match mutex.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.font_hash == expected_font_hash {
+            if guard.bounds_cache.len() >= MAX_BOUNDS_CACHE_ENTRIES {
+                guard.bounds_cache.clear();
+            }
+            guard.bounds_cache.insert(key, measured);
+        }
     }
-    guard.bounds_cache.insert(key, measured);
     measured
 }
 

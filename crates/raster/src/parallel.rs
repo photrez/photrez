@@ -91,7 +91,22 @@ impl WorkerPool {
             .iter()
             .any(|worker| worker.thread().id() == current)
         {
-            return items.into_iter().map(work).collect();
+            let mut results = Vec::with_capacity(count);
+            let mut first_panic: Option<Box<dyn Any + Send>> = None;
+            for item in items {
+                match catch_unwind(AssertUnwindSafe(|| work(item))) {
+                    Ok(value) => results.push(value),
+                    Err(payload) => {
+                        if first_panic.is_none() {
+                            first_panic = Some(payload);
+                        }
+                    }
+                }
+            }
+            if let Some(payload) = first_panic {
+                std::panic::resume_unwind(payload);
+            }
+            return results;
         }
         let work = Arc::new(work);
         let (result_sender, result_receiver) =
