@@ -69,6 +69,12 @@ impl DocumentCore {
                 })
             }
             Command::SetLayersOpacity { ids, opacity } => {
+                if !opacity.is_finite() {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "SetLayersOpacity value must be finite".to_string(),
+                    });
+                }
                 let clamped = opacity.clamp(0.0, 1.0);
                 self.apply_shared_meta(&ids, "Set Opacity", |layer| {
                     if layer.opacity == clamped {
@@ -140,11 +146,7 @@ impl DocumentCore {
                 )));
             }
         }
-        let affected: Vec<String> = changed
-            .iter()
-            .map(|(_, _, entry)| entry.id.clone())
-            .collect();
-        let begin = self.begin_forward("Transform Layers", &affected);
+        let begin = self.begin_forward("Transform Layers");
         for (pos, mut layer, entry) in changed {
             layer.transform.x = entry.transform.x;
             layer.transform.y = entry.transform.y;
@@ -172,24 +174,19 @@ impl DocumentCore {
         self.batch_positions(ids, label)?;
         // Discover the changed subset on cloned values first, so layers are
         // replaced and history is written only for real changes.
-        let changed: Vec<(usize, usize, PtzLayer)> = ids
+        let changed: Vec<(usize, PtzLayer)> = ids
             .iter()
-            .enumerate()
-            .filter_map(|(index, id)| {
+            .filter_map(|id| {
                 let pos = self.layers.position_by_id(id)?;
                 let mut probe = self.layers.get(pos)?.clone();
-                apply(&mut probe).then_some((index, pos, probe))
+                apply(&mut probe).then_some((pos, probe))
             })
             .collect();
         if changed.is_empty() {
             return Ok(());
         }
-        let affected: Vec<String> = changed
-            .iter()
-            .map(|&(index, ..)| ids[index].clone())
-            .collect();
-        let begin = self.begin_forward(label, &affected);
-        for (_, pos, mut layer) in changed {
+        let begin = self.begin_forward(label);
+        for (pos, mut layer) in changed {
             apply(&mut layer);
             self.layers = self.layers.replaced(pos, layer);
         }
@@ -201,7 +198,7 @@ impl DocumentCore {
         let positions = self.batch_positions(ids, "deleteLayers")?;
         let mut order: Vec<usize> = (0..ids.len()).collect();
         order.sort_unstable_by_key(|&index| std::cmp::Reverse(positions[index]));
-        let begin = self.begin_forward("Delete Layer", ids);
+        let begin = self.begin_forward("Delete Layer");
         for &index in &order {
             self.layers = self.layers.removed(positions[index]);
         }
@@ -237,7 +234,7 @@ impl DocumentCore {
                 )));
             }
         }
-        let begin = self.begin_forward("Duplicate Layer", new_ids);
+        let begin = self.begin_forward("Duplicate Layer");
         // Process sources top-down: a clone is inserted at its source, so earlier
         // insertions never shift a source still to be read.
         let mut order: Vec<usize> = (0..ids.len()).collect();

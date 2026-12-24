@@ -543,6 +543,10 @@ impl App {
         crate::app::cursor::set_brush_hidden(false);
         crate::app::cursor::set_rotate(false, 0);
         crate::app::cursor::set_tool_cursor(None);
+        self.release_photrez_system_pointer();
+        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+            cx.set_pointer_hidden(false);
+        }
         crate::app::ring_overlay::hide();
         self.native_ring_active = false;
         if self.pan.take().is_some() || self.space_pressed {

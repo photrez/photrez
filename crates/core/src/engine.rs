@@ -21,8 +21,8 @@ use std::sync::Arc;
 use self::history::*;
 use self::layer_set::*;
 
-pub use canvas::crop_cos_sin;
-pub use state::DocumentCore;
+pub(crate) use canvas::crop_cos_sin;
+pub(crate) use state::DocumentCore;
 
 pub(crate) mod adjustment_bake;
 mod apply;
@@ -42,17 +42,17 @@ mod structural;
 impl DocumentCore {
     // Opens a forward native entry at the cursor. Truncates the forward
     // region (invariant: new command truncates redo). Returns the entry index.
-    pub(crate) fn begin_forward(&mut self, label: &str, affected: &[String]) -> usize {
-        self.entries.truncate(self.cursor);
+    pub(crate) fn begin_forward(&mut self, label: &str) -> usize {
+        if self.cursor < self.entries.len() {
+            self.entries.truncate(self.cursor);
+            self.history_pruned = true;
+        }
         let seq = self.next_seq;
         self.next_seq += 1;
         let entry = HistoryEntry {
             seq,
             label: label.to_string(),
-            affected_layer_ids: affected.to_vec(),
-            version_before: self.version,
-            version_after: self.version + 1,
-            memory_cost_bytes: 0, // filled by finish_forward
+            memory_cost_bytes: 0,
             payload: EntryPayload::Native {
                 // O(1): `LayerSet` is an `Arc`, so this shares the pre-change
                 // set (with its per-layer Arc pointers) instead of cloning it.
@@ -71,30 +71,17 @@ impl DocumentCore {
     }
 
     pub(crate) fn finish_forward(&mut self, idx: usize) {
-        // Unique-allocation cost, NOT `before + after` (which double-counts the
-        // shared/unchanged layer Arc pointers across the two LayerSets).
-        let cost = match self.entries.get(idx) {
-            Some(e) => match &e.payload {
-                EntryPayload::Native { before, .. } => {
-                    Self::estimate_native_entry_cost(before, &self.layers)
-                }
-                _ => 0,
-            },
-            None => 0,
-        };
-        if let Some(e) = self.entries.get_mut(idx) {
-            e.memory_cost_bytes = cost;
-            if let EntryPayload::Native {
+        if let Some(e) = self.entries.get_mut(idx)
+            && let EntryPayload::Native {
                 after,
                 doc_size_after,
                 ..
             } = &mut e.payload
-            {
-                // O(1): shares the post-change set (Arc bump), no layer clone.
-                *after = self.layers.clone();
-                // Document size as observed AFTER the forward command mutates it.
-                *doc_size_after = self.doc_size;
-            }
+        {
+            // O(1): shares the post-change set (Arc bump), no layer clone.
+            *after = self.layers.clone();
+            // Document size as observed AFTER the forward command mutates it.
+            *doc_size_after = self.doc_size;
         }
         self.cursor = self.entries.len();
         self.trim_history();
@@ -113,6 +100,7 @@ impl DocumentCore {
                 self.history_floor = Some(oldest.seq);
                 self.cursor = self.cursor.saturating_sub(1);
             }
+            self.history_pruned = true;
         }
     }
 
@@ -145,6 +133,7 @@ impl DocumentCore {
                 {
                     pixel_entries -= 1;
                 }
+                self.history_pruned = true;
             } else if let Some(oldest) = self.entries.first() {
                 if Self::entry_has_pixels(oldest) {
                     pixel_entries -= 1;
@@ -152,6 +141,7 @@ impl DocumentCore {
                 let oldest = self.entries.remove(0);
                 self.history_floor = Some(oldest.seq);
                 self.cursor = self.cursor.saturating_sub(1);
+                self.history_pruned = true;
             } else {
                 break;
             }
@@ -178,16 +168,16 @@ impl DocumentCore {
         before: Arc<StateNode>,
         after: Arc<StateNode>,
     ) -> u64 {
-        self.entries.truncate(self.cursor);
+        if self.cursor < self.entries.len() {
+            self.entries.truncate(self.cursor);
+            self.history_pruned = true;
+        }
         let seq = self.next_seq;
         self.next_seq += 1;
         let cost = state_node_delta_memory_cost(&before, &after);
         self.entries.push(HistoryEntry {
             seq,
             label: "pixel".to_string(),
-            affected_layer_ids: vec![layer_id.to_string()],
-            version_before: self.version,
-            version_after: self.version + 1,
             memory_cost_bytes: cost,
             payload: EntryPayload::Pixel {
                 layer_id: layer_id.to_string(),
@@ -233,20 +223,32 @@ impl DocumentCore {
         let old = std::mem::take(&mut self.entries);
         let mut removed_below_cursor = 0usize;
         let mut kept = Vec::with_capacity(old.len());
-        for (idx, entry) in old.into_iter().enumerate() {
+        for (idx, mut entry) in old.into_iter().enumerate() {
             let is_layer_pixel = matches!(
                 &entry.payload,
                 EntryPayload::Pixel { layer_id: l, .. } if l == layer_id
             );
             if is_layer_pixel {
-                if idx == 0 {
-                    // The floor moves to the state after the removed entry.
-                    self.history_floor = Some(entry.seq);
-                }
                 if idx < old_cursor {
+                    if kept.is_empty() {
+                        // Only contiguous applied prefix removals move the floor.
+                        self.history_floor = Some(entry.seq);
+                    }
                     removed_below_cursor += 1;
                 }
             } else {
+                if let EntryPayload::Native { pixel_deltas, .. } = &mut entry.payload {
+                    let removed_cost: u64 = pixel_deltas
+                        .iter()
+                        .filter(|d| d.layer_id == layer_id)
+                        .map(|d| state_node_delta_memory_cost(&d.before, &d.after))
+                        .sum();
+                    if removed_cost > 0 {
+                        entry.memory_cost_bytes =
+                            entry.memory_cost_bytes.saturating_sub(removed_cost);
+                    }
+                    pixel_deltas.retain(|d| d.layer_id != layer_id);
+                }
                 kept.push(entry);
             }
         }
@@ -286,11 +288,7 @@ impl DocumentCore {
             .map(|e| HistoryEntryView {
                 seq: e.seq,
                 label: e.label.clone(),
-                affected_layer_ids: e.affected_layer_ids.clone(),
-                version_before: e.version_before,
-                version_after: e.version_after,
                 memory_cost_bytes: e.memory_cost_bytes,
-                payload_kind: Some(e.payload.kind()),
             })
             .collect();
         HistoryQuery {

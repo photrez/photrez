@@ -244,7 +244,7 @@ fn history_bytes_ignores_untouched_tiles_of_a_multi_tile_layer() {
     }
     let mut document = Document::new();
     document
-        .resize_layer("L", width, height, pattern)
+        .add_layer("L", width, height, pattern)
         .expect("layer");
     document
         .write_region("L", 0, 0, 256, 256, vec![9; 256 * 256 * 4])
@@ -451,4 +451,65 @@ fn invalidate_layer_mid_cursor_decrements_no_stale_resurrect() {
         layer2.is_none() && tiles2.is_none(),
         "no pixel redo after invalidate"
     );
+}
+
+#[test]
+fn invalidate_layer_strips_native_pixel_deltas_and_preserves_floor_on_redo_entries() {
+    use crate::engine::history::PixelDelta;
+
+    let mut e = DocumentCore::new();
+    // Redo-only removal at idx 0 (cursor == 0) must not advance history_floor.
+    e.apply_pixel_patch("L", sn(0), sn(1));
+    assert!(e.undo_pixel().unwrap().2.is_some());
+    assert_eq!(e.cursor(), 0);
+    e.invalidate_layer("L");
+    assert_eq!(e.history_query().floor_seq, None);
+    assert!(e.entries.is_empty());
+
+    // Consecutive applied prefix removals advance floor to the last removed seq.
+    e.apply_pixel_patch("L", sn(1), sn(2));
+    e.apply_pixel_patch("L", sn(2), sn(3));
+    let expected_floor = e.entries[1].seq;
+    e.apply(env(Command::AddLayer {
+        id: "N".to_string(),
+        name: "N".into(),
+        width: 4.0,
+        height: 4.0,
+        index: 0,
+        x: None,
+        y: None,
+        layer_type: None,
+        shape_params: None,
+        text_data: None,
+    }))
+    .unwrap();
+    let native_idx = e.entries.len() - 1;
+    e.attach_pixel_deltas(
+        native_idx,
+        vec![
+            PixelDelta {
+                layer_id: "L".to_string(),
+                before: sn(3),
+                after: sn(4),
+            },
+            PixelDelta {
+                layer_id: "OTHER".to_string(),
+                before: sn(5),
+                after: sn(6),
+            },
+        ],
+    );
+    let bytes_before = e.entries[native_idx].memory_cost_bytes;
+    e.invalidate_layer("L");
+    assert_eq!(e.history_query().floor_seq, Some(expected_floor));
+    assert_eq!(e.entries.len(), 1);
+    assert_eq!(e.cursor(), 1);
+    assert!(e.entries[0].memory_cost_bytes < bytes_before);
+    match &e.entries[0].payload {
+        EntryPayload::Native { pixel_deltas, .. } => {
+            assert_eq!(pixel_deltas.len(), 1);
+            assert_eq!(pixel_deltas[0].layer_id, "OTHER");
+        }
+        other => panic!("expected Native entry, got {other:?}"),
+    }
 }

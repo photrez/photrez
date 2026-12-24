@@ -1,9 +1,5 @@
 use super::Document;
-#[cfg(test)]
-use crate::raster::paint::raster::raster_shadow;
-use crate::raster::paint::raster::{RasterDab, RasterTip, rasterize_dabs};
 use crate::raster::tile::TilePatch;
-use std::time::Instant;
 
 /// Where one brush commit spent its time, plus its tile-aligned crop. Timing
 /// fields are diagnostic only.
@@ -17,21 +13,6 @@ pub struct CommitPhases {
     pub raster_us: u64,
     pub patch_us: u64,
     pub apply_us: u64,
-}
-
-/// Straight-alpha -> premultiplied (matches the rasterizer's internal math).
-fn premul(buf: &[u8], i: usize) -> [u8; 4] {
-    let a = buf[i + 3] as u64;
-    if a == 0 {
-        return [0, 0, 0, 0];
-    }
-    let half = a / 2;
-    [
-        ((buf[i] as u64 * a + half) / 255) as u8,
-        ((buf[i + 1] as u64 * a + half) / 255) as u8,
-        ((buf[i + 2] as u64 * a + half) / 255) as u8,
-        buf[i + 3],
-    ]
 }
 
 impl Document {
@@ -72,6 +53,7 @@ impl Document {
         if tx0 <= tx1 && ty0 <= ty1 {
             layer.grid().prewarm_mips_region(tx0..tx1 + 1, ty0..ty1 + 1);
         }
+        self.gc_unreachable_layers();
         Some((after, epoch_after, version))
     }
 
@@ -165,149 +147,6 @@ impl Document {
         result
     }
 
-    #[allow(clippy::too_many_arguments)] // flat args mirror the compute-commit command struct
-    fn compute_commit_inner(
-        &self,
-        layer_id: &str,
-        w: usize,
-        h: usize,
-        eraser: bool,
-        brush: f64,
-        dabs: &[RasterDab],
-        tip: &RasterTip,
-        phases: &mut CommitPhases,
-    ) -> Option<Vec<TilePatch>> {
-        let layer = self.layers.get(layer_id)?;
-        if dabs.is_empty() {
-            return Some(Vec::new());
-        }
-        let (crop_x, crop_y, crop_w, crop_h) = commit_crop_rect(w, h, brush, dabs)?;
-        phases.crop_x = crop_x as u32;
-        phases.crop_y = crop_y as u32;
-        phases.crop_w = crop_w as u32;
-        phases.crop_h = crop_h as u32;
-
-        // Canonical store is straight-alpha; the rasterizer composites in
-        // premultiplied space, so premultiply only the crop before handing it over.
-        let started = Instant::now();
-        let base = layer.read_region(crop_x as u32, crop_y as u32, crop_w as u32, crop_h as u32);
-        let mut base_premult = Vec::with_capacity(base.len());
-        for i in (0..base.len()).step_by(4) {
-            let p = premul(&base, i);
-            base_premult.extend_from_slice(&p);
-        }
-        phases.premultiply_us = micros(started);
-        let shifted: Vec<RasterDab> = dabs
-            .iter()
-            .map(|dab| RasterDab {
-                x: dab.x - crop_x as f64,
-                y: dab.y - crop_y as f64,
-                alpha: dab.alpha,
-            })
-            .collect();
-        let (timings, mut after) =
-            rasterize_dabs(crop_w, crop_h, base_premult, eraser, brush, &shifted, tip);
-        phases.raster_us = u64::try_from(timings.raster_us).unwrap_or(u64::MAX);
-        phases.patch_us = u64::try_from(timings.patchgen_us).unwrap_or(u64::MAX);
-
-        // Shift the crop-local tiles back into document space in place.
-        for tile in &mut after {
-            tile.x += crop_x as i64;
-            tile.y += crop_y as i64;
-        }
-        Some(after)
-    }
-
-    /// Full-layer reference used only to prove the bounded pass emits the same
-    /// tiles. Kept out of production builds.
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn compute_commit_full(
-        &self,
-        layer_id: &str,
-        w: usize,
-        h: usize,
-        eraser: bool,
-        brush: f64,
-        dabs: &[RasterDab],
-        tip: &RasterTip,
-    ) -> Option<Vec<TilePatch>> {
-        let layer = self.layers.get(layer_id)?;
-        let row_major = layer.to_row_major();
-        let mut base_premult = Vec::with_capacity(row_major.len());
-        let mut i = 0;
-        while i < row_major.len() {
-            let p = premul(&row_major, i);
-            base_premult.push(p[0]);
-            base_premult.push(p[1]);
-            base_premult.push(p[2]);
-            base_premult.push(p[3]);
-            i += 4;
-        }
-        let (_, after_out) =
-            raster_shadow(w, h, true, Some(base_premult), eraser, brush, dabs, tip);
-        Some(
-            after_out
-                .into_iter()
-                .map(|t| TilePatch {
-                    x: t.x,
-                    y: t.y,
-                    w: t.w,
-                    h: t.h,
-                    data: t.data,
-                })
-                .collect(),
-        )
-    }
-
-    /// Ensure the layer exists, compute the composite and apply it through
-    /// history. Returns `(after, epoch, version)`.
-    #[allow(clippy::too_many_arguments)] // flat args mirror the commit-pixels command struct
-    pub fn commit_pixels(
-        &mut self,
-        layer_id: &str,
-        bytes: Vec<u8>,
-        w: usize,
-        h: usize,
-        eraser: bool,
-        brush: f64,
-        dabs: &[RasterDab],
-        tip: &RasterTip,
-    ) -> Option<(Vec<TilePatch>, u64, u64)> {
-        self.commit_pixels_with_phases(layer_id, bytes, w, h, eraser, brush, dabs, tip, None)
-    }
-
-    /// [`Self::commit_pixels`] plus the diagnostic crop/phase record. The
-    /// committed pixels and history entry are identical.
-    #[allow(clippy::too_many_arguments)] // mirror of `commit_pixels`
-    pub fn commit_pixels_with_phases(
-        &mut self,
-        layer_id: &str,
-        bytes: Vec<u8>,
-        w: usize,
-        h: usize,
-        eraser: bool,
-        brush: f64,
-        dabs: &[RasterDab],
-        tip: &RasterTip,
-        phases: Option<&mut CommitPhases>,
-    ) -> Option<(Vec<TilePatch>, u64, u64)> {
-        // Ensure-if-absent: Rust is the single source of truth for existence.
-        if self.get_layer(layer_id).is_none() {
-            self.add_layer(layer_id, w as u32, h as u32, bytes).ok()?;
-        }
-        let mut fallback = CommitPhases::default();
-        let phases = match phases {
-            Some(phases) => phases,
-            None => &mut fallback,
-        };
-        let after = self.compute_commit_inner(layer_id, w, h, eraser, brush, dabs, tip, phases)?;
-        let started = Instant::now();
-        let (after, epoch, version) = self.apply_pixel_patch(layer_id, after)?;
-        phases.apply_us = micros(started);
-        Some((after, epoch, version))
-    }
-
     /// Undo via the unified stream, returning `(layer_id, tiles, epoch,
     /// version)`. The undone node is re-anchored for the next commit.
     #[cfg(test)]
@@ -338,51 +177,4 @@ impl Document {
             _ => None,
         }
     }
-}
-
-fn micros(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
-}
-
-/// Tile-aligned rectangle covering every dab: the rasterizer extracts whole
-/// 256 px tiles, so a mid-tile crop would emit a mismatched partial edge tile.
-fn commit_crop_rect(
-    w: usize,
-    h: usize,
-    brush: f64,
-    dabs: &[RasterDab],
-) -> Option<(usize, usize, usize, usize)> {
-    if w == 0 || h == 0 || dabs.is_empty() {
-        return None;
-    }
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for dab in dabs {
-        if !dab.x.is_finite() || !dab.y.is_finite() {
-            return None;
-        }
-        min_x = min_x.min(dab.x);
-        min_y = min_y.min(dab.y);
-        max_x = max_x.max(dab.x);
-        max_y = max_y.max(dab.y);
-    }
-    // Must match the rasterizer's own dirty bbox margins exactly.
-    let margin = (brush / 2.0).ceil() as i64 + 2;
-    let x0 = ((min_x.floor() as i64) - margin).clamp(0, w as i64 - 1);
-    let y0 = ((min_y.floor() as i64) - margin).clamp(0, h as i64 - 1);
-    let x1 = ((max_x.ceil() as i64) + margin).clamp(x0 + 1, w as i64);
-    let y1 = ((max_y.ceil() as i64) + margin).clamp(y0 + 1, h as i64);
-    const TILE: i64 = 256;
-    let crop_x = (x0 / TILE) * TILE;
-    let crop_y = (y0 / TILE) * TILE;
-    let crop_right = (((x1 - 1) / TILE + 1) * TILE).min(w as i64);
-    let crop_bottom = (((y1 - 1) / TILE + 1) * TILE).min(h as i64);
-    Some((
-        crop_x as usize,
-        crop_y as usize,
-        (crop_right - crop_x) as usize,
-        (crop_bottom - crop_y) as usize,
-    ))
 }

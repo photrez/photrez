@@ -12,6 +12,7 @@ pub(super) fn painted_ants(
     ring: &[(f32, f32)],
     hairline: f32,
     offset: f32,
+    clip: Bounds<Pixels>,
 ) {
     painted_dashed_polyline(
         window,
@@ -20,6 +21,7 @@ pub(super) fn painted_ants(
         4.0,
         4.0,
         offset,
+        clip,
         hsla(0., 0., 0., 1.),
     );
     painted_dashed_polyline(
@@ -29,6 +31,7 @@ pub(super) fn painted_ants(
         4.0,
         4.0,
         offset + 4.0,
+        clip,
         hsla(0., 0., 1., 1.),
     );
 }
@@ -40,6 +43,7 @@ pub(super) fn painted_ants_ellipse(
     radius_y: f32,
     hairline: f32,
     offset: f32,
+    clip: Bounds<Pixels>,
 ) {
     painted_dashed_ellipse(
         window,
@@ -50,6 +54,7 @@ pub(super) fn painted_ants_ellipse(
         4.0,
         4.0,
         offset,
+        clip,
         hsla(0., 0., 0., 1.),
     );
     painted_dashed_ellipse(
@@ -61,6 +66,7 @@ pub(super) fn painted_ants_ellipse(
         4.0,
         4.0,
         offset + 4.0,
+        clip,
         hsla(0., 0., 1., 1.),
     );
 }

@@ -8,8 +8,15 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
+
+static GLOBAL_POOL: OnceLock<WorkerPool> = OnceLock::new();
+
+/// Process-global worker pool shared across owned-job dispatches.
+pub(crate) fn global_pool() -> &'static WorkerPool {
+    GLOBAL_POOL.get_or_init(WorkerPool::bounded)
+}
 
 /// Upper bound on pool threads: more workers stop paying for their spawn.
 const MAX_WORKERS: usize = 8;
@@ -77,6 +84,14 @@ impl WorkerPool {
         let count = items.len();
         if count == 0 {
             return Vec::new();
+        }
+        let current = thread::current().id();
+        if self
+            .workers
+            .iter()
+            .any(|worker| worker.thread().id() == current)
+        {
+            return items.into_iter().map(work).collect();
         }
         let work = Arc::new(work);
         let (result_sender, result_receiver) =
@@ -259,6 +274,15 @@ mod tests {
         let pool = WorkerPool::with_workers(1);
         let out: Vec<u32> = pool.map(Vec::new(), |value| value);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn global_pool_is_singleton_and_nested_map_runs_inline() {
+        assert!(std::ptr::eq(global_pool(), global_pool()));
+        let nested = global_pool().map(vec![1u32, 2, 3], |value| {
+            global_pool().map(vec![value, value + 10], |inner| inner * 2)
+        });
+        assert_eq!(nested, vec![vec![2, 22], vec![4, 24], vec![6, 26]]);
     }
 
     #[test]

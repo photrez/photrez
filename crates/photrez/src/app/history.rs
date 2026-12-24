@@ -178,33 +178,66 @@ impl App {
 
     /// Apply or revert history until the requested cursor is current.
     pub(crate) fn jump_history(&mut self, target: u64, cx: &mut Context<Self>) {
+        if self.document_job.is_some() {
+            return;
+        }
         // One bounded preview for the landing state, not one per step.
         self.navigator_preview_suspended = true;
         let result = (|| -> Result<(), String> {
             self.cancel_text_edit(cx)?;
+            self.cancel_canvas_gesture(cx);
+            self.clear_brush_anchor();
             let doc_id = self.active_doc_id()?;
-            let cursor = |app: &Self| {
-                app.sessions
-                    .get(&doc_id)
-                    .map(|session| session.loaded_document().document.history_cursor())
-                    .unwrap_or(0) as u64
+            let (moved, size_changed) = {
+                let session = self
+                    .sessions
+                    .get_mut(&doc_id)
+                    .ok_or_else(|| "active session is missing".to_string())?;
+                let document = &mut session.loaded_document_mut().document;
+                let cursor_before = document.history_cursor();
+                let view_before = document.view();
+                let size_before = (view_before.width, view_before.height);
+                let mut guard = 0usize;
+                while (document.history_cursor() as u64) > target {
+                    let before = document.history_cursor();
+                    document
+                        .apply_command((Command::Undo, None))
+                        .map_err(|error| error.to_string())?;
+                    guard += 1;
+                    if document.history_cursor() == before || guard > 4096 {
+                        break;
+                    }
+                }
+                while (document.history_cursor() as u64) < target {
+                    let before = document.history_cursor();
+                    document
+                        .apply_command((Command::Redo, None))
+                        .map_err(|error| error.to_string())?;
+                    guard += 1;
+                    if document.history_cursor() == before || guard > 4096 {
+                        break;
+                    }
+                }
+                let cursor_after = document.history_cursor();
+                let view_after = document.view();
+                let size_after = (view_after.width, view_after.height);
+                (cursor_after != cursor_before, size_before != size_after)
             };
-            let mut guard = 0usize;
-            while cursor(self) > target {
-                let before = cursor(self);
-                self.step_history(true, cx)?;
-                guard += 1;
-                if cursor(self) == before || guard > 4096 {
-                    break;
+            if moved {
+                if size_changed {
+                    self.cancel_zoom_animation();
+                    self.gpu_viewport.evict_document(&doc_id);
+                    if let Some(document) = self.active_document.as_mut() {
+                        document.camera = None;
+                    }
+                    self.refresh_smart_text_size(cx);
                 }
-            }
-            while cursor(self) < target {
-                let before = cursor(self);
-                self.step_history(false, cx)?;
-                guard += 1;
-                if cursor(self) == before || guard > 4096 {
-                    break;
-                }
+                self.viewport_cache.evict_document(&doc_id);
+                self.sessions
+                    .sync_dirty_to_marker(&doc_id)
+                    .map_err(|error| format!("dirty state failed: {error:?}"))?;
+                self.project_layers(cx);
+                self.refresh_after_edit(cx)?;
             }
             Ok(())
         })();

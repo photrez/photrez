@@ -38,7 +38,10 @@ fn history_report(r: &crate::pixel::Document) -> (usize, usize, Vec<String>) {
         .history
         .entries
         .iter()
-        .flat_map(|e| e.affected_layer_ids.iter().cloned())
+        .filter_map(|e| match &e.payload {
+            crate::engine::history::EntryPayload::Pixel { layer_id, .. } => Some(layer_id.clone()),
+            crate::engine::history::EntryPayload::Native { .. } => None,
+        })
         .collect();
     affected.sort();
     affected.dedup();
@@ -70,7 +73,7 @@ fn resize_layer_recreates_dimensions() {
     let mut r = reg();
     r.add_layer("L1", 64, 64, vec![0; 64 * 64 * 4]).unwrap();
     // Mutate, then "resize" to 32x32 -- old 64x64 index math must no longer apply.
-    r.resize_layer("L1", 32, 32, vec![1; 32 * 32 * 4]).unwrap();
+    r.add_layer("L1", 32, 32, vec![1; 32 * 32 * 4]).unwrap();
     let layer = r.get_layer("L1").unwrap();
     assert_eq!(layer.width, 32);
     assert_eq!(layer.height, 32);
@@ -131,4 +134,106 @@ fn document_epoch_per_layer_independent() {
     assert_eq!(r.get_epoch("L1").unwrap(), 1);
     // L2 untouched.
     assert_eq!(r.get_epoch("L2").unwrap(), 0);
+}
+
+#[test]
+fn gc_reclaims_undone_and_evicted_layers_while_keeping_undoable_deleted_layers() {
+    use crate::protocol::Command;
+
+    let mut r = reg();
+    r.add_layer("keep", 2, 2, vec![1; 16]).unwrap();
+    r.add_layer("deleted", 2, 2, vec![2; 16]).unwrap();
+    r.add_layer("undone", 2, 2, vec![3; 16]).unwrap();
+
+    r.apply_command((
+        Command::AddLayer {
+            id: "keep".into(),
+            name: "keep".into(),
+            width: 2.0,
+            height: 2.0,
+            index: 0,
+            x: None,
+            y: None,
+            layer_type: None,
+            shape_params: None,
+            text_data: None,
+        },
+        None,
+    ))
+    .unwrap();
+    r.apply_command((
+        Command::AddLayer {
+            id: "deleted".into(),
+            name: "deleted".into(),
+            width: 2.0,
+            height: 2.0,
+            index: 0,
+            x: None,
+            y: None,
+            layer_type: None,
+            shape_params: None,
+            text_data: None,
+        },
+        None,
+    ))
+    .unwrap();
+    r.apply_command((
+        Command::DeleteLayer {
+            id: "deleted".into(),
+        },
+        None,
+    ))
+    .unwrap();
+
+    // While DeleteLayer is still in history, "deleted" stays resident for Undo.
+    assert!(r.get_layer("deleted").is_some());
+
+    // Add "undone", undo it, then commit a new forward entry to truncate redo.
+    r.apply_command((
+        Command::AddLayer {
+            id: "undone".into(),
+            name: "undone".into(),
+            width: 2.0,
+            height: 2.0,
+            index: 0,
+            x: None,
+            y: None,
+            layer_type: None,
+            shape_params: None,
+            text_data: None,
+        },
+        None,
+    ))
+    .unwrap();
+    r.apply_command((Command::Undo, None)).unwrap();
+    assert!(r.get_layer("undone").is_some());
+    r.apply_command((
+        Command::Rename {
+            id: "keep".into(),
+            name: "keep-renamed".into(),
+        },
+        None,
+    ))
+    .unwrap();
+    assert!(
+        r.get_layer("undone").is_none(),
+        "redo-truncated layer must be reclaimed"
+    );
+    assert!(
+        r.get_layer("deleted").is_some(),
+        "undoable deleted layer must remain reachable"
+    );
+
+    // Evict all history entries via byte budget after a pixel edit.
+    r.apply_pixel_patch("keep", vec![tile(0, 0, 2, 2, 9)])
+        .unwrap();
+    r.trim_to_byte_budget(0);
+    assert!(
+        r.get_layer("deleted").is_none(),
+        "evicted deleted layer must be reclaimed"
+    );
+    assert!(
+        r.get_layer("keep").is_some(),
+        "live layer must remain resident"
+    );
 }

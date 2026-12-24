@@ -29,12 +29,28 @@ pub(super) const GENERIC_ALL: u32 = 0x1000_0000;
 pub(super) const ACL_STORAGE_WORDS: usize = 128;
 // `SE_DACL_PROTECTED` bit of `SECURITY_DESCRIPTOR.Control`.
 pub(super) const SE_DACL_PROTECTED: u16 = 0x1000;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+const REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
+const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
+
+#[repr(C)]
+#[derive(Default)]
+struct FileAttributeTagInfo {
+    file_attributes: u32,
+    reparse_tag: u32,
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LocalFree(memory: *mut c_void) -> *mut c_void;
     fn GetCurrentProcess() -> *mut c_void;
     fn CloseHandle(handle: *mut c_void) -> i32;
+    fn GetFileInformationByHandleEx(
+        file: *mut c_void,
+        information_class: i32,
+        information: *mut c_void,
+        buffer_size: u32,
+    ) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -59,6 +75,7 @@ unsafe extern "system" {
         sacl: *mut *mut c_void,
         descriptor: *mut *mut c_void,
     ) -> u32;
+    #[cfg(test)]
     fn SetNamedSecurityInfoW(
         name: *mut u16,
         object_type: u32,
@@ -204,6 +221,7 @@ pub(super) fn read_label(path: &Path) -> std::io::Result<(Descriptor, *mut c_voi
     Ok((Descriptor(descriptor), label))
 }
 
+#[cfg(test)]
 pub(super) fn write_dacl(
     path: &Path,
     dacl: *const c_void,
@@ -230,6 +248,52 @@ pub(super) fn write_dacl(
     } else {
         Err(error(status))
     }
+}
+
+/// Apply DACL and optional mandatory label directly to an open handle with `WRITE_DAC`.
+pub(super) fn write_dacl_to_handle(
+    target: &std::fs::File,
+    dacl: *const c_void,
+    label: Option<*mut c_void>,
+) -> std::io::Result<()> {
+    let mut security_info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    if label.is_some() {
+        security_info |= LABEL_SECURITY_INFORMATION;
+    }
+    let status = unsafe {
+        SetSecurityInfo(
+            target.as_raw_handle().cast::<c_void>(),
+            SE_FILE_OBJECT,
+            security_info,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl,
+            label.unwrap_or(ptr::null_mut()),
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(error(status))
+    }
+}
+
+/// Returns true only for name-surrogate reparse points (symlinks/junctions), allowing CompactOS/OneDrive.
+pub(crate) fn is_name_surrogate_reparse_point(file: &std::fs::File) -> std::io::Result<bool> {
+    let mut info = FileAttributeTagInfo::default();
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle().cast::<c_void>(),
+            FILE_ATTRIBUTE_TAG_INFO_CLASS,
+            (&mut info as *mut FileAttributeTagInfo).cast::<c_void>(),
+            std::mem::size_of::<FileAttributeTagInfo>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && info.reparse_tag & REPARSE_TAG_NAME_SURROGATE != 0)
 }
 
 /// Read only `handle`'s owner SID. The descriptor keeps the SID alive.
@@ -645,12 +709,18 @@ pub(crate) fn require_policy_readable(file: &std::fs::File) -> std::io::Result<(
     Ok(())
 }
 
-/// Copy the opened `source` file's DACL and mandatory label onto the
-/// file at `to`. The source side is bound to the handle the caller
-/// opened through the retained quarantine directory, so a swapped
-/// directory entry cannot substitute a different staged original
-/// between staging and the copy; the target is the exclusive temp
-/// this call created inside that same owner-only directory.
+/// Copy DACL and mandatory label from an opened source handle onto an opened target handle.
+pub(crate) fn copy_dacl_from_handle_to_handle(
+    source: &std::fs::File,
+    target: &std::fs::File,
+) -> std::io::Result<()> {
+    let (_dacl_descriptor, dacl) = read_handle_dacl(source)?;
+    let (_label_descriptor, label) = read_handle_label(source)?;
+    let label = (!label.is_null()).then_some(label);
+    write_dacl_to_handle(target, dacl.cast_const(), label)
+}
+
+#[cfg(test)]
 pub(crate) fn copy_dacl_from_handle(source: &std::fs::File, to: &Path) -> std::io::Result<()> {
     let (_dacl_descriptor, dacl) = read_handle_dacl(source)?;
     let (_label_descriptor, label) = read_handle_label(source)?;
@@ -905,4 +975,21 @@ pub(crate) fn dacl_is_protected(path: &Path) -> std::io::Result<bool> {
             .read_unaligned()
     };
     Ok(control & SE_DACL_PROTECTED != 0)
+}
+
+#[cfg(test)]
+mod reparse_tests {
+    use super::REPARSE_TAG_NAME_SURROGATE;
+
+    #[test]
+    fn reparse_tag_mask_separates_surrogates_from_content_tags() {
+        const SYMLINK: u32 = 0xA000_000C;
+        const MOUNT_POINT: u32 = 0xA000_0003;
+        const WOF: u32 = 0x8000_0017;
+        const CLOUD: u32 = 0x9000_001A;
+        assert_ne!(SYMLINK & REPARSE_TAG_NAME_SURROGATE, 0);
+        assert_ne!(MOUNT_POINT & REPARSE_TAG_NAME_SURROGATE, 0);
+        assert_eq!(WOF & REPARSE_TAG_NAME_SURROGATE, 0);
+        assert_eq!(CLOUD & REPARSE_TAG_NAME_SURROGATE, 0);
+    }
 }

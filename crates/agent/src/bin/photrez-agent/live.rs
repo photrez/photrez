@@ -184,16 +184,9 @@ pub(super) fn read_handshake_under_root(
     String::from_utf8(bytes).map_err(|error| format!("cannot read handshake file: {error}"))
 }
 
-/// Must match `agent_bridge::challenge_proof`. The token has 128 random bits,
-/// so a listener that cannot read the owner-only handshake file cannot forge
-/// this digest. No new dependency is needed for this proof.
+/// Must match `agent_bridge::challenge_proof` (keyed HMAC-SHA256 hex digest).
 pub(super) fn live_challenge_proof(token: &str, nonce: &str) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    token.hash(&mut hasher);
-    nonce.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    photrez_core::bridge_auth::challenge_proof(token, nonce)
 }
 
 pub(super) fn request_live(
@@ -227,10 +220,9 @@ pub(super) fn request_live(
     // listener on the handshake port cannot answer it.
     let nonce = format!(
         "n{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
+        crate::destructive::os_random_u128_hex().map_err(|error| {
+            LiveFailure::Rejected(format!("cannot generate challenge nonce: {error}"))
+        })?
     );
     let challenge = format!("{}\n", json!({"method": "challenge", "nonce": nonce}));
     stream.write_all(challenge.as_bytes()).map_err(|_| {

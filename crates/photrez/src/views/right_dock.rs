@@ -9,9 +9,7 @@ use crate::views::{adjustments_panel, history, layers, properties_panel};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    Bounds, Context, Div, Entity, FontWeight, Pixels, TestSupportExt, div, hsla, px, relative,
-};
+use gpui_kit::{Bounds, Context, Div, Entity, FontWeight, Pixels, TestSupportExt, div, hsla, px};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -165,7 +163,6 @@ fn inspector_dock(
             .id(match inspector_tab {
                 InspectorTab::Properties => "inspector-body-properties",
                 InspectorTab::Adjustments => "inspector-body-adjustments",
-                InspectorTab::Presets => "inspector-body-presets",
             })
             .test_support()
             .flex_1()
@@ -199,7 +196,6 @@ fn inspector_body(
             .min_h(px(0.0))
             .overflow_hidden()
             .child(adjustments_panel::render(state, layer_thumbs, cx)),
-        InspectorTab::Presets => presets_stub(),
         InspectorTab::Properties => {
             v_flex()
                 .flex_1()
@@ -296,47 +292,6 @@ fn layer_body(
             .overflow_hidden()
             .child(layers::render(state, layer_thumbs, cx)),
     }
-}
-
-/// Presets remains a "Coming soon" placeholder at full opacity.
-fn presets_stub() -> Div {
-    v_flex()
-        .w_full()
-        .h_full()
-        .items_center()
-        .justify_center()
-        .p(px(24.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .mb(px(12.0))
-                .child(
-                    Icon::default()
-                        .data(icons::SPARKLES)
-                        .size(px(24.0))
-                        .text_color(color::TEXT_DIM),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(13.0))
-                .font_family(ui::FONT_UI)
-                .font_weight(FontWeight(500.))
-                .text_color(color::TEXT)
-                .child(t("panels.presets")),
-        )
-        .child(
-            div()
-                .mt(px(4.0))
-                .text_size(px(12.0))
-                .font_family(ui::FONT_UI)
-                .line_height(relative(1.3))
-                .text_center()
-                .text_color(color::TEXT_DIM)
-                .child(t("panels.presetsComingSoon")),
-        )
 }
 
 #[allow(clippy::too_many_arguments)] // one section reading one state record plus its canvas inputs

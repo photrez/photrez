@@ -2,7 +2,7 @@ use crate::app::{BLEND_MODES, blend_label};
 use crate::components::ui;
 use crate::i18n::t;
 use crate::icons;
-use crate::state::{AppState, LayerRow};
+use crate::state::{AppState, LayerFlags, LayerRow};
 use crate::tokens::color;
 use crate::views::option_bar::controls::{floating_options_panel, tooltip};
 use crate::views::option_bar::slider_surface::BarSliderSurface;
@@ -137,7 +137,14 @@ pub fn render(
             state,
             cx,
         ))
-        .child(actions_footer(state, cx))
+        .child(actions_footer(
+            &layers,
+            selected,
+            &selected_layers,
+            &flags,
+            state,
+            cx,
+        ))
 }
 
 /// Shared 50% disabled opacity for the Layers and Navigator controls.
@@ -611,16 +618,14 @@ fn lock_button(
 }
 
 /// Stack actions need an active layer; merge-down needs a lower row, and delete refuses the last or Background layer.
-fn actions_footer(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {
-    let (layers, selected, selected_layers, flags) = {
-        let s = state.read(cx);
-        (
-            s.layers.clone(),
-            s.selected_layer,
-            s.selected_layers.clone(),
-            s.layer_flags.clone(),
-        )
-    };
+fn actions_footer(
+    layers: &[LayerRow],
+    selected: u64,
+    selected_layers: &[u64],
+    flags: &[LayerFlags],
+    state: &Entity<AppState>,
+    cx: &Context<crate::app::App>,
+) -> Div {
     let position = layers
         .iter()
         .position(|row| row.id == selected && selected_layers.contains(&row.id));

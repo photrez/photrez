@@ -28,6 +28,7 @@ impl Document {
     /// Set the pixel-history depth and evict down to it immediately.
     pub fn set_max_depth(&mut self, depth: usize) {
         self.history.set_max_depth(depth);
+        self.gc_unreachable_layers();
     }
 
     /// Retained pixel bytes of the history stream, de-duplicated by tile
@@ -45,5 +46,6 @@ impl Document {
     /// `budget`.
     pub fn trim_to_byte_budget(&mut self, budget: u64) {
         self.history.trim_to_byte_budget(budget);
+        self.gc_unreachable_layers();
     }
 }

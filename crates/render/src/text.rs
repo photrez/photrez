@@ -86,16 +86,36 @@ pub(crate) enum TextError {
     EmptyInk,
 }
 
+struct CachedFontSystem {
+    font_system: FontSystem,
+    swash_cache: SwashCache,
+    font_hash: Option<u64>,
+    bounds_cache: std::collections::HashMap<u64, Option<(u32, u32)>>,
+}
+
+impl CachedFontSystem {
+    fn new() -> Self {
+        Self {
+            font_system: FontSystem::new(),
+            swash_cache: SwashCache::new(),
+            font_hash: None,
+            bounds_cache: std::collections::HashMap::new(),
+        }
+    }
+}
+
+const MAX_BOUNDS_CACHE_ENTRIES: usize = 512;
+
 /// Shaping happens on every keystroke while a text layer is edited, and
 /// `FontSystem::new()` reloads the system font database each time (~160 ms
 /// per key). Keep one system; the embedded face is loaded once and only
 /// reloaded if a different face arrives.
-static FONT_SYSTEM: std::sync::OnceLock<std::sync::Mutex<(FontSystem, Option<u64>)>> =
+static FONT_SYSTEM: std::sync::OnceLock<std::sync::Mutex<CachedFontSystem>> =
     std::sync::OnceLock::new();
 
 fn cached_font_system(
     font_data: Option<&[u8]>,
-) -> std::sync::MutexGuard<'static, (FontSystem, Option<u64>)> {
+) -> std::sync::MutexGuard<'static, CachedFontSystem> {
     fn fnv64(bytes: &[u8]) -> u64 {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         for byte in bytes {
@@ -105,17 +125,17 @@ fn cached_font_system(
         hash
     }
     let hash = font_data.map(fnv64);
-    let mutex = FONT_SYSTEM.get_or_init(|| std::sync::Mutex::new((FontSystem::new(), None)));
+    let mutex = FONT_SYSTEM.get_or_init(|| std::sync::Mutex::new(CachedFontSystem::new()));
     let mut guard = match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     if let (Some(bytes), Some(hash)) = (font_data, hash)
-        && guard.1 != Some(hash)
+        && guard.font_hash != Some(hash)
     {
-        *guard = (FontSystem::new(), None);
-        guard.0.db_mut().load_font_data(bytes.to_vec());
-        guard.1 = Some(hash);
+        *guard = CachedFontSystem::new();
+        guard.font_system.db_mut().load_font_data(bytes.to_vec());
+        guard.font_hash = Some(hash);
     }
     guard
 }
@@ -130,14 +150,14 @@ pub fn reset_font_cache_for_test() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    *guard = (FontSystem::new(), None);
+    *guard = CachedFontSystem::new();
 }
 
 /// Sorted unique family names from the font database, the faces `cosmic-text` resolves.
 pub fn available_font_families(font_data: Option<&[u8]>) -> Vec<String> {
     let guard = cached_font_system(font_data);
     let mut families: Vec<String> = guard
-        .0
+        .font_system
         .db()
         .faces()
         .flat_map(|face| face.families.iter().map(|(family, _)| family.clone()))
@@ -145,6 +165,75 @@ pub fn available_font_families(font_data: Option<&[u8]>) -> Vec<String> {
     families.sort();
     families.dedup();
     families
+}
+
+fn text_bounds_fingerprint(data: &TextData) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    feed(&(data.content.len() as u64).to_le_bytes());
+    feed(data.content.as_bytes());
+    feed(&(data.font_family.len() as u64).to_le_bytes());
+    feed(data.font_family.as_bytes());
+    feed(&data.font_size.to_bits().to_le_bytes());
+    feed(&data.font_weight.to_bits().to_le_bytes());
+    feed(&[match data.font_style {
+        TextFontStyle::Normal => 0,
+        TextFontStyle::Italic => 1,
+    }]);
+    feed(&data.line_height.to_bits().to_le_bytes());
+    feed(&data.letter_spacing.to_bits().to_le_bytes());
+    feed(&[match data.align {
+        TextAlign::Left => 0,
+        TextAlign::Center => 1,
+        TextAlign::Right => 2,
+    }]);
+    feed(&(data.color.len() as u64).to_le_bytes());
+    feed(data.color.as_bytes());
+    feed(&[match data.box_mode {
+        TextBoxMode::Point => 0,
+        TextBoxMode::Area => 1,
+    }]);
+    feed(&data.box_width.to_bits().to_le_bytes());
+    feed(&data.box_height.to_bits().to_le_bytes());
+    feed(&[u8::from(data.underline.unwrap_or(false))]);
+    feed(&[u8::from(data.strikethrough.unwrap_or(false))]);
+    feed(&[u8::from(data.uppercase.unwrap_or(false))]);
+    feed(&data.stroke.width.to_bits().to_le_bytes());
+    feed(&(data.stroke.color.len() as u64).to_le_bytes());
+    feed(data.stroke.color.as_bytes());
+    feed(&[
+        match data.stroke.align.unwrap_or(TextStrokeAlign::Outside) {
+            TextStrokeAlign::Outside => 0,
+            TextStrokeAlign::Center => 1,
+            TextStrokeAlign::Inside => 2,
+        },
+    ]);
+    hash
+}
+
+/// Memoized ink dimensions `(width, height)` for one text layer at 1:1 scale.
+pub fn measure_text_bounds(data: &TextData, font_data: Option<&[u8]>) -> Option<(u32, u32)> {
+    let key = text_bounds_fingerprint(data);
+    {
+        let guard = cached_font_system(font_data);
+        if let Some(cached) = guard.bounds_cache.get(&key) {
+            return *cached;
+        }
+    }
+    let measured = rasterize_text(data, font_data, 1.0)
+        .ok()
+        .map(|bitmap| (bitmap.width, bitmap.height));
+    let mut guard = cached_font_system(font_data);
+    if guard.bounds_cache.len() >= MAX_BOUNDS_CACHE_ENTRIES {
+        guard.bounds_cache.clear();
+    }
+    guard.bounds_cache.insert(key, measured);
+    measured
 }
 
 pub(crate) fn rasterize_text(
@@ -198,7 +287,11 @@ pub(crate) fn rasterize_text(
         return Err(TextError::InvalidSize);
     }
     let mut font_system_guard = cached_font_system(font_data);
-    let font_system = &mut font_system_guard.0;
+    let CachedFontSystem {
+        font_system,
+        swash_cache: cache,
+        ..
+    } = &mut *font_system_guard;
     let align = match data.align {
         TextAlign::Left => Align::Left,
         TextAlign::Center => Align::Center,
@@ -290,7 +383,6 @@ pub(crate) fn rasterize_text(
         .max(1.0) as u32;
     let temp_bytes = text_bitmap_bytes(temp_width, temp_height).ok_or(TextError::InvalidSize)?;
     let mut temp = vec![0u8; temp_bytes];
-    let mut cache = SwashCache::new();
     // Measure ink from glyph geometry, not from the requested fill alpha. A
     // fully transparent fill is a valid transparent layer and still needs a
     // sized bitmap; whitespace-only text still paints no glyph and is refused.
@@ -298,7 +390,7 @@ pub(crate) fn rasterize_text(
     draw_buffer(
         &mut buffer,
         &mut *font_system,
-        &mut cache,
+        cache,
         scratch_x0,
         PADDING,
         temp_width,
@@ -451,7 +543,7 @@ pub(crate) fn rasterize_text(
         draw_buffer(
             &mut buffer,
             &mut *font_system,
-            &mut cache,
+            cache,
             draw_x,
             draw_y,
             width,
@@ -471,7 +563,7 @@ pub(crate) fn rasterize_text(
         draw_buffer(
             &mut buffer,
             &mut *font_system,
-            &mut cache,
+            cache,
             draw_x,
             draw_y,
             width,
@@ -483,7 +575,7 @@ pub(crate) fn rasterize_text(
         stroke_buffer(
             &mut buffer,
             &mut *font_system,
-            &mut cache,
+            cache,
             draw_x,
             draw_y,
             width,
@@ -498,7 +590,7 @@ pub(crate) fn rasterize_text(
         draw_buffer(
             &mut buffer,
             &mut *font_system,
-            &mut cache,
+            cache,
             draw_x,
             draw_y,
             width,
@@ -516,7 +608,7 @@ pub(crate) fn rasterize_text(
                 draw_buffer(
                     &mut buffer,
                     &mut *font_system,
-                    &mut cache,
+                    cache,
                     draw_x,
                     draw_y,
                     width,
@@ -534,7 +626,7 @@ pub(crate) fn rasterize_text(
             stroke_buffer(
                 &mut buffer,
                 &mut *font_system,
-                &mut cache,
+                cache,
                 draw_x,
                 draw_y,
                 width,
@@ -1060,11 +1152,7 @@ mod tests {
             // are pinned-font snapshots regenerated by `write_goldens`, so a
             // small delta is expected. The bbox and coverage checks keep a
             // displaced glyph from passing.
-            let tolerance = if name.starts_with("multiline_") {
-                255
-            } else {
-                64
-            };
+            let tolerance = 64;
             assert!(
                 max_delta <= tolerance,
                 "{name}: premultiplied delta {max_delta} exceeds {tolerance}"
@@ -1772,9 +1860,36 @@ mod tests {
     /// named "Inter" would silently shift every metric, so fail by name here
     /// instead of distorting the fixtures.
     #[test]
+    fn measure_text_bounds_memoizes_and_invalidates_on_change_or_reset() {
+        reset_font_cache_for_test();
+        reset_rasterize_calls();
+        let mut data = TextData {
+            content: "Memoized".to_string(),
+            font_family: "Inter".to_string(),
+            font_size: 32.0,
+            ..Default::default()
+        };
+        let first = measure_text_bounds(&data, Some(TEST_FONT)).expect("bounds measured");
+        assert_eq!(rasterize_calls(), 1);
+        let second = measure_text_bounds(&data, Some(TEST_FONT)).expect("cached bounds");
+        assert_eq!(second, first);
+        assert_eq!(rasterize_calls(), 1, "cache hit must not re-rasterize");
+
+        data.content = "Memoized Longer".to_string();
+        let wider = measure_text_bounds(&data, Some(TEST_FONT)).expect("updated bounds");
+        assert!(wider.0 > first.0);
+        assert_eq!(rasterize_calls(), 2, "changed text must miss cache");
+
+        reset_font_cache_for_test();
+        let after_reset = measure_text_bounds(&data, Some(TEST_FONT)).expect("post-reset bounds");
+        assert_eq!(after_reset, wider);
+        assert_eq!(rasterize_calls(), 3, "font reset must clear bounds cache");
+    }
+
+    #[test]
     fn the_pinned_family_resolves_to_the_test_font_bytes() {
         let mut guard = cached_font_system(Some(TEST_FONT));
-        let db = guard.0.db_mut();
+        let db = guard.font_system.db_mut();
         let id = db
             .query(&cosmic_text::fontdb::Query {
                 families: &[Family::Name("Inter")],
@@ -2086,7 +2201,7 @@ pub fn layout_text_scaled(
         return None;
     }
     let mut font_system_guard = cached_font_system(font_data);
-    let font_system = &mut font_system_guard.0;
+    let font_system = &mut font_system_guard.font_system;
     let align = match data.align {
         TextAlign::Left => Align::Left,
         TextAlign::Center => Align::Center,

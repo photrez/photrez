@@ -138,26 +138,46 @@ fn axis_coverage(value: f32, low: f32, high: f32) -> f32 {
     ((value + 0.5).min(high) - (value - 0.5).max(low)).clamp(0.0, 1.0)
 }
 
+#[cfg(any(all(windows, not(test)), test))]
+fn latch_registration(
+    registered: &std::sync::atomic::AtomicBool,
+    register: impl FnOnce() -> bool,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    if registered.load(Ordering::Acquire) {
+        return true;
+    }
+    if register() {
+        registered.store(true, Ordering::Release);
+        true
+    } else {
+        false
+    }
+}
+
 #[cfg(all(windows, not(test)))]
 #[allow(clippy::missing_const_for_thread_local)] // Already const; this toolchain's lint misfires.
 mod imp {
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::mem::size_of;
-    use std::sync::Once;
+    use std::sync::atomic::AtomicBool;
 
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+    use windows_sys::Win32::Foundation::{
+        ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM,
+    };
     use windows_sys::Win32::Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
         CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
         RGBQUAD, ReleaseDC, SelectObject,
     };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HINSTANCE, GetCursorPos,
-        GetWindowLongPtrW, HWND_TOPMOST, IsWindow, MA_NOACTIVATE, RegisterClassW, SW_HIDE,
-        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
-        ULW_ALPHA, UpdateLayeredWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSW,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HWND_TOPMOST, IsWindow,
+        MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_ERASEBKGND,
+        WM_MOUSEACTIVATE, WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     use super::{RingKey, rasterize};
@@ -294,13 +314,13 @@ mod imp {
                 }
             });
         }
-        let instance = unsafe { GetWindowLongPtrW(owner, GWLP_HINSTANCE) };
+        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
         if instance == 0 {
             return None;
         }
         let class = wide(CLASS_NAME);
-        static REGISTER: Once = Once::new();
-        REGISTER.call_once(|| {
+        static REGISTERED: AtomicBool = AtomicBool::new(false);
+        let registered = super::latch_registration(&REGISTERED, || {
             let class = WNDCLASSW {
                 style: 0,
                 lpfnWndProc: Some(ring_wndproc),
@@ -313,10 +333,11 @@ mod imp {
                 lpszMenuName: std::ptr::null(),
                 lpszClassName: class.as_ptr(),
             };
-            unsafe {
-                RegisterClassW(&class);
-            }
+            unsafe { RegisterClassW(&class) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS }
         });
+        if !registered {
+            return None;
+        }
         let title = wide("photrez brush ring");
         let hwnd = unsafe {
             CreateWindowExW(
@@ -478,6 +499,19 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_class_registration_does_not_poison_retry() {
+        let registered = std::sync::atomic::AtomicBool::new(false);
+        assert!(!latch_registration(&registered, || false));
+        assert!(latch_registration(&registered, || true));
+        let mut called_again = false;
+        assert!(latch_registration(&registered, || {
+            called_again = true;
+            false
+        }));
+        assert!(!called_again);
+    }
 
     fn key(rx: f32, ry: f32, rotation: f32, scale: f32, crosshair: bool) -> RingKey {
         RingKey {

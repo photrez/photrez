@@ -1,4 +1,5 @@
 use super::reg;
+use crate::raster::brush::stroke_buffer::ActiveStrokeBuffer;
 use crate::raster::paint::raster::{RasterDab, RasterTip, fnv1a};
 use crate::raster::tile::TilePatch;
 
@@ -48,8 +49,15 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
         alpha: 1.0,
     }];
     let base = base_pixels();
+    let (brush_patches, _) = ActiveStrokeBuffer::new(W as u32, H as u32).into_patches(
+        r.get_layer("L").expect("layer exists"),
+        &brush_dabs,
+        2.0,
+        false,
+        &brush_tip,
+    );
     let (brush_after, _, brush_version) = r
-        .commit_pixels("L", base.clone(), W, H, false, 2.0, &brush_dabs, &brush_tip)
+        .apply_pixel_patch("L", brush_patches)
         .expect("brush commit");
 
     let painted = r.get_layer("L").unwrap().to_row_major().clone();
@@ -88,17 +96,15 @@ fn non_white_brush_and_eraser_round_trip_through_history() {
         y: 1.5,
         alpha: 1.0,
     }];
+    let (erase_patches, _) = ActiveStrokeBuffer::new(W as u32, H as u32).into_patches(
+        r.get_layer("L").expect("layer exists"),
+        &eraser_dabs,
+        1.0,
+        true,
+        &eraser_tip,
+    );
     let (erase_after, _, erase_version) = r
-        .commit_pixels(
-            "L",
-            painted.clone(),
-            W,
-            H,
-            true,
-            1.0,
-            &eraser_dabs,
-            &eraser_tip,
-        )
+        .apply_pixel_patch("L", erase_patches)
         .expect("eraser commit");
 
     let erased = r.get_layer("L").unwrap().to_row_major().clone();

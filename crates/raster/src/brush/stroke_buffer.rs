@@ -12,7 +12,7 @@ use crate::layer::PixelLayer;
 use crate::paint::raster::{
     RasterDab, RasterTip, dirty_tiles_in_dabs, mul_div_255, premul_pixel, stamp_pixel, unpremul,
 };
-use crate::parallel::{WorkerPool, bounded_workers, scoped_map};
+use crate::parallel::{bounded_workers, global_pool, scoped_map};
 use crate::tile::TilePatch;
 
 /// Canonical and display tiles share this edge.
@@ -35,8 +35,6 @@ pub struct ActiveStrokeBuffer {
     premultiply_us: u64,
     /// Accumulated time spent stamping dabs.
     raster_us: u64,
-    /// Persistent workers, created on the first multi-tile dispatch only.
-    pool: Option<WorkerPool>,
 }
 
 fn tile_extent(full: u32, origin: u32) -> u32 {
@@ -151,10 +149,9 @@ impl ActiveStrokeBuffer {
             }
         }
         if jobs.len() >= PARALLEL_TILES {
-            let pool = self.pool.get_or_insert_with(WorkerPool::bounded);
             let dabs: Arc<[RasterDab]> = dabs.to_vec().into();
             let tip_data: Arc<[u8]> = tip.data.into();
-            let stamped = pool.map(jobs, move |(key, mut tile, tw, th)| {
+            let stamped = global_pool().map(jobs, move |(key, mut tile, tw, th)| {
                 let tip = plan.tip(&tip_data);
                 stamp_tile(&mut tile, tw, th, key, &dabs, brush, eraser, &tip, &plan);
                 (key, tile)
@@ -290,8 +287,7 @@ impl ActiveStrokeBuffer {
                     jobs.push((key, tile));
                 }
             }
-            let pool = self.pool.get_or_insert_with(WorkerPool::bounded);
-            let converted = pool.map(jobs, |(key, tile)| {
+            let converted = global_pool().map(jobs, |(key, tile)| {
                 let straight = unpremul_tile(&tile);
                 (key, tile, straight)
             });
@@ -811,6 +807,29 @@ mod tests {
         assert_eq!(&tile.data[at..at + 4], &expected);
     }
 
+    #[test]
+    fn premul_pixel_uses_round_half_for_255_and_preserves_untouched_tile_pixel() {
+        assert_eq!(premul_pixel(&[126, 126, 126, 10]), [5, 5, 5, 10]);
+        let mut pixels = vec![0u8; 256 * 256 * 4];
+        pixels[0..4].copy_from_slice(&[126, 126, 126, 10]);
+        let layer = PixelLayer::new(256, 256, pixels);
+        let tip_data = test_tip();
+        let tip = RasterTip {
+            width: 7,
+            height: 7,
+            data: &tip_data,
+        };
+        let dabs = [dab(200.0, 200.0, 1.0)];
+        let mut buffer = ActiveStrokeBuffer::new(256, 256);
+        buffer.stamp(&layer, &dabs, 16.0, false, &tip);
+        let (patches, _) = buffer.into_patches(&layer, &dabs, 16.0, false, &tip);
+        let tile = patches
+            .iter()
+            .find(|patch| patch.x == 0 && patch.y == 0)
+            .expect("tile 0,0");
+        assert_eq!(&tile.data[0..4], &[128, 128, 128, 10]);
+    }
+
     /// Phase breakdown for the 800 px stroke shape the input baseline uses:
     /// a 4096x1024 layer, 40 moves across the usable width, one dab per move.
     /// Ignored so normal `cargo test` is unaffected; run with:
@@ -869,7 +888,7 @@ mod tests {
             spawn_started.elapsed().as_micros()
         );
         // The pool's bookkeeping alone for the same 640 tile jobs.
-        let pool = WorkerPool::bounded();
+        let pool = global_pool();
         let dispatch_started = std::time::Instant::now();
         let done = pool.map((0..moves * 16).collect(), |_| ());
         println!(

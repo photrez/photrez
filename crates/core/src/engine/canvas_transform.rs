@@ -34,9 +34,8 @@ impl DocumentCore {
         };
         let center = (width / 2.0, height / 2.0);
         let new_center = (new_width / 2.0, new_height / 2.0);
-        let affected: Vec<String> = self.layers.0.iter().map(|layer| layer.id.clone()).collect();
         let mut updates = Vec::new();
-        let mut background = None;
+        let mut backgrounds = Vec::new();
         for (index, layer) in self.layers.0.iter().enumerate() {
             let mut changed = layer.as_ref().clone();
             // Only a Background that still spans the canvas is the canonical
@@ -51,7 +50,7 @@ impl DocumentCore {
                 changed.transform = identity_transform();
                 changed.width = new_width;
                 changed.height = new_height;
-                background = Some((layer.id.clone(), op));
+                backgrounds.push((layer.id.clone(), op));
                 updates.push((index, changed));
                 continue;
             }
@@ -104,15 +103,15 @@ impl DocumentCore {
             CanvasTransform::FlipHorizontal | CanvasTransform::FlipVertical => "Flip Canvas",
             _ => "Rotate Canvas",
         };
-        let entry = self.begin_forward(label, &affected);
+        let entry = self.begin_forward(label);
         let entry_seq = self.entries[entry].seq;
         for (index, changed) in updates {
             self.layers = self.layers.replaced(index, changed);
         }
         self.doc_size = Some((new_width, new_height));
         self.set_engine_selection(None);
-        if let Some((layer_id, op)) = background {
-            self.pending_canvas_transform = Some(CanvasTransformPlan {
+        for (layer_id, op) in backgrounds {
+            self.pending_canvas_transform.push(CanvasTransformPlan {
                 entry_seq,
                 layer_id,
                 op,
@@ -137,9 +136,11 @@ fn layer_frame_size(layer: &PtzLayer) -> (f64, f64) {
             .as_ref()
             .map(|data| match data.box_mode {
                 TextBoxMode::Area => (data.box_width.max(1.0), data.box_height.max(1.0)),
-                TextBoxMode::Point => crate::render::rasterize_text_preview(data, None)
-                    .map(|(width, height, _)| (f64::from(width), f64::from(height)))
-                    .unwrap_or((layer.width, layer.height)),
+                TextBoxMode::Point => {
+                    crate::render::rasterize_text_preview(data, Some(crate::INTER))
+                        .map(|(width, height, _)| (f64::from(width), f64::from(height)))
+                        .unwrap_or((layer.width, layer.height))
+                }
             })
             .unwrap_or((layer.width, layer.height)),
         _ => (layer.width, layer.height),

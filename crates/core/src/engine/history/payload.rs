@@ -5,8 +5,6 @@
 
 use crate::engine::layer_set::LayerSet;
 use crate::raster::state_node::StateNode;
-use crate::wire::command::DocumentVersion;
-use crate::wire::history::PayloadKind;
 use std::sync::Arc;
 
 /// One layer's pixel state change carried inside a metadata entry.
@@ -71,19 +69,6 @@ pub(crate) enum EntryPayload {
 pub(crate) struct HistoryEntry {
     pub seq: u64,
     pub label: String,
-    pub affected_layer_ids: Vec<String>,
-    pub version_before: DocumentVersion,
-    pub version_after: DocumentVersion,
     pub memory_cost_bytes: u64,
     pub payload: EntryPayload,
-}
-
-impl EntryPayload {
-    /// The logical kind of this payload (used for unambiguous dispatch routing).
-    pub fn kind(&self) -> PayloadKind {
-        match self {
-            EntryPayload::Native { .. } => PayloadKind::Metadata,
-            EntryPayload::Pixel { .. } => PayloadKind::Pixel,
-        }
-    }
 }

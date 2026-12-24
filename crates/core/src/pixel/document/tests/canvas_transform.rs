@@ -122,3 +122,81 @@ fn flipping_the_canvas_mirrors_the_background_horizontally() {
     assert_eq!(pixel_at(&reg, 3, 0), [0, 0, 7, 255]);
     assert_eq!(pixel_at(&reg, 0, 0), [30, 0, 7, 255]);
 }
+
+#[test]
+fn dual_background_rotate_90_cw_remaps_both_backgrounds_and_undoes() {
+    let mut reg = seeded(4, 2);
+    reg.history
+        .apply(envelope(Command::AddLayer {
+            id: "bg2".to_string(),
+            name: "bg2".to_string(),
+            width: 4.0,
+            height: 2.0,
+            index: 0,
+            x: Some(0.0),
+            y: Some(0.0),
+            layer_type: None,
+            shape_params: None,
+            text_data: None,
+        }))
+        .expect("add second layer");
+    let mut second_pixels = vec![0u8; 4 * 2 * 4];
+    for y in 0..2u32 {
+        for x in 0..4u32 {
+            let at = ((y * 4 + x) * 4) as usize;
+            second_pixels[at] = (x * 20) as u8;
+            second_pixels[at + 1] = (y * 20) as u8;
+            second_pixels[at + 2] = 9;
+            second_pixels[at + 3] = 255;
+        }
+    }
+    reg.init_layer("bg2", 4, 2, second_pixels);
+    // Simulate a legacy .ptz carrying two is_background: true raster layers.
+    let idx = reg.history.layers.position_by_id("bg2").expect("bg2 index");
+    let mut bg2 = reg.history.layers.get(idx).expect("bg2").clone();
+    bg2.is_background = Some(true);
+    reg.history.layers = reg.history.layers.replaced(idx, bg2);
+
+    reg.apply_command(envelope(Command::TransformCanvas {
+        op: CanvasTransform::Rotate90Cw,
+    }))
+    .expect("rotate dual background");
+
+    assert_eq!(reg.history.doc_size, Some((2.0, 4.0)));
+    for id in ["bg", "bg2"] {
+        let meta = reg
+            .history
+            .view()
+            .layers
+            .iter()
+            .find(|layer| layer.id == id)
+            .expect("meta");
+        let px = reg.layers.get(id).expect("pixels");
+        assert_eq!((meta.width, meta.height), (2.0, 4.0), "{id} metadata");
+        assert_eq!((px.width, px.height), (2, 4), "{id} pixels");
+    }
+    assert_eq!(pixel_at(&reg, 1, 1), [10, 0, 7, 255]);
+    let bg2_bytes = reg.layers.get("bg2").expect("bg2").to_row_major();
+    assert_eq!(&bg2_bytes[12..16], &[20, 0, 9, 255]);
+
+    reg.apply_command(envelope(Command::Undo)).expect("undo");
+    for id in ["bg", "bg2"] {
+        let meta = reg
+            .history
+            .view()
+            .layers
+            .iter()
+            .find(|layer| layer.id == id)
+            .expect("meta");
+        let px = reg.layers.get(id).expect("pixels");
+        assert_eq!(
+            (meta.width, meta.height),
+            (4.0, 2.0),
+            "{id} metadata after undo"
+        );
+        assert_eq!((px.width, px.height), (4, 2), "{id} pixels after undo");
+    }
+    assert_eq!(pixel_at(&reg, 1, 0), [10, 0, 7, 255]);
+    let bg2_undo = reg.layers.get("bg2").expect("bg2").to_row_major();
+    assert_eq!(&bg2_undo[4..8], &[20, 0, 9, 255]);
+}

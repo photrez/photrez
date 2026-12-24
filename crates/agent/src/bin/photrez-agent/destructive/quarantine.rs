@@ -13,10 +13,8 @@ use serde_json::{Value, json};
 
 use super::QUARANTINE_DIR;
 #[cfg(unix)]
-use super::durability::sync_directory;
-use super::durability::{
-    create_durable_parents, create_new_file, sync_dir_handle, sync_staged_directories,
-};
+use super::durability::sync_parent_entry;
+use super::durability::{create_durable_parents, create_new_file, sync_dir_handle};
 use super::error::{
     error, pre_stage_failed, published_unconfirmed, restored_not_durable, with_recovery_id,
 };
@@ -29,7 +27,9 @@ use super::publish::{
     Publish, destination_names_staged, open_destination_parent, path_names_identity,
     publish_no_replace, restore_supported,
 };
-use super::roots::{inside, lossless_path_text, root_dir_for, trusted_root_dir};
+use super::roots::{
+    inside, is_under_reserved_dir, lossless_path_text, root_dir_for, trusted_root_dir,
+};
 use super::token::read_regular_file;
 
 // Bounds the fresh-id retry so a pathological collision cannot spin forever.
@@ -157,14 +157,25 @@ pub(super) fn stage_original(
 /// An orphaned `.bin` also reserves the id: a new sidecar must never pair with
 /// bytes staged by an earlier record. A write failure removes only the sidecar
 /// created by this call.
+#[cfg(test)]
 pub(super) fn create_recovery_record(
     quarantine: &Dir,
     original: &str,
     operation: &str,
     mut next_id: impl FnMut() -> String,
 ) -> Result<(String, PathBuf, PathBuf), Value> {
+    create_recovery_record_try(quarantine, original, operation, || Ok(next_id()))
+}
+
+pub(super) fn create_recovery_record_try(
+    quarantine: &Dir,
+    original: &str,
+    operation: &str,
+    mut next_id: impl FnMut() -> std::io::Result<String>,
+) -> Result<(String, PathBuf, PathBuf), Value> {
     for _ in 0..MAX_RECORD_ATTEMPTS {
-        let id = next_id();
+        let id = next_id()
+            .map_err(|cause| pre_stage_failed(format!("cannot allocate recovery id: {cause}")))?;
         let staged = PathBuf::from(format!("{id}.bin"));
         let metadata = PathBuf::from(format!("{id}.json"));
         // Skip before creating the sidecar. An orphaned staged file belongs to
@@ -215,55 +226,78 @@ pub(super) fn create_recovery_record(
 /// recovery indexes do not reject each other's ids.
 pub(super) static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-/// OS randomness for id/token entropy. Confirmation tokens are minted
-/// from new_id, so pid+clock+sequence alone would be guessable by a
-/// caller who knows the process and approximate time; mix in 64 bits
-/// from the system RNG instead. Zero when the OS source is unavailable
-/// (the remaining components still keep ids distinct).
+/// Cryptographic OS randomness for id and confirmation token entropy; fails closed on error.
 #[cfg(unix)]
-pub(super) fn os_random_u64() -> u64 {
+pub(super) fn os_random_u128() -> std::io::Result<u128> {
     use std::io::Read as _;
-    let mut buf = [0u8; 8];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom")
-        && file.read_exact(&mut buf).is_ok()
-    {
-        return u64::from_le_bytes(buf);
-    }
-    0
+    let mut buf = [0u8; 16];
+    let mut file = std::fs::File::open("/dev/urandom")?;
+    file.read_exact(&mut buf)?;
+    Ok(u128::from_le_bytes(buf))
 }
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-pub(super) fn os_random_u64() -> u64 {
+pub(super) fn os_random_u128() -> std::io::Result<u128> {
+    // SAFETY: BCryptGenRandom links bcrypt.dll and returns 32-bit NTSTATUS (>= 0 on success).
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    #[link(name = "bcrypt")]
     unsafe extern "system" {
-        fn SystemFunction036(buffer: *mut u8, length: u32) -> i32;
+        fn BCryptGenRandom(
+            algorithm: *mut std::ffi::c_void,
+            buffer: *mut u8,
+            length: u32,
+            flags: u32,
+        ) -> i32;
     }
-    let mut buf = [0u8; 8];
-    // SAFETY: SystemFunction036 fills exactly `length` bytes at `buffer`.
-    if unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) } != 0 {
-        return u64::from_le_bytes(buf);
+    let mut buf = [0u8; 16];
+    // SAFETY: `algorithm` is null as required by `BCRYPT_USE_SYSTEM_PREFERRED_RNG`,
+    // and `BCryptGenRandom` writes exactly `buf.len()` bytes into `buf`.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status >= 0 {
+        Ok(u128::from_le_bytes(buf))
+    } else {
+        Err(std::io::Error::other(format!(
+            "BCryptGenRandom failed with NTSTATUS 0x{:08x}",
+            status as u32
+        )))
     }
-    0
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn os_random_u64() -> u64 {
-    0
+pub(super) fn os_random_u128() -> std::io::Result<u128> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "OS cryptographic randomness is unavailable on this platform",
+    ))
 }
 
-pub(super) fn new_id() -> String {
+pub(super) fn try_new_id() -> std::io::Result<String> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    format!(
-        "{:x}-{:x}-{:x}-{:x}",
+    let random = os_random_u128()?;
+    Ok(format!(
+        "{:x}-{:x}-{:x}-{:032x}",
         std::process::id(),
         nanos,
         sequence,
-        os_random_u64()
-    )
+        random
+    ))
+}
+
+#[cfg(test)]
+pub(super) fn new_id() -> String {
+    try_new_id().expect("OS cryptographic randomness is available in tests")
 }
 
 pub(super) fn now_ms() -> u128 {
@@ -326,7 +360,9 @@ pub(super) fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Val
                 .components()
                 .any(|part| matches!(part, std::path::Component::ParentDir))
             || !inside(&original, &canonical_roots)
-            || original.starts_with(root.join(QUARANTINE_DIR))
+            || canonical_roots
+                .iter()
+                .any(|candidate| is_under_reserved_dir(candidate, &original))
         {
             continue;
         }
@@ -350,24 +386,33 @@ pub(super) fn load_entry(entry_id: &str, roots: &[PathBuf]) -> Result<Entry, Val
 }
 
 pub(super) fn stage(path: &Path, operation: &str, roots: &[PathBuf]) -> Result<String, Value> {
-    stage_with_id(path, operation, roots, new_id)
+    stage_with_try_id(path, operation, roots, try_new_id)
 }
 
+#[cfg(test)]
 pub(super) fn stage_with_id(
     path: &Path,
     operation: &str,
     roots: &[PathBuf],
-    next_id: impl FnMut() -> String,
+    mut next_id: impl FnMut() -> String,
+) -> Result<String, Value> {
+    stage_with_try_id(path, operation, roots, || Ok(next_id()))
+}
+
+fn stage_with_try_id(
+    path: &Path,
+    operation: &str,
+    roots: &[PathBuf],
+    next_id: impl FnMut() -> std::io::Result<String>,
 ) -> Result<String, Value> {
     let (dir, root, relative) = root_dir_for(path, roots)?;
-    let quarantine = Path::new(QUARANTINE_DIR);
     let Some(original) = lossless_path_text(path) else {
         return Err(error(
             "invalid_input",
             "path does not have a lossless text form".to_owned(),
         ));
     };
-    // ponytail: a whole directory must never be swept into quarantine by a
+    // Note: a whole directory must never be swept into quarantine by a
     // file-only operation; reject non-regular entries at the handle boundary.
     let entry_type = dir.symlink_metadata(&relative).map_err(|cause| {
         error(
@@ -392,7 +437,7 @@ pub(super) fn stage_with_id(
     // The quarantine directory is a new entry under the root. Persist it before
     // a record can name it, so a crash cannot leave an unreachable sidecar.
     #[cfg(unix)]
-    if let Err(cause) = sync_directory(&root) {
+    if let Err(cause) = sync_dir_handle(&dir) {
         return Err(pre_stage_failed(format!(
             "cannot sync the write root: {cause}"
         )));
@@ -409,12 +454,10 @@ pub(super) fn stage_with_id(
     // Persist the record before moving the original. A failure here leaves the
     // original at its path, so no rollback is needed and no copy is orphaned.
     let (id, staged, metadata) =
-        create_recovery_record(&quarantine_dir, original, operation, next_id)?;
-    // The sidecar must be durable before the caller returns its id. Sync the
-    // entry here because `root` is the only absolute path in scope; see
-    // `sync_directory` for why the capability handle cannot do it.
+        create_recovery_record_try(&quarantine_dir, original, operation, next_id)?;
+    // Sync the quarantine directory through its retained capability handle.
     #[cfg(unix)]
-    if let Err(cause) = sync_directory(&root.join(quarantine)) {
+    if let Err(cause) = sync_dir_handle(&quarantine_dir) {
         let _ = quarantine_dir.remove_file(&metadata);
         return Err(pre_stage_failed(format!(
             "cannot sync the quarantine directory: {cause}"
@@ -427,10 +470,6 @@ pub(super) fn stage_with_id(
             "injected metadata failure: original left in place".to_owned(),
         ));
     }
-    // The rename changes both directories. Resolve them before `entry` takes
-    // `root`, so a post-move sync failure can still name both.
-    let source_parent = root.join(relative.parent().unwrap_or_else(|| Path::new("")));
-    let staged_directory = root.join(quarantine);
     let entry = Entry {
         original: path.to_owned(),
         root,
@@ -447,16 +486,17 @@ pub(super) fn stage_with_id(
         let _ = entry.quarantine.remove_file(&metadata);
         pre_stage_failed(format!("cannot stage file for recovery: {cause}"))
     })?;
+    // Clone the retained handles before moving `entry` into the recovery index.
+    let entry_dir = entry.dir.try_clone();
+    let entry_quarantine = entry.quarantine.try_clone();
     // Register the entry before the durability step, so an id reported after a
     // sync failure still resolves through restore_quarantine.
     entries()
         .lock()
         .map_err(|_| error("internal", "recovery index lock was poisoned".to_owned()))?
         .insert(id.clone(), entry);
-    // The rename changed both directories: the source lost an entry and
-    // quarantine gained one. Sync both before the id leaves this process. A
-    // failure is post-move, so the response still carries the id to restore.
-    if let Err(cause) = sync_staged_directories(&source_parent, &staged_directory) {
+    let sync_result = sync_stage_handles(entry_dir, entry_quarantine, &relative);
+    if let Err(cause) = sync_result {
         let mut response = error(
             "recovery_failed",
             format!("the file moved into quarantine but its metadata is not durable: {cause}"),
@@ -473,6 +513,25 @@ pub(super) fn stage_with_id(
     }
     Ok(id)
 }
+fn sync_stage_handles(
+    entry_dir: std::io::Result<Dir>,
+    entry_quarantine: std::io::Result<Dir>,
+    relative: &Path,
+) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_STAGE_SYNC.swap(false, Ordering::SeqCst) {
+        return Err(std::io::Error::other("injected stage sync failure"));
+    }
+    #[cfg(unix)]
+    {
+        sync_parent_entry(&entry_dir?, relative)?;
+        sync_dir_handle(&entry_quarantine?)?;
+    }
+    #[cfg(not(unix))]
+    let _ = (entry_dir, entry_quarantine, relative);
+    Ok(())
+}
+
 pub(super) fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Value> {
     // Leave the entry in the index until the restore succeeds, so every
     // failure stays retryable. An entry missing from the in-memory index is
@@ -632,4 +691,82 @@ pub(super) fn recover(entry_id: &str, roots: &[PathBuf]) -> Result<PathBuf, Valu
         .map_err(|_| error("internal", "recovery index lock was poisoned".to_owned()))?
         .remove(entry_id);
     Ok(original.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_new_id_carries_128_bit_os_entropy_and_passes_validation() {
+        let first = try_new_id().expect("OS randomness generates id");
+        let second = try_new_id().expect("OS randomness generates second id");
+        assert_ne!(first, second);
+        let parts: Vec<&str> = first.split('-').collect();
+        assert_eq!(
+            parts.len(),
+            4,
+            "id must have 4 dash-separated parts: {first}"
+        );
+        assert_eq!(
+            parts[3].len(),
+            32,
+            "random suffix must carry 128 bits of hex entropy: {first}"
+        );
+        assert!(
+            valid_component(&first),
+            "id must pass component validation: {first}"
+        );
+    }
+
+    #[test]
+    fn create_recovery_record_try_fails_closed_on_rng_error() {
+        let base = std::env::temp_dir().join(format!(
+            "photrez-rng-fail-{}",
+            try_new_id().expect("temp dir id")
+        ));
+        fs::create_dir_all(&base).expect("temp dir created");
+        let dir = Dir::open_ambient_dir(&base, cap_std::ambient_authority()).expect("dir opens");
+        let result = create_recovery_record_try(&dir, "original.ptz", "delete_file", || {
+            Err(std::io::Error::other("injected RNG failure"))
+        });
+        let _ = fs::remove_dir_all(&base);
+        assert!(result.is_err(), "RNG failure must fail closed");
+    }
+
+    #[test]
+    fn load_entry_rejects_recovery_targets_inside_token_dir() {
+        use crate::destructive::TOKEN_DIR;
+        let base = std::env::temp_dir().join(format!(
+            "photrez-restore-token-dir-{}",
+            try_new_id().expect("temp dir id")
+        ));
+        fs::create_dir_all(&base).expect("temp dir created");
+        let root = fs::canonicalize(&base).expect("root canonicalizes");
+        let dir = trusted_root_dir(&root).expect("trusted root opens");
+        let quarantine = quarantine_handle(&dir, &root, true).expect("quarantine secures");
+        let roots = vec![root.clone()];
+
+        for (entry_id, sub) in [("tok-lower", TOKEN_DIR), ("tok-upper", ".PHOTREZ-TOKENS")] {
+            let target = root.join(sub).join("token-replayed.json");
+            let meta = json!({
+                "entry_id": entry_id,
+                "original": target.to_string_lossy(),
+                "operation": "delete_file",
+            });
+            quarantine
+                .write(format!("{entry_id}.json"), meta.to_string().as_bytes())
+                .expect("sidecar written");
+            quarantine
+                .write(format!("{entry_id}.bin"), b"{\"token\":\"replayed\"}")
+                .expect("staged bytes written");
+            if cfg!(any(windows, target_os = "macos")) || sub == TOKEN_DIR {
+                assert!(
+                    load_entry(entry_id, &roots).is_err(),
+                    "load_entry must refuse restoring into {sub}"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
 }

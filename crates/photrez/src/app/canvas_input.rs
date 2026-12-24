@@ -105,6 +105,32 @@ impl App {
         self.canvas_capture.set(None);
     }
 
+    /// Tear down every pointer capture, drag state, and native cursor override on window deactivation.
+    pub(crate) fn handle_window_deactivated(
+        &mut self,
+        window: &mut gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.canvas_capture.set(None);
+        self.color_picker_capture.set(None);
+        {
+            let bounds = &self.state.read(cx).bounds;
+            bounds.slider_capture.set(None);
+            bounds.brush_menu_capture.set(None);
+            bounds.nav_zoom_capture.set(None);
+            bounds.nav_pan_capture.set(None);
+        }
+        window.release_pointer();
+        self.clear_layer_drag_and_hover(cx);
+        self.cancel_canvas_gesture(cx);
+        self.release_navigation(cx);
+        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+            cx.set_pointer_hidden(false);
+        }
+        crate::app::ring_overlay::hide();
+        crate::app::cursor::reset();
+    }
+
     /// Whether a modal dialog or a background document command owns the input.
     pub(crate) fn modal_input_active(&self, cx: &Context<Self>) -> bool {
         self.state.read(cx).active_dialog.is_some()
