@@ -137,7 +137,6 @@ impl ServerHandler for AgentServer {
             // runtime thread like the live bridge request.
             let tool = name.to_owned();
             let read_roots = self.read_roots.clone();
-            let write_roots = self.write_roots.clone();
             let pinned_write_dirs = self.pinned_write_dirs.clone();
             let allow_destructive = self.allow_destructive;
             let fields = fields.clone();
@@ -153,7 +152,11 @@ impl ServerHandler for AgentServer {
                         });
                     }
                 }
-                destructive::execute(&tool, &fields, allow_destructive, &read_roots, &write_roots)
+                let pinned_roots: Vec<PathBuf> = pinned_write_dirs
+                    .iter()
+                    .map(|(root, _)| root.clone())
+                    .collect();
+                destructive::execute(&tool, &fields, allow_destructive, &read_roots, &pinned_roots)
             })
             .await
             .map_err(|error| {

@@ -372,7 +372,8 @@ pub fn execute(
                         let mut temp_dacl_opts = OpenOptions::new();
                         {
                             use cap_std::fs::OpenOptionsExt as _;
-                            temp_dacl_opts.access_mode(0x0002_0000 | 0x0004_0000);
+                            // READ_CONTROL | WRITE_DAC | WRITE_OWNER (required for LABEL_SECURITY_INFORMATION).
+                            temp_dacl_opts.access_mode(0x0002_0000 | 0x0004_0000 | 0x0008_0000);
                         }
                         let temp_dacl_handle =
                             quarantine_dir.open_with(&temp, &temp_dacl_opts)?.into_std();

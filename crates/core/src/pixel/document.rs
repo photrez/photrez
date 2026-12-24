@@ -225,7 +225,7 @@ impl Document {
                 target_height,
                 fill_background,
                 ..
-            } if fill_background.is_some() => {
+            } if fill_background.is_some() && *width > 0.0 && *height > 0.0 => {
                 let final_w = target_width.unwrap_or(*width);
                 let final_h = target_height.unwrap_or(*height);
                 if final_w > 0.0
@@ -267,6 +267,17 @@ impl Document {
             Option<crate::wire::command::DocumentVersion>,
         ),
     ) -> Result<crate::wire::command::CommandResult, crate::protocol::ProtocolError> {
+        if let Some(expected) = expected_version
+            && expected != self.history.version()
+        {
+            return Err(crate::protocol::ProtocolError {
+                code: "E_VERSION_MISMATCH".to_string(),
+                message: format!(
+                    "expected version {expected}, current version is {}",
+                    self.history.version()
+                ),
+            });
+        }
         self.validate_pixel_command(&command)?;
         let mut result = self.history.apply((command, expected_version))?;
         if let Some(plan) = self.history.pending_crop_bake.take() {
