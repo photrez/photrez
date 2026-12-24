@@ -267,16 +267,16 @@ fn collect_dashed_polyline_segments(
         }) = clip_line_to_rect(from, to, rect)
         {
             let (cdx, cdy) = (c_to.0 - c_from.0, c_to.1 - c_from.1);
-            let clen = (cdx * cdx + cdy * cdy).sqrt();
-            if clen > f32::EPSILON {
-                let (ux, uy) = (cdx / clen, cdy / clen);
+            let clipped_len = (cdx * cdx + cdy * cdy).sqrt();
+            if clipped_len > f32::EPSILON {
+                let (ux, uy) = (cdx / clipped_len, cdy / clipped_len);
                 let mut local = position - start_dist;
                 if local < -period {
                     local += ((-local / period).floor()) * period;
                 }
-                while local < clen {
+                while local < clipped_len {
                     let start = local.max(0.0);
-                    let end = (local + dash).min(clen);
+                    let end = (local + dash).min(clipped_len);
                     if end > start {
                         out.push((
                             (c_from.0 + ux * start, c_from.1 + uy * start),
