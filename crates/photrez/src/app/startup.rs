@@ -472,14 +472,7 @@ impl App {
         // platform reports no event for: sample and write there.
         window_watch.push(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
-                // Losing the window is the lost-capture signal: never commit a
-                // stroke whose release may land in another window.
-                this.release_canvas_pointer(window);
-                this.cancel_canvas_gesture(cx);
-                this.release_navigation(cx);
-                // The ring and the OS cursor mode must not survive Alt-Tab or a native dialog.
-                crate::app::ring_overlay::hide();
-                crate::app::cursor::reset();
+                this.handle_window_deactivated(window, cx);
             }
             this.remember_bounds(window);
             this.persist_bounds(true);
@@ -563,6 +556,7 @@ impl App {
             document_tabs: Vec::new(),
             tab_cameras: HashMap::new(),
             layer_thumbs: Vec::new(),
+            layer_thumb_cache: HashMap::new(),
             recent_files: Vec::new(),
             dropped_paths: Vec::new(),
             dropped_position: None,
@@ -640,6 +634,8 @@ impl App {
             crop_preview_test_gate: None,
             loading_generation: 0,
             heavy_op_generation: 0,
+            paint_job_generations: HashMap::new(),
+            heavy_ops_active: Vec::new(),
             document_job: None,
             last_gpu_present: None,
             stroke_preview: None,

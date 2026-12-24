@@ -63,9 +63,29 @@ impl App {
         cx.notify();
     }
 
+    /// Bounds-checked `on_drag_move` router that clears only when this tab owns hover state.
+    pub(crate) fn tab_drag_move_hover(
+        &mut self,
+        hovered: bool,
+        tab_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered {
+            self.tab_hover_drag(&true, tab_id, cx);
+            return;
+        }
+        let owns_hover = self.state.read(cx).layer_drag_hover_tab.as_deref() == Some(tab_id)
+            || self.tab_hover_doc.as_deref() == Some(tab_id);
+        if owns_hover {
+            self.tab_hover_drag(&false, tab_id, cx);
+        }
+    }
+
     /// Drop the hover timer, if any. Idempotent.
     pub(crate) fn cancel_tab_hover_switch(&mut self, cx: &mut Context<Self>) {
-        if self.tab_hover_task.take().is_some() || self.tab_hover_doc.take().is_some() {
+        let had_task = self.tab_hover_task.take().is_some();
+        let had_doc = self.tab_hover_doc.take().is_some();
+        if had_task || had_doc {
             cx.notify();
         }
     }

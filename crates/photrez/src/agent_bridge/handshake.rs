@@ -32,6 +32,7 @@ pub(super) mod handshake_acl {
     use std::ffi::{OsStr, c_void};
     use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
     use std::path::Path;
     use std::ptr;
 
@@ -44,13 +45,23 @@ pub(super) mod handshake_acl {
     const ERROR_SUCCESS: u32 = 0;
     const SE_FILE_OBJECT: u32 = 1;
     const DACL_SECURITY_INFORMATION: u32 = 0x0004;
-    // Inherited entries would let other users read through the parent directory.
-    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+    const SE_DACL_PROTECTED: u16 = 0x1000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const CREATE_NEW: u32 = 1;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
     const GENERIC_ALL: u32 = 0x1000_0000;
     #[cfg(test)]
     const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
     const ACL_REVISION: u8 = 2;
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        security_descriptor: *mut c_void,
+        inherit_handle: i32,
+    }
 
     #[repr(C)]
     struct SidAndAttributes {
@@ -69,6 +80,15 @@ pub(super) mod handshake_acl {
         fn GetLastError() -> u32;
         fn CloseHandle(handle: Handle) -> i32;
         fn LocalFree(memory: *mut c_void) -> *mut c_void;
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *const SecurityAttributes,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: Handle,
+        ) -> Handle;
     }
 
     #[link(name = "advapi32")]
@@ -81,15 +101,18 @@ pub(super) mod handshake_acl {
             length: u32,
             returned: *mut u32,
         ) -> i32;
-        fn SetNamedSecurityInfoW(
-            name: *mut u16,
-            object_type: u32,
-            security_info: u32,
-            owner: Sid,
-            group: Sid,
+        fn InitializeSecurityDescriptor(descriptor: *mut c_void, revision: u32) -> i32;
+        fn SetSecurityDescriptorDacl(
+            descriptor: *mut c_void,
+            dacl_present: i32,
             dacl: *const c_void,
-            sacl: *const c_void,
-        ) -> u32;
+            dacl_defaulted: i32,
+        ) -> i32;
+        fn SetSecurityDescriptorControl(
+            descriptor: *mut c_void,
+            control_bits_of_interest: u16,
+            control_bits_to_set: u16,
+        ) -> i32;
         fn GetNamedSecurityInfoW(
             name: *mut u16,
             object_type: u32,
@@ -183,24 +206,58 @@ pub(super) mod handshake_acl {
         words
     }
 
-    /// Replace the inherited DACL on a freshly created token file.
-    pub(super) fn restrict_to_current_user(path: &Path) -> bool {
-        let Some(sid) = current_user_sid() else {
-            return false;
-        };
+    /// Atomically create a new file with a protected current-user-only DACL and zero share mode.
+    pub(super) fn create_restricted_file(path: &Path) -> std::io::Result<std::fs::File> {
+        let sid = current_user_sid().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "cannot resolve current user SID for handshake file",
+            )
+        })?;
         let dacl = current_user_dacl(&sid);
-        let mut name = wide_name(path);
-        unsafe {
-            SetNamedSecurityInfoW(
-                name.as_mut_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                dacl.as_ptr().cast(),
-                ptr::null(),
-            ) == ERROR_SUCCESS
+        // 64 bytes (8-byte aligned) comfortably exceeds SECURITY_DESCRIPTOR_MIN_LENGTH (40 bytes).
+        let mut sd = [0_u64; 8];
+        let sd_ptr = sd.as_mut_ptr().cast::<c_void>();
+        if unsafe { InitializeSecurityDescriptor(sd_ptr, SECURITY_DESCRIPTOR_REVISION) } == 0 {
+            return Err(std::io::Error::last_os_error());
         }
+        if unsafe { SetSecurityDescriptorDacl(sd_ptr, 1, dacl.as_ptr().cast(), 0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if unsafe { SetSecurityDescriptorControl(sd_ptr, SE_DACL_PROTECTED, SE_DACL_PROTECTED) }
+            == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let attrs = SecurityAttributes {
+            length: size_of::<SecurityAttributes>() as u32,
+            security_descriptor: sd_ptr,
+            inherit_handle: 0,
+        };
+        let name = wide_name(path);
+        if name[..name.len() - 1].contains(&0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "handshake path contains an interior NUL",
+            ));
+        }
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                &attrs,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                ptr::null_mut(),
+            )
+        };
+        let invalid = (-1_isize) as Handle;
+        if handle == invalid || handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: CreateFileW returned a fresh, exclusively owned file handle.
+        Ok(unsafe { std::fs::File::from_raw_handle(handle) })
     }
 
     #[cfg(test)]
@@ -235,17 +292,20 @@ pub(super) mod handshake_acl {
             return false;
         }
         let allowed = unsafe {
+            let control = ptr::read_unaligned(descriptor.cast::<u8>().add(2).cast::<u16>());
             let mut info = AclSizeInformation {
                 ace_count: 0,
                 _acl_size: 0,
                 _free_space: 0,
             };
-            if GetAclInformation(
-                dacl,
-                (&mut info as *mut AclSizeInformation).cast(),
-                size_of::<AclSizeInformation>() as u32,
-                ACL_SIZE_INFORMATION_CLASS,
-            ) == 0
+            if control & SE_DACL_PROTECTED == 0
+                || dacl.is_null()
+                || GetAclInformation(
+                    dacl,
+                    (&mut info as *mut AclSizeInformation).cast(),
+                    size_of::<AclSizeInformation>() as u32,
+                    ACL_SIZE_INFORMATION_CLASS,
+                ) == 0
                 || info.ace_count != 1
             {
                 false
@@ -284,21 +344,8 @@ pub(super) fn create_handshake_file(path: &Path) -> std::io::Result<std::fs::Fil
 
 #[cfg(windows)]
 pub(super) fn create_handshake_file(path: &Path) -> std::io::Result<std::fs::File> {
-    // create_new rejects an existing file instead of truncating it.
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    if !handshake_acl::restrict_to_current_user(path) {
-        // An unprotected token must never reach the directory.
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "cannot restrict the handshake file to the current user",
-        ));
-    }
-    Ok(file)
+    // SECURITY: atomic CreateFileW with protected owner-only SECURITY_ATTRIBUTES and share_mode=0 eliminates ACL TOCTOU.
+    handshake_acl::create_restricted_file(path)
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -343,4 +390,34 @@ pub(super) fn write_handshake(path: &Path, handshake: &Value) -> std::io::Result
     let _ = std::fs::remove_file(&temp);
     publish?;
     Ok(json)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{create_handshake_file, handshake_acl};
+
+    #[test]
+    fn windows_handshake_file_is_created_with_protected_acl_and_zero_sharing() {
+        let dir = std::env::temp_dir().join(format!(
+            "photrez-handshake-atomic-acl-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir created");
+        let path = dir.join("handshake.tmp");
+        let _ = std::fs::remove_file(&path);
+
+        let file = create_handshake_file(&path).expect("atomic restricted handshake creates");
+        let concurrent_read = std::fs::OpenOptions::new().read(true).open(&path);
+        assert!(
+            concurrent_read.is_err(),
+            "zero share mode must block concurrent readers while token bytes are written"
+        );
+        assert!(
+            handshake_acl::only_current_user_has_access(&path),
+            "protected current-user-only DACL must be active immediately on creation"
+        );
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

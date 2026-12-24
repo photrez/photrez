@@ -227,10 +227,11 @@ fn tab(
             let drag_hover_id = tab_row.doc_id.clone();
             cx.listener(
                 move |app: &mut crate::app::App,
-                      _: &gpui_kit::DragMoveEvent<crate::app::cross_doc::LayerDragPayload>,
+                      event: &gpui_kit::DragMoveEvent<crate::app::cross_doc::LayerDragPayload>,
                       _window,
                       cx| {
-                    app.tab_hover_drag(&true, &drag_hover_id, cx);
+                    let hovered = event.bounds.contains(&event.event.position);
+                    app.tab_drag_move_hover(hovered, &drag_hover_id, cx);
                 },
             )
         })

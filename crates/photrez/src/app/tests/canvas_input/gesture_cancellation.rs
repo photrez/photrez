@@ -4,6 +4,124 @@
 use super::*;
 
 #[gpui_kit::test]
+fn releasing_pending_selection_and_gradient_outside_canvas_clears_previews(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        set_tool(&content, cx, ToolId::Selection, 1.0);
+        window.render_frame(cx);
+        let (w, h, _) = pixels(&content, cx);
+        let doc = (w, h);
+        let (bounds, placement) = page(window, doc);
+        let start = window_point(bounds, placement, doc, 0.2, 0.2);
+        let mid = window_point(bounds, placement, doc, 1.2, 0.8);
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: mid,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selection_drag
+                .is_some(),
+            "selection drag preview exists before outside release"
+        );
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(5.0), px(5.0)),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .selection_drag
+                .is_none(),
+            "outside release must clear selection_drag preview"
+        );
+
+        set_tool(&content, cx, ToolId::Gradient, 1.0);
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, doc);
+        let start = window_point(bounds, placement, doc, 0.2, 0.2);
+        let mid = window_point(bounds, placement, doc, 1.2, 0.8);
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: mid,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .gradient_badge
+                .is_some(),
+            "gradient badge exists before outside release"
+        );
+        dispatch_pointer_event(
+            window,
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(px(5.0), px(5.0)),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .gradient_badge
+                .is_none(),
+            "outside release must clear gradient_badge"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
 fn real_brush_tool_roundtrip_cancels_old_stroke_and_commits_fresh_stroke_once(
     cx: &mut gpui_kit::TestAppContext,
 ) {

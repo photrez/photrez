@@ -118,13 +118,16 @@ impl App {
         }
         let dt = dt.clamp(0., MAX_TICK_DT);
         let Some(position) = self.edge_pointer else {
+            self.edge_scroll_active = false;
             return false;
         };
         let dragging = self.input.has_active_brush() || self.pending_gesture.is_some();
         let Some(bounds) = self.canvas_bounds.get() else {
+            self.edge_scroll_active = false;
             return false;
         };
         if !dragging {
+            self.edge_scroll_active = false;
             return false;
         }
         let local_x = f32::from(position.x) - f32::from(bounds.origin.x);
@@ -144,6 +147,7 @@ impl App {
             height - local_y
         };
         if dist_x >= EDGE_ZONE && dist_y >= EDGE_ZONE {
+            self.edge_scroll_active = false;
             return false;
         }
         let t_x = smoothstep((EDGE_ZONE - dist_x) / EDGE_ZONE);
@@ -154,10 +158,74 @@ impl App {
             return true;
         }
         let Some(mut camera) = self.effective_camera() else {
+            self.edge_scroll_active = false;
             return false;
         };
         camera.pan(pan_x, pan_y);
         self.set_camera(camera, cx);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::mount_fixture_app;
+    use crate::test_support::ScratchDirectory as TestDirectory;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, point, px};
+
+    #[gpui_kit::test]
+    fn leaving_edge_zone_clears_active_flag_so_reentry_restarts(cx: &mut gpui_kit::TestAppContext) {
+        let directory = TestDirectory::new();
+        let (window, content, _source) = mount_fixture_app(cx, &directory);
+        cx.update_window(window.into(), |_, window, cx| {
+            content.update(cx, |app, cx| {
+                app.select_canvas_tool(ToolId::Selection, cx);
+            });
+            window.render_frame(cx);
+            let bounds = content.read(cx).canvas_bounds.get().expect("canvas bounds");
+            let edge = point(bounds.origin.x + px(4.0), bounds.center().y);
+            let center = bounds.center();
+            content.update(cx, |app, cx| {
+                app.pending_gesture = Some(crate::input_policy::PendingGesture {
+                    tool: ToolId::Selection,
+                    start: (0.0, 0.0),
+                    last: (1.0, 1.0),
+                    start_screen: (0.0, 0.0),
+                    last_screen: (1.0, 1.0),
+                    crop_start: None,
+                    crop_pasteboard: false,
+                    crop_replacement_started: false,
+                    crop_modern_create: false,
+                    crop_modern_drag_started: false,
+                    crop_modern_preview: None,
+                    crop_snap_targets: None,
+                    shift: false,
+                    alt: false,
+                });
+                app.track_edge_scroll(edge, cx);
+                assert!(
+                    app.edge_scroll_active_for_test(),
+                    "edge entry activates scroll"
+                );
+                app.track_edge_scroll(center, cx);
+                assert!(
+                    !app.edge_scroll_step_for_test(0.016, cx),
+                    "center position stops scroll"
+                );
+                assert!(
+                    !app.edge_scroll_active_for_test(),
+                    "stopping must clear edge_scroll_active"
+                );
+                app.track_edge_scroll(edge, cx);
+                assert!(
+                    app.edge_scroll_active_for_test(),
+                    "re-entering the edge zone during the same drag restarts scroll"
+                );
+                app.stop_edge_scroll();
+            });
+        })
+        .expect("test window remains open");
     }
 }

@@ -1214,7 +1214,7 @@ impl App {
         self.system_pointer_hidden
     }
 
-    fn release_photrez_system_pointer(&mut self) {
+    pub(crate) fn release_photrez_system_pointer(&mut self) {
         if !self.system_pointer_hidden {
             return;
         }
@@ -1379,6 +1379,18 @@ impl App {
                 self.finish_pointer_gesture(pending, cx);
             } else {
                 self.clear_shape_preview();
+                self.snap_guides.clear();
+                self.state.update(cx, |state, _| {
+                    state.selection_drag = None;
+                    state.gradient_badge = None;
+                    if pending.tool == ToolId::Crop {
+                        state.crop.hidden_preview = None;
+                        if let Some(snapshot) = pending.crop_start {
+                            crate::app::crop::restore_crop_snapshot(state, snapshot);
+                        }
+                    }
+                });
+                cx.notify();
             }
             return;
         }

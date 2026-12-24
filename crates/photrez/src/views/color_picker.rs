@@ -727,6 +727,11 @@ impl Element for PickerHitbox {
             if phase != DispatchPhase::Bubble || !owns_capture(window, &move_capture, area) {
                 return;
             }
+            if event.pressed_button != Some(MouseButton::Left) {
+                move_capture.set(None);
+                window.release_pointer();
+                return;
+            }
             let (x, y) = normalized(move_hitbox.bounds, event.position);
             if let Some(app) = move_app.upgrade() {
                 app.update(cx, |app, cx| {

@@ -97,31 +97,100 @@ impl SettingsStore for FileSettings {
     }
 
     fn write(&self, key: &str, value: &str) {
-        let mut root = self.existing_object();
-        root.insert(key.to_owned(), serde_json::Value::String(value.to_owned()));
-        let Ok(payload) = serde_json::to_string_pretty(&root) else {
-            // a flat map of strings cannot fail to serialize; the write is
-            // simply lost, deliberately not an error surfaced to the user
-            return;
-        };
-        let Some(parent) = self.path.parent() else {
-            return;
-        };
-        if std::fs::create_dir_all(parent).is_err() {
-            return;
+        if let Err(error) = self.try_write(key, value) {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "photrez: failed to persist setting {key}: {error}"
+            );
         }
-        let mut temp = self.path.clone();
-        temp.as_mut_os_string().push(".tmp");
-        if std::fs::write(&temp, payload).is_err() {
-            return;
-        }
-        // `std::fs::rename` replaces the destination on both platforms
-        // (MOVEFILE_REPLACE_EXISTING on Windows).
-        let _ = std::fs::rename(&temp, &self.path);
     }
 }
 
 impl FileSettings {
+    /// Atomically persist `key = value` via unique `create_new` temp, `sync_all`, rename, and Unix parent sync.
+    pub(crate) fn try_write(&self, key: &str, value: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+        const MAX_TEMP_ATTEMPTS: usize = 16;
+
+        let mut root = self.existing_object();
+        root.insert(key.to_owned(), serde_json::Value::String(value.to_owned()));
+        let payload = serde_json::to_string_pretty(&root)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let parent = self.path.parent().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "settings path has no parent directory",
+            )
+        })?;
+        std::fs::create_dir_all(parent)?;
+        let file_name = self.path.file_name().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "settings path has no file name",
+            )
+        })?;
+
+        let (temp_path, mut file) = {
+            let mut opened = None;
+            let mut last_err = None;
+            for _ in 0..MAX_TEMP_ATTEMPTS {
+                let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+                let temp = parent.join(format!(
+                    ".{}.{}.{}.tmp",
+                    file_name.to_string_lossy(),
+                    std::process::id(),
+                    id
+                ));
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&temp)
+                {
+                    Ok(file) => {
+                        opened = Some((temp, file));
+                        break;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        last_err = Some(err);
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            match opened {
+                Some(pair) => pair,
+                None => {
+                    return Err(last_err.unwrap_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::AlreadyExists,
+                            "could not allocate unique settings temp file",
+                        )
+                    }));
+                }
+            }
+        };
+
+        let write_result = file
+            .write_all(payload.as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(err) = write_result {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(err);
+        }
+        if let Err(err) = std::fs::rename(&temp_path, &self.path) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(err);
+        }
+        #[cfg(unix)]
+        {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        Ok(())
+    }
     /// The file's current object, or an empty one when it is missing,
     /// unreadable, or not a JSON object.
     fn existing_object(&self) -> serde_json::Map<String, serde_json::Value> {
@@ -234,5 +303,35 @@ mod tests {
         store.write("photrez.locale", "id");
         assert_eq!(store.read("photrez.locale").as_deref(), Some("id"));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn write_leaves_no_fixed_tmp_and_surfaces_rename_failure() {
+        let path = scratch("atomic-temp");
+        let store = FileSettings::at(&path);
+        store
+            .try_write("photrez.locale", "en")
+            .expect("first write");
+        assert_eq!(store.read("photrez.locale").as_deref(), Some("en"));
+        assert!(!path.with_file_name("settings.json.tmp").exists());
+
+        // Directory target forces rename failure while verifying temp cleanup.
+        let dir_target = scratch("rename-fail");
+        std::fs::create_dir_all(&dir_target).expect("directory occupies target");
+        let failing = FileSettings::at(&dir_target);
+        assert!(failing.try_write("photrez.locale", "id").is_err());
+        let parent = dir_target.parent().expect("parent exists");
+        let leftovers: Vec<_> = std::fs::read_dir(parent)
+            .expect("read parent")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "failed rename must clean up temp file"
+        );
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(parent);
     }
 }

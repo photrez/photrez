@@ -1321,8 +1321,23 @@ fn refreshing_layer_thumbs_retires_the_old_images(cx: &mut gpui_kit::TestAppCont
             .read(cx)
             .active_tab_id_for_test()
             .expect("active tab");
+        let layer_id = content
+            .read(cx)
+            .active_core_layer_ids_for_test()
+            .first()
+            .cloned()
+            .expect("fixture has a layer");
         let retired_before = content.read(cx).retired_texture_count_for_test();
-        content.update(cx, |app, _| app.refresh_layer_thumbs(&doc_id));
+        content.update(cx, |app, _| {
+            app.sessions
+                .get_mut(&doc_id)
+                .expect("active session")
+                .loaded_document_mut()
+                .document
+                .write_region(&layer_id, 0, 0, 1, 1, vec![10, 20, 30, 255])
+                .expect("pixel write advances epoch");
+            app.refresh_layer_thumbs(&doc_id);
+        });
         assert!(
             content.read(cx).retired_texture_count_for_test() > retired_before,
             "the replaced thumbnails are queued for the atlas drop"
@@ -2446,6 +2461,97 @@ fn select_all_projects_multi_bounds_immediately(cx: &mut gpui_kit::TestAppContex
             assert!(
                 state.multi_bounds.is_some(),
                 "select all projects the combined bounds at once"
+            );
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn layer_thumbs_reuse_cached_images_on_unchanged_refresh_and_selection_only(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(100, 100, cx).expect("blank document");
+            app.add_empty_layer(cx);
+            let initial = app.layer_thumb_ptrs_for_test();
+            assert_eq!(initial.len(), 2);
+            assert!(initial.iter().all(Option::is_some));
+
+            // Selection-only reprojection leaves cached thumbnails untouched.
+            app.state_for_test().update(cx, |state, _| {
+                state.selected_layer = state.layers[1].id;
+                state.selected_layers = vec![state.layers[1].id];
+            });
+            app.project_layers_selection_only(cx);
+            assert_eq!(app.layer_thumb_ptrs_for_test(), initial);
+
+            // Full reprojection with unchanged epochs reuses the same Arcs.
+            app.project_layers(cx);
+            assert_eq!(app.layer_thumb_ptrs_for_test(), initial);
+        });
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn closing_tab_evicts_cached_thumbnails_and_paint_job_generations(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, _window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(64, 64, cx).expect("first document");
+            let first = app.active_tab_id_for_test().expect("first doc id");
+            app.project_layers(cx);
+            app.create_document(64, 64, cx).expect("second document");
+            let second = app.active_tab_id_for_test().expect("second doc id");
+            app.project_layers(cx);
+
+            app.paint_job_generations
+                .insert((first.clone(), "bg".to_string()), 11);
+            app.paint_job_generations
+                .insert((second.clone(), "bg".to_string()), 22);
+            assert!(
+                app.layer_thumb_cache
+                    .keys()
+                    .any(|(cached_doc, _)| cached_doc == &first)
+            );
+            assert!(
+                app.layer_thumb_cache
+                    .keys()
+                    .any(|(cached_doc, _)| cached_doc == &second)
+            );
+
+            assert!(app.close_document_tab_unchecked(&first, cx));
+            assert!(
+                !app.layer_thumb_cache
+                    .keys()
+                    .any(|(cached_doc, _)| cached_doc == &first),
+                "closed tab thumbnails must be evicted"
+            );
+            assert!(
+                !app.paint_job_generations
+                    .keys()
+                    .any(|(cached_doc, _)| cached_doc == &first),
+                "closed tab paint generations must be evicted"
+            );
+            assert!(
+                app.layer_thumb_cache
+                    .keys()
+                    .any(|(cached_doc, _)| cached_doc == &second),
+                "sibling tab thumbnails must remain cached"
+            );
+            assert_eq!(
+                app.paint_job_generations
+                    .get(&(second, "bg".to_string()))
+                    .copied(),
+                Some(22),
+                "sibling tab paint generation must remain"
             );
         });
     })

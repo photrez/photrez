@@ -562,6 +562,120 @@ fn tab_hover_switches_documents_during_a_layer_drag(cx: &mut gpui_kit::TestAppCo
     .expect("test window remains open");
 }
 
+/// Dragging a layer row outside the tab strip must not arm or trigger a tab switch.
+#[gpui_kit::test]
+fn layer_drag_move_outside_tabs_does_not_hijack_active_document(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = super::canvas_input::mount_archive_app(
+        cx,
+        &directory,
+        super::commands::multi_layer_archive_with(false),
+    );
+    let (doc_a, doc_b) = cx
+        .update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let doc_a = content
+                .read(cx)
+                .active_document_id_for_test()
+                .expect("the archive is the active document");
+            content
+                .update(cx, |app, cx| app.create_document(64, 64, cx))
+                .expect("the second document is created");
+            let doc_b = content
+                .read(cx)
+                .active_document_id_for_test()
+                .expect("the new document is active");
+            assert_ne!(doc_a, doc_b);
+
+            activate_by_id(&content, cx, &doc_a);
+            window.render_frame(cx);
+
+            let row_0 = window.find("layer-row-0").bounds();
+            let row_1 = window.find("layer-row-1").bounds();
+            drag_row_without_release(window, row_0.center(), row_1.center(), cx);
+            window.render_frame(cx);
+
+            let state = content.read(cx).state_for_test().read(cx);
+            assert!(state.layer_drag_active, "layer drag is active");
+            assert_eq!(
+                state.layer_drag_hover_tab, None,
+                "dragging inside the layers panel must not highlight an inactive document tab"
+            );
+            (doc_a, doc_b)
+        })
+        .expect("test window remains open");
+
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(650));
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).active_document_id_for_test().as_deref(),
+            Some(doc_a.as_str()),
+            "pausing a layer drag outside the tab strip must keep the active document"
+        );
+
+        let tab_b = window.find(format!("document-tab-{doc_b}")).bounds();
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: tab_b.center(),
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .layer_drag_hover_tab
+                .as_deref(),
+            Some(doc_b.as_str()),
+            "dragging directly over an inactive tab highlights it"
+        );
+
+        // Moving back off the tab before 500 ms cancels the switch.
+        let row_1 = window.find("layer-row-1").bounds();
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: row_1.center(),
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .layer_drag_hover_tab,
+            None,
+            "leaving the tab during a drag clears the hover target"
+        );
+    })
+    .expect("test window remains open");
+
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(650));
+    cx.run_until_parked();
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).active_document_id_for_test().as_deref(),
+            Some(doc_a.as_str()),
+            "cancelling by moving off the tab prevents the delayed document switch"
+        );
+    })
+    .expect("test window remains open");
+}
+
 /// Press and move a row, but hold the release so the mid-drag flag can be
 /// observed before the row's mouse-up cleanup runs.
 fn drag_row_without_release(

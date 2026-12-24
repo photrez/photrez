@@ -371,7 +371,7 @@ mod imp {
         }
     }
 
-    /// The top-level window under the pointer, following the owner chain.
+    /// The top-level same-process window under the pointer, following the owner chain.
     #[cfg(not(test))]
     pub(super) fn root_window_at_cursor() -> Option<isize> {
         let mut point = POINT { x: 0, y: 0 };
@@ -383,7 +383,12 @@ mod imp {
             return None;
         }
         let root = unsafe { GetAncestor(target, GA_ROOTOWNER) };
-        (root != 0).then_some(root)
+        if root == 0 {
+            return None;
+        }
+        let mut process_id = 0;
+        unsafe { GetWindowThreadProcessId(root, &mut process_id) };
+        (process_id == std::process::id()).then_some(root)
     }
 
     /// Replace the app window's window procedure once. The replacement claims
@@ -394,12 +399,6 @@ mod imp {
         static INSTALL_LOCK: Mutex<()> = Mutex::new(());
         install_once(&PREVIOUS_WNDPROC, &INSTALL_LOCK, || {
             let root = root_window_at_cursor()?;
-            // Never subclass a foreign window: the pointer decides nothing here.
-            let mut process_id = 0;
-            unsafe { GetWindowThreadProcessId(root, &mut process_id) };
-            if process_id != std::process::id() {
-                return None;
-            }
             let previous = unsafe {
                 SetWindowLongPtrW(root, GWLP_WNDPROC, rotate_wndproc as *const () as isize)
             };
@@ -464,7 +463,9 @@ mod imp {
         }
     }
 
-    pub(super) fn reset() {}
+    pub(super) fn reset() {
+        set_photrez_pointer_active(false);
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -488,7 +489,9 @@ mod imp {
 
     pub(super) fn set_photrez_pointer_active(_active: bool) {}
 
-    pub(super) fn reset() {}
+    pub(super) fn reset() {
+        set_photrez_pointer_active(false);
+    }
 }
 
 /// Indices into the tool cursor resource.

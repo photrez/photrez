@@ -678,9 +678,10 @@ impl App {
                     return;
                 }
             };
-            let prepared = this.update(cx, |app, _| app.prepare_export(&doc_id, &selected));
-            let (width, height, rgba, format) = match prepared {
-                Ok(Ok(prepared)) => prepared,
+            let snapshot =
+                this.update(cx, |app, _| app.prepare_export_snapshot(&doc_id, &selected));
+            let (content, input, format) = match snapshot {
+                Ok(Ok(snapshot)) => snapshot,
                 Ok(Err(error)) => {
                     this.update(cx, |app, cx| app.set_status_error(Some(error), cx))
                         .ok();
@@ -688,25 +689,15 @@ impl App {
                 }
                 Err(_) => return,
             };
-            let encoded = cx
+            let outcome = cx
                 .background_spawn(async move {
-                    image_files::encode_export(width, height, &rgba, format, quality)
+                    Self::run_export_job(content, input, format, quality, &selected)
                 })
                 .await;
-            let bytes = match encoded {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    let status = format!("Export failed ({}): {error}", error.code());
-                    this.update(cx, |app, cx| app.set_status_error(Some(status), cx))
-                        .ok();
-                    return;
-                }
-            };
-            let result = this.update(cx, |app, cx| app.write_export(&selected, &bytes, cx));
-            if let Ok(Err(error)) = result {
-                this.update(cx, |app, cx| app.set_status_error(Some(error), cx))
-                    .ok();
-            }
+            let _ = this.update(cx, |app, cx| match outcome {
+                Ok(()) => app.set_status_error(None, cx),
+                Err(error) => app.set_status_error(Some(error), cx),
+            });
         })
         .detach();
     }
@@ -746,11 +737,19 @@ impl App {
             .unwrap_or_else(|| "Untitled".to_owned())
     }
 
-    fn prepare_export(
+    /// Capture an O(1) owned compositor snapshot for off-thread export.
+    fn prepare_export_snapshot(
         &self,
         doc_id: &str,
         path: &Path,
-    ) -> Result<(u32, u32, Vec<u8>, ImageFormat), String> {
+    ) -> Result<
+        (
+            photrez_core::document::content::PtzDocumentContent,
+            super::canvas_refresh::ProjectionInput,
+            ImageFormat,
+        ),
+        String,
+    > {
         let format = ImageFormat::from_export_path(path)
             .map_err(|error| format!("Export failed ({}): {error}", error.code()))?;
         let session = self
@@ -758,23 +757,40 @@ impl App {
             .get(doc_id)
             .ok_or_else(|| "Export failed: the document session is not open".to_owned())?;
         let loaded = session.loaded_document();
-        let content = loaded.content_snapshot();
-        let composite = photrez_core::render::compositor::composite_view_with_font_data(
-            content,
-            &loaded.document,
+        let content = loaded.content_snapshot().to_ptz_content();
+        let ids: Vec<String> = content
+            .layers
+            .iter()
+            .filter(|layer| layer.layer_type == LayerType::Raster)
+            .map(|layer| layer.id.clone())
+            .collect();
+        let input = Self::owned_composite_input(&loaded.document, &ids);
+        Ok((content, input, format))
+    }
+
+    /// Composite, encode, and write an export off the UI thread.
+    fn run_export_job(
+        content: photrez_core::document::content::PtzDocumentContent,
+        input: super::canvas_refresh::ProjectionInput,
+        format: ImageFormat,
+        quality: u8,
+        path: &Path,
+    ) -> Result<(), String> {
+        let composite = photrez_core::render::compositor::composite_layers_with_font_data(
+            &content,
+            &input,
             Some(crate::INTER),
         )
         .map_err(|error| format!("Export failed: document render failed: {error}"))?;
-        Ok((composite.width, composite.height, composite.pixels, format))
-    }
-
-    fn write_export(
-        &mut self,
-        path: &Path,
-        bytes: &[u8],
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        image_files::write_export(path, bytes).map_err(|error| match error {
+        let bytes = image_files::encode_export(
+            composite.width,
+            composite.height,
+            &composite.pixels,
+            format,
+            quality,
+        )
+        .map_err(|error| format!("Export failed ({}): {error}", error.code()))?;
+        image_files::write_export(path, &bytes).map_err(|error| match error {
             // The file is already published; only its directory entry is not
             // durable. Saying "Export failed" would deny bytes that are on disk.
             ServiceError::Published(message) => format!(
@@ -786,10 +802,7 @@ impl App {
                 path.display()
             ),
             other => format!("Export failed ({}): {other}", other.code()),
-        })?;
-        self.state.update(cx, |state, _| state.status_error = None);
-        cx.notify();
-        Ok(())
+        })
     }
 
     /// Print the active document's validated canonical raster snapshot with the dialog's settings.
@@ -963,11 +976,11 @@ impl App {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let doc_id = self.active_doc_id()?;
-        let (width, height, rgba, format) = self.prepare_export(&doc_id, path)?;
+        let (content, input, format) = self.prepare_export_snapshot(&doc_id, path)?;
         let quality = self.state.read(cx).export_quality;
-        let bytes = image_files::encode_export(width, height, &rgba, format, quality)
-            .map_err(|error| format!("Export failed ({}): {error}", error.code()))?;
-        self.write_export(path, &bytes, cx)
+        Self::run_export_job(content, input, format, quality, path)?;
+        self.set_status_error(None, cx);
+        Ok(())
     }
 
     #[cfg(test)]
@@ -1122,7 +1135,7 @@ impl App {
     )> {
         let loaded = self.sessions.get(doc_id)?.loaded_document();
         let content = loaded.content_snapshot();
-        let background = content.layers.iter().find(|layer| {
+        let background = content.layers.iter().rev().find(|layer| {
             layer.is_background == Some(true)
                 && layer.layer_type == LayerType::Raster
                 && layer.width == content.width

@@ -1,29 +1,26 @@
-mod ffi;
-
 use super::geometry::{placement, printable_rect};
 use super::{PaperSize, PrintCancellation, PrintError, PrintRequest};
-use ffi::{
-    AbortDoc, ClosePrinter, CreateDCW, DEVMODEW, DM_IN_BUFFER, DM_ORIENTATION, DM_OUT_BUFFER,
-    DM_PAPER_INDEX_USER, DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH, DMORIENT_LANDSCAPE,
-    DMORIENT_PORTRAIT, DOCINFOW, DocumentPropertiesW, EndDoc, EndPage, GetDefaultPrinterW,
-    OpenPrinterW, StartDocW, StartPage,
-};
 use std::ffi::c_void;
-use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::{HANDLE, POINT};
 use windows_sys::Win32::Graphics::Gdi::{
-    BITMAPINFO, BITMAPINFOHEADER, DeleteDC, GetDeviceCaps, LOGPIXELSX, LOGPIXELSY, PHYSICALOFFSETX,
+    BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DEVMODEW, DM_IN_BUFFER, DM_ORIENTATION, DM_OUT_BUFFER,
+    DM_PAPERLENGTH, DM_PAPERSIZE, DM_PAPERWIDTH, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT,
+    DMPAPER_USER, DeleteDC, GetDeviceCaps, HDC, LOGPIXELSX, LOGPIXELSY, PHYSICALOFFSETX,
     PHYSICALOFFSETY, SetBrushOrgEx, SetStretchBltMode, StretchDIBits,
 };
 use windows_sys::Win32::Graphics::Printing::{
-    EnumPrintersW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_INFO_4W,
+    ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW,
+    PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_INFO_4W,
 };
 use windows_sys::Win32::Storage::Xps::{
-    DC_PAPERNAMES, DC_PAPERS, DC_PAPERSIZE, DeviceCapabilitiesW,
+    AbortDoc, DC_PAPERNAMES, DC_PAPERS, DC_PAPERSIZE, DOCINFOW, DeviceCapabilitiesW, EndDoc,
+    EndPage, StartDocW, StartPage,
 };
 
 const MAX_DEVMODE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PRINTER_COUNT: usize = 4096;
 const MAX_PAPER_COUNT: usize = 4096;
+const PAPER_COUNT_RETRIES: usize = 3;
 const PAPER_NAME_UNITS: usize = 64;
 
 pub(super) fn print_rgba(
@@ -222,29 +219,69 @@ pub(super) fn list_printers() -> Result<Vec<String>, PrintError> {
     Ok(printers)
 }
 
-/// Enumerate the selected printer's paper sizes in millimetres.
-pub(super) fn paper_sizes(printer: &str) -> Result<Vec<PaperSize>, PrintError> {
-    let printer_wide = wide_nul(printer);
-    let count = unsafe {
-        DeviceCapabilitiesW(
-            printer_wide.as_ptr(),
-            std::ptr::null(),
-            DC_PAPERS,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-        )
-    };
-    if count <= 0 {
+fn validated_paper_count(papers: i32, names: i32, sizes: i32) -> Result<usize, PrintError> {
+    if papers <= 0 || names <= 0 || sizes <= 0 {
         return Err(printer_error("Failed to enumerate printer papers"));
     }
+    if papers != names || papers != sizes {
+        return Err(PrintError::Printer(
+            "Printer reported mismatched paper capability counts".to_owned(),
+        ));
+    }
     let count =
-        usize::try_from(count).map_err(|_| PrintError::resource_limit("Paper count overflow"))?;
+        usize::try_from(papers).map_err(|_| PrintError::resource_limit("Paper count overflow"))?;
     if count > MAX_PAPER_COUNT {
         return Err(PrintError::resource_limit("Paper count exceeds limit"));
     }
+    Ok(count)
+}
+
+/// Enumerate the selected printer's paper sizes in millimetres.
+pub(super) fn paper_sizes(printer: &str) -> Result<Vec<PaperSize>, PrintError> {
+    let printer_wide = wide_nul(printer);
+    let mut queried = Err(PrintError::Printer(
+        "Failed to enumerate printer papers".to_owned(),
+    ));
+    for _ in 0..PAPER_COUNT_RETRIES {
+        let paper_query = unsafe {
+            DeviceCapabilitiesW(
+                printer_wide.as_ptr(),
+                std::ptr::null(),
+                DC_PAPERS,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        let name_query = unsafe {
+            DeviceCapabilitiesW(
+                printer_wide.as_ptr(),
+                std::ptr::null(),
+                DC_PAPERNAMES,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        let size_query = unsafe {
+            DeviceCapabilitiesW(
+                printer_wide.as_ptr(),
+                std::ptr::null(),
+                DC_PAPERSIZE,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        queried = validated_paper_count(paper_query, name_query, size_query);
+        if queried.is_ok() || paper_query <= 0 || name_query <= 0 || size_query <= 0 {
+            break;
+        }
+    }
+    let count = queried?;
+    let name_len = count
+        .checked_mul(PAPER_NAME_UNITS)
+        .ok_or_else(|| PrintError::resource_limit("Paper name buffer overflow"))?;
 
     let mut indices = vec![0u16; count];
-    let mut names = vec![0u16; count * PAPER_NAME_UNITS];
+    let mut names = vec![0u16; name_len];
     let mut sizes = vec![POINT { x: 0, y: 0 }; count];
     let paper_count = unsafe {
         DeviceCapabilitiesW(
@@ -348,8 +385,8 @@ fn create_printer_dc_with_paper_size(
     paper_width_mm: f64,
     paper_height_mm: f64,
     orientation: super::Orientation,
-) -> Result<ffi::HDC, PrintError> {
-    let mut handle = 0isize;
+) -> Result<HDC, PrintError> {
+    let mut handle: HANDLE = 0;
     if unsafe { OpenPrinterW(printer_wide.as_ptr(), &mut handle, std::ptr::null()) } == 0
         || handle == 0
     {
@@ -367,7 +404,7 @@ fn create_printer_dc_with_paper_size(
             handle.0,
             printer_wide.as_ptr(),
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            std::ptr::null(),
             0,
         )
     };
@@ -394,8 +431,8 @@ fn create_printer_dc_with_paper_size(
             0,
             handle.0,
             printer_wide.as_ptr(),
-            devmode.cast::<c_void>(),
-            std::ptr::null_mut(),
+            devmode,
+            std::ptr::null(),
             DM_OUT_BUFFER,
         )
     } <= 0
@@ -409,19 +446,19 @@ fn create_printer_dc_with_paper_size(
 
     unsafe {
         (*devmode).dmFields |= DM_ORIENTATION;
-        (*devmode).dmOrientation = match orientation {
-            super::Orientation::Portrait => DMORIENT_PORTRAIT,
-            super::Orientation::Landscape => DMORIENT_LANDSCAPE,
+        (*devmode).Anonymous1.Anonymous1.dmOrientation = match orientation {
+            super::Orientation::Portrait => DMORIENT_PORTRAIT as i16,
+            super::Orientation::Landscape => DMORIENT_LANDSCAPE as i16,
         };
         (*devmode).dmFields |= DM_PAPERSIZE;
-        (*devmode).dmPaperSize = paper_index;
-        if paper_index == DM_PAPER_INDEX_USER {
+        (*devmode).Anonymous1.Anonymous1.dmPaperSize = paper_index;
+        if paper_index == DMPAPER_USER as i16 {
             (*devmode).dmFields |= DM_PAPERLENGTH | DM_PAPERWIDTH;
-            (*devmode).dmPaperWidth = (paper_width_mm * 10.0)
+            (*devmode).Anonymous1.Anonymous1.dmPaperWidth = (paper_width_mm * 10.0)
                 .round()
                 .clamp(i16::MIN as f64, i16::MAX as f64)
                 as i16;
-            (*devmode).dmPaperLength = (paper_height_mm * 10.0)
+            (*devmode).Anonymous1.Anonymous1.dmPaperLength = (paper_height_mm * 10.0)
                 .round()
                 .clamp(i16::MIN as f64, i16::MAX as f64)
                 as i16;
@@ -433,8 +470,8 @@ fn create_printer_dc_with_paper_size(
             0,
             handle.0,
             printer_wide.as_ptr(),
-            devmode.cast::<c_void>(),
-            devmode.cast::<c_void>(),
+            devmode,
+            devmode.cast_const(),
             DM_IN_BUFFER | DM_OUT_BUFFER,
         )
     } <= 0
@@ -452,7 +489,7 @@ fn create_printer_dc_with_paper_size(
             winspool.as_ptr(),
             printer_wide.as_ptr(),
             std::ptr::null(),
-            devmode.cast::<c_void>(),
+            devmode.cast_const(),
         )
     };
     if hdc == 0 {
@@ -461,7 +498,7 @@ fn create_printer_dc_with_paper_size(
     Ok(hdc)
 }
 
-fn create_dc_without_devmode(printer_wide: &[u16], context: &str) -> Result<ffi::HDC, PrintError> {
+fn create_dc_without_devmode(printer_wide: &[u16], context: &str) -> Result<HDC, PrintError> {
     let winspool = wide_nul("WINSPOOL");
     let hdc = unsafe {
         CreateDCW(
@@ -477,7 +514,7 @@ fn create_dc_without_devmode(printer_wide: &[u16], context: &str) -> Result<ffi:
     Ok(hdc)
 }
 
-struct PrinterHandle(isize);
+struct PrinterHandle(HANDLE);
 
 impl Drop for PrinterHandle {
     fn drop(&mut self) {
@@ -486,13 +523,13 @@ impl Drop for PrinterHandle {
 }
 
 struct PrintDocument {
-    hdc: ffi::HDC,
+    hdc: HDC,
     started: bool,
     finished: bool,
 }
 
 impl PrintDocument {
-    fn new(hdc: ffi::HDC) -> Self {
+    fn new(hdc: HDC) -> Self {
         Self {
             hdc,
             started: false,
@@ -532,4 +569,41 @@ fn printer_error(context: &str) -> PrintError {
 
 fn wide_nul(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_PAPER_COUNT, validated_paper_count};
+
+    #[test]
+    fn validated_paper_count_rejects_mismatched_capability_counts() {
+        for (papers, names, sizes) in [(4, 5, 4), (4, 4, 6), (8, 4, 4), (2, 3, 4)] {
+            let err = validated_paper_count(papers, names, sizes)
+                .expect_err("mismatched capability counts must be rejected before allocation");
+            assert_eq!(err.code(), "E_PRINTER");
+        }
+    }
+
+    #[test]
+    fn validated_paper_count_rejects_non_positive_and_over_limit_counts() {
+        for (papers, names, sizes) in [(0, 0, 0), (-1, 2, 2), (2, -1, 2), (2, 2, 0)] {
+            let err = validated_paper_count(papers, names, sizes)
+                .expect_err("non-positive counts must be rejected");
+            assert_eq!(err.code(), "E_PRINTER");
+        }
+        let over = (MAX_PAPER_COUNT + 1) as i32;
+        let err = validated_paper_count(over, over, over)
+            .expect_err("counts above MAX_PAPER_COUNT must be rejected");
+        assert_eq!(err.code(), "E_RESOURCE_LIMIT");
+    }
+
+    #[test]
+    fn validated_paper_count_accepts_matching_in_range_counts() {
+        assert_eq!(validated_paper_count(1, 1, 1).expect("single paper"), 1);
+        let max = MAX_PAPER_COUNT as i32;
+        assert_eq!(
+            validated_paper_count(max, max, max).expect("limit inclusive"),
+            MAX_PAPER_COUNT
+        );
+    }
 }

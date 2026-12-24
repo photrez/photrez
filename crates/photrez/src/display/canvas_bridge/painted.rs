@@ -86,6 +86,119 @@ pub(super) fn painted_handle(window: &mut gpui_kit::Window, center: (f32, f32), 
     window.paint_quad(outline(bounds, color::ACCENT, BorderStyle::Solid));
 }
 
+/// Upper bound on emitted dashes per ellipse pass to keep high-zoom frames bounded.
+const MAX_ELLIPSE_DASHES: usize = 2048;
+
+fn expanded_clip_rect(clip: Bounds<Pixels>, pad: f32) -> (f32, f32, f32, f32) {
+    let min_x = f32::from(clip.origin.x) - pad;
+    let min_y = f32::from(clip.origin.y) - pad;
+    let max_x = f32::from(clip.origin.x) + f32::from(clip.size.width) + pad;
+    let max_y = f32::from(clip.origin.y) + f32::from(clip.size.height) + pad;
+    (min_x, min_y, max_x, max_y)
+}
+
+struct ClippedSegment {
+    from: (f32, f32),
+    to: (f32, f32),
+    start_dist: f32,
+}
+
+/// Liang-Barsky line clip returning the clipped endpoints and start distance along the original segment.
+fn clip_line_to_rect(
+    from: (f32, f32),
+    to: (f32, f32),
+    rect: (f32, f32, f32, f32),
+) -> Option<ClippedSegment> {
+    let (min_x, min_y, max_x, max_y) = rect;
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let length = (dx * dx + dy * dy).sqrt();
+    if !length.is_finite() || length <= f32::EPSILON {
+        return None;
+    }
+    let mut t0 = 0.0_f32;
+    let mut t1 = 1.0_f32;
+    for (p, q) in [
+        (-dx, from.0 - min_x),
+        (dx, max_x - from.0),
+        (-dy, from.1 - min_y),
+        (dy, max_y - from.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+    }
+    if t1 <= t0 {
+        return None;
+    }
+    Some(ClippedSegment {
+        from: (from.0 + dx * t0, from.1 + dy * t0),
+        to: (from.0 + dx * t1, from.1 + dy * t1),
+        start_dist: t0 * length,
+    })
+}
+
+#[allow(clippy::too_many_arguments)] // Coordinate-heavy rendering keeps endpoints and dash parameters explicit.
+fn collect_dashed_line_segments(
+    from: (f32, f32),
+    to: (f32, f32),
+    dash: f32,
+    gap: f32,
+    offset: f32,
+    rect: (f32, f32, f32, f32),
+) -> Vec<((f32, f32), (f32, f32))> {
+    let mut out = Vec::new();
+    let Some(ClippedSegment {
+        from: c_from,
+        to: c_to,
+        start_dist,
+    }) = clip_line_to_rect(from, to, rect)
+    else {
+        return out;
+    };
+    let (dx, dy) = (c_to.0 - c_from.0, c_to.1 - c_from.1);
+    let length = (dx * dx + dy * dy).sqrt();
+    if length <= f32::EPSILON {
+        return out;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let period = dash + gap;
+    let phase = (offset - start_dist).rem_euclid(period);
+    let mut travelled = -(period - phase);
+    while travelled < length {
+        let start = travelled.max(0.0);
+        let end = (travelled + dash).min(length);
+        if end > start {
+            out.push((
+                (c_from.0 + ux * start, c_from.1 + uy * start),
+                (c_from.0 + ux * end, c_from.1 + uy * end),
+            ));
+        }
+        travelled += period;
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)] // Coordinate-heavy rendering keeps endpoints and dash parameters explicit.
 pub(super) fn painted_dashed_line(
     window: &mut gpui_kit::Window,
     from: (f32, f32),
@@ -93,13 +206,12 @@ pub(super) fn painted_dashed_line(
     width: f32,
     dash: f32,
     gap: f32,
+    clip: Bounds<Pixels>,
     color: gpui_kit::Hsla,
 ) {
-    painted_dashed_line_offset(window, from, to, width, dash, gap, 0.0, color);
+    painted_dashed_line_offset(window, from, to, width, dash, gap, 0.0, clip, color);
 }
 
-/// `painted_dashed_line` with the pattern shifted by `offset` px along the
-/// line, so a second stroke can interleave with the first.
 #[allow(clippy::too_many_arguments)] // Coordinate-heavy rendering keeps endpoints and dash parameters explicit.
 fn painted_dashed_line_offset(
     window: &mut gpui_kit::Window,
@@ -109,36 +221,79 @@ fn painted_dashed_line_offset(
     dash: f32,
     gap: f32,
     offset: f32,
+    clip: Bounds<Pixels>,
     color: gpui_kit::Hsla,
 ) {
-    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-    let length = (dx * dx + dy * dy).sqrt();
-    if length <= f32::EPSILON {
+    let rect = expanded_clip_rect(clip, width + 2.0);
+    let segments = collect_dashed_line_segments(from, to, dash, gap, offset, rect);
+    if segments.is_empty() {
         return;
     }
-    let (ux, uy) = (dx / length, dy / length);
     let mut path = PathBuilder::stroke(px(width));
-    let period = dash + gap;
-    let phase = offset.rem_euclid(period);
-    let mut travelled = -(period - phase);
-    while travelled < length {
-        let start = travelled.max(0.0);
-        let end = (travelled + dash).min(length);
-        if end > start {
-            path.move_to(point(px(from.0 + ux * start), px(from.1 + uy * start)));
-            path.line_to(point(px(from.0 + ux * end), px(from.1 + uy * end)));
-        }
-        travelled += period;
+    for (a, b) in segments {
+        path.move_to(point(px(a.0), px(a.1)));
+        path.line_to(point(px(b.0), px(b.1)));
     }
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
     }
 }
 
-/// `painted_dashed_line` walked along a polyline: the dash pattern continues
-/// across corners, so a whole marquee needs one tessellated path per layer
-/// instead of one per edge. A dash running past a corner loses its remainder
-/// (at most one dash length per corner).
+fn collect_dashed_polyline_segments(
+    points: &[(f32, f32)],
+    dash: f32,
+    gap: f32,
+    offset: f32,
+    rect: (f32, f32, f32, f32),
+) -> Vec<((f32, f32), (f32, f32))> {
+    let mut out = Vec::new();
+    if points.len() < 2 {
+        return out;
+    }
+    let period = dash + gap;
+    let mut position = -offset.rem_euclid(period);
+    for pair in points.windows(2) {
+        let from = (pair[0].0, pair[0].1);
+        let to = (pair[1].0, pair[1].1);
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let length = (dx * dx + dy * dy).sqrt();
+        if !length.is_finite() || length <= f32::EPSILON {
+            continue;
+        }
+        if let Some(ClippedSegment {
+            from: c_from,
+            to: c_to,
+            start_dist,
+        }) = clip_line_to_rect(from, to, rect)
+        {
+            let (cdx, cdy) = (c_to.0 - c_from.0, c_to.1 - c_from.1);
+            let clipped_len = (cdx * cdx + cdy * cdy).sqrt();
+            if clipped_len > f32::EPSILON {
+                let (ux, uy) = (cdx / clipped_len, cdy / clipped_len);
+                let mut local = position - start_dist;
+                if local < -period {
+                    local += ((-local / period).floor()) * period;
+                }
+                while local < clipped_len {
+                    let start = local.max(0.0);
+                    let end = (local + dash).min(clipped_len);
+                    if end > start {
+                        out.push((
+                            (c_from.0 + ux * start, c_from.1 + uy * start),
+                            (c_from.0 + ux * end, c_from.1 + uy * end),
+                        ));
+                    }
+                    local += period;
+                }
+            }
+        }
+        position -= length;
+        position = position.rem_euclid(period) - period;
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)] // Coordinate-heavy rendering keeps endpoints and dash parameters explicit.
 pub(super) fn painted_dashed_polyline(
     window: &mut gpui_kit::Window,
     points: &[(f32, f32)],
@@ -146,44 +301,25 @@ pub(super) fn painted_dashed_polyline(
     dash: f32,
     gap: f32,
     offset: f32,
+    clip: Bounds<Pixels>,
     color: gpui_kit::Hsla,
 ) {
-    if points.len() < 2 {
+    let rect = expanded_clip_rect(clip, width + 2.0);
+    let segments = collect_dashed_polyline_segments(points, dash, gap, offset, rect);
+    if segments.is_empty() {
         return;
     }
-    let period = dash + gap;
     let mut path = PathBuilder::stroke(px(width));
-    // Arc distance until the next dash boundary, relative to each edge start.
-    let mut position = -offset.rem_euclid(period);
-    for pair in points.windows(2) {
-        let from = (pair[0].0, pair[0].1);
-        let to = (pair[1].0, pair[1].1);
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        let length = (dx * dx + dy * dy).sqrt();
-        if length <= f32::EPSILON {
-            continue;
-        }
-        let (ux, uy) = (dx / length, dy / length);
-        while position < length {
-            let start = position.max(0.0);
-            let end = (position + dash).min(length);
-            if end > start {
-                let a = point(px(from.0 + ux * start), px(from.1 + uy * start));
-                let b = point(px(from.0 + ux * end), px(from.1 + uy * end));
-                // Each dash is its own subpath; a line_to from the previous
-                // dash would paint the gap as a connecting segment.
-                path.move_to(a);
-                path.line_to(b);
-            }
-            position += period;
-        }
-        position -= length;
+    for (a, b) in segments {
+        path.move_to(point(px(a.0), px(a.1)));
+        path.line_to(point(px(b.0), px(b.1)));
     }
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Coordinate-heavy rendering keeps endpoints and dash parameters explicit.
 pub(super) fn painted_dashed_circle(
     window: &mut gpui_kit::Window,
     center: (f32, f32),
@@ -191,14 +327,135 @@ pub(super) fn painted_dashed_circle(
     width: f32,
     dash: f32,
     gap: f32,
+    clip: Bounds<Pixels>,
     color: gpui_kit::Hsla,
 ) {
-    painted_dashed_ellipse(window, center, radius, radius, width, dash, gap, 0.0, color);
+    painted_dashed_ellipse(
+        window, center, radius, radius, width, dash, gap, 0.0, clip, color,
+    );
 }
 
-/// A dashed axis-aligned ellipse (`rx`/`ry` in window px) whose dash pattern
-/// starts `offset` px along the perimeter, so a white stroke can interleave
-/// with an accent one.
+/// Partition `[0, TAU)` into angular intervals of the ellipse that lie inside `rect`.
+fn visible_ellipse_intervals(
+    center: (f32, f32),
+    rx: f32,
+    ry: f32,
+    rect: (f32, f32, f32, f32),
+) -> Vec<(f32, f32)> {
+    let (min_x, min_y, max_x, max_y) = rect;
+    let mut cuts = vec![0.0_f32, std::f32::consts::TAU];
+    let push_pair = |cuts: &mut Vec<f32>, a: f32| {
+        cuts.push(a.rem_euclid(std::f32::consts::TAU));
+    };
+    for x in [min_x, max_x] {
+        let u = (x - center.0) / rx;
+        if (-1.0..=1.0).contains(&u) {
+            let theta = u.acos();
+            push_pair(&mut cuts, theta);
+            push_pair(&mut cuts, std::f32::consts::TAU - theta);
+        }
+    }
+    for y in [min_y, max_y] {
+        let v = (y - center.1) / ry;
+        if (-1.0..=1.0).contains(&v) {
+            let theta = v.asin();
+            push_pair(&mut cuts, theta);
+            push_pair(&mut cuts, std::f32::consts::PI - theta);
+        }
+    }
+    cuts.sort_by(|a, b| a.total_cmp(b));
+    cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let mut intervals = Vec::new();
+    for pair in cuts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if b - a < 1e-6 {
+            continue;
+        }
+        let mid = (a + b) * 0.5;
+        let (sin, cos) = mid.sin_cos();
+        let px = center.0 + rx * cos;
+        let py = center.1 + ry * sin;
+        if px >= min_x && px <= max_x && py >= min_y && py <= max_y {
+            intervals.push((a, b));
+        }
+    }
+    intervals
+}
+
+#[allow(clippy::too_many_arguments)] // one knob per SelectionRenderer stroke property
+fn collect_dashed_ellipse_polylines(
+    center: (f32, f32),
+    rx: f32,
+    ry: f32,
+    dash: f32,
+    gap: f32,
+    offset: f32,
+    rect: (f32, f32, f32, f32),
+) -> Vec<Vec<(f32, f32)>> {
+    let mut out = Vec::new();
+    if rx <= f32::EPSILON || ry <= f32::EPSILON {
+        return out;
+    }
+    let intervals = visible_ellipse_intervals(center, rx, ry, rect);
+    if intervals.is_empty() {
+        return out;
+    }
+    // Ramanujan's approximation keeps the dash period in real px.
+    let perimeter = std::f32::consts::PI
+        * (3.0 * (rx + ry) - ((3.0 * rx + ry) * (rx + 3.0 * ry)).sqrt()).max(1.0);
+    let period = dash + gap;
+    let raw_segments = (perimeter / period).ceil().max(4.0) as usize;
+    let step = std::f32::consts::TAU / raw_segments as f32;
+    let on = step * dash / period;
+    let phase = (offset / period).rem_euclid(1.0) * step;
+    let total_dashes: i64 = intervals
+        .iter()
+        .map(|(iv_start, iv_end)| {
+            let first_idx = ((iv_start - phase - on) / step).floor() as i64;
+            let last_idx = ((iv_end - phase) / step).ceil() as i64;
+            (last_idx - first_idx + 1).max(0)
+        })
+        .sum();
+    if total_dashes > MAX_ELLIPSE_DASHES as i64 {
+        const FALLBACK_SUBDIVS: usize = 64;
+        for (iv_start, iv_end) in intervals {
+            let mut poly = Vec::with_capacity(FALLBACK_SUBDIVS + 1);
+            for sub in 0..=FALLBACK_SUBDIVS {
+                let t = iv_start + (iv_end - iv_start) * sub as f32 / FALLBACK_SUBDIVS as f32;
+                let (sin, cos) = t.sin_cos();
+                poly.push((center.0 + rx * cos, center.1 + ry * sin));
+            }
+            out.push(poly);
+        }
+        return out;
+    }
+    for (iv_start, iv_end) in intervals {
+        let first_idx = ((iv_start - phase - on) / step).floor() as i64;
+        let last_idx = ((iv_end - phase) / step).ceil() as i64;
+        let mut idx = first_idx;
+        while idx <= last_idx && out.len() < MAX_ELLIPSE_DASHES {
+            let start = idx as f32 * step + phase;
+            let end = start + on;
+            let seg_start = start.max(iv_start);
+            let seg_end = end.min(iv_end);
+            if seg_end > seg_start {
+                let mut poly = Vec::with_capacity(5);
+                for sub in 0..=4 {
+                    let t = seg_start + (seg_end - seg_start) * sub as f32 / 4.0;
+                    let (sin, cos) = t.sin_cos();
+                    poly.push((center.0 + rx * cos, center.1 + ry * sin));
+                }
+                out.push(poly);
+            }
+            idx += 1;
+        }
+        if out.len() >= MAX_ELLIPSE_DASHES {
+            break;
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)] // one knob per SelectionRenderer stroke property
 pub(super) fn painted_dashed_ellipse(
     window: &mut gpui_kit::Window,
@@ -209,31 +466,21 @@ pub(super) fn painted_dashed_ellipse(
     dash: f32,
     gap: f32,
     offset: f32,
+    clip: Bounds<Pixels>,
     color: gpui_kit::Hsla,
 ) {
-    if rx <= f32::EPSILON || ry <= f32::EPSILON {
+    let rect = expanded_clip_rect(clip, width + 2.0);
+    let polylines = collect_dashed_ellipse_polylines(center, rx, ry, dash, gap, offset, rect);
+    if polylines.is_empty() {
         return;
     }
-    // Ramanujan's approximation keeps the dash period in real px.
-    let perimeter = std::f32::consts::PI
-        * (3.0 * (rx + ry) - ((3.0 * rx + ry) * (rx + 3.0 * ry)).sqrt()).max(1.0);
-    let segments = (perimeter / (dash + gap)).ceil().max(4.0) as usize;
-    let step = std::f32::consts::TAU / segments as f32;
-    let on = step * dash / (dash + gap);
-    let phase = (offset / (dash + gap)).rem_euclid(1.0) * step;
     let mut path = PathBuilder::stroke(px(width));
-    for segment in 0..segments {
-        let start = segment as f32 * step + phase;
-        let mut first = true;
-        for sub in 0..=4 {
-            let t = start + on * sub as f32 / 4.0;
-            let (sin, cos) = t.sin_cos();
-            let p = point(px(center.0 + rx * cos), px(center.1 + ry * sin));
-            if first {
-                path.move_to(p);
-                first = false;
+    for poly in polylines {
+        for (i, p) in poly.into_iter().enumerate() {
+            if i == 0 {
+                path.move_to(point(px(p.0), px(p.1)));
             } else {
-                path.line_to(p);
+                path.line_to(point(px(p.0), px(p.1)));
             }
         }
     }
@@ -301,4 +548,103 @@ pub(super) fn doc_rect_to_window(
         origin: point(px(left), px(top)),
         size: size(px(right - left), px(bottom - top)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_zoom_16k_rect_and_ellipse_dashes_stay_bounded_to_viewport() {
+        let rect = (0.0, 0.0, 1280.0, 720.0);
+        let far = 16_384.0_f32 * 100.0;
+        let ring = [(0.0, 0.0), (far, 0.0), (far, far), (0.0, far), (0.0, 0.0)];
+        let poly = collect_dashed_polyline_segments(&ring, 4.0, 4.0, 0.0, rect);
+        assert!(!poly.is_empty());
+        assert!(
+            poly.len() <= 512,
+            "unexpected polyline dash count {}",
+            poly.len()
+        );
+
+        let guide = collect_dashed_line_segments(
+            (640.0, -1_000_000.0),
+            (640.0, 1_000_000.0),
+            4.0,
+            2.0,
+            0.0,
+            rect,
+        );
+        assert!(!guide.is_empty());
+        assert!(
+            guide.len() <= 200,
+            "unexpected guide dash count {}",
+            guide.len()
+        );
+
+        let ellipse = collect_dashed_ellipse_polylines(
+            (far * 0.5, far * 0.5),
+            far * 0.5,
+            far * 0.5,
+            4.0,
+            4.0,
+            0.0,
+            rect,
+        );
+        assert!(
+            ellipse.len() <= MAX_ELLIPSE_DASHES,
+            "unexpected ellipse dash count {}",
+            ellipse.len()
+        );
+        let edge_ellipse = collect_dashed_ellipse_polylines(
+            (640.0, far * 0.5),
+            far * 0.5,
+            far * 0.5,
+            4.0,
+            4.0,
+            0.0,
+            rect,
+        );
+        assert!(!edge_ellipse.is_empty());
+        assert!(edge_ellipse.len() <= MAX_ELLIPSE_DASHES);
+    }
+
+    #[test]
+    fn clipped_dashed_line_preserves_world_dash_phase() {
+        let segs = collect_dashed_line_segments(
+            (0.0, 50.0),
+            (100.0, 50.0),
+            4.0,
+            2.0,
+            0.0,
+            (6.5, 0.0, 20.0, 100.0),
+        );
+        let dash_at_12 = segs.iter().find(|(a, b)| a.0 <= 12.01 && b.0 >= 15.99);
+        assert!(
+            dash_at_12.is_some(),
+            "expected dash at 12..16, got {segs:?}"
+        );
+    }
+
+    #[test]
+    fn extreme_ellipse_budget_fallback_keeps_all_visible_arcs() {
+        let rect = (0.0, 0.0, 1280.0, 720.0);
+        let polylines = collect_dashed_ellipse_polylines(
+            (-818_560.0, 360.0),
+            819_200.0,
+            100.0,
+            4.0,
+            4.0,
+            0.0,
+            rect,
+        );
+        assert!(
+            polylines.len() >= 2 && polylines.len() <= MAX_ELLIPSE_DASHES,
+            "expected both visible arcs within budget, got {}",
+            polylines.len()
+        );
+        let has_upper = polylines.iter().any(|p| p.iter().any(|(_, y)| *y < 360.0));
+        let has_lower = polylines.iter().any(|p| p.iter().any(|(_, y)| *y > 360.0));
+        assert!(has_upper && has_lower, "missing upper or lower visible arc");
+    }
 }

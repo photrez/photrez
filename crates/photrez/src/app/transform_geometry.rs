@@ -27,8 +27,8 @@ pub(crate) fn layer_frame_size(layer: &PtzLayer) -> (f64, f64) {
             .map(|data| match data.box_mode {
                 TextBoxMode::Area => (data.box_width.max(1.0), data.box_height.max(1.0)),
                 TextBoxMode::Point => {
-                    photrez_core::render::rasterize_text_preview(data, Some(crate::INTER))
-                        .map(|(width, height, _)| (f64::from(width), f64::from(height)))
+                    photrez_core::render::measure_text_bounds(data, Some(crate::INTER))
+                        .map(|(width, height)| (f64::from(width), f64::from(height)))
                         .unwrap_or((layer.width, layer.height))
                 }
             })
