@@ -16,13 +16,12 @@
 
 pub use crate::document::content::DocumentView;
 pub use crate::document::identity::ResourceId;
-pub use crate::engine::DocumentCore;
 pub use crate::wire::ProtocolError;
 pub use crate::wire::command::{
     CanvasTransform, Command, CommandResult, DocumentVersion, LockKind, PixelPatchHandoff,
     RasterizePixels, TransformLayerEntry, TransformPatch,
 };
-pub use crate::wire::history::{HistoryEntryView, HistoryQuery, PayloadKind};
+pub use crate::wire::history::{HistoryEntryView, HistoryQuery};
 
 use crate::document::content::BlendMode;
 

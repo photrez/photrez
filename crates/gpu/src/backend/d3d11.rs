@@ -24,10 +24,10 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
     D3D11_BLEND_DESC, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
     D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_MAP_WRITE_DISCARD,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer,
-    ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RasterizerState,
-    ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer, ID3D11Device,
+    ID3D11DeviceContext, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_UINT, DXGI_SAMPLE_DESC,
@@ -152,7 +152,9 @@ struct Targets {
 }
 
 struct BelowCache {
-    key: u64,
+    key: Option<u64>,
+    width: u32,
+    height: u32,
     texture: ID3D11Texture2D,
 }
 /// A 16-byte-aligned constant buffer writer.
@@ -211,15 +213,12 @@ pub struct GpuBackend {
     crop_preview: CropPreview,
 
     composite_buffer: ID3D11Buffer,
-    color_buffer: ID3D11Buffer,
     vertex_shader: ID3D11VertexShader,
     composite_shader: ID3D11PixelShader,
-    color_shader: ID3D11PixelShader,
     rasterizer: ID3D11RasterizerState,
     blend_state: ID3D11BlendState,
 
     targets: Option<Targets>,
-    retired: Vec<Targets>,
     below: Option<BelowCache>,
     upload_budget: Duration,
     fail_after: Option<u64>,
@@ -260,14 +259,9 @@ impl GpuBackend {
             compile_and_create(&cache, Kernel::CompositeTile, profile.target(), |bytes| {
                 create_pixel_shader(device, bytes)
             })?;
-        let color_shader =
-            compile_and_create(&cache, Kernel::ColorAdjust, profile.target(), |bytes| {
-                create_pixel_shader(device, bytes)
-            })?;
         let rasterizer = create_rasterizer(device)?;
         let blend_state = create_blend_state(device)?;
         let composite_buffer = create_constant_buffer(device, 144)?;
-        let color_buffer = create_constant_buffer(device, 16)?;
         let (tiles, tiles_view) = create_tile_array(device, capacity)?;
         let (indirection, indirection_view) = create_indirection(device)?;
 
@@ -287,14 +281,11 @@ impl GpuBackend {
             layer_dims: HashMap::new(),
             crop_preview: CropPreview::default(),
             composite_buffer,
-            color_buffer,
             vertex_shader,
             composite_shader,
-            color_shader,
             rasterizer,
             blend_state,
             targets: None,
-            retired: Vec::new(),
             below: None,
             upload_budget: Duration::from_millis(2),
             fail_after: crate::fail_after_from_env(),
@@ -396,7 +387,7 @@ impl GpuBackend {
         self.stats.below_cache_stored = false;
         if active > 0 {
             let hit = match (&self.below, below_key) {
-                (Some(cache), Some(key)) if cache.key == key => {
+                (Some(cache), Some(key)) if cache.key == Some(key) => {
                     let targets = self.targets.as_ref().ok_or(GpuError::DeviceUnavailable)?;
                     unsafe {
                         self.context
@@ -409,13 +400,14 @@ impl GpuBackend {
             if hit {
                 start_layer = active;
                 self.stats.below_cache_hit = true;
-            } else {
-                self.below = None;
+            } else if let Some(cache) = &mut self.below {
+                cache.key = None;
             }
         }
         if start_layer == 0 {
             self.clear_target(read);
         }
+        let prior_rasterizer = unsafe { self.context.RSGetState() }.ok();
         let mut draw_error = None;
         for index in start_layer..layers {
             let layer = source.layer(index);
@@ -449,6 +441,7 @@ impl GpuBackend {
             let none: [Option<ID3D11ShaderResourceView>; 3] = [None, None, None];
             self.context.PSSetShaderResources(0, Some(&none));
             self.context.OMSetRenderTargets(None, None);
+            self.context.RSSetState(prior_rasterizer.as_ref());
         }
         if let Some(error) = draw_error {
             return Err(error);
@@ -462,92 +455,6 @@ impl GpuBackend {
             height: targets.height,
             generation: self.generation,
         })
-    }
-
-    /// Apply a 256x1 lookup table to a texture, returning a new view. The
-    /// standalone colour pass is exercised by the differential tests.
-    pub fn color_adjust(
-        &mut self,
-        input: &ID3D11Texture2D,
-        width: u32,
-        height: u32,
-        lut: &[u8; 1024],
-    ) -> Result<ID3D11ShaderResourceView, GpuError> {
-        Ok(self.run_color_adjust(input, width, height, lut)?.1)
-    }
-
-    fn run_color_adjust(
-        &mut self,
-        input: &ID3D11Texture2D,
-        width: u32,
-        height: u32,
-        lut: &[u8; 1024],
-    ) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView), GpuError> {
-        let (_lookup, lookup_view) = create_lookup_texture(&self.device, lut)?;
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32 | D3D11_BIND_SHADER_RESOURCE.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
-        };
-        let mut output = None;
-        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut output)) }
-            .map_err(|error| direct3d("CreateTexture2D", error))?;
-        let output: ID3D11Texture2D = output.ok_or(GpuError::DeviceUnavailable)?;
-        let mut output_view = None;
-        unsafe {
-            self.device
-                .CreateRenderTargetView(&output, None, Some(&mut output_view))
-        }
-        .map_err(|error| direct3d("CreateRenderTargetView", error))?;
-        let output_view: ID3D11RenderTargetView = output_view.ok_or(GpuError::DeviceUnavailable)?;
-        let mut input_view = None;
-        unsafe {
-            self.device
-                .CreateShaderResourceView(input, None, Some(&mut input_view))
-        }
-        .map_err(|error| direct3d("CreateShaderResourceView", error))?;
-        let input_view: ID3D11ShaderResourceView = input_view.ok_or(GpuError::DeviceUnavailable)?;
-
-        let mut packer = Packer::with_capacity(16);
-        packer.f32x4([width as f32, height as f32, 0.0, 0.0]);
-        self.write_constant(&self.color_buffer, &packer.bytes)?;
-
-        self.set_viewport(width, height);
-        unsafe {
-            self.context
-                .OMSetRenderTargets(Some(&[Some(output_view)]), None);
-            self.context
-                .OMSetBlendState(&self.blend_state, None, 0xffff_ffff);
-            self.context
-                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.context.VSSetShader(&self.vertex_shader, None);
-            self.context.PSSetShader(&self.color_shader, None);
-            self.context
-                .PSSetConstantBuffers(0, Some(&[Some(self.color_buffer.clone())]));
-            self.context
-                .PSSetShaderResources(0, Some(&[Some(input_view), Some(lookup_view)]));
-            self.context.Draw(3, 0);
-            let none: [Option<ID3D11ShaderResourceView>; 2] = [None, None];
-            self.context.PSSetShaderResources(0, Some(&none));
-            self.context.OMSetRenderTargets(None, None);
-        }
-        let mut view = None;
-        unsafe {
-            self.device
-                .CreateShaderResourceView(&output, None, Some(&mut view))
-        }
-        .map_err(|error| direct3d("CreateShaderResourceView", error))?;
-        Ok((output, view.ok_or(GpuError::DeviceUnavailable)?))
     }
 
     fn preload(
@@ -564,10 +471,6 @@ impl GpuBackend {
         }
         for index in 0..source.layer_count() {
             let layer = source.layer(index);
-            // An adjusted layer draws at LOD 0, so a coarse preload is never sampled.
-            if !layer.adjustment.is_zero() {
-                continue;
-            }
             let Some((tx0, ty0, tx1, ty1)) =
                 visible_tiles(&viewport, &layer, PRELOAD_LOD, self.crop_preview)
             else {
@@ -723,6 +626,12 @@ impl GpuBackend {
         let lod = effective_layer_lod(layer, lod);
         let coarse_x = mip_dim(layer.width, lod).div_ceil(256);
         let coarse_y = mip_dim(layer.height, lod).div_ceil(256);
+        if coarse_x > MAX_TILES || coarse_y > MAX_TILES {
+            return Err(GpuError::TextureTooLarge {
+                width: layer.width,
+                height: layer.height,
+            });
+        }
         let Some((tx0, ty0, tx1, ty1)) = visible_tiles(&viewport, layer, lod, self.crop_preview)
         else {
             self.upload_indirection(
@@ -948,6 +857,18 @@ impl GpuBackend {
         let Some(targets) = self.targets.as_ref() else {
             return;
         };
+        if let Some(cache) = &mut self.below
+            && cache.width == targets.width
+            && cache.height == targets.height
+        {
+            unsafe {
+                self.context
+                    .CopyResource(&cache.texture, &targets.textures[read]);
+            }
+            cache.key = Some(key);
+            self.stats.below_cache_stored = true;
+            return;
+        }
         let desc = D3D11_TEXTURE2D_DESC {
             Width: targets.width,
             Height: targets.height,
@@ -973,7 +894,12 @@ impl GpuBackend {
         unsafe {
             self.context.CopyResource(&texture, &targets.textures[read]);
         }
-        self.below = Some(BelowCache { key, texture });
+        self.below = Some(BelowCache {
+            key: Some(key),
+            width: targets.width,
+            height: targets.height,
+            texture,
+        });
         self.stats.below_cache_stored = true;
     }
 
@@ -984,12 +910,8 @@ impl GpuBackend {
         {
             return Ok(());
         }
-        if let Some(old) = self.targets.take() {
-            self.retired.push(old);
-            if self.retired.len() > 3 {
-                self.retired.remove(0);
-            }
-        }
+        // COM refcounts on PresentedTexture keep in-flight targets alive.
+        self.targets = None;
         // A new target size invalidates the below-layer cache.
         self.below = None;
         let mut textures = Vec::with_capacity(2);
@@ -1088,13 +1010,9 @@ impl GpuBackend {
     }
 }
 
-/// The display LOD one layer samples: an adjusted layer always draws at LOD 0.
-fn effective_layer_lod(layer: &LayerDesc, viewport_lod: u32) -> u32 {
-    if layer.adjustment.is_zero() {
-        viewport_lod
-    } else {
-        0
-    }
+/// The display LOD one layer samples: follows the viewport LOD for all layers.
+fn effective_layer_lod(_layer: &LayerDesc, viewport_lod: u32) -> u32 {
+    viewport_lod
 }
 
 /// The LOD 0 tile range the viewport can sample from one layer, or `None`
@@ -1204,7 +1122,6 @@ pub fn prewarm_shaders() {
             let _ = compile_shader(Kernel::Vertex, VERTEX_TARGET, &cache);
             for profile in ShaderProfile::ALL {
                 let _ = compile_shader(Kernel::CompositeTile, profile.target(), &cache);
-                let _ = compile_shader(Kernel::ColorAdjust, profile.target(), &cache);
             }
         });
 }
@@ -1406,40 +1323,6 @@ fn create_indirection(
     };
     let mut texture = None;
     unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
-        .map_err(|error| direct3d("CreateTexture2D", error))?;
-    let texture: ID3D11Texture2D = texture.ok_or(GpuError::DeviceUnavailable)?;
-    let mut view = None;
-    unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view)) }
-        .map_err(|error| direct3d("CreateShaderResourceView", error))?;
-    Ok((texture, view.ok_or(GpuError::DeviceUnavailable)?))
-}
-
-fn create_lookup_texture(
-    device: &ID3D11Device,
-    lut: &[u8; 1024],
-) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView), GpuError> {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: 256,
-        Height: 1,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let data = D3D11_SUBRESOURCE_DATA {
-        pSysMem: lut.as_ptr() as *const c_void,
-        SysMemPitch: 256 * 4,
-        SysMemSlicePitch: 0,
-    };
-    let mut texture = None;
-    unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut texture)) }
         .map_err(|error| direct3d("CreateTexture2D", error))?;
     let texture: ID3D11Texture2D = texture.ok_or(GpuError::DeviceUnavailable)?;
     let mut view = None;

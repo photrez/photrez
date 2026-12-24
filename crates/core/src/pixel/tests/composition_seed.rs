@@ -29,8 +29,9 @@
 //! STRUCTURAL restore rather than a pixel entry the gesture never earned.
 
 use crate::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
+use crate::engine::history::EntryPayload;
 use crate::pixel::*;
-use crate::protocol::{Command, DocumentVersion, PayloadKind};
+use crate::protocol::{Command, DocumentVersion};
 
 /// The layer the composite was installed on.
 const SEED_LAYER: &str = "composite-dest-7c1e";
@@ -94,7 +95,7 @@ fn seed_document(reg: &mut Document, w: usize, h: usize) -> Vec<u8> {
 
 /// Record the op's structural layer-vector change, as a routed composite op
 /// commits it: one non-pixel entry on the shared stream.
-fn record_structural_change(reg: &mut Document) -> Option<PayloadKind> {
+fn record_structural_change(reg: &mut Document) {
     reg.history
         .apply(envelope(Command::DeleteLayer {
             id: SEED_VICTIM.to_string(),
@@ -103,13 +104,10 @@ fn record_structural_change(reg: &mut Document) -> Option<PayloadKind> {
     let q = reg.history.history_query();
     assert_eq!(q.entries.len(), 1, "the structural op owns one entry");
     assert_eq!(q.cursor, 1, "the cursor sits above it");
-    let kind = q.entries[0].payload_kind;
-    assert_ne!(
-        kind,
-        Some(PayloadKind::Pixel),
+    assert!(
+        matches!(reg.history.entries[0].payload, EntryPayload::Native { .. }),
         "the structural entry is not a pixel entry"
     );
-    kind
 }
 
 /// The seed's probe plus its ONE canonical whole-layer write.
@@ -137,7 +135,7 @@ fn composite_seed_reassertion_drops_the_pixel_entry_it_just_opened() {
     let composite = whole_layer(w, h, 137);
 
     // Step 0: the op's structural record.
-    let structural_kind = record_structural_change(&mut reg);
+    record_structural_change(&mut reg);
 
     // Steps 1 + 2: probe, then the one canonical whole-layer write.
     seed_composite(&mut reg, w, h, &composite);
@@ -151,17 +149,15 @@ fn composite_seed_reassertion_drops_the_pixel_entry_it_just_opened() {
         2,
         "the canonical write opened a second entry"
     );
-    assert_eq!(
-        with_pixel.entries[1].payload_kind,
-        Some(PayloadKind::Pixel),
+    assert!(
+        matches!(reg.history.entries[1].payload, EntryPayload::Pixel { .. }),
         "the entry above the structural one is the write's Pixel entry"
     );
     assert_eq!(with_pixel.cursor, 2, "both entries applied");
 
-    // Step 3: the re-assertion. The host issues it as a wholesale
-    // `resize_layer`, which replaces the store's buffer from the raster.
-    reg.resize_layer(SEED_LAYER, w as u32, h as u32, composite.clone())
-        .expect("resize_layer re-asserts the store from the raster");
+    // Step 3: re-assert the layer buffer via `add_layer` to invalidate its pixel history.
+    reg.add_layer(SEED_LAYER, w as u32, h as u32, composite.clone())
+        .expect("add_layer re-asserts the store from the raster");
 
     // The re-assertion dropped an ENTRY, not data.
     let stored = reg
@@ -185,8 +181,8 @@ fn composite_seed_reassertion_drops_the_pixel_entry_it_just_opened() {
         after.cursor, 1,
         "the cursor still sits above the structural entry"
     );
-    assert_eq!(
-        after.entries[0].payload_kind, structural_kind,
+    assert!(
+        matches!(reg.history.entries[0].payload, EntryPayload::Native { .. }),
         "the surviving entry is the structural one, not a pixel entry"
     );
 
@@ -235,9 +231,8 @@ fn defeat_without_the_reassertion_the_pixel_entry_shadows_the_structural_one() {
         2,
         "without the re-assertion both entries remain"
     );
-    assert_eq!(
-        stranded.entries[1].payload_kind,
-        Some(PayloadKind::Pixel),
+    assert!(
+        matches!(reg.history.entries[1].payload, EntryPayload::Pixel { .. }),
         "the pixel entry is above the structural one"
     );
 

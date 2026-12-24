@@ -30,9 +30,8 @@ pub fn render_with_crop(
     // source-over order stays bottom-up, so the result is unchanged.
     for index in 0..source.layer_count() {
         let desc = source.layer(index);
-        // An adjusted layer samples LOD 0, like the backend and the CPU
-        // projection: the adjustment runs after the sample.
-        let layer_lod = if desc.adjustment.is_zero() { lod } else { 0 };
+        // Follow the viewport LOD for adjusted layers too: the adjustment runs per texel.
+        let layer_lod = lod;
         let kernel = if desc.adjustment.is_zero() {
             None
         } else {

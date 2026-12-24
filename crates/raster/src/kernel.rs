@@ -164,62 +164,6 @@ fn mark_visited(visited: &mut [u8], index: usize) {
     visited[index / 8] |= 1 << (index % 8);
 }
 
-/// Native entry point for flood fill. Copies the input RGBA buffer, runs the pure
-/// kernel, returns the filled copy (same buffer-out contract as the other pointwise kernels).
-/// scalar queue BFS; SIMD not applicable to 4-connected flood.
-#[allow(clippy::too_many_arguments)]
-pub fn flood_fill(
-    buffer: &[u8],
-    width: u32,
-    height: u32,
-    sx: u32,
-    sy: u32,
-    fill_r: u32,
-    fill_g: u32,
-    fill_b: u32,
-    fill_a: u32,
-    tolerance: u32,
-    has_mask: bool,
-    mask_x: i32,
-    mask_y: i32,
-    mask_w: i32,
-    mask_h: i32,
-    mask_shape: u32,
-    mask_inverted: bool,
-    contiguous: bool,
-) -> Vec<u8> {
-    let mut data = buffer.to_vec();
-    let w = width as usize;
-    let h = height as usize;
-    let mask = if has_mask {
-        Some(MaskRegion::Box(FillMaskRust {
-            x: mask_x,
-            y: mask_y,
-            w: mask_w,
-            h: mask_h,
-            shape: mask_shape as u8,
-            inverted: mask_inverted,
-        }))
-    } else {
-        None
-    };
-    flood_fill_impl(
-        &mut data,
-        w,
-        h,
-        sx as usize,
-        sy as usize,
-        fill_r as u8,
-        fill_g as u8,
-        fill_b as u8,
-        fill_a as u8,
-        tolerance,
-        mask,
-        contiguous,
-    );
-    data
-}
-
 /// Flood fill limited by an exact per-pixel predicate, e.g. a rotated selection.
 #[allow(clippy::too_many_arguments)]
 pub fn flood_fill_masked(

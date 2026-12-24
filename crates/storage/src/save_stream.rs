@@ -58,14 +58,32 @@ struct Reservation {
     case_insensitive: bool,
 }
 
+// Bounded per-directory case-sensitivity cache to avoid per-save probe file churn.
+const MAX_CASE_CACHE_ENTRIES: usize = 256;
+static DIR_CASE_CACHE: OnceLock<Mutex<HashMap<DirCaseKey, bool>>> = OnceLock::new();
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum DirCaseKey {
+    Identity(u64, u64),
+    ParentPath(PathBuf),
+}
+
+fn dir_case_key(dir_id: Option<(u64, u64)>, path: &Path) -> DirCaseKey {
+    match dir_id {
+        Some((dev, ino)) => DirCaseKey::Identity(dev, ino),
+        None => DirCaseKey::ParentPath(path.parent().unwrap_or(path).to_path_buf()),
+    }
+}
+
 impl Reservation {
     fn new(dir: &Dir, name: &Path, path: &Path) -> Self {
+        let dir_id = dir_identity(dir);
         Self {
             id: NEXT_RESERVATION_ID.fetch_add(1, Ordering::Relaxed),
-            dir: dir_identity(dir),
+            dir: dir_id,
             name: name.to_path_buf(),
             path: path.to_path_buf(),
-            case_insensitive: dir_ignores_case(dir),
+            case_insensitive: dir_ignores_case_cached(dir, dir_case_key(dir_id, path)),
         }
     }
 
@@ -104,6 +122,26 @@ fn folded_for_case(path: &Path) -> String {
 /// A directory that cannot hold the probe cannot hold the save either, so it
 /// reports case-insensitive and two case variants conflict instead of
 /// overwriting each other.
+fn dir_ignores_case_cached(dir: &Dir, key: DirCaseKey) -> bool {
+    let cache = DIR_CASE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&cached) = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+    {
+        return cached;
+    }
+    let ignores_case = dir_ignores_case(dir);
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.len() >= MAX_CASE_CACHE_ENTRIES {
+        guard.clear();
+    }
+    guard.insert(key, ignores_case);
+    ignores_case
+}
+
 fn dir_ignores_case(dir: &Dir) -> bool {
     // Exclusive creation: a file that already has a probe name is never
     // truncated or deleted by this probe.
@@ -1107,10 +1145,7 @@ fn map_zip_error(error: zip::result::ZipError) -> ServiceError {
     }
 }
 
-/// RED proof: `open_authorized_dir` took the destination name from `path` and
-/// opened `"."`, so a target equal to the write root created `/root/root`
-/// while the caller reported `/root` as written. Green: the name comes from
-/// the authorized relative path and the root directory itself is refused.
+/// Regression test: targeting the write root itself must be refused rather than creating a file inside it.
 #[cfg(test)]
 #[test]
 fn authorized_root_directory_is_not_a_writable_destination() {
@@ -1139,6 +1174,53 @@ fn authorized_root_directory_is_not_a_writable_destination() {
         "no file named after the root was created inside it"
     );
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(test)]
+#[test]
+fn case_sensitivity_probe_is_cached_per_directory() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base =
+        std::env::temp_dir().join(format!("photrez-case-cache-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&base).expect("directory is created");
+    let base = std::fs::canonicalize(&base).expect("directory canonicalizes");
+    let dir = Dir::open_ambient_dir(&base, cap_std::ambient_authority()).expect("dir opens");
+
+    let first = Reservation::new(&dir, Path::new("First.ptz"), &base.join("First.ptz"));
+    let key = dir_case_key(dir_identity(&dir), &base.join("First.ptz"));
+    let cached = DIR_CASE_CACHE
+        .get()
+        .and_then(|cache| cache.lock().ok())
+        .and_then(|guard| guard.get(&key).copied());
+    assert_eq!(
+        cached,
+        Some(first.case_insensitive),
+        "first reservation must populate the per-directory case-sensitivity cache"
+    );
+    // Invert cached value to prove the second reservation skips disk probing.
+    let flipped = !first.case_insensitive;
+    DIR_CASE_CACHE
+        .get()
+        .expect("cache initialized")
+        .lock()
+        .expect("cache lock")
+        .insert(key.clone(), flipped);
+    let second = Reservation::new(&dir, Path::new("Second.ptz"), &base.join("Second.ptz"));
+    DIR_CASE_CACHE
+        .get()
+        .expect("cache initialized")
+        .lock()
+        .expect("cache lock")
+        .remove(&key);
+    let _ = std::fs::remove_dir_all(&base);
+
+    assert_eq!(
+        second.case_insensitive, flipped,
+        "subsequent saves in the same directory must reuse the cached result without disk probing"
+    );
 }
 
 #[cfg(test)]

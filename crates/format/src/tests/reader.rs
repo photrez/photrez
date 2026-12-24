@@ -4,7 +4,7 @@ use photrez_document::layer_params::ShapeGradientKind;
 
 #[test]
 fn parses_real_dumped_model() {
-    let doc = PtzDocumentContent::from_ptz_document_json(REAL_DUMPED_MODEL)
+    let doc = crate::file::PtzDocument::from_json(REAL_DUMPED_MODEL)
         .expect("real dumped model must parse without error");
 
     assert_eq!(doc.layers.len(), 2, "real doc has 2 layers");
@@ -39,7 +39,7 @@ fn parses_real_dumped_model() {
 #[test]
 fn tolerates_missing_optional_fields() {
     let json = r#"{"id":"d","name":"n","width":10,"height":10,"layers":[{"id":"l","name":"L","type":"raster","visible":true,"opacity":1,"locked":false,"blendMode":"normal","transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0,"flipH":false,"flipV":false},"width":10,"height":10}]}"#;
-    let doc = PtzDocumentContent::from_ptz_document_json(json).expect("minimal doc must parse");
+    let doc = crate::file::PtzDocument::from_json(json).expect("minimal doc must parse");
     assert_eq!(doc.layers.len(), 1);
     let l = &doc.layers[0];
     assert_eq!(l.id, "l");
@@ -113,14 +113,14 @@ fn gradient_fill_round_trips_and_solid_fill_stays_without_the_key() {
 
 #[test]
 fn rejects_malformed_json() {
-    let res = PtzDocumentContent::from_ptz_document_json("{ not json");
+    let res = crate::file::PtzDocument::from_json("{ not json");
     assert!(res.is_err(), "malformed JSON must return Err, not panic");
 }
 
 #[test]
 fn ignores_unknown_fields() {
     let json = r#"{"id":"d","name":"n","width":10,"height":10,"bogusTop":123,"layers":[{"id":"l","name":"L","type":"raster","visible":true,"opacity":1,"locked":false,"blendMode":"normal","transform":{"x":0,"y":0,"scaleX":1,"scaleY":1,"rotation":0,"flipH":false,"flipV":false},"width":10,"height":10,"bogusLayer":"x"}]}"#;
-    let doc = PtzDocumentContent::from_ptz_document_json(json)
+    let doc = crate::file::PtzDocument::from_json(json)
         .expect("unknown top-level and layer keys must be ignored");
     assert_eq!(doc.layers.len(), 1);
 }

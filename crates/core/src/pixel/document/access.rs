@@ -54,7 +54,11 @@ impl Document {
                 && !data.content.is_empty()
             {
                 let font_px = data.font_size as f32;
-                if font_px > crate::render::MAX_GLYPH_FONT_PX {
+                if !data.font_size.is_finite()
+                    || !font_px.is_finite()
+                    || font_px <= 0.0
+                    || font_px > crate::render::MAX_GLYPH_FONT_PX
+                {
                     return Err(format!(
                         "text layer font size the renderer cannot rasterize: {}",
                         layer.id

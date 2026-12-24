@@ -33,10 +33,7 @@ fn an_open_but_empty_document_reports_zero() {
     let reg = open();
     let bytes = reg.get_store_bytes();
     assert_eq!(bytes.layer_count, 0);
-    assert_eq!(bytes.row_major_bytes, 0);
     assert_eq!(bytes.total_bytes, 0);
-    assert_eq!(bytes.owed_anchor_bytes, 0);
-    assert_eq!(bytes.owed_anchor_layer_count, 0);
     assert_eq!(bytes.tile_graph.state_count, 0);
     assert_eq!(bytes.tile_graph.tile_count, 0);
 }
@@ -48,7 +45,6 @@ fn a_blank_seeded_layer_holds_no_tile_bytes() {
     let (reg, _layer) = seeded(8192, 8192, 0);
     let bytes = reg.get_store_bytes();
     assert_eq!(bytes.layer_count, 1, "the layer exists");
-    assert_eq!(bytes.row_major_bytes, 0, "no row-major mirror");
     assert_eq!(bytes.tile_graph.tile_count, 0, "every tile is blank");
     assert_eq!(bytes.tile_graph.total_bytes, 0);
     assert_eq!(bytes.total_bytes, 0);
@@ -216,7 +212,6 @@ fn undo_re_anchors_without_changing_the_tile_set() {
         "the redo branch still holds the committed state"
     );
     assert_eq!(after_undo.tile_graph.state_count, 2);
-    assert_eq!(after_undo.row_major_bytes, 0, "there is no mirror");
     assert_eq!(
         reg.get_layer(&layer).expect("layer").to_row_major(),
         vec![1u8; 4 * 4 * 4],
@@ -241,18 +236,17 @@ fn accounting_is_read_only_and_repeatable() {
     assert_eq!(reg.get_epoch(&layer).expect("epoch"), epoch_before);
 }
 
-/// Every layer owns its state from ingest, so nothing is ever owed.
+/// Every layer owns its state from ingest.
 #[test]
-fn a_seeded_document_owes_no_anchor_bytes() {
+fn a_seeded_document_accounts_its_tile_graph_at_ingest() {
     let (reg, _layer) = seeded(512, 512, 1);
     let bytes = reg.get_store_bytes();
-    assert_eq!(bytes.owed_anchor_bytes, 0);
-    assert_eq!(bytes.owed_anchor_layer_count, 0);
     assert_eq!(
         bytes.tile_graph.total_bytes,
         512 * 512 * 4,
         "the graph exists at ingest"
     );
+    assert_eq!(bytes.total_bytes, 512 * 512 * 4);
 }
 
 /// The state key is the `Arc<StateNode>` address, so equal tile contents in
@@ -322,11 +316,8 @@ fn measure_blank_8k_store() {
     let (reg, _layer) = seeded(8192, 8192, 0);
     let bytes = reg.get_store_bytes();
     eprintln!(
-        "[blank-8k] row_major={} tile_graph={} tile_count={} total={}",
-        bytes.row_major_bytes,
-        bytes.tile_graph.total_bytes,
-        bytes.tile_graph.tile_count,
-        bytes.total_bytes
+        "[blank-8k] tile_graph={} tile_count={} total={}",
+        bytes.tile_graph.total_bytes, bytes.tile_graph.tile_count, bytes.total_bytes
     );
     assert_eq!(bytes.total_bytes, 0);
 }

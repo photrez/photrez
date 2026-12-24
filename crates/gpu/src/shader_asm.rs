@@ -1,26 +1,23 @@
 //! Pure-Rust assembly of the HLSL fragment kernels.
 //!
 //! The GPU shader surface stays deliberately small: one fullscreen vertex
-//! shader and two fragment kernels, [`Kernel::CompositeTile`] and
-//! [`Kernel::ColorAdjust`]. This module owns the source text; the backend owns
-//! compilation and the constant buffers.
+//! shader and one fragment kernel, [`Kernel::CompositeTile`]. This module owns
+//! the source text; the backend owns compilation and the constant buffers.
 
 /// One shader entry point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kernel {
     Vertex,
     CompositeTile,
-    ColorAdjust,
 }
 
 impl Kernel {
-    pub const ALL: [Kernel; 3] = [Kernel::Vertex, Kernel::CompositeTile, Kernel::ColorAdjust];
+    pub const ALL: [Kernel; 2] = [Kernel::Vertex, Kernel::CompositeTile];
 
     pub fn entry(self) -> &'static str {
         match self {
             Kernel::Vertex => "vs_main",
             Kernel::CompositeTile => "ps_composite",
-            Kernel::ColorAdjust => "ps_color_adjust",
         }
     }
 
@@ -29,7 +26,6 @@ impl Kernel {
         match self {
             Kernel::Vertex => vertex_hlsl(),
             Kernel::CompositeTile => composite_hlsl(),
-            Kernel::ColorAdjust => color_adjust_hlsl(),
         }
     }
 }
@@ -198,6 +194,10 @@ float2 texture_to_document(float2 pixel)
 float4 load_texel(int2 position)
 {
     uint2 tile = uint2(position) / 256u;
+    if (tile.x >= 64u || tile.y >= 64u)
+    {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
     uint slice = indirection.Load(int4(int2(tile), int(misc.y), 0));
     if (slice == 0xFFFFu)
     {
@@ -371,35 +371,6 @@ float4 ps_composite(float4 position : SV_Position) : SV_Target
 "#,
     );
     text
-}
-
-/// The standalone colour pass: a 256x1 one-dimensional lookup table per
-/// channel.
-pub fn color_adjust_hlsl() -> String {
-    r#"
-Texture2D<float4> source : register(t0);
-// 256x1 RGBA8: entry i holds the mapped red, green and blue for input i.
-Texture2D<float4> lookup : register(t1);
-
-cbuffer ColorAdjustParams : register(b0)
-{
-    float4 size; // source width, height, unused, unused
-};
-
-float4 ps_color_adjust(float4 position : SV_Position) : SV_Target
-{
-    float4 color = source.Load(int3(int2(position.xy), 0));
-    uint r = uint(round(color.r * 255.0));
-    uint g = uint(round(color.g * 255.0));
-    uint b = uint(round(color.b * 255.0));
-    return float4(
-        lookup.Load(int3(int(r), 0, 0)).r,
-        lookup.Load(int3(int(g), 0, 0)).g,
-        lookup.Load(int3(int(b), 0, 0)).b,
-        color.a);
-}
-"#
-    .to_string()
 }
 
 #[cfg(test)]

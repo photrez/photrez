@@ -10,7 +10,7 @@ use super::error::pre_consume_failed;
 #[cfg(test)]
 #[cfg(test)]
 use super::faults::*;
-use super::quarantine::{new_id, stage_original};
+use super::quarantine::{stage_original, try_new_id};
 /// Link `from` at `to` without replacing an existing entry. The two names may
 /// live in different verified directory handles.
 pub(super) fn link_no_replace(
@@ -277,7 +277,7 @@ pub(super) fn rename_fallback(
     to_dir: &Dir,
     to: &Path,
 ) -> std::io::Result<Publish> {
-    // ponytail: occupancy check then rename is racy against an unrelated
+    // Note: occupancy check then rename is racy against an unrelated
     // writer. It runs only when the volume cannot hard-link; a filesystem with
     // an atomic no-replace rename primitive would remove the race.
     #[cfg(test)]
@@ -301,7 +301,7 @@ pub(super) fn rename_fallback(
 /// so a denial stays ambiguous and the caller keeps the staged file instead of
 /// publishing it through the non-atomic rename fallback.
 pub(super) fn hard_link_supported(quarantine: &Dir) -> std::io::Result<bool> {
-    let id = new_id();
+    let id = try_new_id()?;
     let first = PathBuf::from(format!("{id}.probe-a"));
     let second = PathBuf::from(format!("{id}.probe-b"));
     let file = create_new_file(quarantine, &first)?;
@@ -351,7 +351,7 @@ pub(super) fn restore_supported(root: &Dir, from: &Path) -> std::io::Result<()> 
         )
     })?;
     let parent_dir = root.open_dir(parent)?;
-    let probe = PathBuf::from(format!("{}.restore-probe", new_id()));
+    let probe = PathBuf::from(format!("{}.restore-probe", try_new_id()?));
     match parent_dir.hard_link(name, &parent_dir, &probe) {
         Ok(()) => parent_dir.remove_file(&probe).map_err(|cause| {
             // An untracked link would keep the document bytes reachable after

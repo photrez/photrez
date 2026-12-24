@@ -185,6 +185,9 @@ impl LoadedDocument {
     /// Captures metadata and shared layer states, without copying pixels.
     pub fn save_snapshot(&self) -> Result<DocumentSaveSnapshot, ServiceError> {
         let content = self.document.view();
+        if content.layers.len() > ptz_limits::MAX_LAYER_COUNT {
+            return Err(resource_limit("project layer limit exceeded"));
+        }
         // A gradient fill without its definition would serialize as solid
         // and silently change kind on reload. The no-replace path refuses
         // it in validate_renderable_layers; refuse here too so both save
@@ -206,6 +209,7 @@ impl LoadedDocument {
             .map_err(|error| validation(format!("cannot serialize document.json: {error}")))?
             .into_bytes();
         let mut rasters = Vec::new();
+        let mut total_decoded_bytes: u64 = 0;
         for layer in content.layers {
             if !matches!(layer.layer_type, LayerType::Raster) {
                 continue;
@@ -232,8 +236,12 @@ impl LoadedDocument {
                 }
                 continue;
             }
-            // Refuse an over-limit raster before the background write starts.
-            ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))?;
+            // Refuse an over-limit raster or aggregate document RGBA budget before the background write starts.
+            let layer_bytes = ptz_limits::decoded_rgba_bytes(u64::from(width), u64::from(height))?;
+            total_decoded_bytes = total_decoded_bytes
+                .checked_add(layer_bytes)
+                .filter(|total| *total <= ptz_limits::MAX_DOCUMENT_DECODED_RGBA_BYTES)
+                .ok_or_else(|| resource_limit("per-document decoded RGBA budget exceeded"))?;
             rasters.push(SnapshotRaster {
                 layer_id: layer.id.clone(),
                 width,

@@ -202,28 +202,21 @@ fn native_entry_memory_cost_does_not_double_count_shared_layers() {
     .unwrap();
 
     let entry = eng.entries.last().unwrap();
-    let cost = entry.memory_cost_bytes;
-    // Unique-allocation cost must be strictly below the naive before+after
-    // per-set sum, which double-counts the shared B layer.
-    let naive_sum = match &entry.payload {
+    // Metadata-only native entries hold zero pixel bytes and share untouched Arcs.
+    assert_eq!(entry.memory_cost_bytes, 0);
+    match &entry.payload {
         EntryPayload::Native { before, after, .. } => {
-            let b: u64 = before
-                .iter()
-                .map(|a| DocumentCore::estimate_layer_bytes(a.as_ref()))
-                .sum();
-            let a: u64 = after
-                .iter()
-                .map(|a| DocumentCore::estimate_layer_bytes(a.as_ref()))
-                .sum();
-            b + a
+            assert!(
+                Arc::ptr_eq(&before.0[1], &after.0[1]),
+                "unchanged sibling layer shares its Arc across before/after",
+            );
+            assert!(
+                !Arc::ptr_eq(&before.0[0], &after.0[0]),
+                "transformed layer allocates a fresh Arc",
+            );
         }
         _ => panic!("expected Native payload"),
-    };
-    assert!(cost > 0, "memory cost must be non-zero");
-    assert!(
-        cost < naive_sum,
-        "unique-count cost must be below the double-counting before+after sum",
-    );
+    }
 }
 
 // -- N>=3-step undo/redo restores the EXACT layer-set --------------

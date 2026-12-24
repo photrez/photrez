@@ -62,18 +62,10 @@ pub struct TileByteReport {
 pub struct PixelStoreBytes {
     /// Layers holding a pixel grid in this document.
     pub layer_count: u64,
-    /// Always 0: there is no row-major mirror. Kept so the probe's shape stays
-    /// stable for its tests and the measurement scripts that read it.
-    pub row_major_bytes: u64,
     /// Tile-graph bytes, counted once per distinct tile.
     pub tile_graph: TileByteReport,
-    /// `row_major_bytes + tile_graph.total_bytes`: the store's whole pixel
-    /// footprint.
+    /// The store's whole pixel footprint (`tile_graph.total_bytes`).
     pub total_bytes: u64,
-    /// Always 0: every layer owns its state from ingest, so nothing is owed.
-    pub owed_anchor_bytes: u64,
-    /// Always 0.
-    pub owed_anchor_layer_count: u64,
 }
 
 /// Per-tile tally while walking. `owners` is a set rather than a counter so that
@@ -84,11 +76,6 @@ struct TileTally {
 }
 
 impl Document {
-    /// Row-major mirror bytes: there is no mirror, so this is always 0.
-    pub fn row_major_bytes(&self) -> u64 {
-        0
-    }
-
     /// Tile-graph bytes, de-duplicated by tile identity.
     ///
     /// States walked: each layer's current `Arc<StateNode>`, then each `Pixel`
@@ -171,14 +158,10 @@ impl Document {
     /// command, reads this - the probe is a diagnostic, so its cost never lands on
     /// a paint or undo path.
     pub fn get_store_bytes(&self) -> PixelStoreBytes {
-        let row_major_bytes = self.row_major_bytes();
         let tile_graph = self.history_tile_bytes();
         PixelStoreBytes {
             layer_count: self.layers.len() as u64,
-            row_major_bytes,
-            total_bytes: row_major_bytes.saturating_add(tile_graph.total_bytes),
-            owed_anchor_bytes: 0,
-            owed_anchor_layer_count: 0,
+            total_bytes: tile_graph.total_bytes,
             tile_graph,
         }
     }

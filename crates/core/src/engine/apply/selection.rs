@@ -75,6 +75,17 @@ impl DocumentCore {
                 }
             }
             Command::TransformLayer { id, transform } => {
+                if !transform.x.is_finite()
+                    || !transform.y.is_finite()
+                    || !transform.scale_x.is_finite()
+                    || !transform.scale_y.is_finite()
+                    || !transform.rotation.is_finite()
+                {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "TransformLayer values must be finite".to_string(),
+                    });
+                }
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
@@ -85,7 +96,7 @@ impl DocumentCore {
                             message: format!("TransformLayer on {id}: {reason}"),
                         });
                     }
-                    let _e = self.begin_forward("Transform Layer", std::slice::from_ref(&id));
+                    let _e = self.begin_forward("Transform Layer");
                     layer.transform.x = transform.x;
                     layer.transform.y = transform.y;
                     layer.transform.scale_x = transform.scale_x;
@@ -103,11 +114,17 @@ impl DocumentCore {
                 }
             }
             Command::SetOpacity { id, opacity } => {
+                if !opacity.is_finite() {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "SetOpacity value must be finite".to_string(),
+                    });
+                }
                 let clamped = opacity.clamp(0.0, 1.0);
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
-                    let _e = self.begin_forward("Set Opacity", std::slice::from_ref(&id));
+                    let _e = self.begin_forward("Set Opacity");
                     layer.opacity = clamped;
                     self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);

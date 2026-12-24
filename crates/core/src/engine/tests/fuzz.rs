@@ -160,11 +160,61 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 /// transition counter, not state. Comparing it across an undo/redo round-trip
 /// would be a false invariant; the meaningful round-trip check is that the
 /// STATE and the cursor are restored.
+fn assert_layer_numbers_finite(layer: &PtzLayer) {
+    assert!(
+        layer.width.is_finite()
+            && layer.height.is_finite()
+            && layer.width >= 0.0
+            && layer.height >= 0.0,
+        "non-finite or negative dimensions on layer {}",
+        layer.id
+    );
+    assert!(
+        layer.opacity.is_finite() && (0.0..=1.0).contains(&layer.opacity),
+        "invalid opacity {} on layer {}",
+        layer.opacity,
+        layer.id
+    );
+    let t = &layer.transform;
+    assert!(
+        t.x.is_finite()
+            && t.y.is_finite()
+            && t.scale_x.is_finite()
+            && t.scale_y.is_finite()
+            && t.rotation.is_finite(),
+        "non-finite transform on layer {}",
+        layer.id
+    );
+    if let Some(adj) = &layer.basic_adjustment {
+        assert!(
+            adj.brightness.is_finite() && adj.contrast.is_finite() && adj.saturation.is_finite(),
+            "non-finite adjustment on layer {}",
+            layer.id
+        );
+    }
+    if let Some(data) = &layer.text_data
+        && !data.content.is_empty()
+    {
+        let font_px = data.font_size as f32;
+        assert!(
+            data.font_size.is_finite()
+                && font_px.is_finite()
+                && font_px > 0.0
+                && font_px <= crate::render::MAX_GLYPH_FONT_PX,
+            "invalid font_size {} on layer {}",
+            data.font_size,
+            layer.id
+        );
+    }
+}
+
 fn state_digest(e: &DocumentCore) -> u64 {
     let s = e.view();
     let layers: Vec<&PtzLayer> = s.layers.iter().map(|l| l.as_ref()).collect();
     let json = serde_json::to_string(&(layers, s.selection, s.width, s.height))
         .expect("snapshot state serializes to JSON");
+    let _: (Vec<PtzLayer>, Option<SelectionState>, f64, f64) =
+        serde_json::from_str(&json).expect("snapshot state round-trips through JSON");
     fnv1a64(json.as_bytes())
 }
 
@@ -576,6 +626,7 @@ fn fuzz_run(seed: u32, ops: usize) -> FuzzStats {
         let mut seen = std::collections::HashSet::with_capacity(snapshot.layers.len());
         for layer in snapshot.layers {
             assert!(!layer.id.is_empty(), "empty layer id in snapshot");
+            assert_layer_numbers_finite(layer);
             assert!(
                 seen.insert(layer.id.clone()),
                 "duplicate layer id: {}",

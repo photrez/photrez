@@ -32,6 +32,7 @@ pub struct DocumentCore {
     pub(crate) next_seq: u64,
     pub(crate) max_depth: usize, // Bound the pixel-only history stream (FIFO eviction of the oldest entry).
     pub(crate) max_entries: usize, // Bound metadata entries so renames cannot grow the stream forever.
+    pub(crate) history_pruned: bool,
     // Set by the Undo/Redo walker for a `Pixel` entry, then drained by
     // `Document` right after `apply()`: the engine owns no pixels.
     pub(crate) pending_pixels: Vec<(String, Vec<TilePatch>, Arc<StateNode>)>,
@@ -39,8 +40,7 @@ pub struct DocumentCore {
     /// after the command. The engine owns no pixels, so it only describes them.
     pub(crate) pending_crop_bake: Option<crate::engine::crop_bake::CropBakePlan>,
     /// Pixel half of a canvas rotate/flip, drained like `pending_crop_bake`.
-    pub(crate) pending_canvas_transform:
-        Option<crate::engine::canvas_transform::CanvasTransformPlan>,
+    pub(crate) pending_canvas_transform: Vec<crate::engine::canvas_transform::CanvasTransformPlan>,
     /// Pixel half of a parametric rasterize, drained like `pending_crop_bake`:
     /// the host bitmap that materializes the rasterized layer's buffer.
     pub(crate) pending_rasterize: Option<crate::engine::rasterize_bake::RasterizePlan>,
@@ -67,9 +67,10 @@ impl Default for DocumentCore {
             next_seq: 1,
             max_depth: 50,
             max_entries: MAX_HISTORY_ENTRIES,
+            history_pruned: false,
             pending_pixels: Vec::new(),
             pending_crop_bake: None,
-            pending_canvas_transform: None,
+            pending_canvas_transform: Vec::new(),
             pending_rasterize: None,
             pending_adjustment_bake: None,
             selection: None,
@@ -99,12 +100,14 @@ impl DocumentCore {
     }
 
     /// The shared layer pointers in document order.
+    #[cfg(test)]
     pub fn layers(&self) -> &[Arc<PtzLayer>] {
         self.layers.as_slice()
     }
 
     /// Read the engine document size, if a canvas-size command (or a seed) has
     /// set it.
+    #[cfg(test)]
     pub fn doc_size(&self) -> Option<(f64, f64)> {
         self.doc_size
     }
@@ -160,43 +163,5 @@ impl DocumentCore {
         }
         self.next_resource = candidate.checked_add(1).unwrap_or(1);
         candidate
-    }
-
-    /// Per-`Arc<PtzLayer>` slack in the byte estimate: control block plus
-    /// allocator rounding.
-    const PER_LAYER_SLACK_BYTES: u64 = 64;
-
-    /// Cheap per-layer byte estimate for memory-cost accounting: O(1), no
-    /// allocation or serialization.
-    pub(crate) fn estimate_layer_bytes(layer: &PtzLayer) -> u64 {
-        // Struct size + string bytes + per-Arc slack. It under-counts exact RSS
-        // but is a stable, cheap bound for the history memory model.
-        (std::mem::size_of::<PtzLayer>() as u64)
-            + (layer.id.len() as u64)
-            + (layer.name.len() as u64)
-            + Self::PER_LAYER_SLACK_BYTES
-    }
-
-    /// Retained bytes for one entry: each unique `Arc<PtzLayer>` counted once
-    /// by pointer identity, plus both set structures. O(n), not an RSS measure.
-    pub(crate) fn estimate_native_entry_cost(before: &LayerSet, after: &LayerSet) -> u64 {
-        let mut seen: HashSet<usize> = HashSet::with_capacity(after.0.len());
-        let mut layer_bytes: u64 = 0;
-        let mut unique_count: u64 = 0;
-        for set in [before, after] {
-            for arc in set.iter() {
-                // A shared (unchanged) layer appears in BOTH sets as the same
-                // Arc pointer, so the pointer-identity insert counts it once.
-                if seen.insert(Arc::as_ptr(arc) as usize) {
-                    unique_count += 1;
-                    layer_bytes += Self::estimate_layer_bytes(arc.as_ref());
-                }
-            }
-        }
-        // Each unique Arc pointer also occupies a slot in a set's backing Vec
-        // (up to 2 across before/after) plus the two Arc<Vec> wrappers.
-        let ptr_slots = unique_count * 2 * (std::mem::size_of::<Arc<PtzLayer>>() as u64);
-        let wrappers = 2 * (std::mem::size_of::<Arc<Vec<Arc<PtzLayer>>>>() as u64);
-        layer_bytes + ptr_slots + wrappers
     }
 }

@@ -31,6 +31,10 @@ mod tests;
 mod token;
 
 pub use operations::execute;
+pub(crate) use roots::pin_write_roots;
+pub(crate) fn os_random_u128_hex() -> std::io::Result<String> {
+    Ok(format!("{:032x}", quarantine::os_random_u128()?))
+}
 
 pub(super) const QUARANTINE_DIR: &str = ".photrez-quarantine";
 // Tokens live beside quarantine, not inside it: a staging failure may leave a

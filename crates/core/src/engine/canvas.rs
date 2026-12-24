@@ -72,7 +72,6 @@ impl DocumentCore {
         if width <= 0.0 || height <= 0.0 {
             return Ok(());
         }
-        let affected: Vec<String> = self.layers.0.iter().map(|l| l.id.clone()).collect();
         // Compute every position before touching any layer: a finite offset can
         // still overflow to infinity, which must reject the whole crop.
         let mut updates = Vec::new();
@@ -89,7 +88,7 @@ impl DocumentCore {
                 updates.push((i, changed));
             }
         }
-        let _e = self.begin_forward("Crop Canvas", &affected);
+        let _e = self.begin_forward("Crop Canvas");
         // Offset every unlocked layer. COW: only changed (unlocked) layers get a
         // fresh Arc; locked layers keep their shared Arc pointer.
         for (i, changed) in updates {
@@ -170,6 +169,15 @@ impl DocumentCore {
                 .map(|l| l.id.clone())
         });
         let new_background_id = if fill_background.is_some() && existing_background_id.is_none() {
+            if self.layers.0.len() >= crate::limits::MAX_LAYER_COUNT {
+                return Err(ProtocolError {
+                    code: "E_RESOURCE_LIMIT".to_string(),
+                    message: format!(
+                        "layer count limit ({}) exceeded",
+                        crate::limits::MAX_LAYER_COUNT
+                    ),
+                });
+            }
             let prefix = format!("crop-fill-background-{}", self.next_resource);
             let mut candidate = prefix.clone();
             let mut suffix = 1;
@@ -234,10 +242,6 @@ impl DocumentCore {
             ));
         }
 
-        let mut affected: Vec<String> = self.layers.0.iter().map(|l| l.id.clone()).collect();
-        if let Some(id) = &new_background_id {
-            affected.push(id.clone());
-        }
         // Compute every moved layer before touching any: a non-finite placement
         // must reject the whole crop, not leave a half-updated document.
         let mut updates = Vec::new();
@@ -294,13 +298,16 @@ impl DocumentCore {
                 && !fill_resets_background
             {
                 let grid_aligned = |offset: f64, final_scale: f64| {
-                    final_scale == 0.0
-                        || (offset % final_scale).abs() < 1e-9
-                        || (final_scale - (offset % final_scale)).abs() < 1e-9
+                    if final_scale == 0.0 {
+                        return true;
+                    }
+                    let rem = offset.rem_euclid(final_scale);
+                    rem < 1e-9 || (final_scale - rem).abs() < 1e-9
                 };
                 // True when a cleared texel sits within one spacing of a
                 // retained edge sample, so the compositor blends it in.
                 let loses_samples = |offset: f64, spacing: f64, count: f64, final_size: f64| {
+                    const ALIGN_EPS: f64 = 1e-9;
                     if spacing <= 0.0 || count <= 0.0 {
                         return false;
                     }
@@ -308,14 +315,14 @@ impl DocumentCore {
                     if first < 0.0 {
                         let cleared = (-first / spacing).ceil();
                         let nearest = first + (cleared - 1.0) * spacing;
-                        if nearest > 0.5 - spacing {
+                        if nearest > 0.5 - spacing + ALIGN_EPS {
                             return true;
                         }
                     }
                     let first_cleared = ((final_size - first) / spacing).ceil().max(0.0);
                     if first_cleared < count {
                         let nearest = first + first_cleared * spacing;
-                        if nearest < final_size - 0.5 + spacing {
+                        if nearest < final_size - 0.5 + spacing - ALIGN_EPS {
                             return true;
                         }
                     }
@@ -326,17 +333,19 @@ impl DocumentCore {
                         || (offset + spacing / 2.0 >= 0.0
                             && offset + (count - 0.5) * spacing < final_size)
                 };
-                // A quarter turn swaps the layer's axes, so retention is judged
-                // on the swapped extents; every other angle keeps them.
+                // Quarter turns swap both axes and spacings around the layer centre.
                 let swaps_axes = (final_rotation.rem_euclid(180.0) - 90.0).abs() < 1e-9;
-                let (extent_x, extent_y) = if swaps_axes { (lh, lw) } else { (lw, lh) };
-                // A swapped box is centred, so its visual origin is not `new_x`.
-                let origin_x = new_x + (lw - extent_x) / 2.0;
-                let origin_y = new_y + (lh - extent_y) / 2.0;
+                let (spacing_x, spacing_y, extent_x, extent_y) = if swaps_axes {
+                    (final_scale_y.abs(), final_scale_x.abs(), lh, lw)
+                } else {
+                    (final_scale_x.abs(), final_scale_y.abs(), lw, lh)
+                };
+                let origin_x = final_cx - (extent_x * spacing_x) / 2.0;
+                let origin_y = final_cy - (extent_y * spacing_y) / 2.0;
                 // Every texel center inside the output loses nothing, so
                 // alignment cannot matter.
-                let fully_retained = axis_inside(origin_x, final_scale_x.abs(), extent_x, final_w)
-                    && axis_inside(origin_y, final_scale_y.abs(), extent_y, final_h);
+                let fully_retained = axis_inside(origin_x, spacing_x, extent_x, final_w)
+                    && axis_inside(origin_y, spacing_y, extent_y, final_h);
                 if final_rotation.rem_euclid(90.0) != 0.0 {
                     return Err(e_invalid(
                         "applyCrop cannot destructively crop a raster layer at a non-quarter-turn rotation; use delete_cropped_pixels=false",
@@ -370,7 +379,7 @@ impl DocumentCore {
             // flips stay unchanged (non-destructive branch)
             updates.push((i, changed));
         }
-        let _e = self.begin_forward("Crop Canvas", &affected);
+        let _e = self.begin_forward("Crop Canvas");
         for (i, changed) in updates {
             self.layers = self.layers.replaced(i, changed);
         }
@@ -512,7 +521,7 @@ impl DocumentCore {
         if width <= 0.0 || height <= 0.0 {
             return Ok(());
         }
-        let _e = self.begin_forward("Resize Canvas", &[]);
+        let _e = self.begin_forward("Resize Canvas");
         self.doc_size = Some((width, height));
         // A resize can strand the selection outside the new bounds.
         self.set_engine_selection(None);

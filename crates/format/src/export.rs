@@ -7,19 +7,11 @@ use std::io::Cursor;
 // zero-copy readout. Two-step (dimensions first) lets the caller apply its own
 // max-dimension guard BEFORE allocating pixel memory.
 
-/// Header-only dimension probe. Errors on invalid/truncated PNG.
-/// Errors are `String`.
+/// Header-only dimension probe via PNG signature and IHDR CRC; performs no decompression.
 pub fn png_dimensions(png_bytes: &[u8]) -> Result<DecodedImageMeta, String> {
-    let reader = image::ImageReader::new(Cursor::new(png_bytes))
-        .with_guessed_format()
-        .map_err(|e| format!("PNG read failed: {}", e))?;
-    let dims = reader
-        .into_dimensions()
-        .map_err(|e| format!("PNG header parse failed: {}", e))?;
-    Ok(DecodedImageMeta {
-        width: dims.0,
-        height: dims.1,
-    })
+    let (width, height) = png_ihdr_dimensions(png_bytes)
+        .ok_or_else(|| "PNG header parse failed: invalid PNG header".to_string())?;
+    Ok(DecodedImageMeta { width, height })
 }
 
 pub struct DecodedImageMeta {
@@ -61,21 +53,48 @@ fn png_ihdr_dimensions(png_bytes: &[u8]) -> Option<(u32, u32)> {
     (width != 0 && height != 0).then_some((width, height))
 }
 
-/// Full decode of `png_bytes` into `dst` (must be >= width*height*4). Returns
-/// the decoded dimensions. Out-parameter shape keeps buffer ownership with the
-/// caller.
+fn png_decode_max_alloc(dst_len: usize, png_len: usize) -> Result<u64, String> {
+    let budget = dst_len
+        .checked_add(png_len)
+        .ok_or_else(|| "PNG decode allocation limit too large".to_string())?;
+    u64::try_from(budget).map_err(|_| "PNG decode allocation limit too large".to_string())
+}
+
+/// Full bounded decode of `png_bytes` into `dst` (must be >= width*height*4).
 pub fn decode_png_into(png_bytes: &[u8], dst: &mut [u8]) -> Result<DecodedImageMeta, String> {
-    if let Some((width, height)) = png_ihdr_dimensions(png_bytes) {
-        let need = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or_else(|| "PNG dimensions too large".to_string())?;
-        if dst.len() < need {
-            return Err(format!("buffer too small: {} < {}", dst.len(), need));
-        }
+    let (ihdr_width, ihdr_height) = png_ihdr_dimensions(png_bytes)
+        .ok_or_else(|| "PNG decode failed: invalid PNG header".to_string())?;
+    let need = (ihdr_width as usize)
+        .checked_mul(ihdr_height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| "PNG dimensions too large".to_string())?;
+    if dst.len() < need {
+        return Err(format!("buffer too small: {} < {}", dst.len(), need));
     }
 
-    let img = image::load_from_memory_with_format(png_bytes, image::ImageFormat::Png)
+    let destination_limit =
+        u64::try_from(dst.len()).map_err(|_| "destination buffer too large".to_string())?;
+    let max_alloc = png_decode_max_alloc(dst.len(), png_bytes.len())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(ihdr_width);
+    limits.max_image_height = Some(ihdr_height);
+    limits.max_alloc = Some(max_alloc);
+
+    let mut reader =
+        image::ImageReader::with_format(Cursor::new(png_bytes), image::ImageFormat::Png);
+    reader.limits(limits);
+    let decoder = reader
+        .into_decoder()
+        .map_err(|e| format!("PNG decode failed: {}", e))?;
+    let decoded_bytes = image::ImageDecoder::total_bytes(&decoder);
+    if decoded_bytes > destination_limit {
+        return Err(format!(
+            "PNG decoded allocation too large: {} > {}",
+            decoded_bytes, destination_limit
+        ));
+    }
+
+    let img = image::DynamicImage::from_decoder(decoder)
         .map_err(|e| format!("PNG decode failed: {}", e))?;
     let rgba = img.to_rgba8();
     let (width, height) = rgba.dimensions();

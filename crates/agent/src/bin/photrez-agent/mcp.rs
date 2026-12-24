@@ -33,6 +33,7 @@ pub(super) struct AgentServer {
     read_roots: Arc<Vec<PathBuf>>,
     read_dirs: Arc<Vec<Dir>>,
     write_roots: Arc<Vec<PathBuf>>,
+    pinned_write_dirs: Arc<Vec<(PathBuf, Arc<Dir>)>>,
     allow_destructive: bool,
 }
 
@@ -137,9 +138,21 @@ impl ServerHandler for AgentServer {
             let tool = name.to_owned();
             let read_roots = self.read_roots.clone();
             let write_roots = self.write_roots.clone();
+            let pinned_write_dirs = self.pinned_write_dirs.clone();
             let allow_destructive = self.allow_destructive;
             let fields = fields.clone();
             let value = tokio::task::spawn_blocking(move || {
+                for (root, dir) in pinned_write_dirs.iter() {
+                    if !root_still_names(root, dir) {
+                        return json!({
+                            "ok": false,
+                            "error": {
+                                "code": "root_changed",
+                                "message": "a configured write root no longer names the directory opened at startup; restart the agent",
+                            }
+                        });
+                    }
+                }
                 destructive::execute(&tool, &fields, allow_destructive, &read_roots, &write_roots)
             })
             .await
@@ -287,12 +300,18 @@ pub(super) fn run_mcp(
                 .map_err(|error| format!("cannot open read root {error}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let pinned_write_dirs = if allow_destructive {
+        destructive::pin_write_roots(&write_roots)?
+    } else {
+        Vec::new()
+    };
     runtime.block_on(async {
         let server = AgentServer {
             agent: Arc::new(agent),
             read_roots: Arc::new(read_roots),
             read_dirs: Arc::new(read_dirs),
             write_roots: Arc::new(write_roots),
+            pinned_write_dirs: Arc::new(pinned_write_dirs),
             allow_destructive,
         }
         .serve(stdio())

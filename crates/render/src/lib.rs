@@ -21,6 +21,7 @@ pub use input::{RenderInput, RenderLayerPixels, RenderLayerRegion, RenderLayerTi
 pub use text::reset_font_cache_for_test;
 pub use text::{
     MAX_GLYPH_FONT_PX, TextLineMetrics, available_font_families, layout_text, layout_text_scaled,
+    measure_text_bounds,
 };
 
 /// Rasterize one text layer for the editor's live typing preview.

@@ -7,8 +7,8 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 use serde_json::Value;
 
-use super::QUARANTINE_DIR;
 use super::error::{error, pre_stage_failed};
+use super::{QUARANTINE_DIR, TOKEN_DIR};
 pub(super) static ROOT_HANDLES: OnceLock<Mutex<HashMap<PathBuf, Arc<Dir>>>> = OnceLock::new();
 
 pub(super) fn root_handles() -> &'static Mutex<HashMap<PathBuf, Arc<Dir>>> {
@@ -26,11 +26,24 @@ pub(super) fn trusted_root_dir(root: &Path) -> Result<Arc<Dir>, Value> {
     }
     let opened = Dir::open_ambient_dir(root, ambient_authority())
         .map_err(|cause| pre_stage_failed(format!("cannot open write root: {cause}")))?;
-    let handle = Arc::new(opened);
+    let dir = Arc::new(opened);
     let mut handles = root_handles()
         .lock()
         .map_err(|_| error("internal", "root handle cache was poisoned".to_owned()))?;
-    Ok(handles.entry(root.to_owned()).or_insert(handle).clone())
+    Ok(handles.entry(root.to_owned()).or_insert(dir).clone())
+}
+
+/// Pin canonical write-root handles at startup so destructive MCP calls never lazily open swapped paths.
+pub(crate) fn pin_write_roots(write_roots: &[PathBuf]) -> Result<Vec<(PathBuf, Arc<Dir>)>, String> {
+    let mut pinned = Vec::with_capacity(write_roots.len());
+    for root in write_roots {
+        let canonical = fs::canonicalize(root)
+            .map_err(|err| format!("cannot canonicalize write root {}: {err}", root.display()))?;
+        let dir = trusted_root_dir(&canonical)
+            .map_err(|err| format!("cannot pin write root {}: {err}", root.display()))?;
+        pinned.push((canonical, dir));
+    }
+    Ok(pinned)
 }
 pub(super) fn inside(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| path.starts_with(root))
@@ -125,6 +138,49 @@ pub(super) fn quarantine_root_for(path: &Path, roots: &[PathBuf]) -> Result<Path
     Ok(select_write_root(path, roots)?.join(QUARANTINE_DIR))
 }
 
+fn component_eq(left: std::path::Component<'_>, right: std::path::Component<'_>) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        left.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
+fn component_name_matches(name: &std::ffi::OsStr, expected: &str) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        name.to_string_lossy().eq_ignore_ascii_case(expected)
+    } else {
+        name == std::ffi::OsStr::new(expected)
+    }
+}
+
+pub(super) fn is_under_reserved_dir(root: &Path, path: &Path) -> bool {
+    let mut path_parts = path.components();
+    for root_part in root.components() {
+        match path_parts.next() {
+            Some(part) if component_eq(part, root_part) => {}
+            _ => return false,
+        }
+    }
+    matches!(
+        path_parts.next(),
+        Some(std::path::Component::Normal(name))
+            if component_name_matches(name, QUARANTINE_DIR)
+                || component_name_matches(name, TOKEN_DIR)
+    )
+}
+
+fn is_reserved_relative(relative: &Path) -> bool {
+    matches!(
+        relative.components().next(),
+        Some(std::path::Component::Normal(name))
+            if component_name_matches(name, QUARANTINE_DIR)
+                || component_name_matches(name, TOKEN_DIR)
+    )
+}
+
 /// Open a capability restricted to the authorized write root. Every later
 /// filesystem call uses a path relative to this handle, so a symlink cannot
 /// redirect a write outside the root.
@@ -132,18 +188,15 @@ pub(super) fn root_dir_for(
     path: &Path,
     roots: &[PathBuf],
 ) -> Result<(Arc<Dir>, PathBuf, PathBuf), Value> {
-    // Exclude quarantine subtrees of every configured root before the
-    // deepest root wins: a root configured inside another root's
-    // quarantine would otherwise reframe a recovery file as ordinary.
+    // Exclude quarantine and token subtrees of every configured root before the deepest root wins.
     for root in roots {
-        if let Ok(canonical) = fs::canonicalize(root) {
-            let quarantine = canonical.join(QUARANTINE_DIR);
-            if path.starts_with(&quarantine) {
-                return Err(error(
-                    "invalid_input",
-                    "quarantine files cannot be destructive targets".to_owned(),
-                ));
-            }
+        if let Ok(canonical) = fs::canonicalize(root)
+            && is_under_reserved_dir(&canonical, path)
+        {
+            return Err(error(
+                "invalid_input",
+                "quarantine and token files cannot be destructive targets".to_owned(),
+            ));
         }
     }
     let root = write_root_for(path, roots)?;
@@ -159,12 +212,97 @@ pub(super) fn root_dir_for(
             "path is a root directory".to_owned(),
         ));
     }
-    if relative.starts_with(Path::new(QUARANTINE_DIR)) {
+    if is_reserved_relative(relative) {
         return Err(error(
             "invalid_input",
-            "quarantine files cannot be destructive targets".to_owned(),
+            "quarantine and token files cannot be destructive targets".to_owned(),
         ));
     }
     let dir = trusted_root_dir(&root)?;
     Ok((dir, root, relative.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_under_reserved_dir, root_dir_for};
+    use crate::destructive::execute;
+    use crate::destructive::{QUARANTINE_DIR, TOKEN_DIR};
+    use serde_json::{Map, Value, json};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp_root(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "photrez-reserved-dir-{label}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp root created");
+        fs::canonicalize(&dir).expect("temp root canonicalizes")
+    }
+
+    #[test]
+    fn token_and_quarantine_dirs_are_rejected_for_destructive_operations() {
+        let root = temp_root("ops");
+        let roots = vec![root.clone()];
+        let source = root.join("source.ptz");
+        fs::write(&source, b"payload").expect("source created");
+
+        // Prepare a real token so `.photrez-tokens/token-*.json` exists on disk.
+        let mut prepare_fields = Map::new();
+        prepare_fields.insert("operation".to_owned(), json!("delete_file"));
+        prepare_fields.insert("path".to_owned(), json!(source.to_string_lossy()));
+        let prepared = execute("prepare_destructive", &prepare_fields, true, &roots, &roots);
+        let token = prepared["result"]["confirmation_token"]
+            .as_str()
+            .expect("confirmation token issued");
+        let token_file = root.join(TOKEN_DIR).join(format!("token-{token}.json"));
+        assert!(token_file.is_file(), "token record exists");
+
+        let candidates = [
+            token_file.clone(),
+            root.join(".PHOTREZ-TOKENS")
+                .join(format!("token-{token}.json")),
+            root.join(QUARANTINE_DIR).join("entry.bin"),
+            root.join(".PHOTREZ-QUARANTINE").join("entry.bin"),
+        ];
+        for candidate in &candidates {
+            if cfg!(any(windows, target_os = "macos"))
+                || candidate == &token_file
+                || candidate == &root.join(QUARANTINE_DIR).join("entry.bin")
+            {
+                assert!(
+                    is_under_reserved_dir(&root, candidate),
+                    "reserved path must be detected: {}",
+                    candidate.display()
+                );
+                assert!(
+                    root_dir_for(candidate, &roots).is_err(),
+                    "root_dir_for must reject reserved path: {}",
+                    candidate.display()
+                );
+                for op in ["delete_file", "overwrite_file"] {
+                    let mut fields = Map::new();
+                    fields.insert("operation".to_owned(), Value::from(op));
+                    fields.insert("path".to_owned(), json!(candidate.to_string_lossy()));
+                    let res = execute("prepare_destructive", &fields, true, &roots, &roots);
+                    assert_eq!(res["ok"], json!(false), "{op} on {}", candidate.display());
+                    assert_eq!(res["error"]["code"], json!("invalid_input"));
+                }
+                let mut del = Map::new();
+                del.insert("path".to_owned(), json!(candidate.to_string_lossy()));
+                del.insert("confirmation_token".to_owned(), json!(token));
+                let res = execute("delete_file", &del, true, &roots, &roots);
+                assert_eq!(res["ok"], json!(false));
+
+                let mut ov = Map::new();
+                ov.insert("source".to_owned(), json!(source.to_string_lossy()));
+                ov.insert("path".to_owned(), json!(candidate.to_string_lossy()));
+                ov.insert("confirmation_token".to_owned(), json!(token));
+                let res = execute("overwrite_file", &ov, true, &roots, &roots);
+                assert_eq!(res["ok"], json!(false));
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -21,7 +21,12 @@ fn observable_layer_state(r: &Document, layer_id: &str) -> ObservableLayerState 
         let mut affected: Vec<String> = h
             .entries
             .iter()
-            .flat_map(|e| e.affected_layer_ids.iter().cloned())
+            .filter_map(|e| match &e.payload {
+                crate::engine::history::EntryPayload::Pixel { layer_id, .. } => {
+                    Some(layer_id.clone())
+                }
+                crate::engine::history::EntryPayload::Native { .. } => None,
+            })
             .collect();
         affected.sort();
         affected.dedup();
@@ -77,7 +82,7 @@ fn invalid_layer_resize_returns_error_without_mutation() {
         (3, 2, "pixel buffer size mismatch"),
     ] {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            r.resize_layer("layer", width, height, Vec::new())
+            r.add_layer("layer", width, height, Vec::new())
         }));
         assert!(
             matches!(result, Ok(Err(ref error)) if error == expected_error),
@@ -163,4 +168,153 @@ fn write_region_rejects_rgba_length_overflow_without_mutation() {
     }));
     assert!(matches!(result, Ok(None)));
     assert_eq!(observable_layer_state(&r, "layer"), before);
+}
+
+#[test]
+fn apply_command_rejects_mismatched_pixel_bakes_without_mutation() {
+    use crate::document::content::{BasicAdjustment, LayerType, ShapeParams};
+    use crate::wire::command::{Command, RasterizePixels};
+
+    let mut doc = reg();
+    doc.apply_command((
+        Command::AddLayer {
+            id: "r1".to_string(),
+            name: "Raster".to_string(),
+            width: 2.0,
+            height: 2.0,
+            index: 0,
+            x: None,
+            y: None,
+            layer_type: Some(LayerType::Raster),
+            shape_params: None,
+            text_data: None,
+        },
+        None,
+    ))
+    .unwrap();
+    doc.add_layer("r1", 2, 2, vec![10; 16]).unwrap();
+    doc.apply_command((
+        Command::SetAdjustment {
+            id: "r1".to_string(),
+            adjustment: Some(BasicAdjustment {
+                brightness: 10.0,
+                contrast: 0.0,
+                saturation: 0.0,
+            }),
+        },
+        None,
+    ))
+    .unwrap();
+
+    let shape = ShapeParams {
+        width: 4.0,
+        height: 4.0,
+        ..ShapeParams::default()
+    };
+    doc.apply_command((
+        Command::AddLayer {
+            id: "s1".to_string(),
+            name: "Shape".to_string(),
+            width: 4.0,
+            height: 4.0,
+            index: 1,
+            x: None,
+            y: None,
+            layer_type: Some(LayerType::Shape),
+            shape_params: Some(shape),
+            text_data: None,
+        },
+        None,
+    ))
+    .unwrap();
+    doc.apply_command((
+        Command::SetAdjustment {
+            id: "s1".to_string(),
+            adjustment: Some(BasicAdjustment {
+                brightness: 10.0,
+                contrast: 0.0,
+                saturation: 0.0,
+            }),
+        },
+        None,
+    ))
+    .unwrap();
+
+    let before_version = doc.history_version();
+    let before_cursor = doc.history_cursor();
+    let before_r1 = observable_layer_state(&doc, "r1");
+
+    // Wrong dimensions for raster adjustment bake.
+    let err = doc
+        .apply_command((
+            Command::ApplyBasicAdjustment {
+                id: "r1".to_string(),
+                pixels: Some(RasterizePixels {
+                    width: 3.0,
+                    height: 2.0,
+                    rgba: vec![20; 24],
+                }),
+            },
+            None,
+        ))
+        .expect_err("mismatched adjustment dimensions must reject");
+    assert_eq!(err.code, "E_INVALID");
+
+    // Non-raster layer adjustment bake.
+    let err = doc
+        .apply_command((
+            Command::ApplyBasicAdjustment {
+                id: "s1".to_string(),
+                pixels: Some(RasterizePixels {
+                    width: 4.0,
+                    height: 4.0,
+                    rgba: vec![20; 64],
+                }),
+            },
+            None,
+        ))
+        .expect_err("non-raster adjustment bake must reject");
+    assert_eq!(err.code, "E_INVALID");
+
+    // Fractional ApplyCrop with fill_background.
+    let err = doc
+        .apply_command((
+            Command::ApplyCrop {
+                x: 0.0,
+                y: 0.0,
+                width: 2.5,
+                height: 2.0,
+                rotation: None,
+                target_width: None,
+                target_height: None,
+                delete_cropped_pixels: false,
+                fill_background: Some([255, 255, 255, 255]),
+            },
+            None,
+        ))
+        .expect_err("fractional ApplyCrop with fill_background must reject");
+    assert_eq!(err.code, "E_INVALID");
+
+    // RasterizeLayer without pixels on a parametric layer.
+    let err = doc
+        .apply_command((
+            Command::RasterizeLayer {
+                id: "s1".to_string(),
+                pixels: None,
+            },
+            None,
+        ))
+        .expect_err("RasterizeLayer without pixels must reject on Document");
+    assert_eq!(err.code, "E_INVALID");
+
+    assert_eq!(doc.history_version(), before_version);
+    assert_eq!(doc.history_cursor(), before_cursor);
+    assert_eq!(observable_layer_state(&doc, "r1"), before_r1);
+    assert!(
+        doc.history
+            .view()
+            .layers
+            .iter()
+            .any(|l| l.id == "s1" && matches!(l.layer_type, LayerType::Shape))
+    );
 }

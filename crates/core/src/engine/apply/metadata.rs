@@ -18,7 +18,7 @@ impl DocumentCore {
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
-                    let _e = self.begin_forward("Set Visible", std::slice::from_ref(&id));
+                    let _e = self.begin_forward("Set Visible");
                     layer.visible = visible;
                     self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
@@ -28,7 +28,7 @@ impl DocumentCore {
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
-                    let _e = self.begin_forward("Set Lock", std::slice::from_ref(&id));
+                    let _e = self.begin_forward("Set Lock");
                     match kind {
                         LockKind::Base => layer.locked = locked,
                         LockKind::Transparency => {
@@ -45,7 +45,7 @@ impl DocumentCore {
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
-                    let _e = self.begin_forward("Rename", std::slice::from_ref(&id));
+                    let _e = self.begin_forward("Rename");
                     layer.name = name;
                     if layer.is_background == Some(true) {
                         // Explicit false, not None: a background that is renamed
@@ -85,7 +85,7 @@ impl DocumentCore {
                     let Some(layer) = self.layers.get(pos).cloned() else {
                         return Ok(());
                     };
-                    let _e = self.begin_forward("Reorder", std::slice::from_ref(&id));
+                    let _e = self.begin_forward("Reorder");
                     let removed = self.layers.removed(pos);
                     let clamped = to.min(removed.0.len());
                     self.layers = removed.insert_at(layer, clamped);
@@ -108,12 +108,32 @@ impl DocumentCore {
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
-                    let _e = self.begin_forward("Set Background Flag", std::slice::from_ref(&id));
-                    // Marking a layer as Background sets the flag and locks position/rotation.
+                    if layer.layer_type != LayerType::Raster {
+                        return Err(ProtocolError {
+                            code: "E_INVALID".to_string(),
+                            message: "only a raster layer can be marked as Background".to_string(),
+                        });
+                    }
+                    let _e = self.begin_forward("Set Background Flag");
+                    for idx in 0..self.layers.0.len() {
+                        if idx == pos {
+                            continue;
+                        }
+                        if let Some(mut other) = self.layers.get(idx).cloned()
+                            && other.is_background == Some(true)
+                        {
+                            other.is_background = Some(false);
+                            other.lock_position = Some(false);
+                            other.lock_rotation = Some(false);
+                            self.layers = self.layers.replaced(idx, other);
+                        }
+                    }
+                    // Marking a layer as Background sets the flag, locks position/rotation, and pins it to the bottom.
                     layer.is_background = Some(true);
                     layer.lock_position = Some(true);
                     layer.lock_rotation = Some(true);
-                    self.layers = self.layers.replaced(pos, layer);
+                    let without = self.layers.removed(pos);
+                    self.layers = without.insert_at(layer, without.0.len());
                     self.finish_forward(_e);
                 }
             }
@@ -121,7 +141,7 @@ impl DocumentCore {
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
-                    let _e = self.begin_forward("Set Blend Mode", std::slice::from_ref(&id));
+                    let _e = self.begin_forward("Set Blend Mode");
                     layer.blend_mode = mode;
                     self.layers = self.layers.replaced(pos, layer);
                     self.finish_forward(_e);
@@ -146,17 +166,25 @@ impl DocumentCore {
                 // the seed check would refuse the document on reopen.
                 if let Some(data) = &text_data
                     && !data.content.is_empty()
-                    && (data.font_size as f32) > crate::render::MAX_GLYPH_FONT_PX
                 {
-                    return Err(ProtocolError {
-                        code: "E_INVALID".to_string(),
-                        message: "text font_size exceeds the renderer glyph limit".to_string(),
-                    });
+                    let font_px = data.font_size as f32;
+                    if !data.font_size.is_finite()
+                        || !font_px.is_finite()
+                        || font_px <= 0.0
+                        || font_px > crate::render::MAX_GLYPH_FONT_PX
+                    {
+                        return Err(ProtocolError {
+                            code: "E_INVALID".to_string(),
+                            message:
+                                "text font_size must be finite and within the renderer glyph limit"
+                                    .to_string(),
+                        });
+                    }
                 }
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
-                    let _e = self.begin_forward("Set Layer Params", std::slice::from_ref(&id));
+                    let _e = self.begin_forward("Set Layer Params");
                     if let Some(p) = shape_params {
                         layer.shape_params = Some(p);
                     }
@@ -181,10 +209,28 @@ impl DocumentCore {
                 text_data,
                 transform,
             } => {
-                if (text_data.font_size as f32) > crate::render::MAX_GLYPH_FONT_PX {
+                if !transform.x.is_finite()
+                    || !transform.y.is_finite()
+                    || !transform.scale_x.is_finite()
+                    || !transform.scale_y.is_finite()
+                    || !transform.rotation.is_finite()
+                {
                     return Err(ProtocolError {
                         code: "E_INVALID".to_string(),
-                        message: "text font_size exceeds the renderer glyph limit".to_string(),
+                        message: "SetTextGeometry transform values must be finite".to_string(),
+                    });
+                }
+                let font_px = text_data.font_size as f32;
+                if !text_data.font_size.is_finite()
+                    || !font_px.is_finite()
+                    || font_px <= 0.0
+                    || font_px > crate::render::MAX_GLYPH_FONT_PX
+                {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message:
+                            "text font_size must be finite and within the renderer glyph limit"
+                                .to_string(),
                     });
                 }
                 if let Some(pos) = self.layers.position_by_id(&id)
@@ -197,7 +243,7 @@ impl DocumentCore {
                             message: format!("SetTextGeometry on {id}: {reason}"),
                         });
                     }
-                    let _e = self.begin_forward("Set Text Geometry", std::slice::from_ref(&id));
+                    let _e = self.begin_forward("Set Text Geometry");
                     layer.text_data = Some(text_data);
                     layer.transform.x = transform.x;
                     layer.transform.y = transform.y;
@@ -215,12 +261,22 @@ impl DocumentCore {
                 }
             }
             Command::SetAdjustment { id, adjustment } => {
+                if let Some(adj) = &adjustment
+                    && (!adj.brightness.is_finite()
+                        || !adj.contrast.is_finite()
+                        || !adj.saturation.is_finite())
+                {
+                    return Err(ProtocolError {
+                        code: "E_INVALID".to_string(),
+                        message: "SetAdjustment values must be finite".to_string(),
+                    });
+                }
                 // Some sets the adjustment and derives has_adjustments from the
                 // channels; None clears it. Unknown id is a silent no-op.
                 if let Some(pos) = self.layers.position_by_id(&id)
                     && let Some(mut layer) = self.layers.get(pos).cloned()
                 {
-                    let _e = self.begin_forward("Set Adjustment", std::slice::from_ref(&id));
+                    let _e = self.begin_forward("Set Adjustment");
                     match adjustment {
                         Some(adj) => {
                             // Normalise on write; has_adjustments is exact, not

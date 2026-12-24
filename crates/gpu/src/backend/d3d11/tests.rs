@@ -13,8 +13,7 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
-    D3D11_USAGE_DEFAULT, D3D11CreateDevice,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
 };
 
 /// A real device, or a loud failure: tests that silently return would let
@@ -761,10 +760,10 @@ fn an_adjusted_below_layer_hashes_at_its_effective_lod() {
         brightness: 10.0,
         ..BasicAdjustment::NONE
     };
-    assert_eq!(
+    assert_ne!(
         backend.below_cache_key(&frame, frame.viewport, 1, 1),
         backend.below_cache_key(&frame, frame.viewport, 0, 1),
-        "an adjusted layer draws at LOD 0, so the viewport LOD must not move its key"
+        "an adjusted layer follows the viewport LOD"
     );
     frame.layers[0].desc.adjustment = BasicAdjustment::NONE;
     assert_ne!(
@@ -887,7 +886,7 @@ fn an_adjusted_layer_matches_the_reference_at_a_coarse_lod() {
 }
 
 #[test]
-fn an_adjusted_layer_samples_lod_zero() {
+fn an_adjusted_layer_follows_viewport_lod() {
     let Some((_device, mut backend)) = backend("adjusted-lod") else {
         return;
     };
@@ -910,89 +909,110 @@ fn an_adjusted_layer_samples_lod_zero() {
     let lods = source.lods.into_inner();
     assert!(!lods.is_empty(), "the layer was read");
     assert!(
-        lods.iter().all(|lod| *lod == 0),
-        "an adjusted layer stays at LOD 0: {lods:?}"
+        lods.iter().all(|lod| *lod == 1),
+        "an adjusted layer follows the viewport LOD: {lods:?}"
     );
-}
-
-/// A gradient input texture for the colour pass.
-fn gradient_texture(device: &ID3D11Device, width: u32, height: u32) -> (ID3D11Texture2D, Vec<u8>) {
-    let mut pixels = vec![0u8; (width * height * 4) as usize];
-    for (index, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        *px = [index as u8 * 2, 255 - index as u8, index as u8, 200];
-    }
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let data = D3D11_SUBRESOURCE_DATA {
-        pSysMem: pixels.as_ptr() as *const c_void,
-        SysMemPitch: width * 4,
-        SysMemSlicePitch: width * height * 4,
-    };
-    let mut input = None;
-    unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut input)) }.expect("input");
-    (input.expect("input"), pixels)
-}
-
-/// The identity and inversion LUTs through whichever colour shader is bound.
-fn color_adjust_parity(device: &ID3D11Device, backend: &mut GpuBackend) {
-    let width = 16u32;
-    let height = 8u32;
-    let (input, pixels) = gradient_texture(device, width, height);
-
-    let mut identity = [0u8; 1024];
-    for (index, entry) in identity.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        *entry = [index as u8, index as u8, index as u8, 255];
-    }
-    let (output, _view) = backend
-        .run_color_adjust(&input, width, height, &identity)
-        .expect("color pass");
-    assert_eq!(
-        read_texture(device, &backend.context, &output, width, height).expect("readback"),
-        pixels,
-        "identity LUT"
-    );
-
-    let mut invert = [0u8; 1024];
-    for (index, entry) in invert.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let value = 255 - index as u8;
-        *entry = [value, value, value, 255];
-    }
-    let (output, _view) = backend
-        .run_color_adjust(&input, width, height, &invert)
-        .expect("color pass");
-    let read = read_texture(device, &backend.context, &output, width, height).expect("readback");
-    for (got, source) in read
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(pixels.as_chunks::<4>().0)
-    {
-        assert_eq!(got[0], 255 - source[0]);
-        assert_eq!(got[1], 255 - source[1]);
-        assert_eq!(got[2], 255 - source[2]);
-        assert_eq!(got[3], source[3]);
-    }
 }
 
 #[test]
-fn the_color_adjust_pass_applies_a_lookup_table() {
-    let Some((device, mut backend)) = backend("color") else {
+fn an_adjusted_eight_k_layer_at_fit_zoom_fits_a_512_slice_pool() {
+    let Some((_device, mut backend)) = backend("adjusted-8k-fit") else {
         return;
     };
-    color_adjust_parity(&device, &mut backend);
+    backend.pool = TilePool::new(512);
+    let mut source = BenchSource::new(1);
+    source.layers[0].adjustment = BasicAdjustment {
+        brightness: 20.0,
+        contrast: 15.0,
+        saturation: -5.0,
+    };
+    let viewport = bench_viewport(true);
+    assert_eq!(crate::lod::select_lod(viewport.scale()), 3);
+    backend
+        .compose(&source, viewport, None)
+        .expect("8K adjusted fit layer fits inside 512 slices");
+    assert!(backend.stats().tiles_resident <= 16);
+}
+
+#[test]
+fn a_layer_exceeding_max_tiles_is_refused() {
+    let Some((_device, mut backend)) = backend("max-tiles") else {
+        return;
+    };
+    let mut frame = TestFrame::new(viewport());
+    frame.layers.push(crate::frame::tests::TestLayer {
+        desc: layer(MAX_TILES * 256 + 1, 16, BlendMode::Normal, 255),
+        tiles: Vec::new(),
+    });
+    let err = backend
+        .compose(&frame, frame.viewport, None)
+        .err()
+        .expect("oversized layer must be refused");
+    assert!(
+        matches!(err, GpuError::TextureTooLarge { .. }),
+        "unexpected error: {err}"
+    );
+    assert!(
+        crate::shader_asm::composite_hlsl().contains("tile.x >= 64u || tile.y >= 64u"),
+        "shader bounds guard missing"
+    );
+}
+
+#[test]
+fn compose_restores_the_prior_rasterizer_state() {
+    let Some((device, mut backend)) = backend("restore-rs") else {
+        return;
+    };
+    let desc = D3D11_RASTERIZER_DESC {
+        FillMode: D3D11_FILL_SOLID,
+        CullMode: D3D11_CULL_NONE,
+        FrontCounterClockwise: windows::core::BOOL(0),
+        DepthBias: 0,
+        DepthBiasClamp: 0.0,
+        SlopeScaledDepthBias: 0.0,
+        DepthClipEnable: windows::core::BOOL(1),
+        ScissorEnable: windows::core::BOOL(0),
+        MultisampleEnable: windows::core::BOOL(1),
+        AntialiasedLineEnable: windows::core::BOOL(0),
+    };
+    let mut host_rs = None;
+    unsafe { device.CreateRasterizerState(&desc, Some(&mut host_rs)) }.expect("host rs");
+    let host_rs = host_rs.expect("host rs");
+    unsafe {
+        backend.context.RSSetState(&host_rs);
+    }
+    let frame = two_layer_frame(BlendMode::Normal);
+    let _ = backend
+        .compose(&frame, frame.viewport, None)
+        .expect("compose");
+    let after_rs = unsafe { backend.context.RSGetState() }.ok();
+    assert_eq!(after_rs.as_ref(), Some(&host_rs));
+}
+
+#[test]
+fn below_cache_reuses_texture_across_viewport_misses() {
+    let Some((_device, mut backend)) = backend("below-reuse") else {
+        return;
+    };
+    let mut frame = two_layer_frame(BlendMode::Normal);
+    let _ = compose_and_read(&mut backend, &frame, Some(1));
+    let first_ptr = backend
+        .below
+        .as_ref()
+        .expect("below cache stored")
+        .texture
+        .as_raw();
+    frame.viewport.page_x += 12.0;
+    let (_, stats) = compose_and_read(&mut backend, &frame, Some(1));
+    assert!(!stats.below_cache_hit);
+    assert!(stats.below_cache_stored);
+    let second_ptr = backend
+        .below
+        .as_ref()
+        .expect("below cache reused")
+        .texture
+        .as_raw();
+    assert_eq!(first_ptr, second_ptr);
 }
 
 /// A synthetic 8K source for the submit benchmark: one shared tile per mip
@@ -1179,8 +1199,6 @@ fn the_ps_4_1_profile_matches_the_reference() {
     let composite =
         compile_shader(Kernel::CompositeTile, "ps_4_1", &cache).expect("composite ps_4_1");
     backend.composite_shader = create_pixel_shader(&device, &composite).expect("composite shader");
-    let color = compile_shader(Kernel::ColorAdjust, "ps_4_1", &cache).expect("color ps_4_1");
-    backend.color_shader = create_pixel_shader(&device, &color).expect("color shader");
 
     for mode in BlendMode::ALL {
         let frame = two_layer_frame(mode);
@@ -1230,6 +1248,4 @@ fn the_ps_4_1_profile_matches_the_reference() {
         &gpu,
         &reference::render(&transformed, transformed.viewport),
     );
-
-    color_adjust_parity(&device, &mut backend);
 }

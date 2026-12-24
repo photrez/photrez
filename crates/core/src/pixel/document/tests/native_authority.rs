@@ -2,8 +2,9 @@
 //! serves the AUTHORITY methods through the real `Document`.
 
 use super::tile;
+use crate::engine::DocumentCore;
 use crate::pixel::Document;
-use crate::protocol::{Command, CommandResult, DocumentCore, DocumentVersion, HistoryQuery};
+use crate::protocol::{Command, CommandResult, DocumentVersion, HistoryQuery};
 
 fn envelope(cmd: Command) -> (Command, Option<DocumentVersion>) {
     (cmd, None)

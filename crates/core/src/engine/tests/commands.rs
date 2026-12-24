@@ -184,6 +184,65 @@ fn set_background_flag_sets_flag_and_locks_position_rotation() {
 }
 
 #[test]
+fn set_background_flag_rejects_non_raster_demotes_prior_and_pins_to_bottom() {
+    let mut e = engine();
+    e.apply(env(Command::AddLayer {
+        id: "S1".into(),
+        name: "Shape".into(),
+        width: 10.0,
+        height: 10.0,
+        index: 0,
+        x: None,
+        y: None,
+        layer_type: Some(LayerType::Shape),
+        shape_params: Some(shape_params()),
+        text_data: None,
+    }))
+    .unwrap();
+    let err = e
+        .apply(env(Command::SetBackgroundFlag { id: "S1".into() }))
+        .unwrap_err();
+    assert_eq!(err.code, "E_INVALID");
+
+    e.apply(env(Command::AddLayer {
+        id: "L2".into(),
+        name: "Raster 2".into(),
+        width: 10.0,
+        height: 10.0,
+        index: 0,
+        x: None,
+        y: None,
+        layer_type: Some(LayerType::Raster),
+        shape_params: None,
+        text_data: None,
+    }))
+    .unwrap();
+    e.apply(env(Command::SetBackgroundFlag { id: "L1".into() }))
+        .unwrap();
+    assert_eq!(
+        e.view().layers.last().unwrap().id,
+        "L1",
+        "first Background pinned to bottom"
+    );
+
+    e.apply(env(Command::SetBackgroundFlag { id: "L2".into() }))
+        .unwrap();
+    let l1 = find(&e, "L1");
+    let l2 = find(&e, "L2");
+    assert_eq!(l1.is_background, Some(false));
+    assert_eq!(l1.lock_position, Some(false));
+    assert_eq!(l1.lock_rotation, Some(false));
+    assert_eq!(l2.is_background, Some(true));
+    assert_eq!(l2.lock_position, Some(true));
+    assert_eq!(l2.lock_rotation, Some(true));
+    assert_eq!(
+        e.view().layers.last().unwrap().id,
+        "L2",
+        "new Background pinned to bottom"
+    );
+}
+
+#[test]
 fn rename_converts_the_background_layer_to_a_normal_layer() {
     let mut e = engine();
     e.apply(env(Command::SetBackgroundFlag { id: "L1".into() }))
