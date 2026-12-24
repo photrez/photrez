@@ -5,12 +5,14 @@ pub mod ptz;
 // stream, command dispatch, the structural and canvas command families, the
 // structural-sharing layer set, and the document snapshot DTO. Public so its
 // engine types reach the facade.
-pub mod engine;
+pub(crate) mod engine;
 // The document model, owned by `photrez-document` and re-exported so callers keep
 // one entry point.
 pub mod document;
 // Crop preflight shared by the headless adapter and the editor bridge.
 pub mod crop_limits;
+// Pure-Rust HMAC-SHA256 challenge proof shared by the bridge server and client.
+pub mod bridge_auth;
 // Resource limits the engine and the headless storage path both enforce.
 pub mod limits;
 // The refusal shape shared by the headless adapter and the editor bridge.

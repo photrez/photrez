@@ -16,8 +16,9 @@
 use crate::document::content::{
     BasicAdjustment, BlendMode, LayerType, PtzDocumentContent, PtzLayer, Transform2D,
 };
+use crate::engine::history::EntryPayload;
 use crate::pixel::*;
-use crate::protocol::{Command, CommandResult, DocumentVersion, PayloadKind};
+use crate::protocol::{Command, CommandResult, DocumentVersion};
 
 // Ids the fixture content carries.
 const BAKE_DOC: &str = "composition_bake_doc_9f3a";
@@ -112,8 +113,14 @@ fn adjustment_bake_composition_is_two_engine_entries_and_round_trips() {
     // Engine stream must be exactly [Pixel, Native] in order.
     let q = reg.history.history_query();
     assert_eq!(q.entries.len(), 2, "two entries");
-    assert_eq!(q.entries[0].payload_kind, Some(PayloadKind::Pixel));
-    assert_eq!(q.entries[1].payload_kind, Some(PayloadKind::Metadata));
+    assert!(matches!(
+        reg.history.entries[0].payload,
+        EntryPayload::Pixel { .. }
+    ));
+    assert!(matches!(
+        reg.history.entries[1].payload,
+        EntryPayload::Native { .. }
+    ));
     assert_eq!(q.entries[0].label, "pixel");
     assert_eq!(q.entries[1].label, "Set Adjustment");
     assert_eq!(q.cursor, 2);

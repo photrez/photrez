@@ -16,6 +16,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 serde.workspace = true
-# `float_roundtrip` keeps the f64 text spelling stable, which the `.ptz` writer
-# golden depends on. Match `photrez-core`.
+
+[dev-dependencies]
+# `float_roundtrip` keeps the f64 text spelling stable for `.ptz` golden tests.
 serde_json = { workspace = true, features = ["float_roundtrip"] }

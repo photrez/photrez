@@ -346,7 +346,7 @@ fn canonical_layer_carries_every_persisted_field() {
 fn document_view_is_copy_and_round_trips_to_content() {
     use std::sync::Arc;
 
-    let content = PtzDocumentContent::from_ptz_document_json(
+    let content: PtzDocumentContent = serde_json::from_str(
         r#"{"id":"doc","name":"Doc","width":12,"height":8,"layers":[{"id":"L1","name":"A","type":"raster","visible":true,"opacity":1.0,"locked":false,"blendMode":"normal","transform":{"x":1,"y":2,"scaleX":1,"scaleY":1,"rotation":0,"flipH":false,"flipV":false},"width":12,"height":8}],"selection":null}"#,
     )
     .expect("content parses");

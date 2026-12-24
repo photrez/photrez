@@ -1925,7 +1925,7 @@ mod tests {
         }
         assert_eq!(document.content_snapshot().layers.len(), 200);
         assert!(validate_layer_count(&document, "test").is_ok());
-        document
+        let err = document
             .document
             .apply_command(envelope(Command::AddLayer {
                 id: "shape-199".to_owned(),
@@ -1943,11 +1943,9 @@ mod tests {
                 }),
                 text_data: None,
             }))
-            .unwrap();
-        assert_eq!(
-            validate_layer_count(&document, "test").unwrap_err().code,
-            "resource_limit"
-        );
+            .unwrap_err();
+        assert_eq!(err.code, "E_RESOURCE_LIMIT");
+        assert_eq!(document.content_snapshot().layers.len(), 200);
     }
 
     #[test]

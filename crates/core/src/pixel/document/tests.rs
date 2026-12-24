@@ -2,6 +2,7 @@
 //! exercises.
 
 use super::*;
+use crate::raster::brush::stroke_buffer::ActiveStrokeBuffer;
 use crate::raster::layer::PixelLayer;
 use crate::raster::paint::raster::{RasterDab, RasterTip};
 use crate::raster::reference::assert_byte_eq;
@@ -200,7 +201,7 @@ fn deep_history_cursor_unchanged_across_many_entries() {
 
 // -- Bug 1: overlapping strokes must composite onto canonical, not wipe --
 #[test]
-fn commit_pixels_composites_onto_canonical_overlapping() {
+fn apply_pixel_patch_composites_onto_canonical_overlapping() {
     let mut r = Document::new();
     let _ = r.add_layer("L", 4, 4, vec![255; 4 * 4 * 4]); // white 4x4
     // stroke A: 2x2 red opaque dab at (1,1) -- covers (0,0) within tile (0,0).
@@ -218,9 +219,14 @@ fn commit_pixels_composites_onto_canonical_overlapping() {
         y: 1.0,
         alpha: 1.0,
     }];
-    let _ = r
-        .commit_pixels("L", vec![0; 4 * 4 * 4], 4, 4, false, 2.0, &dab, &tip_a)
-        .unwrap();
+    let (patches_a, _) = ActiveStrokeBuffer::new(4, 4).into_patches(
+        r.get_layer("L").unwrap(),
+        &dab,
+        2.0,
+        false,
+        &tip_a,
+    );
+    let _ = r.apply_pixel_patch("L", patches_a).unwrap();
     let l = r.get_layer("L").unwrap();
     assert_eq!(l.to_row_major()[0], 255); // R
     assert_eq!(l.to_row_major()[1], 0); // G (red) at corner (0,0)
@@ -232,9 +238,14 @@ fn commit_pixels_composites_onto_canonical_overlapping() {
         height: 1,
         data: &[0u8, 0, 255, 255],
     };
-    let _ = r
-        .commit_pixels("L", vec![0; 4 * 4 * 4], 4, 4, false, 1.0, &dab, &tip_b)
-        .unwrap();
+    let (patches_b, _) = ActiveStrokeBuffer::new(4, 4).into_patches(
+        r.get_layer("L").unwrap(),
+        &dab,
+        1.0,
+        false,
+        &tip_b,
+    );
+    let _ = r.apply_pixel_patch("L", patches_b).unwrap();
     let l2 = r.get_layer("L").unwrap();
     // Bug 1 assertion: A's pixel (0,0) must SURVIVE B's tile REPLACE
     // (G stays 0 red, NOT 255 white). Old dab-on-white path would wipe it.
@@ -249,169 +260,7 @@ fn commit_pixels_composites_onto_canonical_overlapping() {
 }
 
 #[test]
-fn bounded_commit_matches_the_full_layer_pass() {
-    let n = 1024usize;
-    let base: Vec<u8> = (0..n * n * 4)
-        .map(|i| match i % 4 {
-            3 => 255,
-            channel => ((i * 37 + channel * 11) & 0xff) as u8,
-        })
-        .collect();
-    let mut tip_data = Vec::with_capacity(8 * 8 * 4);
-    for y in 0..8i32 {
-        for x in 0..8i32 {
-            let alpha = if (x - 4).pow(2) + (y - 4).pow(2) <= 12 {
-                255
-            } else {
-                0
-            };
-            tip_data.extend_from_slice(&[200, 120, 40, alpha]);
-        }
-    }
-    let tip = RasterTip {
-        width: 8,
-        height: 8,
-        data: &tip_data,
-    };
-    let dabs = vec![
-        RasterDab {
-            x: 40.0,
-            y: 40.0,
-            alpha: 1.0,
-        },
-        RasterDab {
-            x: 300.5,
-            y: 301.25,
-            alpha: 1.0,
-        },
-    ];
-    let mut full_reg = Document::new();
-    full_reg
-        .add_layer("L", n as u32, n as u32, base.clone())
-        .unwrap();
-    let mut bounded_reg = Document::new();
-    bounded_reg
-        .add_layer("L", n as u32, n as u32, base.clone())
-        .unwrap();
-
-    let full_after = full_reg
-        .compute_commit_full("L", n, n, false, 8.0, &dabs, &tip)
-        .expect("full commit computes");
-    let mut phases = CommitPhases::default();
-    let (after, _epoch, _version) = bounded_reg
-        .commit_pixels_with_phases(
-            "L",
-            Vec::new(),
-            n,
-            n,
-            false,
-            8.0,
-            &dabs,
-            &tip,
-            Some(&mut phases),
-        )
-        .expect("bounded commit lands");
-
-    assert_eq!(after, full_after, "after tiles must be identical");
-    assert!(phases.crop_w < n as u32 && phases.crop_h < n as u32);
-    assert_eq!((phases.crop_x, phases.crop_y), (0, 0));
-
-    let mut expected = base;
-    for patch in &full_after {
-        for row in 0..patch.h {
-            let src = row * patch.w * 4;
-            let dst = ((patch.y as usize + row) * n + patch.x as usize) * 4;
-            expected[dst..dst + patch.w * 4].copy_from_slice(&patch.data[src..src + patch.w * 4]);
-        }
-    }
-    assert_eq!(bounded_reg.get_layer("L").unwrap().to_row_major(), expected);
-}
-
-#[test]
-fn bounded_commit_matches_full_for_wide_large_brush_strokes() {
-    let n = 1024usize;
-    let base: Vec<u8> = (0..n * n * 4)
-        .map(|i| match i % 4 {
-            3 => 255,
-            channel => ((i / 7 + channel * 13) & 0xff) as u8,
-        })
-        .collect();
-    let tip_edge = 128usize;
-    let mut tip_data = vec![0u8; tip_edge * tip_edge * 4];
-    let centre = tip_edge as i32 / 2;
-    for y in 0..tip_edge {
-        for x in 0..tip_edge {
-            let dx = x as i32 - centre;
-            let dy = y as i32 - centre;
-            if dx * dx + dy * dy <= centre * centre {
-                let index = (y * tip_edge + x) * 4;
-                tip_data[index..index + 4].copy_from_slice(&[220, 80, 40, 255]);
-            }
-        }
-    }
-    let tip = RasterTip {
-        width: tip_edge,
-        height: tip_edge,
-        data: &tip_data,
-    };
-    // A wide stroke with a brush larger than the tip data: the full pass
-    // samples the tip's top-left quadrant, and the crop must reproduce it.
-    let dabs: Vec<RasterDab> = (0..=40)
-        .map(|i| RasterDab {
-            x: 20.0 + i as f64 * 24.0,
-            y: 620.0,
-            alpha: 1.0,
-        })
-        .collect();
-    let mut full_reg = Document::new();
-    full_reg
-        .add_layer("L", n as u32, n as u32, base.clone())
-        .unwrap();
-    let mut bounded_reg = Document::new();
-    bounded_reg
-        .add_layer("L", n as u32, n as u32, base.clone())
-        .unwrap();
-
-    let full_after = full_reg
-        .compute_commit_full("L", n, n, false, 400.0, &dabs, &tip)
-        .expect("full commit computes");
-    let (after, _epoch, _version) = bounded_reg
-        .commit_pixels("L", Vec::new(), n, n, false, 400.0, &dabs, &tip)
-        .expect("bounded commit lands");
-
-    assert_eq!(after, full_after, "after tiles must be identical");
-}
-
-#[test]
-fn commit_pixels_reinit_after_drop_is_idempotent() {
-    let mut r = Document::new();
-    let _ = r.add_layer("L", 2, 2, vec![255; 16]);
-    let tip = RasterTip {
-        width: 1,
-        height: 1,
-        data: &[10u8, 20, 30, 255],
-    };
-    let dab = vec![RasterDab {
-        x: 0.5,
-        y: 0.5,
-        alpha: 1.0,
-    }];
-    let _ = r
-        .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip)
-        .unwrap();
-    assert_eq!(r.get_layer("L").unwrap().to_row_major()[0], 10);
-    // Dropping the owner releases the store, like closing a document did.
-    r = Document::new();
-    assert!(r.get_layer("L").is_none());
-    // A fresh owner: ensure-if-absent re-inits from bytes; commit still composites.
-    let _ = r
-        .commit_pixels("L", vec![255; 16], 2, 2, false, 1.0, &dab, &tip)
-        .unwrap();
-    assert_eq!(r.get_layer("L").unwrap().to_row_major()[0], 10);
-}
-
-#[test]
-fn commit_pixels_document_owners_are_independent() {
+fn apply_pixel_patch_document_owners_are_independent() {
     let mut a = Document::new();
     let mut b = Document::new();
     let _ = a.add_layer("L", 2, 2, vec![255; 16]);
@@ -426,14 +275,24 @@ fn commit_pixels_document_owners_are_independent() {
         y: 0.5,
         alpha: 1.0,
     }];
-    let _ = a
-        .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip)
-        .unwrap();
+    let (patches_a, _) = ActiveStrokeBuffer::new(2, 2).into_patches(
+        a.get_layer("L").unwrap(),
+        &dab,
+        1.0,
+        false,
+        &tip,
+    );
+    let _ = a.apply_pixel_patch("L", patches_a).unwrap();
     // B must be unaffected (separate owner).
     assert_eq!(b.get_layer("L").unwrap().to_row_major()[0], 255);
-    let _ = b
-        .commit_pixels("L", vec![0; 16], 2, 2, false, 1.0, &dab, &tip)
-        .unwrap();
+    let (patches_b, _) = ActiveStrokeBuffer::new(2, 2).into_patches(
+        b.get_layer("L").unwrap(),
+        &dab,
+        1.0,
+        false,
+        &tip,
+    );
+    let _ = b.apply_pixel_patch("L", patches_b).unwrap();
     assert_eq!(b.get_layer("L").unwrap().to_row_major()[0], 1);
     assert_eq!(a.get_layer("L").unwrap().to_row_major()[0], 1);
 }
@@ -629,7 +488,7 @@ fn resize_invalidates_layer_undo_history_no_stale_resurrect() {
     r.write_region("L", 40, 40, 10, 10, rgba.clone()).unwrap();
     assert_eq!(r.history_cursor(), 1);
 
-    r.resize_layer("L", 100, 100, vec![9u8; 100 * 100 * 4])
+    r.add_layer("L", 100, 100, vec![9u8; 100 * 100 * 4])
         .unwrap();
 
     let res = r.undo_pixel();

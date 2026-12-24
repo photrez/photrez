@@ -33,12 +33,7 @@ fn is_live_write(method: &str) -> bool {
 // Mirror of the challenge proof used by the agent and the editor bridge. A
 // fake bridge uses it to answer the challenge before the client sends a write.
 fn challenge_answer(token: &str, nonce: &str) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    token.hash(&mut hasher);
-    nonce.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    photrez_core::bridge_auth::challenge_proof(token, nonce)
 }
 
 fn remember_document_id(key: &str, value: &Value) {
@@ -1330,9 +1325,7 @@ fn apply_crop_fill_is_not_a_noop() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn apply_crop_fill_refuses_a_locked_background() -> Result<(), Box<dyn Error>> {
-    // RED before fix: the fill replaced a base-locked Background's pixels
-    // even though the crop loop leaves locked layers untouched. GREEN:
-    // refused as invalid_input naming the lock, before any mutation.
+    // Refuses a base-locked Background fill as invalid_input before any mutation.
     let workspace = Workspace::new()?;
     let input = workspace.fixture("input.ptz")?;
     let agent = agent(&workspace)?;

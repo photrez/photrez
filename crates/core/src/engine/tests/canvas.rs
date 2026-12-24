@@ -919,7 +919,6 @@ fn resize_canvas_sets_dims_and_keeps_layers() {
     // The doc-size effect still records one entry with no affected layers.
     assert_eq!(e.entries.len(), 1);
     assert_eq!(e.entries[0].label, "Resize Canvas");
-    assert_eq!(e.entries[0].affected_layer_ids.len(), 0);
 }
 
 #[test]
@@ -1336,7 +1335,7 @@ fn transform_canvas_after_resize_keeps_a_smaller_background_orbitable() {
     );
     assert!(close(background.transform.rotation, 90.0));
     assert!(
-        e.pending_canvas_transform.is_none(),
+        e.pending_canvas_transform.is_empty(),
         "no pixel remap is planned for a non-canonical Background"
     );
 }
@@ -1368,7 +1367,7 @@ fn transform_canvas_orbits_a_background_with_a_moved_transform() {
     .unwrap();
 
     assert!(
-        e.pending_canvas_transform.is_none(),
+        e.pending_canvas_transform.is_empty(),
         "a moved Background gets no pixel remap"
     );
     let background = layer_by(&e, "bg");
@@ -1443,4 +1442,78 @@ fn destructive_crop_rejects_a_rotated_layer_that_leaves_the_output() {
         res.is_err(),
         "a rotated layer mostly outside the output must not be destructively cropped"
     );
+}
+
+#[test]
+fn destructive_crop_refuses_scaled_quarter_turn_layer_clipping_output() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(200.0, 200.0));
+    let mut layer = mk("A", 0.0, 40.0, 100.0, 20.0);
+    layer.transform.scale_x = 2.0;
+    layer.transform.scale_y = 1.0;
+    layer.transform.rotation = 90.0;
+    e.seed_test_layers(vec![layer], 0);
+
+    // Visual span: X [90, 110], Y [-50, 150]; crop 100x120 clips both axes.
+    let res = e.apply(env(Command::ApplyCrop {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 120.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }));
+    assert!(
+        res.is_err(),
+        "scaled 90-degree rotated raster extending outside the crop must be refused"
+    );
+}
+
+#[test]
+fn destructive_crop_accepts_scaled_quarter_turn_layer_fully_inside_output() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(200.0, 220.0));
+    let mut layer = mk("A", 0.0, 40.0, 100.0, 20.0);
+    layer.transform.scale_x = 2.0;
+    layer.transform.scale_y = 1.0;
+    layer.transform.rotation = 90.0;
+    e.seed_test_layers(vec![layer], 0);
+
+    // Visual span: X [90, 110], Y [-50, 150] maps to X [50, 70], Y [10, 210] in 120x220.
+    e.apply(env(Command::ApplyCrop {
+        x: 40.0,
+        y: -60.0,
+        width: 120.0,
+        height: 220.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }))
+    .expect("scaled 90-degree rotated raster completely inside output must be accepted");
+}
+
+#[test]
+fn destructive_crop_accepts_negative_offset_rounding_residue() {
+    let mut e = DocumentCore::new();
+    e.seed_ptz(sized_doc(100.0, 20.0));
+    e.seed_test_layers(vec![mk("A", 0.0, 0.0, 100.0, 20.0)], 0);
+
+    // Shifts layer to new_x = -(1.0 - 1e-12), which is aligned under rem_euclid.
+    e.apply(env(Command::ApplyCrop {
+        x: 1.0 - 1e-12,
+        y: 0.0,
+        width: 80.0,
+        height: 20.0,
+        rotation: None,
+        target_width: None,
+        target_height: None,
+        delete_cropped_pixels: true,
+        fill_background: None,
+    }))
+    .expect("negative offset within rounding tolerance of a grid line must be accepted");
 }

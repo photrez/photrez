@@ -1963,7 +1963,7 @@ mod tests {
     #[test]
     fn rotated_crop_preview_matches_the_executed_apply_output() {
         use photrez_core::document::content::{PtzDocumentContent, PtzLayer, Transform2D};
-        use photrez_core::engine::DocumentCore;
+        use photrez_core::pixel::Document;
 
         let (mut content, input) = crop_preview_fixture();
         let frame = [0.0, 0.0, 3.0, 3.0];
@@ -1994,8 +1994,9 @@ mod tests {
             },
         );
 
-        let mut core = DocumentCore::new();
-        core.seed_ptz(PtzDocumentContent {
+        let mut core = Document::new();
+        core.add_empty_layer("preview", 3, 3);
+        core.seed(PtzDocumentContent {
             id: "preview-doc".to_owned(),
             name: "Preview".to_owned(),
             width: 3.0,
@@ -2030,8 +2031,9 @@ mod tests {
                 text_data: None,
             }],
             selection: None,
-        });
-        core.apply((
+        })
+        .expect("seed preview document");
+        core.apply_command((
             Command::ApplyCrop {
                 x: region[0].round(),
                 y: region[1].round(),

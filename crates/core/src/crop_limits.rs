@@ -134,7 +134,7 @@ fn rendered_layer_size(layer: &PtzLayer) -> (f64, f64) {
             .unwrap_or((layer.width, layer.height)),
         LayerType::Text => match layer.text_data.as_ref() {
             Some(data) if data.content.is_empty() => (1.0, 1.0),
-            Some(data) => rasterize_text_preview(data, None)
+            Some(data) => rasterize_text_preview(data, Some(crate::INTER))
                 .map(|(width, height, _)| (f64::from(width), f64::from(height)))
                 .unwrap_or((layer.width, layer.height)),
             None => (layer.width, layer.height),

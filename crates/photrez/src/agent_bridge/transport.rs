@@ -1,10 +1,12 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::Instant;
+
+const MAX_CONCURRENT_CONNECTIONS: usize = 4;
 
 use serde_json::{Value, json};
 
@@ -51,17 +53,9 @@ pub(super) fn read_request_line(mut stream: &TcpStream, cancel: &AtomicBool) -> 
     String::from_utf8(line).ok()
 }
 
-/// Proof that the loopback peer knows the session token. The token has 128
-/// random bits, so a listener that cannot read the owner-only handshake file
-/// cannot forge this value. The client computes the same digest before sending
-/// request parameters.
+/// Keyed HMAC-SHA256 proof that the loopback peer owns the session token.
 pub(super) fn challenge_proof(token: &str, nonce: &str) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    token.hash(&mut hasher);
-    nonce.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    photrez_core::bridge_auth::challenge_proof(token, nonce)
 }
 
 pub(super) fn handle_connection(
@@ -149,6 +143,40 @@ pub(super) fn handle_connection(
     let _ = stream.write_all(text.as_bytes());
 }
 
+struct WorkerSlot {
+    active: Arc<AtomicUsize>,
+}
+
+impl WorkerSlot {
+    fn try_acquire(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let mut current = active.load(Ordering::Acquire);
+        loop {
+            if current >= limit {
+                return None;
+            }
+            match active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        active: Arc::clone(active),
+                    });
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::Release);
+    }
+}
+
 pub(super) fn serve(
     listener: TcpListener,
     cancel: Arc<AtomicBool>,
@@ -156,13 +184,87 @@ pub(super) fn serve(
     token: String,
 ) {
     let _ = listener.set_nonblocking(true);
+    let active = Arc::new(AtomicUsize::new(0));
     while !cancel.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, _)) => handle_connection(stream, requests.clone(), &cancel, &token),
+            Ok((stream, _)) => {
+                let Some(slot) = WorkerSlot::try_acquire(&active, MAX_CONCURRENT_CONNECTIONS)
+                else {
+                    drop(stream);
+                    continue;
+                };
+                let requests = requests.clone();
+                let cancel = Arc::clone(&cancel);
+                let token = token.clone();
+                thread::spawn(move || {
+                    let _slot = slot;
+                    handle_connection(stream, requests, &cancel, &token);
+                });
+            }
             Err(ref kind) if kind.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(POLL_INTERVAL);
             }
             Err(_) => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_CONCURRENT_CONNECTIONS, WorkerSlot, serve};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn worker_slot_bounds_concurrency_and_releases_on_drop() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let slots: Vec<WorkerSlot> = (0..MAX_CONCURRENT_CONNECTIONS)
+            .map(|_| WorkerSlot::try_acquire(&active, MAX_CONCURRENT_CONNECTIONS).expect("slot"))
+            .collect();
+        assert!(WorkerSlot::try_acquire(&active, MAX_CONCURRENT_CONNECTIONS).is_none());
+        drop(slots);
+        assert!(WorkerSlot::try_acquire(&active, MAX_CONCURRENT_CONNECTIONS).is_some());
+    }
+
+    #[test]
+    fn stalled_connection_does_not_block_concurrent_challenge() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, _rx) = channel();
+        let serve_cancel = Arc::clone(&cancel);
+        let server = thread::spawn(move || serve(listener, serve_cancel, tx, "tok".to_owned()));
+
+        // Open a stalled client that sends one byte without a newline.
+        let mut stalled = TcpStream::connect(addr).expect("stalled connect");
+        stalled.write_all(b"{").expect("stalled write");
+
+        // A second client must still complete a challenge immediately.
+        let mut client = TcpStream::connect(addr).expect("client connect");
+        client
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("read timeout");
+        client
+            .write_all(b"{\"method\":\"challenge\",\"nonce\":\"abc\"}\n")
+            .expect("challenge write");
+        let mut line = String::new();
+        BufReader::new(client)
+            .read_line(&mut line)
+            .expect("challenge reply must not wait on stalled peer");
+        let parsed: serde_json::Value = serde_json::from_str(&line).expect("json reply");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(
+            parsed["challenge"].as_str(),
+            Some(photrez_core::bridge_auth::challenge_proof("tok", "abc").as_str())
+        );
+
+        cancel.store(true, Ordering::Relaxed);
+        drop(stalled);
+        let _ = server.join();
     }
 }

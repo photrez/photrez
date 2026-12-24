@@ -11,7 +11,6 @@ use crate::ptz_limits::{
     MAX_DOCUMENT_JSON_BYTES, MAX_LAYER_COUNT, MAX_LAYER_DIMENSION, MAX_STRUCTURAL_ENTRIES,
 };
 use crate::save_stream::SaveStream;
-use photrez_core::document::content::PtzDocumentContent;
 
 static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -236,7 +235,7 @@ fn file_io_rejects_unapproved_reads_without_persisting_approval() {
 
 #[test]
 fn document_loader_and_core_parser_reject_bad_metadata_and_png() {
-    assert!(PtzDocumentContent::from_ptz_document_json("{").is_err());
+    assert!(photrez_core::ptz::file::PtzDocument::from_json("{").is_err());
     let mut rgba = [0xA5; 4];
     assert!(photrez_core::pixel::export::decode_png_into(b"not a PNG", &mut rgba).is_err());
     assert_eq!(rgba, [0xA5; 4]);

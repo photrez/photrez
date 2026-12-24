@@ -40,6 +40,15 @@ impl DocumentCore {
     /// name follows the duplicate-name planner.
     pub(crate) fn apply_duplicate(&mut self, id: &str, new_id: &str) -> Result<(), ProtocolError> {
         // Host owns identity: a non-empty, unique new_id is required.
+        if self.layers.0.len() >= crate::limits::MAX_LAYER_COUNT {
+            return Err(ProtocolError {
+                code: "E_RESOURCE_LIMIT".to_string(),
+                message: format!(
+                    "layer count limit ({}) exceeded",
+                    crate::limits::MAX_LAYER_COUNT
+                ),
+            });
+        }
         if new_id.is_empty() {
             return Err(e_invalid("a duplicated layer needs a non-empty id"));
         }
@@ -71,7 +80,7 @@ impl DocumentCore {
         nl.lock_position = None;
         nl.lock_rotation = None;
         nl.lock_transparency = None;
-        let _e = self.begin_forward("Duplicate Layer", &[new_id.to_string()]);
+        let _e = self.begin_forward("Duplicate Layer");
         // Insert above the source (at the source index; index 0 = top of stack).
         self.layers = self.layers.insert_at(nl, pos);
         self.finish_forward(_e);
@@ -137,8 +146,7 @@ impl DocumentCore {
             shape_params: None,
             text_data: None,
         };
-        let affected = vec![top.id.clone(), bottom.id.clone(), merged_id.to_string()];
-        let _e = self.begin_forward("Merge Down", &affected);
+        let _e = self.begin_forward("Merge Down");
         // Remove bottom first, then top: the higher removal does not shift `pos`.
         // Insert the merged node back at the pair's original position.
         self.layers = self
@@ -215,9 +223,7 @@ impl DocumentCore {
             return Ok(());
         };
         positions.sort_unstable_by(|a, b| b.cmp(a));
-        let mut affected: Vec<String> = selected.iter().map(|s| s.id.clone()).collect();
-        affected.push(merged_id.to_string());
-        let _e = self.begin_forward("Merge Selected Layers", &affected);
+        let _e = self.begin_forward("Merge Selected Layers");
         let mut set = self.layers.clone();
         for p in &positions {
             set = set.removed(*p);
@@ -269,14 +275,7 @@ impl DocumentCore {
             shape_params: None,
             text_data: None,
         };
-        let affected: Vec<String> = self
-            .layers
-            .0
-            .iter()
-            .map(|l| l.id.clone())
-            .chain(std::iter::once(merged_id.to_string()))
-            .collect();
-        let _e = self.begin_forward("Flatten Image", &affected);
+        let _e = self.begin_forward("Flatten Image");
         // Replace the entire layer set with the single merged node.
         self.layers = LayerSet::from_layers(vec![merged]);
         self.finish_forward(_e);
@@ -337,7 +336,7 @@ impl DocumentCore {
             }
             Some((width, height, pixels.rgba))
         };
-        let entry = self.begin_forward("Apply Adjustment", &[id.to_string()]);
+        let entry = self.begin_forward("Apply Adjustment");
         let entry_seq = self.entries[entry].seq;
         let mut nl = layer;
         nl.basic_adjustment = None;
@@ -428,7 +427,7 @@ impl DocumentCore {
         let Some(mut nl) = self.layers.get(pos).cloned() else {
             return Ok(());
         };
-        let _e = self.begin_forward("Rasterize Layer", &[id.to_string()]);
+        let _e = self.begin_forward("Rasterize Layer");
         nl.layer_type = LayerType::Raster;
         match kind {
             LayerType::Shape => nl.shape_params = None,

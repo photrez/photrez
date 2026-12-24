@@ -78,20 +78,36 @@ impl Document {
         self.layers.remove(layer_id);
     }
 
-    /// Resize: recreate the buffer and invalidate pixel history, since
-    /// replaying a stale-dim node onto it is a real crash repro.
-    pub fn resize_layer(
-        &mut self,
-        layer_id: &str,
-        w: u32,
-        h: u32,
-        bytes: Vec<u8>,
-    ) -> Result<(), String> {
-        access::validate_layer_pixels(w, h, bytes.len())?;
-        self.layers
-            .insert(layer_id.to_string(), PixelLayer::new(w, h, bytes));
-        self.history.invalidate_layer(layer_id);
-        Ok(())
+    /// Reclaim pixel layers no longer reachable from live metadata or retained history.
+    pub(crate) fn gc_unreachable_layers(&mut self) {
+        if !std::mem::take(&mut self.history.history_pruned) {
+            return;
+        }
+        let mut reachable = std::collections::HashSet::with_capacity(self.history.layers.0.len());
+        for layer in self.history.layers.iter() {
+            reachable.insert(layer.id.as_str());
+        }
+        for entry in &self.history.entries {
+            match &entry.payload {
+                crate::engine::history::EntryPayload::Native {
+                    before,
+                    after,
+                    pixel_deltas,
+                    ..
+                } => {
+                    for layer in before.iter().chain(after.iter()) {
+                        reachable.insert(layer.id.as_str());
+                    }
+                    for delta in pixel_deltas {
+                        reachable.insert(delta.layer_id.as_str());
+                    }
+                }
+                crate::engine::history::EntryPayload::Pixel { layer_id, .. } => {
+                    reachable.insert(layer_id.as_str());
+                }
+            }
+        }
+        self.layers.retain(|id, _| reachable.contains(id.as_str()));
     }
 
     /// COW the change regions into the layer's canonical grid and return the
@@ -142,6 +158,108 @@ impl Document {
     /// canon to the entry's state, bump the epoch and report tiles on
     /// `pixel_patches`. The host must upload them and not run its own pixel
     /// step, or one press undoes twice.
+    fn validate_pixel_command(
+        &self,
+        command: &crate::wire::command::Command,
+    ) -> Result<(), crate::protocol::ProtocolError> {
+        use crate::document::content::LayerType;
+        use crate::wire::command::Command;
+        let err = |message: &str| crate::protocol::ProtocolError {
+            code: "E_INVALID".to_string(),
+            message: message.to_string(),
+        };
+        match command {
+            Command::ApplyBasicAdjustment { id, pixels } => {
+                let Some(pos) = self.history.layers.position_by_id(id) else {
+                    return Ok(());
+                };
+                let Some(layer) = self.history.layers.get(pos) else {
+                    return Ok(());
+                };
+                if layer.locked {
+                    return Ok(());
+                }
+                let Some(adj) = &layer.basic_adjustment else {
+                    return Ok(());
+                };
+                if adj.brightness == 0.0 && adj.contrast == 0.0 && adj.saturation == 0.0 {
+                    return Ok(());
+                }
+                if !matches!(layer.layer_type, LayerType::Raster) {
+                    return Err(err(
+                        "applyBasicAdjustment requires a raster layer for a non-zero bake",
+                    ));
+                }
+                let Some(px_in) = pixels else {
+                    return Ok(());
+                };
+                if !px_in.width.is_finite()
+                    || !px_in.height.is_finite()
+                    || px_in.width < 1.0
+                    || px_in.height < 1.0
+                    || px_in.width.fract() != 0.0
+                    || px_in.height.fract() != 0.0
+                    || px_in.width > 16_384.0
+                    || px_in.height > 16_384.0
+                {
+                    return Err(err(
+                        "applyBasicAdjustment pixel dimensions must be integral within 1..=16384",
+                    ));
+                }
+                let Some(existing) = self.layers.get(id) else {
+                    return Err(err("applyBasicAdjustment target layer has no pixel buffer"));
+                };
+                let w = px_in.width as u32;
+                let h = px_in.height as u32;
+                if existing.width != w || existing.height != h {
+                    return Err(err(
+                        "applyBasicAdjustment pixel dimensions do not match the canonical buffer",
+                    ));
+                }
+                Ok(())
+            }
+            Command::ApplyCrop {
+                width,
+                height,
+                target_width,
+                target_height,
+                fill_background,
+                ..
+            } if fill_background.is_some() && *width > 0.0 && *height > 0.0 => {
+                let final_w = target_width.unwrap_or(*width);
+                let final_h = target_height.unwrap_or(*height);
+                if final_w > 0.0
+                    && final_h > 0.0
+                    && final_w.is_finite()
+                    && final_h.is_finite()
+                    && final_w <= 16_384.0
+                    && final_h <= 16_384.0
+                    && (final_w.fract() != 0.0
+                        || final_h.fract() != 0.0
+                        || final_w < 1.0
+                        || final_h < 1.0)
+                {
+                    return Err(err(
+                        "applyCrop with fill_background requires integral positive output dimensions",
+                    ));
+                }
+                Ok(())
+            }
+            Command::RasterizeLayer { id, pixels: None } => {
+                if let Some(pos) = self.history.layers.position_by_id(id)
+                    && let Some(layer) = self.history.layers.get(pos)
+                    && matches!(layer.layer_type, LayerType::Shape | LayerType::Text)
+                {
+                    return Err(err(
+                        "rasterizeLayer requires a rendered pixel buffer on a Document",
+                    ));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub fn apply_command(
         &mut self,
         (command, expected_version): (
@@ -149,12 +267,25 @@ impl Document {
             Option<crate::wire::command::DocumentVersion>,
         ),
     ) -> Result<crate::wire::command::CommandResult, crate::protocol::ProtocolError> {
+        if let Some(expected) = expected_version
+            && expected != self.history.version()
+        {
+            return Err(crate::protocol::ProtocolError {
+                code: "E_VERSION_MISMATCH".to_string(),
+                message: format!(
+                    "expected version {expected}, current version is {}",
+                    self.history.version()
+                ),
+            });
+        }
+        self.validate_pixel_command(&command)?;
         let mut result = self.history.apply((command, expected_version))?;
         if let Some(plan) = self.history.pending_crop_bake.take() {
             self.apply_crop_bake(plan);
         }
-        if let Some(plan) = self.history.pending_canvas_transform.take() {
-            self.apply_canvas_transform_bake(plan);
+        let canvas_plans = std::mem::take(&mut self.history.pending_canvas_transform);
+        if !canvas_plans.is_empty() {
+            self.apply_canvas_transform_bake(canvas_plans);
         }
         if let Some(plan) = self.history.pending_adjustment_bake.take() {
             self.apply_adjustment_bake(plan);
@@ -163,9 +294,6 @@ impl Document {
             self.apply_rasterize_pixels(plan);
         }
         let pending = std::mem::take(&mut self.history.pending_pixels);
-        if pending.is_empty() {
-            return Ok(result);
-        }
         let mut handoffs = Vec::with_capacity(pending.len());
         for (layer_id, tiles, node) in pending {
             let epoch = self.write_restored_tiles(&layer_id, &node);
@@ -176,7 +304,10 @@ impl Document {
                 version: self.history.version(),
             });
         }
-        result.pixel_patches = Some(handoffs);
+        if !handoffs.is_empty() {
+            result.pixel_patches = Some(handoffs);
+        }
+        self.gc_unreachable_layers();
         Ok(result)
     }
 
@@ -361,69 +492,78 @@ impl Document {
         }
     }
 
-    /// Pixel half of a canvas rotate/flip: remap exactly and record undo deltas.
+    /// Pixel half of a canvas rotate/flip: remap every matched Background and record undo deltas.
     fn apply_canvas_transform_bake(
         &mut self,
-        plan: crate::engine::canvas_transform::CanvasTransformPlan,
+        plans: Vec<crate::engine::canvas_transform::CanvasTransformPlan>,
     ) {
+        let Some(first_seq) = plans.first().map(|plan| plan.entry_seq) else {
+            return;
+        };
         // The entry is addressed by seq: trimming may have shifted its index.
         let Some(entry_index) = self
             .history
             .entries
             .iter()
-            .position(|entry| entry.seq == plan.entry_seq)
+            .position(|entry| entry.seq == first_seq)
         else {
             return;
         };
-        let Some(px) = self.layers.get(&plan.layer_id) else {
-            return;
-        };
-        let (width, height, epoch) = (px.width, px.height, px.epoch());
-        if width == 0 || height == 0 {
-            return;
-        }
-        let before = px.current_state();
-        let (expected_width, expected_height) = match plan.op {
-            CanvasTransform::Rotate90Cw | CanvasTransform::Rotate90Ccw => (height, width),
-            _ => (width, height),
-        };
-        // A host may have remapped this exact state in the background already.
-        let prepared =
-            self.prepared_canvas_transform
-                .take()
-                .filter(|(layer_id, layer_epoch, after)| {
-                    layer_id == &plan.layer_id
-                        && *layer_epoch == epoch
-                        && after.grid.width() == expected_width
-                        && after.grid.height() == expected_height
-                });
-        let after = match prepared {
-            Some((_, _, after)) => after,
-            None => {
-                let source = before.to_row_major();
-                let (new_width, new_height, remapped) =
-                    crate::engine::canvas_transform::remap_pixels(&source, width, height, plan.op);
-                let grid = crate::raster::state_node::TileGrid::from_row_major(
-                    new_width, new_height, &remapped,
-                );
-                Arc::new(StateNode::new(grid, epoch))
+        let mut deltas = Vec::with_capacity(plans.len());
+        for plan in plans {
+            let Some(px) = self.layers.get(&plan.layer_id) else {
+                continue;
+            };
+            let (width, height, epoch) = (px.width, px.height, px.epoch());
+            if width == 0 || height == 0 {
+                continue;
             }
-        };
-        if let Some(layer) = self.layers.get_mut(&plan.layer_id) {
-            layer.set_current(after.clone());
-            layer.bump_epoch();
-        }
-        if let Some(px) = self.layers.get(&plan.layer_id) {
-            px.grid().prewarm_mips();
-        }
-        self.history.attach_pixel_deltas(
-            entry_index,
-            vec![PixelDelta {
+            let before = px.current_state();
+            let (expected_width, expected_height) = match plan.op {
+                CanvasTransform::Rotate90Cw | CanvasTransform::Rotate90Ccw => (height, width),
+                _ => (width, height),
+            };
+            // A host may have remapped this exact state in the background already.
+            let prepared =
+                self.prepared_canvas_transform
+                    .take_if(|(layer_id, layer_epoch, after)| {
+                        layer_id == &plan.layer_id
+                            && *layer_epoch == epoch
+                            && after.grid.width() == expected_width
+                            && after.grid.height() == expected_height
+                    });
+            let after = match prepared {
+                Some((_, _, after)) => after,
+                None => {
+                    let source = before.to_row_major();
+                    let (new_width, new_height, remapped) =
+                        crate::engine::canvas_transform::remap_pixels(
+                            &source, width, height, plan.op,
+                        );
+                    let grid = crate::raster::state_node::TileGrid::from_row_major(
+                        new_width, new_height, &remapped,
+                    );
+                    Arc::new(StateNode::new(grid, epoch))
+                }
+            };
+            if let Some(layer) = self.layers.get_mut(&plan.layer_id) {
+                layer.set_current(after.clone());
+                layer.bump_epoch();
+            }
+            if let Some(px) = self.layers.get(&plan.layer_id) {
+                px.grid().prewarm_mips();
+            }
+            deltas.push(PixelDelta {
                 layer_id: plan.layer_id,
                 before,
                 after,
-            }],
-        );
+            });
+        }
+        // Drop any unmatched prepared remap so it never lingers for a later command.
+        self.prepared_canvas_transform = None;
+        if !deltas.is_empty() {
+            self.history.attach_pixel_deltas(entry_index, deltas);
+        }
     }
 
     /// Remap one immutable Background state for a canvas rotate/flip, off the

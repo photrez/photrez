@@ -191,7 +191,7 @@ fn doc3() -> PtzDocumentContent {
 fn to_ptz_round_trips_three_layer_doc() {
     let doc = doc3();
     let json = to_ptz_document_json(&doc).expect("v4 serialize");
-    let parsed = PtzDocumentContent::from_ptz_document_json(&json).expect("v4 parse");
+    let parsed: PtzDocumentContent = serde_json::from_str(&json).expect("v4 parse");
     assert_eq!(doc, parsed, "to_ptz -> from_ptz must be value-identical");
 }
 
@@ -211,7 +211,7 @@ fn to_ptz_strips_resource_handles() {
     );
 
     // The reader recovers the layer with resource_id None, rest intact.
-    let parsed = PtzDocumentContent::from_ptz_document_json(&json).expect("v4 parse");
+    let parsed: PtzDocumentContent = serde_json::from_str(&json).expect("v4 parse");
     assert_eq!(parsed.layers[0].resource_id, None);
     assert_eq!(parsed.layers[0].id, doc.layers[0].id);
     assert_eq!(parsed.layers[0].name, doc.layers[0].name);
@@ -235,9 +235,9 @@ fn to_ptz_emits_v4_and_is_reader_compatible() {
     assert_eq!(v["layers"].as_array().map(|l| l.len()).unwrap_or(0), 3);
 
     // The existing reader (which ignores format/version) must accept it.
-    let parsed = PtzDocumentContent::from_ptz_document_json(&json);
+    let parsed: Result<PtzDocumentContent, _> = serde_json::from_str(&json);
     assert!(
         parsed.is_ok(),
-        "v4 output must be readable by from_ptz_document_json"
+        "v4 output must be readable as PtzDocumentContent"
     );
 }

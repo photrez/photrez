@@ -234,6 +234,16 @@ impl GpuViewport {
         self.forced_healthy = true;
     }
 
+    /// Reset device failure state when the host hands out a new device generation.
+    #[cfg(windows)]
+    fn sync_device_generation(&mut self, generation: u64) {
+        if self.generation != Some(generation) {
+            self.backend = None;
+            self.failed = false;
+            self.generation = Some(generation);
+        }
+    }
+
     /// Compose the frame, or refuse it and leave the CPU path in charge.
     #[cfg(windows)]
     pub(crate) fn present(
@@ -246,16 +256,15 @@ impl GpuViewport {
     ) -> Option<GpuPresent> {
         self.last_frame_ok = false;
         self.uploads_deferred = false;
-        if !self.enabled || self.failed {
+        if !self.enabled {
+            return None;
+        }
+        let device = window.gpu_device()?;
+        self.sync_device_generation(device.generation);
+        if self.failed {
             return None;
         }
         let frame = frame?;
-        let device = window.gpu_device()?;
-        if self.generation != Some(device.generation) {
-            // A new device set invalidates every resource made on the old one.
-            self.backend = None;
-            self.generation = Some(device.generation);
-        }
         if self.backend.is_none() {
             let native = device
                 .native
@@ -853,7 +862,7 @@ mod tests {
         let mut document = Document::new();
         for id in ["top", "middle", "bottom"] {
             document
-                .resize_layer(id, 4, 4, vec![0; 4 * 4 * 4])
+                .add_layer(id, 4, 4, vec![0; 4 * 4 * 4])
                 .expect("layer");
         }
         let frame =
@@ -899,6 +908,20 @@ mod tests {
         assert!(viewport.failed, "a device failure retires the GPU path");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_new_device_generation_clears_a_previous_device_failure() {
+        let mut viewport = GpuViewport::new(ViewportMode::Auto);
+        viewport.sync_device_generation(1);
+        viewport.record_compose_error(&photrez_gpu::GpuError::SimulatedFailure);
+        assert!(viewport.failed);
+        viewport.sync_device_generation(1);
+        assert!(viewport.failed, "same generation stays failed");
+        viewport.sync_device_generation(2);
+        assert!(!viewport.failed, "new generation retries the GPU path");
+        assert_eq!(viewport.generation, Some(2));
+    }
+
     #[test]
     fn switching_to_cpu_drops_gpu_health_and_switching_back_re_enables() {
         let mut viewport = GpuViewport::new(ViewportMode::Auto);
@@ -928,13 +951,13 @@ mod tests {
         };
         let mut document = Document::new();
         document
-            .resize_layer("only", 4, 4, vec![3; 4 * 4 * 4])
+            .add_layer("only", 4, 4, vec![3; 4 * 4 * 4])
             .expect("layer");
         let first = GpuDocumentFrame::new(&view, &document, &mut ShapeTextCache::new())
             .expect("frame")
             .tile_block_id(0, 0, 0);
         document
-            .resize_layer("only", 4, 4, vec![7; 4 * 4 * 4])
+            .add_layer("only", 4, 4, vec![7; 4 * 4 * 4])
             .expect("layer");
         let second = GpuDocumentFrame::new(&view, &document, &mut ShapeTextCache::new())
             .expect("frame")
@@ -1146,7 +1169,7 @@ mod tests {
         let view = view_of(&layers);
         let mut document = Document::new();
         document
-            .resize_layer("raster", 4, 4, vec![9; 4 * 4 * 4])
+            .add_layer("raster", 4, 4, vec![9; 4 * 4 * 4])
             .expect("layer");
         let mut cache = ShapeTextCache::new();
         let frame = GpuDocumentFrame::new(&view, &document, &mut cache).expect("mixed frame");
@@ -1249,7 +1272,7 @@ mod tests {
         let view = view_of(&layers);
         let mut document = Document::new();
         document
-            .resize_layer("raster", 512, 256, vec![7; 512 * 256 * 4])
+            .add_layer("raster", 512, 256, vec![7; 512 * 256 * 4])
             .expect("layer");
         let mut cache = ShapeTextCache::new();
         let mut frame = GpuDocumentFrame::new(&view, &document, &mut cache).expect("frame");
@@ -1468,7 +1491,7 @@ mod tests {
             ];
         }
         document
-            .resize_layer("raster", 64, 64, pattern)
+            .add_layer("raster", 64, 64, pattern)
             .expect("layer");
 
         let mut cache = ShapeTextCache::new();

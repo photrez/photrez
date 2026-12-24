@@ -67,11 +67,10 @@ pub(crate) fn premul_pixel(px: &[u8]) -> [u8; 4] {
     if a == 0 {
         return [0, 0, 0, 0];
     }
-    let half = a / 2;
     [
-        ((px[0] as u32 * a + half) / 255) as u8,
-        ((px[1] as u32 * a + half) / 255) as u8,
-        ((px[2] as u32 * a + half) / 255) as u8,
+        mul_div_255(px[0] as u32, a) as u8,
+        mul_div_255(px[1] as u32, a) as u8,
+        mul_div_255(px[2] as u32, a) as u8,
         px[3],
     ]
 }

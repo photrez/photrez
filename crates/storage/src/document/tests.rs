@@ -747,15 +747,32 @@ fn no_replace_save_refuses_a_hidden_text_layer_with_an_unparsable_color() {
     assert!(matches!(error, ServiceError::Validation(_)), "{error}");
     assert!(!out.exists(), "nothing is published for a refused save");
 
-    // A font size that rounds to zero as f32 is refused the same way,
-    // even with a parseable color.
-    let tiny = load_with_color("#000000", 1e-50);
-    let out = dir.join("tiny.ptz");
-    let error = tiny
-        .save_to_no_replace(&files, &out, &stream)
-        .expect_err("metrics that round to zero as f32 are refused");
+    // A font size that rounds to zero as f32 is refused during load before save.
+    let mut tiny_text = typed_layer(
+        "text",
+        LayerType::Text,
+        24.0,
+        24.0,
+        (1.0, 1.0),
+        None,
+        Some(TextData {
+            content: "Ag".to_owned(),
+            font_family: "Arial".to_owned(),
+            font_size: 1e-50,
+            line_height: 1.2,
+            color: "#000000".to_owned(),
+            ..Default::default()
+        }),
+    );
+    tiny_text["visible"] = json!(false);
+    let tiny_meta = document_json(vec![tiny_text, raster_layer("background", 30, 30)], 30, 30);
+    let error = load(archive(&[
+        ("document.json", &tiny_meta),
+        ("layers/background.png", &background),
+    ]))
+    .err()
+    .expect("metrics that round to zero as f32 are refused");
     assert!(matches!(error, ServiceError::Validation(_)), "{error}");
-    assert!(!out.exists(), "nothing is published for refused metrics");
 
     // A hidden shape with an unparsable solid fill is refused the same
     // way; a parseable fill saves.
@@ -825,7 +842,7 @@ fn failed_candidate_load_does_not_mutate_a_caller_owned_document() {
     active
         .add_layer("active-layer", 1, 1, vec![1, 2, 3, 4])
         .expect("active pixels seed");
-    let content = PtzDocumentContent::from_ptz_document_json(
+    let content: PtzDocumentContent = serde_json::from_str(
         std::str::from_utf8(&document_json_for(
             "active",
             vec![raster_layer("active-layer", 1, 1)],

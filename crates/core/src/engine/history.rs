@@ -137,30 +137,44 @@ impl DocumentCore {
     /// entry backward, counting only the blocks that differ between an
     /// entry's before and after at each tile position: an untouched tile is
     /// still owned by the live layer and costs the history nothing.
-    fn suffix_pixel_bytes(&self) -> Vec<u64> {
-        let mut seen: HashSet<u64> = HashSet::new();
-        let mut suffix = vec![0u64; self.entries.len() + 1];
-        for index in (0..self.entries.len()).rev() {
-            let mut bytes = 0u64;
-            for (before, after) in Self::entry_pixel_pairs(&self.entries[index]) {
-                let tiles_w = before.grid.tiles_w().max(after.grid.tiles_w());
-                let tiles_h = before.grid.tiles_h().max(after.grid.tiles_h());
-                for ty in 0..tiles_h {
-                    for tx in 0..tiles_w {
-                        let old = before.grid.tile_block(tx, ty);
-                        let new = after.grid.tile_block(tx, ty);
-                        if old.map(|block| block.id()) == new.map(|block| block.id()) {
-                            continue;
-                        }
-                        for block in [old, new].into_iter().flatten() {
-                            if seen.insert(block.id()) {
-                                bytes += block.lod0().len() as u64;
-                            }
+    fn entry_unique_bytes(entry: &HistoryEntry, seen: &mut HashSet<u64>) -> u64 {
+        let mut bytes = 0u64;
+        for (before, after) in Self::entry_pixel_pairs(entry) {
+            let tiles_w = before.grid.tiles_w().max(after.grid.tiles_w());
+            let tiles_h = before.grid.tiles_h().max(after.grid.tiles_h());
+            for ty in 0..tiles_h {
+                for tx in 0..tiles_w {
+                    let old = before.grid.tile_block(tx, ty);
+                    let new = after.grid.tile_block(tx, ty);
+                    if old.map(|block| block.id()) == new.map(|block| block.id()) {
+                        continue;
+                    }
+                    for block in [old, new].into_iter().flatten() {
+                        if seen.insert(block.id()) {
+                            bytes += block.lod0().len() as u64;
                         }
                     }
                 }
             }
-            suffix[index] = suffix[index + 1] + bytes;
+        }
+        bytes
+    }
+
+    fn prefix_pixel_bytes(&self) -> Vec<u64> {
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut prefix = vec![0u64; self.entries.len() + 1];
+        for (index, entry) in self.entries.iter().enumerate() {
+            prefix[index + 1] = prefix[index] + Self::entry_unique_bytes(entry, &mut seen);
+        }
+        prefix
+    }
+
+    fn suffix_pixel_bytes(&self) -> Vec<u64> {
+        let mut seen: HashSet<u64> = HashSet::new();
+        let mut suffix = vec![0u64; self.entries.len() + 1];
+        for index in (0..self.entries.len()).rev() {
+            suffix[index] =
+                suffix[index + 1] + Self::entry_unique_bytes(&self.entries[index], &mut seen);
         }
         suffix
     }
@@ -183,16 +197,27 @@ impl DocumentCore {
     /// Evict history until the retained pixel bytes fit `budget`. The redo
     /// tail is unapplied, so it goes before any entry below the cursor.
     pub fn trim_to_byte_budget(&mut self, budget: u64) {
-        while self.history_bytes() > budget {
-            if self.entries.len() > self.cursor {
-                self.entries.pop();
-            } else if !self.entries.is_empty() {
-                let oldest = self.entries.remove(0);
-                self.history_floor = Some(oldest.seq);
-                self.cursor -= 1;
-            } else {
-                break;
-            }
+        let prefix = self.prefix_pixel_bytes();
+        if prefix[self.entries.len()] <= budget {
+            return;
+        }
+        while self.entries.len() > self.cursor && prefix[self.entries.len()] > budget {
+            self.entries.pop();
+            self.history_pruned = true;
+        }
+        if self.entries.is_empty() || prefix[self.entries.len()] <= budget {
+            return;
+        }
+        let suffix = self.suffix_pixel_bytes();
+        let drop_count = suffix
+            .iter()
+            .position(|&bytes| bytes <= budget)
+            .unwrap_or(self.entries.len());
+        if drop_count > 0 {
+            self.history_floor = Some(self.entries[drop_count - 1].seq);
+            self.entries.drain(0..drop_count);
+            self.cursor = self.cursor.saturating_sub(drop_count);
+            self.history_pruned = true;
         }
     }
 }

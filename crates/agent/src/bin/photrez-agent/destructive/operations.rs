@@ -10,17 +10,15 @@ use cap_std::fs::Dir;
 use cap_std::fs::OpenOptions;
 use serde_json::{Value, json};
 
-#[cfg(windows)]
-use super::QUARANTINE_DIR;
 use super::error::{
     error, ok, post_stage_failed, pre_consume_failed, published_not_durable, published_unconfirmed,
     with_recovery_id, write_failed,
 };
 #[cfg(test)]
 use super::faults::*;
-use super::platform::{create_replacement_file, open_source_nonblocking};
 #[cfg(windows)]
-use super::platform::{open_for_dacl, replacement_dacl};
+use super::platform::replacement_dacl;
+use super::platform::{create_replacement_file, open_source_nonblocking};
 #[cfg(unix)]
 use super::platform::{preserve_replacement_policy, read_replacement_policy};
 #[cfg(unix)]
@@ -28,7 +26,7 @@ use super::publish::path_names_identity;
 use super::publish::{
     finish_publication, link_no_replace, no_replace_supported, open_destination_parent,
 };
-use super::quarantine::{new_id, quarantine_handle, recover, stage};
+use super::quarantine::{quarantine_handle, recover, stage, try_new_id};
 use super::roots::{canonical_in, root_dir_for, write_root_for};
 use super::token::{consume, store_token};
 /// Open a validated source through a retained root handle. A symlink swapped
@@ -120,7 +118,15 @@ pub fn execute(
             if let Err(value) = root_dir_for(&canonical, write_roots) {
                 return value;
             }
-            let token = new_id();
+            let token = match try_new_id() {
+                Ok(token) => token,
+                Err(cause) => {
+                    return error(
+                        "internal",
+                        format!("cannot generate confirmation token: {cause}"),
+                    );
+                }
+            };
             let root = match write_root_for(&canonical, write_roots) {
                 Ok(root) => root,
                 Err(value) => return value,
@@ -258,14 +264,26 @@ pub fn execute(
                 };
                 return error("write_failed", message);
             }
-            // The owner check needs only READ_CONTROL; a target denying
-            // FILE_READ_DATA would pass it, move into quarantine, and then
-            // fail the staged policy read. Prove the policy is readable
-            // before staging so such a target never moves.
+            // Open via retained handle with READ_CONTROL and reject only name-surrogate reparse points pre-staging.
             #[cfg(windows)]
-            if let Err(cause) = open_for_dacl(&target)
-                .and_then(|probe| replacement_dacl::require_policy_readable(&probe))
-            {
+            if let Err(cause) = {
+                use cap_std::fs::OpenOptionsExt as _;
+                let mut probe_opts = OpenOptions::new();
+                probe_opts
+                    .access_mode(0x0002_0000)
+                    .share_mode(0x1 | 0x2)
+                    .custom_flags(0x0020_0000);
+                dir.open_with(&relative, &probe_opts).and_then(|probe| {
+                    let std_probe = probe.into_std();
+                    if replacement_dacl::is_name_surrogate_reparse_point(&std_probe)? {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "target is a symlink or junction reparse point",
+                        ));
+                    }
+                    replacement_dacl::require_policy_readable(&std_probe)
+                })
+            } {
                 return error(
                     "write_failed",
                     format!("cannot read target permissions: {cause}"),
@@ -276,7 +294,15 @@ pub fn execute(
             // stays in place. The temp lives in the verified quarantine handle,
             // so every later operation uses the directory that passed the
             // privacy check instead of resolving the name again.
-            let temp = PathBuf::from(format!("{}.tmp", new_id()));
+            let temp = match try_new_id() {
+                Ok(id) => PathBuf::from(format!("{id}.tmp")),
+                Err(cause) => {
+                    return error(
+                        "write_failed",
+                        format!("cannot allocate replacement temp id: {cause}"),
+                    );
+                }
+            };
             let mut temp_file = match create_replacement_file(&quarantine_dir, &temp) {
                 Ok(file) => file,
                 Err(write_error) => {
@@ -337,15 +363,24 @@ pub fn execute(
                     .open_with(&staged_name, &staged_options)
                     .and_then(|staged_file| {
                         let staged_std = staged_file.into_std();
-                        use std::os::windows::fs::MetadataExt as _;
-                        if staged_std.metadata()?.file_attributes() & 0x400 != 0 {
+                        if replacement_dacl::is_name_surrogate_reparse_point(&staged_std)? {
                             return Err(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
-                                "staged original is a reparse point",
+                                "staged original is a symlink or junction reparse point",
                             ));
                         }
-                        let temp_path = write_root.join(QUARANTINE_DIR).join(&temp);
-                        replacement_dacl::copy_dacl_from_handle(&staged_std, &temp_path)
+                        let mut temp_dacl_opts = OpenOptions::new();
+                        {
+                            use cap_std::fs::OpenOptionsExt as _;
+                            // READ_CONTROL | WRITE_DAC | WRITE_OWNER (required for LABEL_SECURITY_INFORMATION).
+                            temp_dacl_opts.access_mode(0x0002_0000 | 0x0004_0000 | 0x0008_0000);
+                        }
+                        let temp_dacl_handle =
+                            quarantine_dir.open_with(&temp, &temp_dacl_opts)?.into_std();
+                        replacement_dacl::copy_dacl_from_handle_to_handle(
+                            &staged_std,
+                            &temp_dacl_handle,
+                        )
                     });
                 if let Err(cause) = applied {
                     drop(temp_file);

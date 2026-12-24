@@ -201,9 +201,8 @@ fn mip_reference(tile: &[u8], tw: usize, th: usize, lod: u32) -> Vec<u8> {
                 for sx in (x * scale)..((x + 1) * scale).min(tw) {
                     let at = (sy * tw + sx) * 4;
                     let pixel_alpha = tile[at + 3] as u64;
-                    let half = pixel_alpha / 2;
                     for channel in 0..3 {
-                        color[channel] += (tile[at + channel] as u64 * pixel_alpha + half) / 255;
+                        color[channel] += (tile[at + channel] as u64 * pixel_alpha + 127) / 255;
                     }
                     alpha += pixel_alpha;
                     count += 1;

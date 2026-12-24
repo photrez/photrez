@@ -367,4 +367,111 @@ mod png_decode_tests {
 
         assert!(matches!(result, Ok(Err(_))));
     }
+
+    fn zlib_zeros(repeats_258: usize) -> Vec<u8> {
+        let mut out = vec![0x78u8, 0x01u8];
+        let mut bit_buf: u32 = 0;
+        let mut bit_len: u32 = 0;
+        let mut push_bits = |bits: u32, count: u32| {
+            bit_buf |= bits << bit_len;
+            bit_len += count;
+            while bit_len >= 8 {
+                out.push((bit_buf & 0xff) as u8);
+                bit_buf >>= 8;
+                bit_len -= 8;
+            }
+        };
+        fn reverse_bits(code: u16, count: u32) -> u32 {
+            let mut rev = 0u32;
+            for i in 0..count {
+                if (code >> (count - 1 - i)) & 1 != 0 {
+                    rev |= 1 << i;
+                }
+            }
+            rev
+        }
+        // Fixed-Huffman DEFLATE block: 1 zero literal + repeats_258 * (len 258, dist 1).
+        push_bits(0b011, 3);
+        push_bits(reverse_bits(0b0011_0000, 8), 8);
+        for _ in 0..repeats_258 {
+            push_bits(reverse_bits(0b1100_0101, 8), 8);
+            push_bits(0, 5);
+        }
+        push_bits(reverse_bits(0b000_0000, 7), 7);
+        if bit_len > 0 {
+            out.push((bit_buf & 0xff) as u8);
+        }
+        let total = 1 + repeats_258 * 258;
+        let adler = (((total % 65_521) as u32) << 16) | 1;
+        out.extend_from_slice(&adler.to_be_bytes());
+        out
+    }
+
+    fn png_chunk(chunk_type: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = Vec::with_capacity(12 + data.len());
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(chunk_type);
+        chunk.extend_from_slice(data);
+        let mut crc = !0u32;
+        for byte in &chunk[4..] {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 0 {
+                    crc >> 1
+                } else {
+                    (crc >> 1) ^ 0xedb8_8320
+                };
+            }
+        }
+        chunk.extend_from_slice(&(!crc).to_be_bytes());
+        chunk
+    }
+
+    #[test]
+    fn png_dimensions_and_decode_png_into_bound_compressed_ztxt_ancillary_chunk() {
+        let base = tiny_png();
+        let mut ztxt_data = b"Comment\0\0".to_vec();
+        ztxt_data.extend_from_slice(&zlib_zeros(1000));
+        let ztxt = png_chunk(b"zTXt", &ztxt_data);
+        let mut png = Vec::with_capacity(base.len() + ztxt.len());
+        png.extend_from_slice(&base[..33]);
+        png.extend_from_slice(&ztxt);
+        png.extend_from_slice(&base[33..]);
+
+        // Header probe reads IHDR directly without decompressing zTXt.
+        let meta = png_dimensions(&png).expect("IHDR dimensions probe succeeds");
+        assert_eq!((meta.width(), meta.height()), (2, 2));
+
+        // Bounded 4x input headroom handles png 0.18 chunk-buffer accounting without decompressing zTXt.
+        let mut dst = vec![0u8; 2 * 2 * 4];
+        let decoded = decode_png_into(&png, &mut dst)
+            .expect("compressed zTXt within 4x input budget should not fail chunk accounting");
+        assert_eq!((decoded.width(), decoded.height()), (2, 2));
+    }
+
+    #[test]
+    fn png_decode_max_alloc_allows_one_gib_layer_above_image_default_512mib() {
+        const ONE_GIB: usize = 1_073_741_824;
+        const FIVE_TWELVE_MIB: u64 = 512 * 1024 * 1024;
+        let max_alloc = png_decode_max_alloc(ONE_GIB, 1_048_576).expect("1 GiB budget fits");
+        assert!(max_alloc > FIVE_TWELVE_MIB);
+        assert_eq!(max_alloc, (ONE_GIB + 4 * 1_048_576) as u64);
+        assert!(png_decode_max_alloc(usize::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn decode_png_into_decodes_solid_8192x8192_png() {
+        let w = 8192u32;
+        let h = 8192u32;
+        let src = vec![0u8; w as usize * h as usize * 4];
+        let png = encode_image(w, h, &src, "png", 95).expect("encode 8K solid PNG");
+        assert!(
+            png.len() < 4_000_000,
+            "solid 8K PNG should compress tightly, got {} bytes",
+            png.len()
+        );
+        let mut dst = vec![0u8; src.len()];
+        let meta = decode_png_into(&png, &mut dst).expect("solid 8K PNG must decode cleanly");
+        assert_eq!((meta.width(), meta.height()), (w, h));
+    }
 }

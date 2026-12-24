@@ -1,54 +1,16 @@
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
 
-#[cfg(test)]
-use super::faults::*;
 #[cfg(windows)]
 use super::platform::{open_for_dacl, replacement_dacl};
-#[cfg(test)]
-#[cfg(test)]
-use std::sync::atomic::Ordering;
-/// Open a directory as a handle that `sync_all` accepts. The open itself
-/// enforces the entry type, so a substituted file or FIFO is refused instead
-/// of being opened and waited on. cap-std opens directories with `O_PATH` on
-/// Linux, and `fsync` on that descriptor fails with `EBADF`, so reopen the
-/// directory through the handle before syncing.
-#[cfg(unix)]
+/// Open a directory as a handle that `sync_all` accepts (used by Unix tests).
+#[cfg(all(unix, test))]
 pub(super) fn open_directory_for_sync(path: &Path) -> std::io::Result<std::fs::File> {
     let dir = Dir::open_ambient_dir(path, ambient_authority())?;
     dir.open(Path::new(".")).map(|file| file.into_std())
-}
-
-/// Make a directory entry durable. The path comes from this process's own
-/// canonical write root, never from caller text.
-#[cfg(unix)]
-pub(super) fn sync_directory(path: &Path) -> std::io::Result<()> {
-    open_directory_for_sync(path)?.sync_all()
-}
-
-/// Flush the two directory entries a completed stage changes. The rename has
-/// already happened, so a failure is reported with the id the caller needs.
-pub(super) fn sync_staged_directories(
-    source_parent: &Path,
-    quarantine: &Path,
-) -> std::io::Result<()> {
-    #[cfg(test)]
-    if FAIL_STAGE_SYNC.swap(false, Ordering::SeqCst) {
-        return Err(std::io::Error::other("injected stage sync failure"));
-    }
-    #[cfg(unix)]
-    {
-        sync_directory(source_parent)?;
-        sync_directory(quarantine)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (source_parent, quarantine);
-        Ok(())
-    }
 }
 
 /// Make the directory entry for `relative` durable through the retained root
