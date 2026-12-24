@@ -983,20 +983,16 @@ impl App {
         let _ = bounds;
         let _ = doc_size;
         self.hover_pos = Some(event.position);
+        self.pointer_alt = event.modifiers.alt;
         self.pointer_modify = event.modifiers.shift
             || crate::input_policy::secondary(&event.modifiers, cfg!(target_os = "macos"));
         let tool = self.state.read(cx).active_tool;
-        let gradient_cursor = (tool == ToolId::Gradient
-            && !self.state.read(cx).overlay_owns_canvas())
-        .then_some((f32::from(event.position.x), f32::from(event.position.y)));
-        let previous_gradient = self.state.read(cx).gradient_cursor;
-        self.state
-            .update(cx, |state, _| state.gradient_cursor = gradient_cursor);
-        if previous_gradient != gradient_cursor {
+        let policy = self.canvas_cursor_policy(cx);
+        let tool_index = crate::app::cursor::tool_cursor_index(tool, policy);
+        crate::app::cursor::set_tool_cursor(tool_index);
+        if crate::app::cursor::needs_painted_bitmap_cursor(tool_index) {
             cx.notify();
         }
-        let policy = self.canvas_cursor_policy(cx);
-        crate::app::cursor::set_tool_cursor(crate::app::cursor::tool_cursor_index(tool, policy));
         self.refresh_brush_ring(cx);
         let shape_rotates = tool == ToolId::Shape
             && self.selected_layer_for_cursor(cx).is_ok_and(|(_, layer)| {
@@ -1005,12 +1001,16 @@ impl App {
                     photrez_core::document::content::LayerType::Shape
                 )
             });
+        let selection_rotates = tool == ToolId::Selection
+            && (policy == CursorPolicy::Rotate || self.selection_rotation_drag.is_some());
         if (tool == ToolId::Crop && self.state.read(cx).crop.rect.is_some())
             || tool == ToolId::Move
+            || tool == ToolId::Selection
             || shape_rotates
         {
-            let rotate = matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
-                && policy == CursorPolicy::Rotate;
+            let rotate = (matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
+                && policy == CursorPolicy::Rotate)
+                || selection_rotates;
             let direction = if rotate {
                 self.rotate_cursor_direction(cx).unwrap_or(0)
             } else {
@@ -1036,6 +1036,7 @@ impl App {
         let modify = modifiers.shift
             || crate::input_policy::secondary(&modifiers, cfg!(target_os = "macos"));
         let modify_changed = self.pointer_modify != modify;
+        let alt_changed = self.pointer_alt != modifiers.alt;
         let shape_changed = self
             .pending_gesture
             .as_mut()
@@ -1063,6 +1064,7 @@ impl App {
                 })
             });
         self.pointer_modify = modify;
+        self.pointer_alt = modifiers.alt;
         let gradient_changed = gradient_badge.is_some();
         if let Some(badge) = gradient_badge {
             self.state
@@ -1070,6 +1072,9 @@ impl App {
         }
         if shape_changed || gradient_changed || modify_changed {
             cx.notify();
+        }
+        if alt_changed {
+            self.sync_hover_cursor(cx);
         }
     }
 
@@ -1093,6 +1098,14 @@ impl App {
             let center = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
             return Some(crate::app::cursor::direction_bucket(center, (x, y)));
         }
+        if self.state.read(cx).active_tool == ToolId::Selection {
+            let selection = self.committed_selection()?;
+            let center = (
+                selection.x + selection.width / 2.0,
+                selection.y + selection.height / 2.0,
+            );
+            return Some(crate::app::cursor::direction_bucket(center, (x, y)));
+        }
         let (_, layer) = self.selected_layer_for_cursor(cx).ok()?;
         let (frame_w, frame_h) = crate::app::transform_geometry::layer_frame_size(&layer);
         let center =
@@ -1103,17 +1116,39 @@ impl App {
         ))
     }
 
+    /// Whether a canvas drag owns the pointer and still needs the hover anchor.
+    pub(crate) fn canvas_drag_active(&self) -> bool {
+        self.transform_drag.is_some()
+            || self.group_transform_drag.is_some()
+            || self.pending_gesture.is_some()
+            || self.selection_rotation_drag.is_some()
+            || self.selection_resize_drag.is_some()
+            || self.selection_move_drag.is_some()
+            || self.move_marquee.is_some()
+            || self.crop_drag.is_some()
+            || self.brush_adjust.is_some()
+            || self.text_edit_drag_anchor.is_some()
+            || self.pan.is_some()
+    }
+
     /// The pointer left the canvas: no hover cursor or sprite may outlive it.
     pub(crate) fn canvas_hover_end(&mut self, cx: &mut Context<Self>) {
+        let tool = self.state.read(cx).active_tool;
+        let hover_policy = self.canvas_cursor_policy(cx);
+        let had_painted_sprite = crate::app::cursor::needs_painted_bitmap_cursor(
+            crate::app::cursor::tool_cursor_index(tool, hover_policy),
+        ) || ((matches!(
+            tool,
+            ToolId::Crop | ToolId::Move | ToolId::Shape | ToolId::Selection
+        ) && hover_policy == CursorPolicy::Rotate
+            || (tool == ToolId::Selection && self.selection_rotation_drag.is_some()))
+            && !crate::app::cursor::native_rotate_available());
         let erase_brush_ring = self.hover_pos.is_some()
             && matches!(
                 self.state.read(cx).active_tool,
                 ToolId::Brush | ToolId::Eraser
             );
-        let had_gradient = self.state.read(cx).gradient_cursor.is_some();
         self.hover_pos = None;
-        self.state
-            .update(cx, |state, _| state.gradient_cursor = None);
         crate::app::cursor::set_rotate(false, 0);
         crate::app::cursor::set_brush_hidden(false);
         crate::app::cursor::set_tool_cursor(None);
@@ -1123,7 +1158,7 @@ impl App {
         if policy_changed {
             self.last_cursor = CursorPolicy::SystemDefault;
         }
-        if erase_brush_ring || policy_changed || had_gradient {
+        if erase_brush_ring || policy_changed || had_painted_sprite {
             cx.notify();
         }
         self.release_photrez_system_pointer();
@@ -1134,22 +1169,11 @@ impl App {
         crate::app::ring_overlay::hide();
         self.native_ring_active = false;
         let tool = self.state.read(cx).active_tool;
-        let gradient_cursor =
-            if tool == ToolId::Gradient && !self.state.read(cx).overlay_owns_canvas() {
-                self.hover_pos
-                    .map(|position| (f32::from(position.x), f32::from(position.y)))
-            } else {
-                None
-            };
-        let previous_gradient = self.state.read(cx).gradient_cursor;
-        self.state
-            .update(cx, |state, _| state.gradient_cursor = gradient_cursor);
-        if previous_gradient != gradient_cursor {
-            cx.notify();
-        }
         let policy = self.canvas_cursor_policy(cx);
-        let rotate = matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
-            && policy == CursorPolicy::Rotate;
+        let rotate = (matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
+            && policy == CursorPolicy::Rotate)
+            || (tool == ToolId::Selection
+                && (policy == CursorPolicy::Rotate || self.selection_rotation_drag.is_some()));
         let direction = if rotate {
             self.rotate_cursor_direction(cx).unwrap_or(0)
         } else {
@@ -1162,6 +1186,12 @@ impl App {
             None
         };
         crate::app::cursor::set_tool_cursor(tool_cursor);
+        if self.hover_pos.is_some()
+            && (crate::app::cursor::needs_painted_bitmap_cursor(tool_cursor)
+                || (rotate && !crate::app::cursor::native_rotate_available()))
+        {
+            cx.notify();
+        }
         let brush_hidden =
             self.brush_cursor_shape(cx).is_some() && policy == CursorPolicy::SystemDefault;
         crate::app::cursor::set_brush_hidden(brush_hidden);
@@ -1181,15 +1211,18 @@ impl App {
         {
             return !cfg!(windows);
         }
-        if matches!(tool, ToolId::Crop | ToolId::Move | ToolId::Shape)
-            && policy == CursorPolicy::Rotate
+        if ((matches!(
+            tool,
+            ToolId::Crop | ToolId::Move | ToolId::Shape | ToolId::Selection
+        ) && policy == CursorPolicy::Rotate)
+            || (tool == ToolId::Selection && self.selection_rotation_drag.is_some()))
             && !crate::app::cursor::native_rotate_available()
         {
             return true;
         }
-        if crate::app::cursor::tool_cursor_index(tool, policy).is_some()
-            && !crate::app::cursor::native_tool_cursor_available()
-        {
+        if crate::app::cursor::needs_painted_bitmap_cursor(crate::app::cursor::tool_cursor_index(
+            tool, policy,
+        )) {
             return true;
         }
         false

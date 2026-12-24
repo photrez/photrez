@@ -23,7 +23,10 @@ use gpui_kit::{
     Window, div, px,
 };
 
+use gpui_kit::component::Icon;
+
 use crate::i18n::t;
+use crate::icons;
 use crate::palette::{Hsv, hsla, hsv_to_rgb};
 use crate::state::{AppState, ColorPickerSession, PickerArea};
 use crate::tokens::color;
@@ -166,7 +169,12 @@ fn header(title: String, cx: &Context<crate::app::App>) -> impl IntoElement {
                     cx.stop_propagation();
                     app.close_color_picker(false, window, cx);
                 }))
-                .child("\u{00d7}"), // i18n-exempt: close glyph
+                .child(
+                    Icon::default()
+                        .data(icons::X)
+                        .size(px(14.0))
+                        .text_color(color::ICON),
+                ),
         )
 }
 

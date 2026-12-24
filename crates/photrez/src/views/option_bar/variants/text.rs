@@ -242,7 +242,7 @@ pub(super) fn text_items(
     let mut folded: Vec<gpui_kit::AnyElement> = Vec::new();
     let mut row = row
         .child(tool_pill(
-            icons::with_stroke(icons::TYPE, STROKE_PILL),
+            icons::TYPE,
             String::from(t!(PILL_LABEL_TEXT_KEY)),
         ))
         .child(divider())

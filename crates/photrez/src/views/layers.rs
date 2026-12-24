@@ -87,11 +87,11 @@ pub const FOOTER_ICONS: &[FooterIcon] = &[
         trailing: false,
     },
     FooterIcon {
-        svg: icons::CHEVRON_DOWN,
+        svg: icons::MERGE_DOWN,
         trailing: false,
     },
     FooterIcon {
-        svg: icons::SQUARE_DASHED,
+        svg: icons::FLATTEN,
         trailing: false,
     },
     FooterIcon {
@@ -499,7 +499,7 @@ fn lock_toggles(flags: Option<crate::state::LayerFlags>) -> Vec<LockToggle> {
         ),
         toggle(
             "transparency",
-            icons::PAINT_BUCKET,
+            icons::LOCK_ALPHA,
             LockKind::Transparency,
             flags.is_some_and(|flags| flags.lock_transparency),
             base_locked,
@@ -509,7 +509,7 @@ fn lock_toggles(flags: Option<crate::state::LayerFlags>) -> Vec<LockToggle> {
         ),
         toggle(
             "position",
-            icons::MAXIMIZE,
+            icons::MOVE,
             LockKind::Position,
             flags.is_some_and(|flags| flags.lock_position),
             base_locked,
@@ -765,9 +765,9 @@ mod tests {
         assert!(!FOOTER_ICONS[0].trailing);
         assert_eq!(FOOTER_ICONS[1].svg, icons::COPY);
         assert!(!FOOTER_ICONS[1].trailing);
-        assert_eq!(FOOTER_ICONS[2].svg, icons::CHEVRON_DOWN);
+        assert_eq!(FOOTER_ICONS[2].svg, icons::MERGE_DOWN);
         assert!(!FOOTER_ICONS[2].trailing);
-        assert_eq!(FOOTER_ICONS[3].svg, icons::SQUARE_DASHED);
+        assert_eq!(FOOTER_ICONS[3].svg, icons::FLATTEN);
         assert!(!FOOTER_ICONS[3].trailing);
         assert_eq!(FOOTER_ICONS[4].svg, icons::TRASH);
         assert!(FOOTER_ICONS[4].trailing);
@@ -835,12 +835,7 @@ mod tests {
         let glyphs: Vec<&[u8]> = toggles.iter().map(|toggle| toggle.svg).collect();
         assert_eq!(
             glyphs,
-            vec![
-                icons::UNLOCK,
-                icons::PAINT_BUCKET,
-                icons::MAXIMIZE,
-                icons::ROTATE
-            ]
+            vec![icons::UNLOCK, icons::LOCK_ALPHA, icons::MOVE, icons::ROTATE]
         );
         let ids: Vec<&str> = toggles.iter().map(|toggle| toggle.id).collect();
         assert_eq!(ids, vec!["base", "transparency", "position", "rotation"]);

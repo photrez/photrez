@@ -174,7 +174,6 @@ pub(crate) fn render(
         text_editing,
         hud,
         gradient_badge,
-        gradient_cursor,
     ) = {
         let s = state.read(cx);
         (
@@ -198,14 +197,7 @@ pub(crate) fn render(
             s.text_edit.is_some(),
             s.hud,
             s.gradient_badge,
-            s.gradient_cursor,
         )
-    };
-    // A floating surface owns the pointer: the Gradient chip must not linger under it.
-    let gradient_cursor = if state.read(cx).overlay_owns_canvas() {
-        None
-    } else {
-        gradient_cursor
     };
     // The shell is responsive at the same breakpoints as the captured layout:
     // a viewport 1536 layout px or wider widens both dock columns; below 1024
@@ -477,32 +469,6 @@ pub(crate) fn render(
                                                         .unwrap_or((0.0, 0.0));
                                                     el.child(super::gradient_badge::render(
                                                         badge, origin,
-                                                    ))
-                                                })
-                                                .when_some(gradient_cursor, |el, position| {
-                                                    let canvas = canvas_bounds.get();
-                                                    let origin =
-                                                        canvas.map_or((0.0, 0.0), |bounds| {
-                                                            (
-                                                                f32::from(bounds.origin.x),
-                                                                f32::from(bounds.origin.y),
-                                                            )
-                                                        });
-                                                    let local = (
-                                                        position.0 - origin.0,
-                                                        position.1 - origin.1,
-                                                    );
-                                                    let flip =
-                                                        canvas.map_or((false, false), |bounds| {
-                                                            (
-                                                                local.0 + 12.0 + 18.0
-                                                                    > f32::from(bounds.size.width),
-                                                                local.1 + 10.0 + 7.0
-                                                                    > f32::from(bounds.size.height),
-                                                            )
-                                                        });
-                                                    el.child(super::gradient_badge::render_cursor(
-                                                        local, flip,
                                                     ))
                                                 })
                                                 .into_any_element()
@@ -938,9 +904,15 @@ fn canvas_hitbox(
                 app.canvas_modifiers_changed(event.modifiers, cx)
             },
         ))
-        .on_hover(cx.listener(|app, hovered: &bool, _window, cx| {
-            if !hovered {
-                app.canvas_hover_end(cx);
+        .on_hover(cx.listener({
+            let hover_capture = Rc::clone(&capture);
+            move |app, hovered: &bool, window, cx| {
+                if !hovered
+                    && !(super::canvas_surface::owns_capture(window, &hover_capture)
+                        && app.canvas_drag_active())
+                {
+                    app.canvas_hover_end(cx);
+                }
             }
         }))
         .on_mouse_up(

@@ -4,8 +4,7 @@ use rust_i18n::t;
 
 /// Section-header row: 16px icon box,
 /// 15px icon, 8px gap, 12.5px medium label, and optional trailing item.
-/// Call sites use stroke width 1.75; `icons::with_stroke` adjusts icons
-/// pinned to a different width.
+/// Callers pass icons adjusted to stroke width 1.75.
 fn section_header(icon: &'static [u8], label: &str, trailing: Option<gpui_kit::AnyElement>) -> Div {
     let mut row = h_flex().items_center().justify_between().child(
         h_flex()
@@ -357,9 +356,8 @@ fn reset_button() -> Div {
         .flex_shrink_0()
         .opacity(0.4)
         .child(
-            // `icons::X` is already pinned to stroke width 1.75.
             Icon::default()
-                .data(icons::X)
+                .data(icons::with_stroke(icons::ROTATE_CCW, 1.75))
                 .size(px(RESET_ICON))
                 .text_color(color::TEXT_DIM),
         )
@@ -379,7 +377,7 @@ fn status_hint(message: &str) -> Div {
         .px(px(HINT_PAD_X))
         .py(px(HINT_PAD_Y))
         .child(
-            // `icons::SLIDERS` is already pinned to stroke width 1.75.
+            // `icons::SLIDERS` keeps its baked 1.8-unit stroke.
             Icon::default()
                 .data(icons::SLIDERS)
                 .size(px(HINT_ICON))
@@ -448,8 +446,7 @@ pub(super) fn coming_soon_section(
                                 .items_center()
                                 .justify_center()
                                 .child(
-                                    // Call sites pass 1.75; adjust icons
-                                    // pinned to a different stroke width.
+                                    // Callers pass stroke-adjusted icons (1.75).
                                     Icon::default()
                                         .data(icon)
                                         .size(px(COLLAPSE_ICON))
@@ -469,7 +466,7 @@ pub(super) fn coming_soon_section(
                         .data(if open {
                             icons::CHEVRON_UP
                         } else {
-                            // `icons::CHEVRON_RIGHT` is pinned to stroke width 1.75.
+                            // `icons::CHEVRON_RIGHT` keeps its baked 1.8-unit stroke.
                             icons::CHEVRON_RIGHT
                         })
                         .size(px(CHEVRON))
@@ -490,7 +487,6 @@ fn in_development_card(id: &'static str) -> impl IntoElement {
         l: 1.0,
         a: 0.015,
     };
-    const EYEBROW_OPACITY: f32 = 0.7;
     v_flex()
         .id(format!("adj-card-{id}"))
         .test_support()
@@ -510,25 +506,12 @@ fn in_development_card(id: &'static str) -> impl IntoElement {
                 .bg(CARD_FILL)
                 .p(px(12.0))
                 .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            Icon::default()
-                                .data(icons::SPARKLES)
-                                .size(px(12.0))
-                                .text_color(color::TEXT_DIM.opacity(EYEBROW_OPACITY)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.0))
-                                .font_family(ui::FONT_UI)
-                                .font_weight(FontWeight(700.))
-                                .text_color(color::TEXT_DIM)
-                                .child(
-                                    String::from(t!("adjustments.inDevelopment")).to_uppercase(),
-                                ),
-                        ),
+                    div()
+                        .text_size(px(10.0))
+                        .font_family(ui::FONT_UI)
+                        .font_weight(FontWeight(700.))
+                        .text_color(color::TEXT_DIM)
+                        .child(String::from(t!("adjustments.inDevelopment")).to_uppercase()),
                 )
                 .child(
                     div()

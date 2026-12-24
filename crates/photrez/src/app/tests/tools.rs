@@ -1,6 +1,6 @@
 use super::canvas_input::{
     drag_doc, history_cursor, layer_rows, mount_archive_app, page, pixels, select_layer, set_tool,
-    tab_to_canvas, window_point,
+    tab_to_canvas, unlock_background_transform, window_point,
 };
 use super::selection::{set_selection, status_error};
 use super::*;

@@ -978,7 +978,20 @@ fn font_picker_panel(
                                         app.toggle_favorite_font(favorite_family.clone(), cx);
                                     },
                                 ))
-                                .child(if favorite { "★" } else { "☆" }), // i18n-exempt: glyph or symbol
+                                .child(
+                                    Icon::default()
+                                        .data(if favorite {
+                                            icons::STAR_FILLED
+                                        } else {
+                                            icons::STAR
+                                        })
+                                        .size(px(12.0))
+                                        .text_color(if favorite {
+                                            color::ACCENT
+                                        } else {
+                                            color::TEXT_DIM
+                                        }),
+                                ),
                         )
                         .child(
                             div()
@@ -1054,6 +1067,7 @@ fn font_picker_panel(
                 .gap(px(4.0))
                 .child(font_filter_chip(
                     "font-picker-filter-all",
+                    None,
                     String::from(t!("fontPicker.allFonts")),
                     !favorites_only,
                     |app, cx| app.set_font_filter(false, cx),
@@ -1061,7 +1075,8 @@ fn font_picker_panel(
                 ))
                 .child(font_filter_chip(
                     "font-picker-filter-favorites",
-                    format!("★ {}", t!("fontPicker.favorites")), // i18n-exempt: glyph or symbol
+                    Some(icons::STAR_FILLED),
+                    String::from(t!("fontPicker.favorites")),
                     favorites_only,
                     |app, cx| app.set_font_filter(true, cx),
                     cx,
@@ -1073,6 +1088,7 @@ fn font_picker_panel(
 /// One compact filter pill under the font search row.
 fn font_filter_chip(
     id: &'static str,
+    icon: Option<&'static [u8]>,
     label: String,
     active: bool,
     on_click: impl Fn(&mut crate::app::App, &mut Context<crate::app::App>) + 'static,
@@ -1085,6 +1101,7 @@ fn font_filter_chip(
         .flex_shrink_0()
         .h_flex()
         .items_center()
+        .gap(px(4.0))
         .rounded(px(10.0))
         .px(px(8.0))
         .text_size(px(TEXT_XS))
@@ -1103,5 +1120,13 @@ fn font_filter_chip(
         .text_color(if active { color::TEXT } else { color::TEXT_DIM })
         .hover(|el| el.text_color(color::TEXT))
         .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)))
+        .when_some(icon, |el, data| {
+            el.child(
+                Icon::default()
+                    .data(data)
+                    .size(px(10.0))
+                    .text_color(if active { color::TEXT } else { color::TEXT_DIM }),
+            )
+        })
         .child(label)
 }

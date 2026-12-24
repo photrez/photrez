@@ -1,10 +1,11 @@
-//! The native tool cursors: custom glyphs for Eyedropper and Bucket, system cursors elsewhere.
+//! The native tool cursors: custom glyphs for the bitmap tools, system cursors elsewhere.
 
 use super::*;
 #[cfg(windows)]
 use crate::app::cursor::CURSOR_NOT_ALLOWED;
 use crate::app::cursor::{
-    CURSOR_CROSSHAIR, CURSOR_IBEAM, TOOL_BUCKET, TOOL_EYEDROPPER, take_tool_cursor_request_for_test,
+    CURSOR_CROSSHAIR, CURSOR_IBEAM, TOOL_BUCKET, TOOL_CLONE, TOOL_EYEDROPPER, TOOL_GRADIENT,
+    TOOL_MOVE, take_tool_cursor_request_for_test,
 };
 
 fn hover_doc(
@@ -52,13 +53,12 @@ fn tool_cursors_follow_eyedropper_bucket_and_crop(cx: &mut gpui_kit::TestAppCont
         check(ToolId::Eyedropper, Some(TOOL_EYEDROPPER), 100.0, 50.0);
         check(ToolId::PaintBucket, Some(TOOL_BUCKET), 100.0, 50.0);
         check(ToolId::Crop, Some(CURSOR_CROSSHAIR), 200.0, 100.0);
-        // Selection/Gradient/Shape resolve to a crosshair and Text to an
-        // I-beam in the 0.1 build, served through the same SetCursor path.
+        // Selection/Shape use a crosshair, Gradient its bitmap, Text an I-beam.
         check(ToolId::Selection, Some(CURSOR_CROSSHAIR), 100.0, 50.0);
-        check(ToolId::Gradient, Some(CURSOR_CROSSHAIR), 100.0, 50.0);
+        check(ToolId::Gradient, Some(TOOL_GRADIENT), 100.0, 50.0);
         check(ToolId::Shape, Some(CURSOR_CROSSHAIR), 100.0, 50.0);
         check(ToolId::Text, Some(CURSOR_IBEAM), 100.0, 50.0);
-        check(ToolId::Move, None, 100.0, 50.0);
+        check(ToolId::Move, Some(TOOL_MOVE), 100.0, 50.0);
     })
     .expect("test window remains open");
 }
@@ -161,6 +161,70 @@ fn a_rotated_layer_turns_its_hover_handle_cursor(cx: &mut gpui_kit::TestAppConte
             content.update(cx, |app, cx| app.canvas_cursor_policy(cx)),
             crate::input_policy::CursorPolicy::ResizeNs,
             "a quarter turn maps the east handle onto the vertical edge"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn alt_during_a_move_drag_requests_the_clone_cursor(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, cx| {
+            app.create_document(400, 200, cx).expect("blank document");
+        });
+        unlock_background_transform(&content, cx);
+        set_tool(&content, cx, ToolId::Move, 1.0);
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (400, 200));
+        let start = window_point(bounds, placement, (400, 200), 100.0, 50.0);
+        let moved = window_point(bounds, placement, (400, 200), 120.0, 60.0);
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: start,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: moved,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = take_tool_cursor_request_for_test();
+        content.update(cx, |app, cx| {
+            app.canvas_modifiers_changed(
+                gpui_kit::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        assert_eq!(
+            take_tool_cursor_request_for_test(),
+            Some(Some(TOOL_CLONE)),
+            "Alt during the drag asks for the clone cursor without a move"
+        );
+        content.update(cx, |app, cx| {
+            app.canvas_modifiers_changed(gpui_kit::Modifiers::default(), cx);
+        });
+        assert_eq!(
+            take_tool_cursor_request_for_test(),
+            Some(None),
+            "releasing Alt returns to the grab cursor"
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: moved,
+                ..Default::default()
+            }),
+            cx,
         );
     })
     .expect("test window remains open");

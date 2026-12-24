@@ -31,7 +31,7 @@ const BTN_GAP: f32 = 4.0;
 
 const HISTORY_ICON: f32 = 14.0;
 
-/// Override the icon's built-in 1.5px stroke with 1.75px.
+/// Override the icon's built-in 1.8-unit stroke with 1.75.
 const ICON_STROKE: f32 = 1.75;
 
 /// Symmetric padding gives the 24px minimum target without shifting content.

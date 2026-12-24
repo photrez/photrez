@@ -143,6 +143,7 @@ impl Element for CanvasPointerSurface {
 
         let hover_app = self.app.clone();
         let hover_bounds = Rc::clone(&self.bounds);
+        let hover_capture = Rc::clone(&self.capture);
         let hover_hitbox = hitbox.clone();
         let hover_doc = self.doc_size;
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -154,6 +155,13 @@ impl Element for CanvasPointerSurface {
                 return;
             };
             if !hover_hitbox.is_hovered_at(event.position, window) {
+                if owns_capture(window, &hover_capture)
+                    && app.update(cx, |app, cx| {
+                        app.canvas_drag_active() && !app.state.read(cx).overlay_owns_canvas()
+                    })
+                {
+                    return;
+                }
                 app.update(cx, |app, cx| {
                     app.canvas_hover_end(cx);
                 });
@@ -254,7 +262,7 @@ pub(crate) fn register_file_drop(window: &mut Window, drop_app: WeakEntity<Photr
     });
 }
 
-fn owns_capture(window: &Window, capture: &Cell<Option<HitboxId>>) -> bool {
+pub(crate) fn owns_capture(window: &Window, capture: &Cell<Option<HitboxId>>) -> bool {
     let Some(captured) = capture.get() else {
         return false;
     };

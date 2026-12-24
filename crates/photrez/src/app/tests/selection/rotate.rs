@@ -188,7 +188,8 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
         let pin = window_point(bounds, page, (400, 200), pin_doc.0 as f32, pin_doc.1 as f32);
         let away = window_point(bounds, page, (400, 200), 40.0, 180.0);
 
-        // Hovering the pin paints the sprite at the pointer.
+        // Hovering the pin asks for the rotate cursor at the pointer.
+        let _ = crate::app::cursor::take_last_request_for_test();
         dispatch(
             window,
             PlatformInput::MouseMove(MouseMoveEvent {
@@ -197,20 +198,34 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
             }),
             cx,
         );
-        let sprite = content
-            .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
-            .expect("the pin hover paints the rotate sprite");
         assert_eq!(
-            (sprite.position[0], sprite.position[1]),
-            (f32::from(pin.x), f32::from(pin.y)),
-            "the sprite anchors at the pointer"
+            crate::app::cursor::take_last_request_for_test(),
+            Some((true, 12)),
+            "the pin straight above the centre asks for rotate bucket 12"
         );
-        // The pin sits straight above the selection centre: the pointer angle
-        // is -90 degrees, plus the sprite's 45-degree base tilt.
+        #[cfg(not(windows))]
+        {
+            let sprite = content
+                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
+                .expect("the pin hover paints the rotate sprite");
+            assert_eq!(
+                (sprite.position[0], sprite.position[1]),
+                (f32::from(pin.x), f32::from(pin.y)),
+                "the sprite anchors at the pointer"
+            );
+            // Pin is straight above the centre (-90 degrees, plus 45-degree sprite tilt).
+            assert!(
+                (f64::from(sprite.angle) + 45.0).abs() < 1.0,
+                "the sprite angle follows the pointer about the centre, got {}",
+                sprite.angle
+            );
+        }
+        #[cfg(windows)]
         assert!(
-            (f64::from(sprite.angle) + 45.0).abs() < 1.0,
-            "the sprite angle follows the pointer about the centre, got {}",
-            sprite.angle
+            content
+                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
+                .is_none(),
+            "the native cursor replaces the pin sprite"
         );
 
         // Away from the pin nothing paints.
@@ -227,6 +242,11 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
                 .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
                 .is_none(),
             "a hover away from the pin paints no sprite"
+        );
+        assert_eq!(
+            crate::app::cursor::take_last_request_for_test(),
+            Some((false, 0)),
+            "leaving the pin releases the rotate cursor"
         );
 
         // During the pin drag the sprite keeps following the pointer.
@@ -248,6 +268,7 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
             cx,
         );
         let dragged = window_point(bounds, page, (400, 200), 120.0, 30.0);
+        let _ = crate::app::cursor::take_last_request_for_test();
         dispatch(
             window,
             PlatformInput::MouseMove(MouseMoveEvent {
@@ -256,13 +277,28 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
             }),
             cx,
         );
-        let sprite = content
-            .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
-            .expect("the rotation drag keeps the sprite at the pointer");
         assert_eq!(
-            (sprite.position[0], sprite.position[1]),
-            (f32::from(dragged.x), f32::from(dragged.y)),
-            "the drag sprite follows the pointer"
+            crate::app::cursor::take_last_request_for_test(),
+            Some((true, 10)),
+            "the rotation drag keeps asking for the native rotate cursor"
+        );
+        #[cfg(not(windows))]
+        {
+            let sprite = content
+                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
+                .expect("the rotation drag keeps the sprite at the pointer");
+            assert_eq!(
+                (sprite.position[0], sprite.position[1]),
+                (f32::from(dragged.x), f32::from(dragged.y)),
+                "the drag sprite follows the pointer"
+            );
+        }
+        #[cfg(windows)]
+        assert!(
+            content
+                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
+                .is_none(),
+            "the native cursor replaces the drag sprite"
         );
         dispatch(
             window,
@@ -358,11 +394,24 @@ fn the_selection_pin_sprite_uses_free_document_coordinates(cx: &mut gpui_kit::Te
             }),
             cx,
         );
+        #[cfg(not(windows))]
         assert!(
             content
                 .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
                 .is_some(),
             "hovering the pin above the page paints the rotate sprite"
+        );
+        #[cfg(windows)]
+        assert!(
+            content
+                .update(cx, |app, cx| app.rotate_cursor_for_test(cx))
+                .is_none(),
+            "the native cursor replaces the sprite above the page"
+        );
+        assert_eq!(
+            crate::app::cursor::take_last_request_for_test().map(|(active, _)| active),
+            Some(true),
+            "hovering the pin above the page asks for the native rotate cursor"
         );
     })
     .expect("test window remains open");

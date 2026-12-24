@@ -757,8 +757,6 @@ pub struct AppState {
     pub hud: Option<HudInfo>,
     /// The gradient drag readout (distance/angle) while the guide line paints.
     pub gradient_badge: Option<GradientBadge>,
-    /// The Gradient tool's hover position (window space) for its badge cursor.
-    pub gradient_cursor: Option<(f32, f32)>,
     /// Smart-guide snapping for Move/resize.
     pub snap_enabled: bool,
     /// Let Move/resize snap to other layers' edges and centres.

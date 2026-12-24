@@ -250,3 +250,70 @@ fn shape_rotate_hover_uses_the_selected_shape_frame(cx: &mut gpui_kit::TestAppCo
     })
     .expect("test window remains open");
 }
+
+/// A captured rotate drag outside the hitbox keeps its hover anchor.
+#[gpui_kit::test]
+fn a_capture_drag_outside_the_canvas_keeps_the_rotate_hover(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        new_doc(&content, cx, 400, 300);
+        content.update(cx, |app, cx| {
+            app.set_transform_field("num-w", 200.0, cx)
+                .expect("width edit applies");
+            app.set_transform_field("num-h", 150.0, cx)
+                .expect("height edit applies");
+        });
+        window.render_frame(cx);
+        let (bounds, placement) = page(window, (400, 300));
+        let outside = super::canvas_input::window_point(bounds, placement, (400, 300), -10.0, 75.0);
+        let far = super::canvas_input::window_point(bounds, placement, (400, 300), -80.0, 75.0);
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: outside,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: outside,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = crate::app::cursor::take_last_request_for_test();
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: far,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let direction = content.update(cx, |app, cx| app.rotate_cursor_direction(cx));
+        assert!(
+            direction.is_some(),
+            "the captured drag keeps the hover anchor outside the hitbox: hover_pos={:?} drag={:?}",
+            content.read(cx).hover_pos,
+            content
+                .read(cx)
+                .transform_drag_for_test()
+                .map(|drag| drag.mode)
+        );
+        assert_ne!(
+            crate::app::cursor::take_last_request_for_test().map(|(active, _)| active),
+            Some(false),
+            "the captured drag does not release the rotate cursor"
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: far,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .expect("test window remains open");
+}
