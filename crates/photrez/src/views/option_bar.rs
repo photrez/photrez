@@ -104,9 +104,8 @@ const BRUSH_SLIDER_H: f32 = 14.0;
 
 const STROKE_PILL: f32 = 1.75;
 const STROKE_CHECK: f32 = 3.5;
-const STROKE_DROPDOWN: f32 = 1.6;
-#[allow(dead_code)] // reserved for icon buttons the option bar does not use yet
-const STROKE_ICON: f32 = 1.5;
+const STROKE_DROPDOWN: f32 = 2.0;
+const STROKE_ICON: f32 = 2.0;
 
 /// Inactive button backgrounds.
 const FIELD_40: Hsla = Hsla {

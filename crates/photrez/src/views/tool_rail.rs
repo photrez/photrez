@@ -236,16 +236,10 @@ fn tool_button(
     }
     button
         .when(active, |el| {
-            el.bg(color::WHITE_5).text_color(color::TEXT).child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(6.0))
-                    .bottom(px(6.0))
-                    .w(px(2.0))
-                    .rounded_full()
-                    .bg(color::ACCENT),
-            )
+            el.bg(color::WHITE_10)
+                .border_1()
+                .border_color(color::BORDER)
+                .text_color(color::TEXT)
         })
         .when(!active, |el| {
             el.text_color(color::ICON)
@@ -475,7 +469,7 @@ fn foreground_swatch(fill: Hsla, enabled: bool, cx: &Context<crate::app::App>) -
 }
 
 /// The swap button appears on hover, but its 150ms scale animation is not implemented.
-/// Its icon keeps a 2px stroke, unlike the tool button glyphs.
+/// Its icon uses a 2.4-unit stroke (~1px at 10px), unlike the tool button glyphs.
 fn swap_button(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement {
     let mut button = div()
         .id("swap-colors")
@@ -507,7 +501,7 @@ fn swap_button(enabled: bool, cx: &Context<crate::app::App>) -> impl IntoElement
     }
     button.child(
         Icon::default()
-            .data(icons::ROTATE)
+            .data(icons::with_stroke(icons::SWAP_COLORS, 2.4))
             .size(px(dim::SWAP_ICON))
             .text_color(color::ICON),
     )

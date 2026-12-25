@@ -26,17 +26,30 @@ mod imp {
         GetWindowThreadProcessId, SetWindowLongPtrW, WindowFromPoint,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateIconFromResourceEx, HCURSOR, HTCLIENT, IDC_ARROW, LR_DEFAULTCOLOR, LR_DEFAULTSIZE,
+        CreateIconFromResourceEx, DestroyCursor, HCURSOR, HTCLIENT, IDC_ARROW, LR_DEFAULTCOLOR,
         LoadCursorW, SetCursor, WM_SETCURSOR,
     };
 
-    /// RT_CURSOR resources: one record per 22.5-degree direction. Each record is
-    /// a 4-byte LOCALHEADER (hotspot 16, 16) followed by a 32x32 32bpp DIB of
-    /// `rotate_cursor_polygon(0.0)` centred on the hotspot and rotated by the
-    /// record's direction. The declaration is 8-aligned because
-    /// CreateIconFromResourceEx requires a DWORD-aligned buffer.
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut core::ffi::c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as usize as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    const DEFAULT_CURSOR_BASE_SIZE: u32 = 32;
+
+    /// RT_CURSOR records (hotspot 32, 32; 64x64 32bpp DIB scaled to DPI/CursorBaseSize).
     const DIRECTIONS: usize = 16;
-    const RECORD_LEN: usize = 4268;
+    const RECORD_LEN: usize = 16_940;
     const RESOURCE_LEN: usize = DIRECTIONS * RECORD_LEN;
     #[repr(align(8))]
     struct Aligned([u8; RESOURCE_LEN]);
@@ -47,11 +60,18 @@ mod imp {
         include_bytes!("../../assets/cursors/rotate_directions.curres").len() == RESOURCE_LEN
     );
 
-    static CURSORS: OnceLock<[Option<HCURSOR>; DIRECTIONS]> = OnceLock::new();
+    struct ScaledCursors<const N: usize> {
+        size: i32,
+        handles: [Option<HCURSOR>; N],
+    }
+
+    static CURSOR_BASE_SIZE: OnceLock<u32> = OnceLock::new();
+    static CURSORS: Mutex<Option<ScaledCursors<DIRECTIONS>>> = Mutex::new(None);
+    static RETIRED: Mutex<Vec<HCURSOR>> = Mutex::new(Vec::new());
     static ARROW: OnceLock<Option<HCURSOR>> = OnceLock::new();
 
-    /// RT_CURSOR resources for the eyedropper and bucket tool icons.
-    const TOOL_COUNT: usize = 3;
+    /// RT_CURSOR resources for the eyedropper, bucket, move, clone, and gradient tool icons.
+    const TOOL_COUNT: usize = super::BITMAP_TOOL_COUNT;
     const TOOL_RESOURCE_LEN: usize = TOOL_COUNT * RECORD_LEN;
     #[repr(align(8))]
     struct ToolAligned([u8; TOOL_RESOURCE_LEN]);
@@ -62,7 +82,7 @@ mod imp {
     );
 
     #[cfg(not(test))]
-    static TOOL_CURSORS: OnceLock<[Option<HCURSOR>; TOOL_COUNT]> = OnceLock::new();
+    static TOOL_CURSORS: Mutex<Option<ScaledCursors<TOOL_COUNT>>> = Mutex::new(None);
 
     /// Which window cursor the subclass owns. The modes are exclusive: a tool
     /// shows its rotate cursor, its tool icon, or the brush's hidden pointer.
@@ -79,6 +99,44 @@ mod imp {
         static DIRECTION: Cell<u8> = const { Cell::new(0) };
         static CANVAS_RECT: Cell<Option<(f32, f32, f32, f32)>> = const { Cell::new(None) };
         static CANVAS_CAPTURE: Cell<bool> = const { Cell::new(false) };
+        static WINDOW_SCALE: Cell<f32> = const { Cell::new(1.0) };
+    }
+
+    fn read_cursor_base_size() -> u32 {
+        let subkey: Vec<u16> = "Control Panel\\Cursors\0".encode_utf16().collect();
+        let value: Vec<u16> = "CursorBaseSize\0".encode_utf16().collect();
+        let mut data: u32 = 0;
+        let mut data_size = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut data as *mut u32).cast(),
+                &mut data_size,
+            )
+        };
+        if status == 0 && (32..=128).contains(&data) {
+            data
+        } else {
+            DEFAULT_CURSOR_BASE_SIZE
+        }
+    }
+
+    pub(super) fn target_cursor_size(base_size: u32, scale: f32) -> i32 {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        (base_size as f32 * scale).round().clamp(32.0, 128.0) as i32
+    }
+
+    fn active_target_size() -> i32 {
+        let base = *CURSOR_BASE_SIZE.get_or_init(read_cursor_base_size);
+        target_cursor_size(base, WINDOW_SCALE.with(Cell::get))
     }
 
     /// Store the canvas rect in physical client pixels for the native subclass.
@@ -92,6 +150,7 @@ mod imp {
         } else {
             1.0
         };
+        WINDOW_SCALE.with(|cell| cell.set(scale));
         CANVAS_RECT.with(|cell| {
             cell.set(bounds.map(|(x, y, w, h)| (x * scale, y * scale, w * scale, h * scale)));
         });
@@ -116,7 +175,7 @@ mod imp {
         super::canvas_rect_contains(rect, (cursor.x as f32, cursor.y as f32))
     }
 
-    fn build_all() -> [Option<HCURSOR>; DIRECTIONS] {
+    fn build_all(target_size: i32) -> [Option<HCURSOR>; DIRECTIONS] {
         std::array::from_fn(|index| {
             let start = index * RECORD_LEN;
             let handle = unsafe {
@@ -125,9 +184,9 @@ mod imp {
                     RECORD_LEN as u32,
                     0,
                     0x0003_0000,
-                    0,
-                    0,
-                    LR_DEFAULTCOLOR | LR_DEFAULTSIZE,
+                    target_size,
+                    target_size,
+                    LR_DEFAULTCOLOR,
                 )
             };
             (handle != 0).then_some(handle as HCURSOR)
@@ -135,11 +194,11 @@ mod imp {
     }
 
     #[cfg(test)]
-    pub(super) fn build_for_test() -> [Option<HCURSOR>; DIRECTIONS] {
-        build_all()
+    pub(super) fn build_for_test(target_size: i32) -> [Option<HCURSOR>; DIRECTIONS] {
+        build_all(target_size)
     }
 
-    fn build_tools() -> [Option<HCURSOR>; TOOL_COUNT] {
+    fn build_tools(target_size: i32) -> [Option<HCURSOR>; TOOL_COUNT] {
         std::array::from_fn(|index| {
             let start = index * RECORD_LEN;
             let handle = unsafe {
@@ -148,9 +207,9 @@ mod imp {
                     RECORD_LEN as u32,
                     0,
                     0x0003_0000,
-                    0,
-                    0,
-                    LR_DEFAULTCOLOR | LR_DEFAULTSIZE,
+                    target_size,
+                    target_size,
+                    LR_DEFAULTCOLOR,
                 )
             };
             (handle != 0).then_some(handle as HCURSOR)
@@ -158,12 +217,56 @@ mod imp {
     }
 
     #[cfg(test)]
-    pub(super) fn build_tools_for_test() -> [Option<HCURSOR>; TOOL_COUNT] {
-        build_tools()
+    pub(super) fn build_tools_for_test(target_size: i32) -> [Option<HCURSOR>; TOOL_COUNT] {
+        build_tools(target_size)
+    }
+
+    fn get_or_build<const N: usize>(
+        cache: &Mutex<Option<ScaledCursors<N>>>,
+        index: usize,
+        build: impl FnOnce(i32) -> [Option<HCURSOR>; N],
+    ) -> Option<HCURSOR> {
+        let target_size = active_target_size();
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let needs_build = guard
+            .as_ref()
+            .is_none_or(|cached| cached.size != target_size);
+        if needs_build {
+            let next = ScaledCursors {
+                size: target_size,
+                handles: build(target_size),
+            };
+            if let Some(previous) = guard.replace(next) {
+                RETIRED
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(previous.handles.into_iter().flatten());
+            }
+        }
+        guard.as_ref().and_then(|cached| cached.handles[index])
+    }
+
+    fn destroy_retired() {
+        let retired = std::mem::take(
+            &mut *RETIRED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for handle in retired {
+            unsafe {
+                DestroyCursor(handle);
+            }
+        }
     }
 
     fn cursor_for(direction: u8) -> Option<HCURSOR> {
-        CURSORS.get_or_init(build_all)[usize::from(direction % DIRECTIONS as u8)]
+        get_or_build(
+            &CURSORS,
+            usize::from(direction % DIRECTIONS as u8),
+            build_all,
+        )
     }
 
     #[cfg(not(test))]
@@ -185,7 +288,7 @@ mod imp {
         if usize::from(index) >= TOOL_COUNT {
             return None;
         }
-        TOOL_CURSORS.get_or_init(build_tools)[usize::from(index)]
+        get_or_build(&TOOL_CURSORS, usize::from(index), build_tools)
     }
 
     fn restore_arrow() {
@@ -196,6 +299,7 @@ mod imp {
             unsafe {
                 SetCursor(arrow);
             }
+            destroy_retired();
         }
     }
 
@@ -208,6 +312,7 @@ mod imp {
                 unsafe {
                     SetCursor(cursor);
                 }
+                destroy_retired();
             }
             #[cfg(not(test))]
             ensure_subclass();
@@ -266,6 +371,7 @@ mod imp {
                         unsafe {
                             SetCursor(cursor);
                         }
+                        destroy_retired();
                     }
                     ensure_subclass();
                 }
@@ -289,7 +395,7 @@ mod imp {
     }
 
     pub(super) fn available() -> bool {
-        CURSORS.get_or_init(build_all).iter().any(Option::is_some)
+        cursor_for(0).is_some()
     }
 
     pub(super) fn set_photrez_pointer_active(_active: bool) {}
@@ -343,6 +449,7 @@ mod imp {
                         unsafe {
                             SetCursor(cursor);
                         }
+                        destroy_retired();
                         return 1;
                     }
                 }
@@ -357,6 +464,7 @@ mod imp {
                         unsafe {
                             SetCursor(cursor);
                         }
+                        destroy_retired();
                         return 1;
                     }
                 }
@@ -497,9 +605,13 @@ mod imp {
 /// Indices into the tool cursor resource.
 pub(crate) const TOOL_EYEDROPPER: u8 = 0;
 pub(crate) const TOOL_BUCKET: u8 = 1;
+pub(crate) const TOOL_MOVE: u8 = 2;
+pub(crate) const TOOL_CLONE: u8 = 3;
+pub(crate) const TOOL_GRADIENT: u8 = 4;
+pub(crate) const BITMAP_TOOL_COUNT: usize = 5;
 /// System cursors served through the same SetCursor path.
-pub(crate) const CURSOR_CROSSHAIR: u8 = 3;
-pub(crate) const CURSOR_IBEAM: u8 = 4;
+pub(crate) const CURSOR_CROSSHAIR: u8 = 5;
+pub(crate) const CURSOR_IBEAM: u8 = 6;
 #[cfg(windows)]
 pub(crate) const CURSOR_NOT_ALLOWED: u8 = 7;
 #[cfg(windows)]
@@ -512,6 +624,15 @@ pub(crate) const CURSOR_RESIZE_NWSE: u8 = 10;
 pub(crate) const CURSOR_RESIZE_NESW: u8 = 11;
 #[cfg(windows)]
 pub(crate) const CURSOR_COUNT: usize = 12;
+
+pub(crate) fn is_bitmap_tool_cursor(index: u8) -> bool {
+    usize::from(index) < BITMAP_TOOL_COUNT
+}
+
+/// Whether the painted bitmap sprite must stand in for this tool cursor.
+pub(crate) fn needs_painted_bitmap_cursor(index: Option<u8>) -> bool {
+    !native_tool_cursor_available() && index.is_some_and(is_bitmap_tool_cursor)
+}
 #[cfg(test)]
 thread_local! {
     static LAST_REQUEST: Cell<Option<(bool, u8)>> = const { Cell::new(None) };
@@ -563,6 +684,36 @@ pub(crate) fn native_rotate_available() -> bool {
 pub(crate) fn native_tool_cursor_available() -> bool {
     cfg!(windows)
 }
+
+/// Painted cursor box in logical px: matches the 24px native cursor elsewhere, honor XCURSOR_SIZE on Linux/FreeBSD.
+const DEFAULT_PAINTED_CURSOR_PX: f32 = 24.0;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const MIN_PAINTED_CURSOR_PX: f32 = 8.0;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const MAX_PAINTED_CURSOR_PX: f32 = 512.0;
+
+pub(crate) fn painted_cursor_size() -> f32 {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        use std::sync::OnceLock;
+        static XCURSOR_SIZE: OnceLock<f32> = OnceLock::new();
+        *XCURSOR_SIZE.get_or_init(|| {
+            parse_painted_cursor_size(std::env::var("XCURSOR_SIZE").ok().as_deref())
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        DEFAULT_PAINTED_CURSOR_PX
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn parse_painted_cursor_size(preference: Option<&str>) -> f32 {
+    preference
+        .and_then(|raw| raw.trim().parse::<f32>().ok())
+        .filter(|px| (MIN_PAINTED_CURSOR_PX..=MAX_PAINTED_CURSOR_PX).contains(px))
+        .unwrap_or(DEFAULT_PAINTED_CURSOR_PX)
+}
 /// The tool cursor resource index for this tool and policy, if any.
 pub(crate) fn tool_cursor_index(
     tool: crate::state::ToolId,
@@ -585,13 +736,14 @@ pub(crate) fn tool_cursor_index(
     match (tool, policy) {
         (crate::state::ToolId::Eyedropper, CursorPolicy::Crosshair) => Some(TOOL_EYEDROPPER),
         (crate::state::ToolId::PaintBucket, CursorPolicy::Crosshair) => Some(TOOL_BUCKET),
+        (crate::state::ToolId::Move, CursorPolicy::SystemDefault) => Some(TOOL_MOVE),
+        (_, CursorPolicy::Cloning) => Some(TOOL_CLONE),
+        (crate::state::ToolId::Gradient, CursorPolicy::Crosshair) => Some(TOOL_GRADIENT),
         // Crop keeps the OS arrow inside the frame; only Crosshair aims it.
         (crate::state::ToolId::Crop, CursorPolicy::Crosshair) => Some(CURSOR_CROSSHAIR),
         // Serve crosshair/I-beam through the same SetCursor path as tool icons.
         (
-            crate::state::ToolId::Selection
-            | crate::state::ToolId::Gradient
-            | crate::state::ToolId::Shape,
+            crate::state::ToolId::Selection | crate::state::ToolId::Shape,
             CursorPolicy::Crosshair,
         ) => Some(CURSOR_CROSSHAIR),
         (crate::state::ToolId::Text, CursorPolicy::Text) => Some(CURSOR_IBEAM),
@@ -658,57 +810,141 @@ pub(crate) fn take_tool_cursor_request_for_test() -> Option<Option<u8>> {
 }
 
 #[cfg(test)]
+mod painted_size_tests {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[test]
+    fn painted_cursor_size_follows_xcursor_size_within_sane_bounds() {
+        assert_eq!(super::parse_painted_cursor_size(Some("32")), 32.0);
+        assert_eq!(super::parse_painted_cursor_size(Some(" 48 ")), 48.0);
+        assert_eq!(
+            super::parse_painted_cursor_size(None),
+            super::DEFAULT_PAINTED_CURSOR_PX
+        );
+        assert_eq!(
+            super::parse_painted_cursor_size(Some("junk")),
+            super::DEFAULT_PAINTED_CURSOR_PX
+        );
+        assert_eq!(
+            super::parse_painted_cursor_size(Some("4")),
+            super::DEFAULT_PAINTED_CURSOR_PX
+        );
+        assert_eq!(
+            super::parse_painted_cursor_size(Some("600")),
+            super::DEFAULT_PAINTED_CURSOR_PX
+        );
+        assert_eq!(
+            super::painted_cursor_size(),
+            super::parse_painted_cursor_size(std::env::var("XCURSOR_SIZE").ok().as_deref())
+        );
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[test]
+    fn painted_cursor_size_matches_the_native_cursor_box() {
+        assert_eq!(super::painted_cursor_size(), 24.0);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[cfg(windows)]
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyCursor, HCURSOR};
 
     const RESOURCE: &[u8] = include_bytes!("../../assets/cursors/rotate_directions.curres");
 
-    /// The embedded resources start with the cursor hotspot and a 32x32,
+    /// The embedded resources start with the cursor hotspot and a 64x64,
     /// 32bpp DIB whose height covers the XOR and AND masks.
     #[test]
-    fn cursor_resources_are_sixteen_32px_alpha_bitmaps() {
-        assert_eq!(RESOURCE.len(), 68288);
-        for record in RESOURCE.as_chunks::<4268>().0.iter() {
-            assert_eq!(u16::from_le_bytes([record[0], record[1]]), 16);
-            assert_eq!(u16::from_le_bytes([record[2], record[3]]), 16);
+    fn cursor_resources_are_sixteen_64px_alpha_bitmaps() {
+        assert_eq!(RESOURCE.len(), 271_040);
+        for record in RESOURCE.as_chunks::<16_940>().0.iter() {
+            assert_eq!(u16::from_le_bytes([record[0], record[1]]), 32);
+            assert_eq!(u16::from_le_bytes([record[2], record[3]]), 32);
             let dib = &record[4..];
             assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
-            assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 32);
-            assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 64);
+            assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 64);
+            assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 128);
             assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 32);
+            let xor = &dib[40..40 + 16_384];
+            let and_mask = &dib[40 + 16_384..];
+            assert!(and_mask.iter().all(|&b| b == 0), "AND mask must be zero");
+            assert!(
+                xor.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|px| (1..255).contains(&px[3])),
+                "rotate cursor must carry anti-aliased partial alpha"
+            );
         }
     }
 
     const TOOL_RESOURCE: &[u8] = include_bytes!("../../assets/cursors/tool_cursors.curres");
 
-    /// The tool cursors are three LOCALHEADER plus 32x32 32bpp records with the
-    /// action hotspots the tools use.
+    /// Five tool-cursor records with Family A hotspots and 8-bit alpha.
     #[test]
-    fn tool_cursor_resources_are_three_32px_icons() {
-        assert_eq!(TOOL_RESOURCE.len(), 12_804);
-        let hotspots = [(4, 28), (24, 16), (9, 11)];
+    fn tool_cursor_resources_are_five_64px_icons() {
+        assert_eq!(TOOL_RESOURCE.len(), 84_700);
+        let hotspots = [(6, 58), (5, 3), (5, 3), (5, 3), (22, 22)];
         for (record, (hotspot_x, hotspot_y)) in
-            TOOL_RESOURCE.as_chunks::<4268>().0.iter().zip(hotspots)
+            TOOL_RESOURCE.as_chunks::<16_940>().0.iter().zip(hotspots)
         {
             assert_eq!(u16::from_le_bytes([record[0], record[1]]), hotspot_x);
             assert_eq!(u16::from_le_bytes([record[2], record[3]]), hotspot_y);
             let dib = &record[4..];
             assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
-            assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 32);
-            assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 64);
+            assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 64);
+            assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 128);
             assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 32);
+            let xor = &dib[40..40 + 16_384];
+            let and_mask = &dib[40 + 16_384..];
+            assert!(and_mask.iter().all(|&b| b == 0), "AND mask must be zero");
+            assert!(
+                xor.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|px| (1..255).contains(&px[3])),
+                "tool cursor must carry anti-aliased partial alpha"
+            );
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn bitmap_tool_cursors_need_painting_without_the_native_path() {
+        assert!(super::needs_painted_bitmap_cursor(Some(
+            super::TOOL_EYEDROPPER
+        )));
+        assert!(super::needs_painted_bitmap_cursor(Some(super::TOOL_CLONE)));
+        assert!(!super::needs_painted_bitmap_cursor(Some(
+            super::CURSOR_CROSSHAIR
+        )));
+        assert!(!super::needs_painted_bitmap_cursor(None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn target_cursor_size_scales_base_size_with_dpi_and_clamps() {
+        assert_eq!(super::imp::target_cursor_size(32, 1.0), 32);
+        assert_eq!(super::imp::target_cursor_size(32, 1.25), 40);
+        assert_eq!(super::imp::target_cursor_size(32, 1.5), 48);
+        assert_eq!(super::imp::target_cursor_size(48, 1.25), 60);
+        assert_eq!(super::imp::target_cursor_size(48, 2.0), 96);
+        assert_eq!(super::imp::target_cursor_size(64, 1.25), 80);
+        assert_eq!(super::imp::target_cursor_size(16, 1.0), 32);
+        assert_eq!(super::imp::target_cursor_size(160, 1.0), 128);
+        assert_eq!(super::imp::target_cursor_size(48, f32::NAN), 48);
     }
 
     #[cfg(windows)]
     #[test]
     fn every_tool_cursor_resource_creates_a_cursor_handle() {
-        let cursors = super::imp::build_tools_for_test();
-        for cursor in cursors.into_iter() {
-            let cursor = cursor.expect("the tool cursor resource builds");
-            unsafe {
-                DestroyCursor(cursor);
+        for target_size in [32, 40, 48, 60] {
+            let cursors = super::imp::build_tools_for_test(target_size);
+            for cursor in cursors.into_iter() {
+                let cursor = cursor.expect("the tool cursor resource builds");
+                unsafe {
+                    DestroyCursor(cursor);
+                }
             }
         }
     }
@@ -739,7 +975,7 @@ mod tests {
         );
         assert_eq!(
             super::tool_cursor_index(ToolId::Gradient, CursorPolicy::Crosshair),
-            Some(super::CURSOR_CROSSHAIR)
+            Some(super::TOOL_GRADIENT)
         );
         assert_eq!(
             super::tool_cursor_index(ToolId::Shape, CursorPolicy::Crosshair),
@@ -751,6 +987,14 @@ mod tests {
         );
         assert_eq!(
             super::tool_cursor_index(ToolId::Move, CursorPolicy::SystemDefault),
+            Some(super::TOOL_MOVE)
+        );
+        assert_eq!(
+            super::tool_cursor_index(ToolId::Move, CursorPolicy::Cloning),
+            Some(super::TOOL_CLONE)
+        );
+        assert_eq!(
+            super::tool_cursor_index(ToolId::Move, CursorPolicy::Rotate),
             None
         );
     }
@@ -808,7 +1052,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn every_direction_resource_creates_a_cursor_handle() {
-        let cursors: [Option<HCURSOR>; 16] = super::imp::build_for_test();
+        let cursors: [Option<HCURSOR>; 16] = super::imp::build_for_test(48);
         for cursor in cursors.into_iter() {
             let cursor = cursor.expect("the cursor resource builds");
             unsafe {

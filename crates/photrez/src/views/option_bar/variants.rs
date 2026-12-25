@@ -551,7 +551,7 @@ fn selection_inline_actions(
             cx,
             overflow_icon_button(
                 "opt-sel-cut",
-                icons::SLICE,
+                icons::SCISSORS,
                 has_copyable_selection,
                 cx,
                 |app, cx| app.cut_selection_action(&CutSelectionAction, cx),
@@ -579,7 +579,7 @@ fn selection_inline_actions(
             cx,
             overflow_icon_button(
                 "opt-sel-paste",
-                icons::SQUARE_DASHED,
+                icons::CLIPBOARD,
                 has_selection_clipboard,
                 cx,
                 |app, cx| app.paste_selection_action(&PasteSelectionAction, cx),
@@ -593,7 +593,7 @@ fn selection_inline_actions(
             cx,
             overflow_icon_button(
                 "opt-sel-invert",
-                icons::FLIP_H,
+                icons::INVERT_SELECTION,
                 has_selection,
                 cx,
                 |app, cx| app.invert_selection_action(&InvertSelectionAction, cx),
@@ -653,7 +653,7 @@ fn selection_more_dropdown(
         .child(overflow_menu_row(
             "opt-sel-cut",
             String::from(t!("menus.items.cut")),
-            icons::SLICE,
+            icons::SCISSORS,
             Some("Ctrl+X"),
             has_copyable_selection,
             cx,
@@ -671,7 +671,7 @@ fn selection_more_dropdown(
         .child(overflow_menu_row(
             "opt-sel-paste",
             String::from(t!("menus.items.paste")),
-            icons::SQUARE_DASHED,
+            icons::CLIPBOARD,
             Some("Ctrl+V"),
             has_selection_clipboard,
             cx,
@@ -681,7 +681,7 @@ fn selection_more_dropdown(
         .child(overflow_menu_row(
             "opt-sel-invert",
             String::from(t!("menus.items.invertSelection")),
-            icons::FLIP_H,
+            icons::INVERT_SELECTION,
             Some("Ctrl+Shift+I"),
             has_selection,
             cx,

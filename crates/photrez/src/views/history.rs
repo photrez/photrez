@@ -40,8 +40,7 @@ const TEXT_ROW: f32 = 12.0;
 /// The 11px hint uses greyscale rasterization; the 0.1 build has LCD fringes (#c4793f/#398aae).
 const TEXT_HINT: f32 = 11.0;
 
-/// A 2.0 stroke width on the *current* row's icon.
-/// Icon constants are baked at 1.5px or 1.6px, so `with_stroke` adjusts them.
+/// A 2.0 stroke width on the *current* row's icon; icons are baked at 1.8-1.85.
 const STROKE_ACTIVE: f32 = 2.0;
 
 /// Non-current row icons use a 1.75px stroke.
@@ -219,13 +218,13 @@ fn action_icon(label: &str) -> &'static [u8] {
         return icons::MAXIMIZE;
     }
     if l.contains("cut") {
-        return icons::SLICE;
+        return icons::SCISSORS;
     }
     if l.contains("paste") {
-        return icons::COPY;
+        return icons::CLIPBOARD;
     }
     if l.contains("selection") || l.contains("deselect") {
-        return icons::RECTANGLE;
+        return icons::SQUARE_DASHED;
     }
     icons::HISTORY
 }
@@ -244,10 +243,10 @@ mod tests {
         assert_eq!(action_icon("Layer"), icons::LAYERS);
         assert_eq!(action_icon("Crop"), icons::CROP);
         assert_eq!(action_icon("Resize"), icons::MAXIMIZE);
-        assert_eq!(action_icon("Cut"), icons::SLICE);
-        assert_eq!(action_icon("Paste"), icons::COPY);
-        assert_eq!(action_icon("Selection"), icons::RECTANGLE);
-        assert_eq!(action_icon("Deselect"), icons::RECTANGLE);
+        assert_eq!(action_icon("Cut"), icons::SCISSORS);
+        assert_eq!(action_icon("Paste"), icons::CLIPBOARD);
+        assert_eq!(action_icon("Selection"), icons::SQUARE_DASHED);
+        assert_eq!(action_icon("Deselect"), icons::SQUARE_DASHED);
         assert_eq!(action_icon("Unknown"), icons::HISTORY);
     }
 

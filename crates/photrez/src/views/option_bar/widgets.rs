@@ -450,7 +450,7 @@ pub(super) fn reverse_button(
         } else {
             color::TEXT_DIM
         })
-        .child(div().text_size(px(TEXT_MD)).child("\u{21c4}")) // i18n-exempt: glyph or symbol
+        .child(Icon::default().data(icons::SWAP).size(px(ICON_SM)))
         .child(div().child(String::from(t!("tools.options.reverse"))))
 }
 

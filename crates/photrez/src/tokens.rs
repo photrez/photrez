@@ -319,7 +319,7 @@ pub mod dim {
     /// 5px tool-button corner. Deliberately *not* the theme's 0.375rem radius
     /// scale; this component hardcodes 5px.
     pub const TOOL_BTN_RADIUS: f32 = 5.0;
-    pub const ICON: f32 = 18.0;
+    pub const ICON: f32 = 20.0;
     pub const DIVIDER_H: f32 = 1.0;
     pub const DIVIDER_W: f32 = 24.0;
     pub const DIVIDER_MB: f32 = 4.0;
@@ -465,6 +465,7 @@ mod tests {
         assert_eq!(title::HEADER_H, 46.0);
         assert_eq!(dim::RAIL_W, 52.0);
         assert_eq!(dim::TOOL_BTN, 36.0);
+        assert_eq!(dim::ICON, 20.0);
         assert_eq!(dim::SWATCH, 28.0);
         assert_eq!(dim::RAIL_PY, 8.0);
     }

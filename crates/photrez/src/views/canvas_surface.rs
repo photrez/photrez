@@ -143,6 +143,7 @@ impl Element for CanvasPointerSurface {
 
         let hover_app = self.app.clone();
         let hover_bounds = Rc::clone(&self.bounds);
+        let hover_capture = Rc::clone(&self.capture);
         let hover_hitbox = hitbox.clone();
         let hover_doc = self.doc_size;
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -154,6 +155,13 @@ impl Element for CanvasPointerSurface {
                 return;
             };
             if !hover_hitbox.is_hovered_at(event.position, window) {
+                if owns_capture(window, &hover_capture)
+                    && app.update(cx, |app, cx| {
+                        app.canvas_drag_active() && !app.state.read(cx).overlay_owns_canvas()
+                    })
+                {
+                    return;
+                }
                 app.update(cx, |app, cx| {
                     app.canvas_hover_end(cx);
                 });
@@ -204,6 +212,7 @@ impl Element for CanvasPointerSurface {
         let up_app = self.app.clone();
         let up_bounds = Rc::clone(&self.bounds);
         let up_capture = Rc::clone(&self.capture);
+        let up_hitbox = hitbox.clone();
         let up_doc = self.doc_size;
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !owns_capture(window, &up_capture) {
@@ -211,6 +220,7 @@ impl Element for CanvasPointerSurface {
             }
             up_capture.set(None);
             window.release_pointer();
+            let outside = !up_hitbox.is_hovered_at(event.position, window);
             if let Some(app) = up_app.upgrade() {
                 app.update(cx, |app, cx| {
                     if app.modal_input_active(cx) {
@@ -218,7 +228,13 @@ impl Element for CanvasPointerSurface {
                     } else {
                         app.canvas_pointer_up(event, &up_bounds, up_doc, cx);
                     }
+                    if outside {
+                        app.canvas_hover_end(cx);
+                    }
                 });
+            }
+            if outside && cfg!(any(target_os = "linux", target_os = "freebsd")) {
+                cx.set_pointer_hidden(false);
             }
         });
 
@@ -254,7 +270,7 @@ pub(crate) fn register_file_drop(window: &mut Window, drop_app: WeakEntity<Photr
     });
 }
 
-fn owns_capture(window: &Window, capture: &Cell<Option<HitboxId>>) -> bool {
+pub(crate) fn owns_capture(window: &Window, capture: &Cell<Option<HitboxId>>) -> bool {
     let Some(captured) = capture.get() else {
         return false;
     };

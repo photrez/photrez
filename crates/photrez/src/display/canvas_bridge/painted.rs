@@ -27,7 +27,7 @@ pub(super) fn painted_circle(
     }
 }
 
-/// The rotate-cursor sprite: the 32-unit glyph at 0.75 scale (24 px),
+/// The rotate-cursor sprite: the 32-unit glyph scaled to the OS cursor size,
 /// its (1, 7) hotspot anchored at the pointer, white fill with a black
 /// 1.2-unit stroke, rotated with the pointer angle.
 pub(super) fn painted_rotate_cursor(
@@ -35,7 +35,7 @@ pub(super) fn painted_rotate_cursor(
     position: (f32, f32),
     angle: f32,
 ) {
-    let scale: f32 = 0.75;
+    let scale: f32 = crate::app::cursor::painted_cursor_size() / 32.0;
     let polygon = crate::app::transform_geometry::rotate_cursor_polygon(f64::from(angle));
     let mut fill = PathBuilder::fill();
     let mut stroke = PathBuilder::stroke(px(1.2 * scale));

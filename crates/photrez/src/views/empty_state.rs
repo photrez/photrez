@@ -92,7 +92,7 @@ const TAG_LINE_H: f32 = 15.0;
 
 const PROMPT_TEXT: f32 = 11.0;
 
-/// Preset tiles use 1.75px strokes; the header keeps its baked 1.5px stroke.
+/// Preset tiles override the baked 1.8-1.85-unit strokes with 1.75.
 const STROKE_PRESET: f32 = 1.75;
 
 /// The U+00D7 size separator appears as a distinct glyph in the baseline.

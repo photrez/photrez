@@ -245,7 +245,7 @@ pub fn render(
                     ))
                     .child(coming_soon_section(
                         "adj-detail",
-                        icons::with_stroke(icons::SPARKLES, 1.75),
+                        icons::with_stroke(icons::SHARPEN, 1.75),
                         color::TEXT_DIM,
                         &t("adjustments.detail"),
                         is_open("adj-detail"),

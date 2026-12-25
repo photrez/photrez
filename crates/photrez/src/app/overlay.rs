@@ -67,7 +67,10 @@ impl App {
         // The rotate sprite follows the pointer angle about
         // the selection centre while a pin drag rotates, and on the pin hover
         // in edit mode.
-        if state.active_tool == crate::state::ToolId::Selection && !state.overlay_owns_canvas() {
+        if state.active_tool == crate::state::ToolId::Selection
+            && !crate::app::cursor::native_rotate_available()
+            && !state.overlay_owns_canvas()
+        {
             let mut sprite_point = None;
             if self.selection_rotation_drag.is_some() {
                 sprite_point = self.hover_pos;
@@ -465,7 +468,8 @@ impl App {
                 && self.pan.is_none()
                 && !self.space_pressed
                 && let (Some(tool_index), Some(position)) = (
-                    crate::app::cursor::tool_cursor_index(state.active_tool, policy),
+                    crate::app::cursor::tool_cursor_index(state.active_tool, policy)
+                        .filter(|&index| crate::app::cursor::is_bitmap_tool_cursor(index)),
                     self.hover_pos,
                 )
             {
