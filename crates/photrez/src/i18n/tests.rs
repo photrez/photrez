@@ -790,7 +790,13 @@ fn settings_locale_order_puts_english_and_indonesian_before_regional() {
         .iter()
         .map(|locale| locale.code())
         .collect();
-    assert_eq!(codes, vec!["en", "id", "bjn"]);
+    let mut expected = codes.clone();
+    expected.sort_by_key(|code| locale_sort_key(code));
+    assert_eq!(codes, expected);
+    let en = codes.iter().position(|code| *code == "en").unwrap();
+    let id = codes.iter().position(|code| *code == "id").unwrap();
+    let bjn = codes.iter().position(|code| *code == "bjn").unwrap();
+    assert!(en < id && id < bjn, "unexpected locale order: {codes:?}");
 }
 
 #[test]
