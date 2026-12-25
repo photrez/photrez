@@ -44,7 +44,7 @@ pub(super) fn text_items(
             s.num_field
                 .as_ref()
                 .filter(|field| field.id == "opt-text-size")
-                .map(|field| field.buffer.clone()),
+                .map(|field| field.edit.clone()),
             if text_layer {
                 s.selected_text_font_weight
             } else {
@@ -96,7 +96,7 @@ pub(super) fn text_items(
             s.num_field
                 .as_ref()
                 .filter(|field| field.id == "opt-text-stroke-width")
-                .map(|field| field.buffer.clone()),
+                .map(|field| field.edit.clone()),
             s.bounds.text_stroke_panel.clone(),
             s.bounds.text_stroke_slider.clone(),
             s.bounds.slider_capture.clone(),

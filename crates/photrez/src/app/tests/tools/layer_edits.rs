@@ -408,7 +408,8 @@ fn renaming_the_background_clears_its_flags_in_the_replica(cx: &mut gpui_kit::Te
                     .rename_layer
                     .as_mut()
                     .expect("the rename session is open")
-                    .content = "Renamed".to_string();
+                    .edit
+                    .set_text_end("Renamed");
             });
             app.commit_rename_layer(cx).expect("the rename commits");
         });
@@ -1025,9 +1026,9 @@ fn a_rename_accepts_a_space(cx: &mut gpui_kit::TestAppContext) {
             .clone()
             .expect("the rename session is open");
         assert!(
-            session.content.ends_with(' '),
+            session.edit.ends_with(' '),
             "the space reaches the buffer: {:?}",
-            session.content
+            session.edit.as_str()
         );
     })
     .expect("test window remains open");

@@ -197,12 +197,7 @@ where
     }
 }
 
-/// The page shape inside each orientation button: a bordered
-/// rectangle in the page's own aspect, with two text lines across it.
-/// `icons.rs` has no page outline that matches, so this composes the shape
-/// from divs.
-/// The strokes follow the button's own text colour, so an active button keeps
-/// its inverted look.
+/// Composes the orientation page outline from divs so strokes match button text colour.
 pub(super) fn page_glyph(id: &'static str, landscape: bool, on: bool) -> AnyElement {
     let (w, h) = if landscape {
         (14.0, 10.0)
@@ -229,17 +224,13 @@ pub(super) fn page_glyph(id: &'static str, landscape: bool, on: bool) -> AnyElem
         .into_any_element()
 }
 
-/// The edit state a typed number field renders from: the open session, if any,
-/// and the handle the dialog moves focus to while that session lasts.
+/// Open inline session and focus handle for a Print numeric field.
 pub(super) struct NumFieldEdit<'a> {
     pub session: Option<&'a crate::state::NumFieldSession>,
     pub focus: Option<gpui_kit::FocusHandle>,
 }
 
-/// One of the Print dialog's typed number fields. It runs on the app's shared
-/// inline edit session, the same one the Move bar and Properties rows use: a
-/// click opens the session, digits commit live, Escape restores the value the
-/// edit started from, and Enter ends it.
+/// Print dialog numeric field backed by the shared inline edit session.
 pub(super) fn num_box<F>(
     id: &'static str,
     label: &str,
@@ -256,15 +247,32 @@ where
 {
     let NumFieldEdit { session, focus } = edit;
     let key_begin = begin.clone();
-    let editing = session.filter(|field| field.id == id).map(|field| {
-        if field.buffer.is_empty() {
-            "|".to_string()
-        } else {
-            format!("{}|", field.buffer)
-        }
-    });
+    let editing = session
+        .filter(|field| field.id == id)
+        .map(|field| &field.edit);
     let active = editing.is_some();
-    let text = editing.unwrap_or(display);
+    let value_child = match editing {
+        Some(buffer) => crate::text_edit::inline_text_view(
+            crate::text_edit::ActiveTextTarget::NumField(id),
+            buffer,
+            crate::text_edit::InlineTextStyle {
+                font_family: ui::FONT_UI,
+                font_size: 11.5,
+                font_weight: FontWeight(400.),
+                text_color: color::TEXT,
+                centered: false,
+            },
+            cx,
+        )
+        .into_any_element(),
+        None => div()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(display)
+            .into_any_element(),
+    };
     let box_ = div()
         .id(id)
         .test_support()
@@ -272,6 +280,7 @@ where
         .w(px(width))
         .flex()
         .items_center()
+        .overflow_hidden()
         .px(px(6.0))
         .rounded(px(4.0))
         .border_1()
@@ -297,13 +306,12 @@ where
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .child(div().flex_1().child(text));
+        .child(value_child);
     match focus {
         Some(handle) => ui::tabbable_focus(box_, &handle)
             .on_key_down(
                 cx.listener(move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    // `key_begin` carries this row's unit basis, so a keystroke
-                    // converts through the click's own path and never a second time.
+                    // `key_begin` carries this row's unit basis so keystrokes convert once.
                     let begin = key_begin.clone();
                     app.num_field_key_in_row(
                         id,
@@ -321,9 +329,7 @@ where
     }
 }
 
-/// Driver names such as `A4 (210 x 297 mm)` already carry their own dimensions,
-/// so they show verbatim. A bare name gets the millimetre pair appended. This
-/// is a plain substring test rather than a regular expression.
+/// Appends millimetre dimensions unless the driver name already includes digits and a unit.
 pub(super) fn paper_name_label(name: &str, width_mm: f64, height_mm: f64) -> String {
     let lower = name.to_ascii_lowercase();
     let shows_dims = lower.chars().any(|c| c.is_ascii_digit())
@@ -341,18 +347,15 @@ pub(super) fn paper_name_label(name: &str, width_mm: f64, height_mm: f64) -> Str
 pub(super) enum PaperSizes {
     /// The driver listed at least one size.
     Listed(Vec<crate::services::print::PaperSize>),
-    /// The driver answered and listed none, which is the one case that lets the
-    /// dialog say the chosen paper is not on this printer.
+    /// Driver responded with no paper sizes.
     Empty,
     /// The enumeration failed; the reason travels with it.
     Failed(String),
-    /// Nobody asked, because the platform has no enumerator. The dialog makes no
-    /// listing claim from this.
+    /// Platform has no enumerator; no listing claim is made.
     Unknown,
 }
 
-/// Reads the two stored answers into one. A recorded reason wins over the list,
-/// because a failure leaves the list unknown rather than empty.
+/// Merges paper list and error; a recorded error wins over an empty list.
 pub(super) fn paper_sizes_reported(
     papers: Option<&Vec<crate::services::print::PaperSize>>,
     error: Option<&str>,
@@ -413,8 +416,6 @@ pub(super) fn unit_suffix(unit: &str) -> &'static str {
 mod tests {
     use super::{PaperSizes, paper_label, paper_name_label, paper_sizes_reported};
 
-    /// The "not listed on this printer" tail belongs to the empty answer alone.
-    /// Every other answer leaves the claim out, because the app did not check it.
     #[test]
     fn the_paper_label_claims_only_what_the_driver_answered() {
         let listed = paper_label(
@@ -447,8 +448,6 @@ mod tests {
         );
     }
 
-    /// A failure outranks the list, so a refused enumeration is never read as
-    /// "this printer has no paper".
     #[test]
     fn a_recorded_reason_outranks_the_stored_list() {
         let empty: Vec<crate::services::print::PaperSize> = Vec::new();

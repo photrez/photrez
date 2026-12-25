@@ -1251,22 +1251,22 @@ fn wide_selection_bar_mounts_the_clipboard_actions(cx: &mut gpui_kit::TestAppCon
 #[gpui_kit::test]
 fn window_resize_flips_the_move_bar_branches(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
-    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1500.0);
+    let (window, content, _source) = mount_fixture_app_sized(cx, &directory, 1800.0);
     cx.update_window(window.into(), |_, window, cx| {
         set_tool(&content, cx, ToolId::Move, 1.0);
         window.render_frame(cx);
         assert!(
             window.try_find("opt-reset").is_some(),
-            "1500 px mount renders the inline group"
+            "1800 px mount renders the inline group"
         );
         assert!(
             window.try_find("opt-more").is_none(),
-            "1500 px mount has no overflow trigger"
+            "1800 px mount has no overflow trigger"
         );
     })
     .expect("test window remains open");
 
-    // Bar = 1100 - 52 (rail) - 533 (dock) = 515; content 491 < 880: overflow.
+    // Bar = 1100 - 52 (rail) - 533 (dock) = 515; content 491 < MOVE_MAIN_MIN: overflow.
     cx.simulate_window_resize(
         window.into(),
         gpui_kit::size(gpui_kit::px(1100.), gpui_kit::px(820.)),
@@ -1279,7 +1279,7 @@ fn window_resize_flips_the_move_bar_branches(cx: &mut gpui_kit::TestAppContext) 
         );
         assert!(
             window.try_find("opt-reset").is_none(),
-            "the inline >= 880 px group stays folded at a 515 px bar"
+            "the inline Move group stays folded at a 515 px bar"
         );
     })
     .expect("resized window remains open");
@@ -1287,7 +1287,7 @@ fn window_resize_flips_the_move_bar_branches(cx: &mut gpui_kit::TestAppContext) 
     // The return trip: the inline layout comes back.
     cx.simulate_window_resize(
         window.into(),
-        gpui_kit::size(gpui_kit::px(1500.), gpui_kit::px(820.)),
+        gpui_kit::size(gpui_kit::px(1800.), gpui_kit::px(820.)),
     );
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);

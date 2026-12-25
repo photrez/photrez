@@ -90,7 +90,7 @@ pub struct ColorPickerSession {
     pub target: ColorTarget,
     pub hsv: crate::palette::Hsv,
     pub original: [u8; 4],
-    pub hex: String,
+    pub hex: crate::text_edit::TextEditBuffer,
     /// The uncommitted drag colour: core is written once on release or OK.
     pub preview: Option<[u8; 4]>,
     /// The drag colour already written to core on release, if any.
@@ -102,11 +102,9 @@ pub struct ColorPickerSession {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NumFieldSession {
     pub id: &'static str,
-    pub buffer: String,
+    pub edit: crate::text_edit::TextEditBuffer,
     pub original: String,
-    /// The first typed character replaces the resting value (select-all on
-    /// focus), matching the number inputs' select-all behaviour.
-    pub replace_on_type: bool,
+    pub dirty: bool,
 }
 
 /// One in-flight text edit (`TextEditor` overlay). The layer content is

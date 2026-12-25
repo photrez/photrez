@@ -234,8 +234,8 @@ pub struct ResizeSession {
     /// Canonical sizes in pixels; the text buffers below are display only.
     pub width_px: u32,
     pub height_px: u32,
-    pub width: String,
-    pub height: String,
+    pub width: crate::text_edit::TextEditBuffer,
+    pub height: crate::text_edit::TextEditBuffer,
     /// 0 = width field, 1 = height field.
     pub field: u8,
     pub unit: DimensionUnit,
@@ -250,9 +250,7 @@ pub struct ResizeSession {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenameSession {
     pub layer_id: String,
-    pub content: String,
-    /// The opening buffer is fully selected, so the first keystroke replaces it.
-    pub select_all: bool,
+    pub edit: crate::text_edit::TextEditBuffer,
 }
 
 /// The New Document dialog's category tabs, in display order.
@@ -346,7 +344,8 @@ pub struct CropState {
     pub size_h: String,
     pub size_field: usize,
     /// The field buffer while a Size/Custom value is being typed.
-    pub edit: Option<String>,
+    pub edit: Option<crate::text_edit::TextEditBuffer>,
+    pub edit_dirty: bool,
     pub edit_field: crate::crop_geometry::CropField,
     pub ratio_open: bool,
     pub unit_open: bool,
@@ -379,6 +378,7 @@ impl Default for CropState {
             size_h: "600".to_string(),
             size_field: 0,
             edit: None,
+            edit_dirty: false,
             edit_field: crate::crop_geometry::CropField::Size,
             ratio_open: false,
             unit_open: false,

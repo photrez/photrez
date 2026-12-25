@@ -66,6 +66,8 @@ fn printed_hex(content: &Entity<App>, cx: &gpui_kit::App) -> String {
         .clone()
         .expect("the picker stays open")
         .hex
+        .as_str()
+        .to_string()
 }
 
 /// Commit one colour through the picker, then reopen it and read the column

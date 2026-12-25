@@ -110,7 +110,7 @@ pub(in super::super) fn stroke_control(
     width: f64,
     color_value: [u8; 4],
     open: bool,
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     panel_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     cx: &Context<crate::app::App>,
@@ -135,7 +135,7 @@ fn stroke_popover(
     enabled: bool,
     width: f64,
     color_value: [u8; 4],
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
@@ -326,16 +326,45 @@ pub(super) fn stroke_color_row(
 pub(super) fn stroke_width_field(
     id: &'static str,
     width: f64,
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     begin: fn(&mut crate::app::App, &mut gpui_kit::Window, &mut Context<crate::app::App>),
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
     let active = editing.is_some();
-    let text = match editing {
-        Some(buffer) if buffer.is_empty() => "|".to_string(),
-        Some(buffer) => format!("{buffer}|"),
-        None => format!("{width:.0}"),
+    let value_child = match editing {
+        Some(buffer) => div()
+            .w(px(RADIUS_INPUT_W))
+            .flex_none()
+            .h_full()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(crate::text_edit::inline_text_view(
+                crate::text_edit::ActiveTextTarget::NumField(id),
+                &buffer,
+                crate::text_edit::InlineTextStyle {
+                    font_family: ui::FONT_MONO,
+                    font_size: TEXT_SM,
+                    font_weight: FontWeight(600.),
+                    text_color: color::TEXT,
+                    centered: true,
+                },
+                cx,
+            ))
+            .into_any_element(),
+        None => div()
+            .w(px(RADIUS_INPUT_W))
+            .flex_none()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_center()
+            .font_family(ui::FONT_MONO)
+            .text_size(px(TEXT_SM))
+            .font_weight(FontWeight(600.))
+            .text_color(color::TEXT)
+            .child(format!("{width:.0}"))
+            .into_any_element(),
     };
     let mut field = h_flex()
         .id(id)
@@ -344,6 +373,7 @@ pub(super) fn stroke_width_field(
         .flex_shrink_0()
         .items_center()
         .gap(px(ITEM_GAP))
+        .overflow_hidden()
         .rounded(px(RADIUS))
         .border_1()
         .border_color(color::BORDER)
@@ -351,21 +381,14 @@ pub(super) fn stroke_width_field(
         .bg(color::FIELD)
         .px(px(FIELD_PX))
         .on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+            cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    return;
+                }
                 begin(app, window, cx);
             }),
         )
-        .child(
-            div()
-                .w(px(RADIUS_INPUT_W))
-                .flex_none()
-                .text_center()
-                .font_family(ui::FONT_MONO)
-                .text_size(px(TEXT_SM))
-                .font_weight(FontWeight(600.))
-                .text_color(color::TEXT)
-                .child(text),
-        )
+        .child(value_child)
         .child(dim_span("px")); // i18n-exempt: technical token (unit)
     if let Some(handle) = focus {
         field = ui::tabbable_focus(field, &handle).on_key_down(cx.listener(

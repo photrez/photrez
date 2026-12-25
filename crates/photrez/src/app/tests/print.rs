@@ -421,7 +421,7 @@ fn the_copies_row_is_a_typed_field_not_a_stepper(cx: &mut gpui_kit::TestAppConte
         window.render_frame(cx);
         let opened = num_session(&content, cx).expect("the copies field opens an edit session");
         assert_eq!(
-            (opened.id, opened.buffer.as_str()),
+            (opened.id, opened.edit.as_str()),
             ("print-copies", "1"),
             "the field seeds the dialog's own copy count"
         );
@@ -514,7 +514,7 @@ fn the_printed_size_fields_edit_the_scale(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         let width_seed: f64 = num_session(&content, cx)
             .expect("the Width field opens an edit session")
-            .buffer
+            .edit
             .parse()
             .expect("the Width seed is the number the row shows");
         window.press("escape", cx);
@@ -523,7 +523,7 @@ fn the_printed_size_fields_edit_the_scale(cx: &mut gpui_kit::TestAppContext) {
         window.render_frame(cx);
         let height_seed: f64 = num_session(&content, cx)
             .expect("the Height field opens an edit session")
-            .buffer
+            .edit
             .parse()
             .expect("the Height seed is the number the row shows");
         window.press("escape", cx);

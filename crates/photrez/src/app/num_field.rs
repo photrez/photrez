@@ -1,9 +1,10 @@
 //! Inline numeric edits: a focused field commits valid keystrokes live,
 //! Escape restores the value the edit started from, and Enter ends the edit.
 
-use gpui_kit::{Context, KeyDownEvent, Window};
+use gpui_kit::{ClipboardItem, Context, KeyDownEvent, MouseDownEvent, MouseMoveEvent, Window};
 
 use crate::state::NumFieldSession;
+use crate::text_edit::{ActiveTextTarget, InputFilter, TextEditBuffer, TextEditOutcome};
 
 use super::App;
 
@@ -75,16 +76,22 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.state.read(cx).crop.edit.is_some() {
+            self.crop_commit_edit(cx);
+        }
+        self.inline_text_mouse_up(cx);
         let original = format!("{value}");
+        let print_unit = self.state.read(cx).print.unit.clone();
+        let seed = format_num_field_seed(id, value, &print_unit);
         if id != "print-margins" {
             self.print_margins_before_edit = None;
         }
         self.state.update(cx, |state, _| {
             state.num_field = Some(NumFieldSession {
                 id,
-                buffer: original.clone(),
+                edit: TextEditBuffer::new_selected(seed),
                 original,
-                replace_on_type: true,
+                dirty: false,
             });
         });
         if let Some(handle) = self.state.read(cx).num_field_focus_for(id) {
@@ -106,12 +113,12 @@ impl App {
     /// Ends the open edit keeping what the user typed, the path Enter takes.
     /// An empty buffer restores the value the edit started from.
     pub(crate) fn commit_num_field(&mut self, cx: &mut Context<Self>) {
-        let Some((id, buffer)) = self
+        let Some((id, buffer, dirty)) = self
             .state
             .read(cx)
             .num_field
             .as_ref()
-            .map(|field| (field.id, field.buffer.clone()))
+            .map(|field| (field.id, field.edit.as_str().to_string(), field.dirty))
         else {
             return;
         };
@@ -122,7 +129,7 @@ impl App {
         self.state.update(cx, |state, _| state.num_field = None);
         self.shape_radius_before_edit = None;
         self.print_margins_before_edit = None;
-        if id == "opt-crop-angle" || id == "layers-opacity" {
+        if dirty && (id == "opt-crop-angle" || id == "layers-opacity") {
             self.apply_num_field_value(id, &buffer, cx);
         } else {
             cx.notify();
@@ -145,7 +152,20 @@ impl App {
     ) where
         F: FnOnce(&mut Self, &mut Window, &mut Context<Self>),
     {
-        if !self.num_field_row_is_editing(id, cx) && numeric_key(event).is_some() {
+        let is_mac = cfg!(target_os = "macos");
+        let is_activate = !crate::input_policy::shortcut_chord(&event.keystroke.modifiers, is_mac)
+            && matches!(event.keystroke.key.as_str(), "enter" | "space");
+        if !self.num_field_row_is_editing(id, cx) && is_activate {
+            self.commit_num_field(cx);
+            open(self, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let is_paste = crate::input_policy::secondary(&event.keystroke.modifiers, is_mac)
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.shift
+            && event.keystroke.key == "v";
+        if !self.num_field_row_is_editing(id, cx) && (numeric_key(event).is_some() || is_paste) {
             self.commit_num_field(cx);
             open(self, window, cx);
         }
@@ -398,6 +418,11 @@ impl App {
 
     pub(crate) fn num_field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let editing = self.state.read(cx).num_field.is_some();
+        let filter = InputFilter::Numeric {
+            allow_decimal: true,
+            allow_negative: true,
+            max_len: None,
+        };
         let handled = match event.keystroke.key.as_str() {
             "escape" => {
                 // Only an active edit owns Escape; idle rows leave it to the dialog.
@@ -411,32 +436,62 @@ impl App {
                 self.commit_num_field(cx);
                 true
             }
-            "backspace" if editing => {
-                self.state.update(cx, |state, _| {
-                    if let Some(field) = state.num_field.as_mut() {
-                        field.replace_on_type = false;
-                        field.buffer.pop();
-                    }
-                });
-                self.apply_num_field_buffer(cx);
-                true
-            }
-            "enter" | "backspace" => false,
+            "enter" => false,
+            _ if !editing => false,
             _ => {
-                let Some(text) = numeric_key(event) else {
-                    return false;
-                };
-                self.state.update(cx, |state, _| {
-                    if let Some(field) = state.num_field.as_mut() {
-                        if field.replace_on_type {
-                            field.buffer.clear();
-                            field.replace_on_type = false;
-                        }
-                        field.buffer.push_str(&text);
-                    }
+                let outcome = self.state.update(cx, |state, _| {
+                    state
+                        .num_field
+                        .as_mut()
+                        .map_or(TextEditOutcome::Ignored, |field| {
+                            let outcome = field.edit.handle_key(event, filter);
+                            if matches!(outcome, TextEditOutcome::Changed | TextEditOutcome::Cut(_))
+                            {
+                                field.dirty = true;
+                            }
+                            outcome
+                        })
                 });
-                self.apply_num_field_buffer(cx);
-                true
+                match outcome {
+                    TextEditOutcome::Ignored => false,
+                    TextEditOutcome::Moved => {
+                        cx.notify();
+                        true
+                    }
+                    TextEditOutcome::Changed => {
+                        self.apply_num_field_buffer(cx);
+                        true
+                    }
+                    TextEditOutcome::Copy(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        true
+                    }
+                    TextEditOutcome::Cut(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        self.apply_num_field_buffer(cx);
+                        true
+                    }
+                    TextEditOutcome::Paste => {
+                        if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text())
+                        {
+                            let changed = self.state.update(cx, |state, _| {
+                                state.num_field.as_mut().is_some_and(|field| {
+                                    let inserted = field.edit.insert_filtered(&pasted, filter);
+                                    if inserted {
+                                        field.dirty = true;
+                                    }
+                                    inserted
+                                })
+                            });
+                            if changed {
+                                self.apply_num_field_buffer(cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }
+                        true
+                    }
+                }
             }
         };
         if handled {
@@ -446,13 +501,126 @@ impl App {
         handled
     }
 
+    pub(crate) fn inline_text_mouse_down(
+        &mut self,
+        target: ActiveTextTarget,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let layout_cell = cx
+            .default_global::<crate::text_edit::ActiveTextLayoutGlobal>()
+            .0
+            .clone();
+        let (is_double, index) = {
+            let mut layout = layout_cell.borrow_mut();
+            if layout.target != Some(target) {
+                layout.dragging = None;
+                return;
+            }
+            let is_double = layout.record_click(target, event.position, event.click_count);
+            let index = layout.index_for_x(event.position.x);
+            layout.dragging = if is_double { None } else { Some(target) };
+            (is_double, index)
+        };
+        self.update_active_text_buffer(target, cx, |buffer| {
+            if is_double {
+                buffer.select_all();
+            } else {
+                buffer.click_at(index, event.modifiers.shift);
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn inline_text_mouse_move(
+        &mut self,
+        target: ActiveTextTarget,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.pressed_button != Some(gpui_kit::MouseButton::Left) {
+            return;
+        }
+        let layout_cell = cx
+            .default_global::<crate::text_edit::ActiveTextLayoutGlobal>()
+            .0
+            .clone();
+        let index = {
+            let layout = layout_cell.borrow();
+            if layout.dragging != Some(target) {
+                return;
+            }
+            layout.index_for_x(event.position.x)
+        };
+        self.update_active_text_buffer(target, cx, |buffer| {
+            buffer.drag_to(index);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn inline_text_mouse_up(&mut self, cx: &mut Context<Self>) {
+        let layout_cell = cx
+            .default_global::<crate::text_edit::ActiveTextLayoutGlobal>()
+            .0
+            .clone();
+        layout_cell.borrow_mut().dragging = None;
+    }
+
+    fn update_active_text_buffer(
+        &mut self,
+        target: ActiveTextTarget,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut TextEditBuffer),
+    ) {
+        self.state.update(cx, |state, _| match target {
+            ActiveTextTarget::NumField(id) => {
+                if let Some(session) = state.num_field.as_mut().filter(|s| s.id == id) {
+                    f(&mut session.edit);
+                }
+            }
+            ActiveTextTarget::Rename => {
+                if let Some(session) = state.rename_layer.as_mut() {
+                    f(&mut session.edit);
+                }
+            }
+            ActiveTextTarget::NewDocument(field) => {
+                if let Some(session) = state.new_document.as_mut() {
+                    match field {
+                        crate::state::NewDocField::Name => f(&mut session.name),
+                        crate::state::NewDocField::Width => f(&mut session.width_text),
+                        crate::state::NewDocField::Height => f(&mut session.height_text),
+                    }
+                }
+            }
+            ActiveTextTarget::Resize(field) => {
+                if let Some(session) = state.resize_canvas.as_mut() {
+                    if field == 0 {
+                        f(&mut session.width);
+                    } else {
+                        f(&mut session.height);
+                    }
+                }
+            }
+            ActiveTextTarget::ColorPickerHex => {
+                if let Some(session) = state.color_picker.as_mut() {
+                    f(&mut session.hex);
+                }
+            }
+            ActiveTextTarget::CropEdit => {
+                if let Some(edit) = state.crop.edit.as_mut() {
+                    f(edit);
+                }
+            }
+        });
+    }
+
     fn apply_num_field_buffer(&mut self, cx: &mut Context<Self>) {
         let Some((id, raw)) = self
             .state
             .read(cx)
             .num_field
             .as_ref()
-            .map(|field| (field.id, field.buffer.clone()))
+            .map(|field| (field.id, field.edit.as_str().to_string()))
         else {
             return;
         };
@@ -551,6 +719,38 @@ impl App {
             }
         }
         cx.notify();
+    }
+}
+
+pub(crate) fn format_num_field_seed(id: &str, value: f64, print_unit: &str) -> String {
+    if !value.is_finite() {
+        return "0".to_string();
+    }
+    match id {
+        "prop-text-line-height" | "opt-crop-angle" => format_trimmed(value, 1),
+        "num-x" | "num-y" | "num-r" | "sel-x" | "sel-y" | "sel-w" | "sel-h" | "sel-r"
+            if value.abs() < 100.0 =>
+        {
+            format_trimmed(value, 2)
+        }
+        "print-margins" | "print-width" | "print-height" if print_unit != "px" => {
+            format_trimmed(value, 2)
+        }
+        _ => {
+            let rounded = value.round();
+            let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+            format!("{normalized:.0}")
+        }
+    }
+}
+
+fn format_trimmed(value: f64, decimals: usize) -> String {
+    let formatted = format!("{value:.decimals$}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-0" {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -656,5 +856,31 @@ mod tests {
                 "{modifiers:?} must not type"
             );
         }
+    }
+
+    #[test]
+    fn num_field_seed_uses_resting_precision_not_raw_f64() {
+        use super::format_num_field_seed;
+
+        assert_eq!(
+            format_num_field_seed("prop-w", 332.9430157847852, "mm"),
+            "333"
+        );
+        assert_eq!(format_num_field_seed("prop-h", -0.0001, "mm"), "0");
+        assert_eq!(format_num_field_seed("prop-r", 45.49, "mm"), "45");
+        assert_eq!(format_num_field_seed("num-r", 45.49, "mm"), "45.49");
+        assert_eq!(format_num_field_seed("num-r", -180.0, "mm"), "-180");
+        assert_eq!(format_num_field_seed("num-x", 12.34, "mm"), "12.34");
+        assert_eq!(format_num_field_seed("num-x", 123.45, "mm"), "123");
+        assert_eq!(format_num_field_seed("opt-crop-angle", 12.34, "mm"), "12.3");
+        assert_eq!(
+            format_num_field_seed("prop-text-line-height", 1.4, "mm"),
+            "1.4"
+        );
+        assert_eq!(
+            format_num_field_seed("print-width", 210.256, "mm"),
+            "210.26"
+        );
+        assert_eq!(format_num_field_seed("print-width", 210.256, "px"), "210");
     }
 }

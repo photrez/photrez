@@ -8,10 +8,11 @@
 //! layer's colour through the same history command the bar's other controls
 //! use; in draw mode it falls back to the paint foreground.
 
-use gpui_kit::{Context, KeyDownEvent, Window};
+use gpui_kit::{ClipboardItem, Context, KeyDownEvent, Window};
 
 use crate::palette::{hsv_to_rgb, parse_hex, rgb_to_hsv, to_hex};
 use crate::state::{ColorPickerSession, ColorTarget, PickerArea};
+use crate::text_edit::{InputFilter, TextEditBuffer, TextEditOutcome};
 
 use super::App;
 
@@ -79,7 +80,7 @@ impl App {
                 target,
                 hsv: rgb_to_hsv(original),
                 original,
-                hex: to_hex(original),
+                hex: TextEditBuffer::new_selected(to_hex(original)),
                 preview: None,
                 last_committed: None,
             });
@@ -140,7 +141,7 @@ impl App {
                     PickerArea::Hue => session.hsv.h = y * 360.0,
                 }
                 let color = hsv_to_rgb(session.hsv);
-                session.hex = to_hex(color);
+                session.hex.set_text_selected(to_hex(color));
                 session.preview = Some(color);
             }
         });
@@ -238,45 +239,43 @@ impl App {
                 self.commit_color_picker(window, cx);
                 true
             }
-            "backspace" => {
-                self.state.update(cx, |state, _| {
-                    if let Some(session) = state.color_picker.as_mut() {
-                        session.hex.pop();
-                    }
-                });
-                cx.notify();
-                true
-            }
             _ => {
-                if event.keystroke.modifiers.control
-                    || event.keystroke.modifiers.alt
-                    || event.keystroke.modifiers.platform
-                {
-                    return false;
-                }
-                let text = event
-                    .keystroke
-                    .key_char
-                    .clone()
-                    .unwrap_or_else(|| event.keystroke.key.clone());
-                let accepted = text.chars().all(|c| c == '#' || c.is_ascii_hexdigit())
-                    && text.chars().count() == 1;
-                if !accepted {
-                    return false;
-                }
-                self.state.update(cx, |state, _| {
-                    if let Some(session) = state.color_picker.as_mut() {
-                        // The field opens holding the full `#RRGGBB` of the
-                        // current colour, so a fresh digit replaces that value
-                        // instead of being dropped.
-                        if session.hex.trim_start_matches('#').len() >= 6 {
-                            session.hex.clear();
-                        }
-                        session.hex.push_str(&text);
-                    }
+                let outcome = self.state.update(cx, |state, _| {
+                    state
+                        .color_picker
+                        .as_mut()
+                        .map_or(TextEditOutcome::Ignored, |session| {
+                            session.hex.handle_key(event, InputFilter::Hex)
+                        })
                 });
-                cx.notify();
-                true
+                match outcome {
+                    TextEditOutcome::Ignored => false,
+                    TextEditOutcome::Moved | TextEditOutcome::Changed => {
+                        cx.notify();
+                        true
+                    }
+                    TextEditOutcome::Copy(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        true
+                    }
+                    TextEditOutcome::Cut(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        cx.notify();
+                        true
+                    }
+                    TextEditOutcome::Paste => {
+                        if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text())
+                        {
+                            self.state.update(cx, |state, _| {
+                                if let Some(session) = state.color_picker.as_mut() {
+                                    session.hex.insert_filtered(&pasted, InputFilter::Hex);
+                                }
+                            });
+                            cx.notify();
+                        }
+                        true
+                    }
+                }
             }
         }
     }

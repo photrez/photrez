@@ -3,9 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::{Context, KeyDownEvent, Window};
+use gpui_kit::{ClipboardItem, Context, KeyDownEvent, Window};
 
 use crate::state::{DialogId, NewDocCategory, NewDocField, NewDocumentSession};
+use crate::text_edit::{InputFilter, TextEditOutcome};
 use crate::units::DimensionUnit;
 
 use super::App;
@@ -48,6 +49,11 @@ impl App {
         self.state.update(cx, |state, _| {
             if let Some(session) = state.new_document.as_mut() {
                 session.field = Some(focused);
+                match focused {
+                    NewDocField::Width => session.width_text.select_all(),
+                    NewDocField::Height => session.height_text.select_all(),
+                    NewDocField::Name => {}
+                }
             }
         });
         cx.notify();
@@ -131,6 +137,11 @@ impl App {
         self.state.update(cx, |state, _| {
             if let Some(session) = state.new_document.as_mut() {
                 session.field = Some(field);
+                match field {
+                    NewDocField::Width => session.width_text.select_all(),
+                    NewDocField::Height => session.height_text.select_all(),
+                    NewDocField::Name => {}
+                }
                 session.unit_open = false;
                 session.background_open = false;
             }
@@ -191,7 +202,7 @@ impl App {
             return;
         };
         let result = self.create_new_named_document(
-            session.name.clone(),
+            session.name.as_str().to_string(),
             session.width_px,
             session.height_px,
             session.background,
@@ -252,72 +263,68 @@ impl App {
                 self.create_new_document(cx);
                 true
             }
-            "backspace" => {
-                self.state.update(cx, |state, _| {
-                    let Some(session) = state.new_document.as_mut() else {
-                        return;
-                    };
-                    match session.field {
-                        Some(NewDocField::Name) => {
-                            session.name.pop();
-                        }
-                        Some(NewDocField::Width) => {
-                            session.width_text.pop();
-                        }
-                        Some(NewDocField::Height) => {
-                            session.height_text.pop();
-                        }
-                        None => {}
-                    }
-                });
-                cx.notify();
-                true
-            }
             _ => {
-                if crate::input_policy::shortcut_chord(
-                    &event.keystroke.modifiers,
-                    cfg!(target_os = "macos"),
-                ) {
-                    return false;
-                }
-                let text = if key == "space" {
-                    " ".to_string()
-                } else {
-                    event
-                        .keystroke
-                        .key_char
-                        .clone()
-                        .unwrap_or_else(|| event.keystroke.key.clone())
-                };
-                if text.chars().count() != 1 || text.chars().any(char::is_control) {
-                    return false;
-                }
-                let character = text.chars().next().unwrap_or_default();
-                self.state.update(cx, |state, _| {
-                    let Some(session) = state.new_document.as_mut() else {
-                        return;
+                let (field, unit) = {
+                    let Some(session) = self.state.read(cx).new_document.as_ref() else {
+                        return false;
                     };
-                    match session.field {
-                        Some(NewDocField::Name) => session.name.push(character),
-                        Some(NewDocField::Width)
-                            if character.is_ascii_digit()
-                                || (character == '.' && session.unit != DimensionUnit::Px) =>
-                        {
-                            session.width_text.push(character);
-                        }
-                        Some(NewDocField::Width) => {}
-                        Some(NewDocField::Height)
-                            if character.is_ascii_digit()
-                                || (character == '.' && session.unit != DimensionUnit::Px) =>
-                        {
-                            session.height_text.push(character);
-                        }
-                        Some(NewDocField::Height) => {}
-                        None => {}
-                    }
+                    let Some(field) = session.field else {
+                        return false;
+                    };
+                    (field, session.unit)
+                };
+                let filter = match field {
+                    NewDocField::Name => InputFilter::SingleLineText,
+                    NewDocField::Width | NewDocField::Height => InputFilter::Numeric {
+                        allow_decimal: unit != DimensionUnit::Px,
+                        allow_negative: false,
+                        max_len: None,
+                    },
+                };
+                let outcome = self.state.update(cx, |state, _| {
+                    let Some(session) = state.new_document.as_mut() else {
+                        return TextEditOutcome::Ignored;
+                    };
+                    let buffer = match field {
+                        NewDocField::Name => &mut session.name,
+                        NewDocField::Width => &mut session.width_text,
+                        NewDocField::Height => &mut session.height_text,
+                    };
+                    buffer.handle_key(event, filter)
                 });
-                cx.notify();
-                true
+                match outcome {
+                    TextEditOutcome::Ignored => false,
+                    TextEditOutcome::Moved | TextEditOutcome::Changed => {
+                        cx.notify();
+                        true
+                    }
+                    TextEditOutcome::Copy(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        true
+                    }
+                    TextEditOutcome::Cut(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        cx.notify();
+                        true
+                    }
+                    TextEditOutcome::Paste => {
+                        if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text())
+                        {
+                            self.state.update(cx, |state, _| {
+                                if let Some(session) = state.new_document.as_mut() {
+                                    let buffer = match field {
+                                        NewDocField::Name => &mut session.name,
+                                        NewDocField::Width => &mut session.width_text,
+                                        NewDocField::Height => &mut session.height_text,
+                                    };
+                                    buffer.insert_filtered(&pasted, filter);
+                                }
+                            });
+                            cx.notify();
+                        }
+                        true
+                    }
+                }
             }
         }
     }

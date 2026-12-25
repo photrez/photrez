@@ -82,7 +82,13 @@ pub fn num_field(
     if let Some(l) = label {
         inner = inner.child(caption(l));
     }
-    inner = inner.child(div().flex_1().min_w(px(0.0)).child(value_mono(value)));
+    inner = inner.child(
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .child(value_mono(value)),
+    );
     if let Some(s) = suffix {
         inner = inner.child(caption(s));
     }
@@ -103,7 +109,7 @@ pub fn live_num_field(
     label: Option<&str>,
     value: &str,
     suffix: Option<&str>,
-    editing: Option<&str>,
+    editing: Option<&crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     open: fn(
         &mut crate::app::App,
@@ -113,18 +119,16 @@ pub fn live_num_field(
     ),
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement + use<> {
-    let text = match editing {
-        Some("") => "|".to_string(),
-        Some(buffer) => format!("{buffer}|"),
-        None => value.to_string(),
-    };
     let row = h_flex()
         .id(id)
         .test_support()
         .flex_1()
         .min_w(px(0.0))
         .on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+            cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    return;
+                }
                 open(app, id, window, cx);
             }),
         );
@@ -143,7 +147,28 @@ pub fn live_num_field(
     if let Some(l) = label {
         inner = inner.child(caption(l));
     }
-    inner = inner.child(div().flex_1().min_w(px(0.0)).child(value_mono(&text)));
+    let value_slot = match editing {
+        Some(buffer) => crate::text_edit::inline_text_view(
+            crate::text_edit::ActiveTextTarget::NumField(id),
+            buffer,
+            crate::text_edit::InlineTextStyle {
+                font_family: super::FONT_MONO,
+                font_size: TEXT_SM,
+                font_weight: FontWeight(600.),
+                text_color: color::WHITE,
+                centered: false,
+            },
+            cx,
+        )
+        .into_any_element(),
+        None => div()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .child(value_mono(value))
+            .into_any_element(),
+    };
+    inner = inner.child(value_slot);
     if let Some(s) = suffix {
         inner = inner.child(caption(s));
     }

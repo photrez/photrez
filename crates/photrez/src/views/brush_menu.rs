@@ -157,18 +157,35 @@ pub(crate) fn render(
             let editing = session
                 .as_ref()
                 .filter(|field| field.id == field_id)
-                .map(|field| field.buffer.clone());
-            let badge_text = match editing {
-                Some(buffer) if buffer.is_empty() => "|".to_string(),
-                Some(buffer) => format!("{buffer}|"),
-                None => display,
+                .map(|field| field.edit.clone());
+            let badge_child = match editing {
+                Some(buffer) => crate::text_edit::inline_text_view(
+                    crate::text_edit::ActiveTextTarget::NumField(field_id),
+                    &buffer,
+                    crate::text_edit::InlineTextStyle {
+                        font_family: ui::FONT_MONO,
+                        font_size: LABEL_TEXT,
+                        font_weight: FontWeight(400.),
+                        text_color: color::TEXT,
+                        centered: false,
+                    },
+                    cx,
+                )
+                .into_any_element(),
+                None => div()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(display)
+                    .into_any_element(),
             };
             let badge_focus = state.read(cx).num_field_focus_for(field_id);
             let mut badge = div()
                 .id(format!("{id}-value"))
                 .test_support()
                 .h(px(LABEL_H))
+                .min_w(px(34.0))
                 .px(px(4.0))
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .rounded(px(R3))
@@ -178,12 +195,15 @@ pub(crate) fn render(
                 .cursor(gpui_kit::CursorStyle::IBeam)
                 .hover(|style| style.bg(ui::HOVER_FILL))
                 .on_click(
-                    cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+                    cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
                         cx.stop_propagation();
+                        if event.is_keyboard() {
+                            return;
+                        }
                         app.begin_brush_field(field_id, window, cx);
                     }),
                 )
-                .child(badge_text);
+                .child(badge_child);
             if let Some(handle) = badge_focus {
                 badge = ui::tabbable_focus(badge, &handle).on_key_down(cx.listener(
                     move |app, event: &gpui_kit::KeyDownEvent, window, cx| {

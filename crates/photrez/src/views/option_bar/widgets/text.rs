@@ -24,7 +24,7 @@ pub(in super::super) fn font_family_button(
 /// The text bar's font-size field: click to edit, live commit, Enter, Escape restores.
 pub(in super::super) fn font_size_field(
     size: f64,
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {

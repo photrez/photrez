@@ -26,8 +26,8 @@ pub(super) fn resize_canvas_body(
                 read.resize_field_focus(1),
             ),
             None => (
-                String::new(),
-                String::new(),
+                crate::text_edit::TextEditBuffer::default(),
+                crate::text_edit::TextEditBuffer::default(),
                 0,
                 DimensionUnit::Px,
                 true,
@@ -77,7 +77,7 @@ pub(super) fn resize_canvas_body(
 fn resize_field(
     id: &'static str,
     label: &str,
-    value: &str,
+    value: &crate::text_edit::TextEditBuffer,
     active: bool,
     field: u8,
     unit: DimensionUnit,
@@ -142,6 +142,29 @@ fn resize_field(
             ),
         ));
     }
+    let value_child = if active {
+        crate::text_edit::inline_text_view(
+            crate::text_edit::ActiveTextTarget::Resize(field),
+            value,
+            crate::text_edit::InlineTextStyle {
+                font_family: ui::FONT_UI,
+                font_size: 11.5,
+                font_weight: FontWeight(400.),
+                text_color: color::TEXT,
+                centered: false,
+            },
+            cx,
+        )
+        .into_any_element()
+    } else {
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(value.as_str().to_string())
+            .into_any_element()
+    };
     h_flex()
         .items_center()
         .gap(px(8.0))
@@ -160,6 +183,7 @@ fn resize_field(
                 .h(px(28.0))
                 .flex_1()
                 .min_w(px(0.0))
+                .overflow_hidden()
                 .px(px(8.0))
                 .flex()
                 .items_center()
@@ -181,7 +205,7 @@ fn resize_field(
                         app.focus_resize_field(field, window, cx);
                     }),
                 )
-                .child(format!("{value}{}", if active { "|" } else { "" })),
+                .child(value_child),
             focus,
         ))
         .child(unit_wrapper)
