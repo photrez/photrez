@@ -195,13 +195,13 @@ pub enum NewDocField {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewDocumentSession {
     pub category: NewDocCategory,
-    pub name: String,
+    pub name: crate::text_edit::TextEditBuffer,
     /// Authoritative size, always in pixels.
     pub width_px: u32,
     pub height_px: u32,
     /// Display buffers for the width/height fields in `unit`.
-    pub width_text: String,
-    pub height_text: String,
+    pub width_text: crate::text_edit::TextEditBuffer,
+    pub height_text: crate::text_edit::TextEditBuffer,
     pub unit: DimensionUnit,
     pub background: NewDocBackground,
     pub field: Option<NewDocField>,
@@ -216,11 +216,11 @@ impl Default for NewDocumentSession {
         let unit = DimensionUnit::Px;
         Self {
             category: NewDocCategory::Paper,
-            name: "New Project".to_string(), // i18n-exempt: dialog default name
+            name: crate::text_edit::TextEditBuffer::new_end("New Project"), // i18n-exempt: dialog default name
             width_px: 1080,
             height_px: 1080,
-            width_text: unit.format(1080),
-            height_text: unit.format(1080),
+            width_text: crate::text_edit::TextEditBuffer::new_selected(unit.format(1080)),
+            height_text: crate::text_edit::TextEditBuffer::new_selected(unit.format(1080)),
             unit,
             background: NewDocBackground::White,
             field: None,
@@ -239,19 +239,20 @@ impl NewDocumentSession {
 
     /// `applyPreset`: copy the preset's name and size into the form.
     pub fn apply_preset(&mut self, preset: &NewDocPreset) {
-        self.name = preset.name.to_string();
+        self.name.set_text_end(preset.name);
         self.width_px = preset.width;
         self.height_px = preset.height;
-        self.width_text = self.unit.format(preset.width);
-        self.height_text = self.unit.format(preset.height);
+        self.width_text
+            .set_text_selected(self.unit.format(preset.width));
+        self.height_text
+            .set_text_selected(self.unit.format(preset.height));
     }
 
-    /// Commit on blur: a missing, non-numeric or non-positive value
-    /// becomes one pixel; anything else is converted and clamped.
+    /// Commit on blur: invalid or non-positive values clamp to 1 px.
     pub fn commit_dimension(&mut self, field: NewDocField) {
         let (text, width) = match field {
-            NewDocField::Width => (&self.width_text, true),
-            NewDocField::Height => (&self.height_text, false),
+            NewDocField::Width => (self.width_text.as_str(), true),
+            NewDocField::Height => (self.height_text.as_str(), false),
             NewDocField::Name => return,
         };
         let px = match text.trim().parse::<f64>() {
@@ -260,21 +261,22 @@ impl NewDocumentSession {
         };
         if width {
             self.width_px = px;
-            self.width_text = self.unit.format(px);
+            self.width_text.set_text_selected(self.unit.format(px));
         } else {
             self.height_px = px;
-            self.height_text = self.unit.format(px);
+            self.height_text.set_text_selected(self.unit.format(px));
         }
     }
 
-    /// Switching units commits the typed text first and reformats the stored
-    /// pixel value, which the unit picker keeps in sync on every change.
+    /// Switching units commits typed text first and reformats from pixels.
     pub fn set_unit(&mut self, unit: DimensionUnit) {
         self.commit_dimension(NewDocField::Width);
         self.commit_dimension(NewDocField::Height);
         self.unit = unit;
-        self.width_text = unit.format(self.width_px);
-        self.height_text = unit.format(self.height_px);
+        self.width_text
+            .set_text_selected(unit.format(self.width_px));
+        self.height_text
+            .set_text_selected(unit.format(self.height_px));
         self.unit_open = false;
     }
 }

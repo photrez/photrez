@@ -6443,7 +6443,7 @@ fn crop_angle_field_commits_on_enter_and_escape_discards_the_draft(
                 .read(cx)
                 .num_field
                 .as_ref()
-                .map(|field| field.buffer.as_str()),
+                .map(|field| field.edit.as_str()),
             Some("8.5")
         );
 

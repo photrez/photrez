@@ -267,8 +267,6 @@ fn rename_field(
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {
-    let content = session.content.clone();
-    let select_all = session.select_all;
     let mut field = div()
         .id(format!("layer-rename-{id}"))
         .test_support()
@@ -293,16 +291,18 @@ fn rename_field(
                 app.rename_key(event, cx);
             }),
         )
-        .child(
-            div()
-                .truncate()
-                .when(select_all, |el| el.bg(color::ACCENT_15))
-                .child(if select_all {
-                    content
-                } else {
-                    format!("{content}|")
-                }),
-        )
+        .child(crate::text_edit::inline_text_view(
+            crate::text_edit::ActiveTextTarget::Rename,
+            &session.edit,
+            crate::text_edit::InlineTextStyle {
+                font_family: ui::FONT_UI,
+                font_size: ROW_TEXT,
+                font_weight: FontWeight(400.),
+                text_color: color::TEXT,
+                centered: false,
+            },
+            cx,
+        ))
         .child(
             gpui_kit::canvas(
                 move |row_bounds, _window, _cx| bounds.set(Some(row_bounds)),

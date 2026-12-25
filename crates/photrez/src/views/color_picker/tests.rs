@@ -30,7 +30,7 @@ fn fields(hsv: Hsv) -> [Readout; 6] {
         target: ColorTarget::Foreground,
         hsv,
         original: [9, 9, 9, 255],
-        hex: "#123456".to_string(),
+        hex: crate::text_edit::TextEditBuffer::new_selected("#123456"),
         preview: None,
         last_committed: None,
     })

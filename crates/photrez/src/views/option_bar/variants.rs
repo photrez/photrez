@@ -21,10 +21,10 @@ use text::*;
 pub(crate) fn editing_value(
     session: Option<&crate::state::NumFieldSession>,
     id: &'static str,
-) -> Option<String> {
+) -> Option<crate::text_edit::TextEditBuffer> {
     session
         .filter(|field| field.id == id)
-        .map(|field| field.buffer.clone())
+        .map(|field| field.edit.clone())
 }
 
 pub(super) fn fade_in_row(

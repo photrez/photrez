@@ -661,7 +661,7 @@ pub(super) struct FieldLook {
 pub(super) fn brush_field(
     look: FieldLook,
     value: String,
-    editing: Option<String>,
+    editing: Option<crate::text_edit::TextEditBuffer>,
     focus: Option<gpui_kit::FocusHandle>,
     cx: &Context<crate::app::App>,
 ) -> impl IntoElement {

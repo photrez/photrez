@@ -398,12 +398,18 @@ fn column(
                         .id("color-picker-hex")
                         .test_support()
                         .flex_1()
+                        .min_w(px(0.0))
                         .h(px(FIELD_H))
+                        .overflow_hidden()
                         .px(px(8.0))
                         .items_center()
                         .rounded(px(4.0))
                         .border_1()
-                        .border_color(color::FIELD_BORDER)
+                        .border_color(if focused {
+                            color::ACCENT
+                        } else {
+                            color::FIELD_BORDER
+                        })
                         .bg(color::FIELD)
                         .font_family(crate::components::ui::FONT_MONO)
                         .text_size(px(11.0))
@@ -415,7 +421,29 @@ fn column(
                                 window.focus(&app.picker_focus, cx);
                             }),
                         )
-                        .child(format!("{}{}", session.hex, if focused { "|" } else { "" })),
+                        .child(if focused {
+                            crate::text_edit::inline_text_view(
+                                crate::text_edit::ActiveTextTarget::ColorPickerHex,
+                                &session.hex,
+                                crate::text_edit::InlineTextStyle {
+                                    font_family: crate::components::ui::FONT_MONO,
+                                    font_size: 11.0,
+                                    font_weight: gpui_kit::FontWeight(400.),
+                                    text_color: color::TEXT,
+                                    centered: false,
+                                },
+                                cx,
+                            )
+                            .into_any_element()
+                        } else {
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(session.hex.as_str().to_string())
+                                .into_any_element()
+                        }),
                 ),
         )
 }

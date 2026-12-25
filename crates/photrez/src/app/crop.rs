@@ -1164,31 +1164,50 @@ impl App {
 }
 
 impl App {
-    /// Start editing one of the Size or Custom fields (click on the field).
     pub(crate) fn crop_begin_edit(&mut self, field: usize, custom: bool, cx: &mut Context<Self>) {
+        if self.state.read(cx).num_field.is_some() {
+            self.commit_num_field(cx);
+        }
         if self.state.read(cx).crop.edit.is_some() {
             self.crop_commit_edit(cx);
         }
-        // The edit buffer starts empty, so the first typed digit replaces the
-        // shown value rather than appending to it.
+        self.inline_text_mouse_up(cx);
+        let field = field.min(1);
         self.state.update(cx, |state, _| {
-            state.crop.edit = Some(String::new());
+            let seed = if custom {
+                let (w, h) = state.crop.aspect.unwrap_or((1, 1));
+                if field == 0 {
+                    w.to_string()
+                } else {
+                    h.to_string()
+                }
+            } else if field == 0 {
+                state.crop.size_w.clone()
+            } else {
+                state.crop.size_h.clone()
+            };
+            state.crop.edit = Some(crate::text_edit::TextEditBuffer::new_selected(seed));
+            state.crop.edit_dirty = false;
             state.crop.edit_field = if custom {
                 crate::crop_geometry::CropField::Custom
             } else {
                 crate::crop_geometry::CropField::Size
             };
-            state.crop.size_field = field.min(1);
+            state.crop.size_field = field;
         });
         cx.notify();
     }
 
-    /// Apply the open buffer once (Enter, Tab, blur); invalid or empty just closes.
     pub(crate) fn crop_commit_edit(&mut self, cx: &mut Context<Self>) {
-        let (buffer, field, custom) = {
+        let (buffer, dirty, field, custom) = {
             let state = self.state.read(cx);
             (
-                state.crop.edit.clone(),
+                state
+                    .crop
+                    .edit
+                    .as_ref()
+                    .map(|edit| edit.as_str().to_string()),
+                state.crop.edit_dirty,
                 state.crop.size_field.min(1),
                 state.crop.edit_field == crate::crop_geometry::CropField::Custom,
             )
@@ -1196,8 +1215,11 @@ impl App {
         let Some(buffer) = buffer else {
             return;
         };
-        self.state.update(cx, |state, _| state.crop.edit = None);
-        if buffer.trim().is_empty() {
+        self.state.update(cx, |state, _| {
+            state.crop.edit = None;
+            state.crop.edit_dirty = false;
+        });
+        if !dirty || buffer.trim().is_empty() {
             cx.notify();
             return;
         }
@@ -1209,24 +1231,23 @@ impl App {
         cx.notify();
     }
 
-    /// Keys while a Size/Custom buffer is open: digits, one decimal point for
-    /// physical units, Backspace, Enter to commit, Escape to cancel.
     pub(crate) fn crop_edit_key(
         &mut self,
         event: &gpui_kit::KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
         let key = event.keystroke.key.as_str();
-        let (unit, custom) = {
+        let (unit, custom, active) = {
             let state = self.state.read(cx);
             (
                 state.crop.size_unit,
                 state.crop.edit_field == crate::crop_geometry::CropField::Custom,
+                state.crop.edit.is_some(),
             )
         };
-        let Some(mut buffer) = self.state.read(cx).crop.edit.clone() else {
+        if !active {
             return false;
-        };
+        }
         match key {
             "enter" => {
                 self.crop_commit_edit(cx);
@@ -1237,13 +1258,6 @@ impl App {
                 cx.notify();
                 true
             }
-            "backspace" => {
-                buffer.pop();
-                self.state
-                    .update(cx, |state, _| state.crop.edit = Some(buffer));
-                cx.notify();
-                true
-            }
             "tab" => {
                 let next = 1 - self.state.read(cx).crop.size_field.min(1);
                 self.crop_commit_edit(cx);
@@ -1251,23 +1265,59 @@ impl App {
                 true
             }
             _ => {
-                let text = event
-                    .keystroke
-                    .key_char
-                    .clone()
-                    .unwrap_or_else(|| event.keystroke.key.clone());
-                let decimal = text == "." && !custom && unit.accepts_decimal();
-                if !text.chars().all(|c| c.is_ascii_digit()) && !decimal {
-                    return true;
+                let filter = crate::text_edit::InputFilter::Numeric {
+                    allow_decimal: !custom && unit.accepts_decimal(),
+                    allow_negative: false,
+                    max_len: None,
+                };
+                let outcome = self.state.update(cx, |state, _| {
+                    let outcome = state
+                        .crop
+                        .edit
+                        .as_mut()
+                        .map_or(crate::text_edit::TextEditOutcome::Ignored, |edit| {
+                            edit.handle_key(event, filter)
+                        });
+                    if matches!(
+                        outcome,
+                        crate::text_edit::TextEditOutcome::Changed
+                            | crate::text_edit::TextEditOutcome::Cut(_)
+                    ) {
+                        state.crop.edit_dirty = true;
+                    }
+                    outcome
+                });
+                match outcome {
+                    crate::text_edit::TextEditOutcome::Ignored => true,
+                    crate::text_edit::TextEditOutcome::Moved
+                    | crate::text_edit::TextEditOutcome::Changed => {
+                        cx.notify();
+                        true
+                    }
+                    crate::text_edit::TextEditOutcome::Copy(text) => {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                        true
+                    }
+                    crate::text_edit::TextEditOutcome::Cut(text) => {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                        cx.notify();
+                        true
+                    }
+                    crate::text_edit::TextEditOutcome::Paste => {
+                        if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text())
+                        {
+                            self.state.update(cx, |state, _| {
+                                if let Some(edit) = state.crop.edit.as_mut()
+                                    && edit.insert_filtered(&pasted, filter)
+                                {
+                                    state.crop.edit_dirty = true;
+                                }
+                            });
+                            cx.notify();
+                        }
+                        true
+                    }
                 }
-                if decimal && buffer.contains('.') {
-                    return true;
-                }
-                buffer.push_str(&text);
-                self.state
-                    .update(cx, |state, _| state.crop.edit = Some(buffer));
-                cx.notify();
-                true
             }
         }
     }
@@ -1298,17 +1348,22 @@ impl App {
 impl App {
     /// `Custom...` row: stay in Ratio mode and open the W:H field pair.
     pub(crate) fn crop_choose_custom(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).num_field.is_some() {
+            self.commit_num_field(cx);
+        }
+        self.inline_text_mouse_up(cx);
         self.state.update(cx, |state, _| {
             state.crop.mode = crate::crop_aspect::CropMode::Ratio;
             state.crop.aspect = state.crop.aspect.or(Some((1, 1)));
             state.crop.ratio_open = false;
-            state.crop.edit = Some(
+            state.crop.edit = Some(crate::text_edit::TextEditBuffer::new_selected(
                 state
                     .crop
                     .aspect
                     .map(|(w, _)| w.to_string())
                     .unwrap_or_else(|| "1".to_string()),
-            );
+            ));
+            state.crop.edit_dirty = false;
             state.crop.edit_field = crate::crop_geometry::CropField::Custom;
             state.crop.size_field = 0;
         });

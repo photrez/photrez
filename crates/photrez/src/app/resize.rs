@@ -2,11 +2,12 @@
 //! lock, and Enter applying the core `ResizeCanvas` command (document size
 //! only). Escape closes an open unit list first, then cancels.
 
-use gpui_kit::{Context, KeyDownEvent, Window};
+use gpui_kit::{ClipboardItem, Context, KeyDownEvent, Window};
 use photrez_core::protocol::Command;
 
 use crate::display::canvas_bridge::MAX_CANVAS_DIM;
 use crate::state::{ResizeSession, ToastSeverity};
+use crate::text_edit::{InputFilter, TextEditBuffer, TextEditOutcome};
 use crate::units::DimensionUnit;
 
 use super::App;
@@ -27,8 +28,8 @@ impl App {
             state.resize_canvas = Some(ResizeSession {
                 width_px,
                 height_px,
-                width: DimensionUnit::Px.format(width_px),
-                height: DimensionUnit::Px.format(height_px),
+                width: TextEditBuffer::new_selected(DimensionUnit::Px.format(width_px)),
+                height: TextEditBuffer::new_selected(DimensionUnit::Px.format(height_px)),
                 field: 0,
                 unit: DimensionUnit::Px,
                 aspect: f64::from(width_px) / f64::from(height_px.max(1)),
@@ -46,7 +47,13 @@ impl App {
     pub(crate) fn set_resize_field(&mut self, field: u8, cx: &mut Context<Self>) {
         self.state.update(cx, |state, _| {
             if let Some(session) = state.resize_canvas.as_mut() {
-                session.field = field.min(1);
+                let next = field.min(1);
+                session.field = next;
+                if next == 0 {
+                    session.width.select_all();
+                } else {
+                    session.height.select_all();
+                }
             }
         });
         cx.notify();
@@ -90,8 +97,12 @@ impl App {
                 session.height_px =
                     text_to_px(&session.height, session.unit).unwrap_or(session.height_px);
                 session.unit = unit;
-                session.width = unit.format(session.width_px);
-                session.height = unit.format(session.height_px);
+                session
+                    .width
+                    .set_text_selected(unit.format(session.width_px));
+                session
+                    .height
+                    .set_text_selected(unit.format(session.height_px));
             }
             state.open_select = None;
         });
@@ -153,61 +164,71 @@ impl App {
                 }
                 true
             }
-            "backspace" => {
-                self.state.update(cx, |state, _| {
-                    if let Some(session) = state.resize_canvas.as_mut() {
-                        if session.field == 0 {
-                            session.width.pop();
-                        } else {
-                            session.height.pop();
-                        }
-                        session.edited = Some(session.field);
-                    }
-                });
-                cx.notify();
-                true
-            }
             _ => {
-                if crate::input_policy::shortcut_chord(
-                    &event.keystroke.modifiers,
-                    cfg!(target_os = "macos"),
-                ) {
+                let Some((field, unit)) = self
+                    .state
+                    .read(cx)
+                    .resize_canvas
+                    .as_ref()
+                    .map(|session| (session.field, session.unit))
+                else {
                     return false;
-                }
-                let text = event
-                    .keystroke
-                    .key_char
-                    .clone()
-                    .unwrap_or_else(|| event.keystroke.key.clone());
-                let decimal = text == ".";
-                let accepted = text.chars().count() == 1
-                    && (text.chars().all(|c| c.is_ascii_digit())
-                        || (decimal
-                            && self
-                                .state
-                                .read(cx)
-                                .resize_canvas
-                                .as_ref()
-                                .is_some_and(|session| session.unit.accepts_decimal())));
-                if !accepted {
-                    return false;
-                }
-                self.state.update(cx, |state, _| {
-                    if let Some(session) = state.resize_canvas.as_mut() {
-                        let field = if session.field == 0 {
-                            &mut session.width
-                        } else {
-                            &mut session.height
-                        };
-                        let limit = if session.unit.accepts_decimal() { 8 } else { 5 };
-                        if field.len() < limit {
-                            field.push_str(&text);
-                        }
-                        session.edited = Some(session.field);
+                };
+                let filter = InputFilter::Numeric {
+                    allow_decimal: unit.accepts_decimal(),
+                    allow_negative: false,
+                    max_len: Some(if unit.accepts_decimal() { 8 } else { 5 }),
+                };
+                let outcome = self.state.update(cx, |state, _| {
+                    let Some(session) = state.resize_canvas.as_mut() else {
+                        return TextEditOutcome::Ignored;
+                    };
+                    let buffer = if field == 0 {
+                        &mut session.width
+                    } else {
+                        &mut session.height
+                    };
+                    let outcome = buffer.handle_key(event, filter);
+                    if matches!(outcome, TextEditOutcome::Changed | TextEditOutcome::Cut(_)) {
+                        session.edited = Some(field);
                     }
+                    outcome
                 });
-                cx.notify();
-                true
+                match outcome {
+                    TextEditOutcome::Ignored => false,
+                    TextEditOutcome::Moved | TextEditOutcome::Changed => {
+                        cx.notify();
+                        true
+                    }
+                    TextEditOutcome::Copy(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        true
+                    }
+                    TextEditOutcome::Cut(text) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        cx.notify();
+                        true
+                    }
+                    TextEditOutcome::Paste => {
+                        if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text())
+                        {
+                            self.state.update(cx, |state, _| {
+                                if let Some(session) = state.resize_canvas.as_mut() {
+                                    let buffer = if field == 0 {
+                                        &mut session.width
+                                    } else {
+                                        &mut session.height
+                                    };
+                                    if buffer.insert_filtered(&pasted, filter) {
+                                        session.edited = Some(field);
+                                    }
+                                }
+                            });
+                            cx.notify();
+                        }
+                        true
+                    }
+                }
             }
         }
     }
@@ -279,11 +300,12 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn resize_fields_for_test(&self, cx: &gpui_kit::App) -> Option<(String, String)> {
-        self.state
-            .read(cx)
-            .resize_canvas
-            .as_ref()
-            .map(|session| (session.width.clone(), session.height.clone()))
+        self.state.read(cx).resize_canvas.as_ref().map(|session| {
+            (
+                session.width.as_str().to_string(),
+                session.height.as_str().to_string(),
+            )
+        })
     }
 }
 

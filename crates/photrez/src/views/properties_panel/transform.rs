@@ -130,7 +130,7 @@ pub(super) fn section(
                                 Some("X"), // i18n-exempt: technical token (field label glyph)
                                 &row_text(readout.map(|layer| layer.x), REST_X),
                                 Some("px"), // i18n-exempt: technical token (unit)
-                                editing("prop-x").as_deref(),
+                                editing("prop-x").as_ref(),
                                 focus_for("prop-x"),
                                 open,
                                 cx,
@@ -143,7 +143,7 @@ pub(super) fn section(
                                 Some("Y"), // i18n-exempt: technical token (field label glyph)
                                 &row_text(readout.map(|layer| layer.y), REST_Y),
                                 Some("px"), // i18n-exempt: technical token (unit)
-                                editing("prop-y").as_deref(),
+                                editing("prop-y").as_ref(),
                                 focus_for("prop-y"),
                                 open,
                                 cx,
@@ -164,7 +164,7 @@ pub(super) fn section(
                                 Some("W"), // i18n-exempt: technical token (field label glyph)
                                 &row_text(readout.map(|layer| layer.width), REST_W),
                                 Some("px"), // i18n-exempt: technical token (unit)
-                                editing("prop-w").as_deref(),
+                                editing("prop-w").as_ref(),
                                 focus_for("prop-w"),
                                 open,
                                 cx,
@@ -177,7 +177,7 @@ pub(super) fn section(
                                 Some("H"), // i18n-exempt: technical token (field label glyph)
                                 &row_text(readout.map(|layer| layer.height), REST_H),
                                 Some("px"), // i18n-exempt: technical token (unit)
-                                editing("prop-h").as_deref(),
+                                editing("prop-h").as_ref(),
                                 focus_for("prop-h"),
                                 open,
                                 cx,
@@ -195,7 +195,7 @@ pub(super) fn section(
                             Some("R"), // i18n-exempt: technical token (field label glyph)
                             &row_text(readout.map(|layer| layer.rotation), REST_R),
                             Some("deg"), // i18n-exempt: technical token (unit)
-                            editing("prop-r").as_deref(),
+                            editing("prop-r").as_ref(),
                             focus_for("prop-r"),
                             open,
                             cx,
