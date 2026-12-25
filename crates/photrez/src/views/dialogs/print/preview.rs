@@ -57,6 +57,8 @@ pub(super) fn preview_column(
         );
 
     let page = div()
+        .id("print-preview-page")
+        .test_support()
         .w(px(page_w))
         .h(px(page_h))
         .overflow_hidden()
@@ -71,6 +73,8 @@ pub(super) fn preview_column(
         .relative()
         .child(
             div()
+                .id("print-preview-doc")
+                .test_support()
                 .absolute()
                 .left(px(doc_x))
                 .top(px(doc_y))

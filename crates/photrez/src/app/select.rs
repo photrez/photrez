@@ -381,7 +381,16 @@ impl App {
                     }
                 }
                 "print-paper" => {
-                    state.print.paper = index;
+                    let papers = crate::app::active_print_papers(&state.print);
+                    state.print.paper = index.min(papers.len().saturating_sub(1));
+                    let (page_w, page_h) = crate::app::oriented_paper_mm(
+                        &papers[state.print.paper],
+                        state.print.landscape,
+                    );
+                    state.print.margins_mm = state
+                        .print
+                        .margins_mm
+                        .clamp(0.0, crate::app::max_print_margin_mm(page_w, page_h));
                     state.print.paper_open = false;
                 }
                 "print-printer" => {

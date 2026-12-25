@@ -22,11 +22,11 @@ pub(crate) use settings::{Orientation, PrintSettings};
 
 /// One paper size reported by the selected printer.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PaperSize {
-    pub(crate) name: String,
-    pub(crate) index: i16,
-    pub(crate) width_mm: f64,
-    pub(crate) height_mm: f64,
+pub struct PaperSize {
+    pub name: String,
+    pub index: i16,
+    pub width_mm: f64,
+    pub height_mm: f64,
 }
 
 /// A raw RGBA print request. Dimensions and the buffer are validated before

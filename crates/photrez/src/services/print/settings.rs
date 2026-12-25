@@ -66,6 +66,26 @@ impl PrintSettings {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn paper_index(&self) -> i16 {
+        self.paper_index
+    }
+
+    #[cfg(test)]
+    pub(crate) fn margins_mm(&self) -> [f64; 4] {
+        [
+            self.margin_left_mm,
+            self.margin_right_mm,
+            self.margin_top_mm,
+            self.margin_bottom_mm,
+        ]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn validate_for_test(&self) -> Result<(), PrintError> {
+        self.validate()
+    }
+
     pub(crate) fn set_copies(&mut self, copies: u32) {
         self.copies = copies.max(1);
     }

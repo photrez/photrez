@@ -44,11 +44,13 @@ pub(super) fn render(
     document_size: Option<(u32, u32)>,
     cx: &Context<crate::app::App>,
 ) -> AnyElement {
-    use crate::app::PRINT_PAPERS;
+    use crate::app::{active_print_papers, oriented_paper_mm, selected_print_paper};
     use crate::state::SliderTarget;
 
     let s = state.read(cx);
-    let paper = s.print.paper.min(PRINT_PAPERS.len() - 1);
+    let active_papers = active_print_papers(&s.print);
+    let paper = s.print.paper.min(active_papers.len().saturating_sub(1));
+    let selected_paper = selected_print_paper(&s.print);
     let copies = s.print.copies;
     let landscape = s.print.landscape;
     let printers = s.print.printers.clone();
@@ -72,13 +74,8 @@ pub(super) fn render(
     let sizes = paper_sizes_reported(s.print.papers.as_ref(), s.print.papers_error.as_deref());
 
     let (doc_w, doc_h) = document_size.unwrap_or((800, 600));
-    let paper_name = PRINT_PAPERS[paper].0;
-    let (paper_w_mm, paper_h_mm) = (PRINT_PAPERS[paper].2, PRINT_PAPERS[paper].3);
-    let (page_w_mm, page_h_mm) = if landscape {
-        (paper_h_mm, paper_w_mm)
-    } else {
-        (paper_w_mm, paper_h_mm)
-    };
+    let paper_name = selected_paper.name.as_str();
+    let (page_w_mm, page_h_mm) = oriented_paper_mm(&selected_paper, landscape);
 
     let preview = page_preview(
         (page_w_mm, page_h_mm),

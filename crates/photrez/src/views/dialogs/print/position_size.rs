@@ -4,7 +4,7 @@
 use rust_i18n::t;
 
 use super::*;
-use crate::app::PRINT_PAPERS;
+use crate::app::active_print_papers;
 use crate::state::SliderTarget;
 use crate::views::option_bar::slider_surface::BarSliderSurface;
 
@@ -123,25 +123,8 @@ pub(super) fn position_size(
 
     if position_open {
         let paper_state = state.clone();
-        // What the driver itself reports. An empty answer needs no extra row:
-        // the field's own tail already says the paper is not listed.
         let report = match &sizes {
-            PaperSizes::Listed(entries) => Some(
-                v_flex()
-                    .id("print-paper-reported")
-                    .test_support()
-                    .w_full()
-                    .gap(px(2.0))
-                    .pb(px(4.0))
-                    .text_size(px(10.5))
-                    .text_color(color::TEXT_DIM)
-                    .child(String::from(t!("dialogs.print.printerOffers")).to_string())
-                    .children(entries.iter().map(|(name, width_mm, height_mm)| {
-                        div().child(paper_name_label(name, *width_mm, *height_mm))
-                    }))
-                    .into_any_element(),
-            ),
-            PaperSizes::Empty => None,
+            PaperSizes::Listed(_) | PaperSizes::Empty => None,
             PaperSizes::Failed(reason) => Some(
                 h_flex()
                     .id("print-paper-error")
@@ -180,16 +163,17 @@ pub(super) fn position_size(
             },
         ));
         if paper_open {
-            let options: Vec<String> = PRINT_PAPERS
+            let options: Vec<String> = active_print_papers(&state.read(cx).print)
                 .iter()
-                .map(|(name, _, w, h)| format!("{name} ({w:.0} \u{00d7} {h:.0} mm)"))
+                .map(|entry| paper_name_label(&entry.name, entry.width_mm, entry.height_mm))
                 .collect();
+            let active = paper.min(options.len().saturating_sub(1));
             paper_field = paper_field.child(gpui_kit::deferred(
                 crate::views::option_bar::SelectPanelSurface::new(
                     crate::views::option_bar::controls::floating_options_panel_with_footer(
                         "print-paper",
                         &options,
-                        paper,
+                        active,
                         30.0,
                         0.0,
                         210.0,
@@ -210,23 +194,36 @@ pub(super) fn position_size(
                 .child(paper_field),
         );
 
+        let margins_typed = (to_unit(margins, &unit) * 10.0).round() / 10.0;
+        let margins_label = String::from(t!("dialogs.print.margins"));
+        let margins_box = num_box(
+            "print-margins",
+            &margins_label,
+            68.0,
+            format!("{margins_typed:.1}"),
+            super::widgets::NumFieldEdit {
+                session: num_field.as_ref(),
+                focus: state.read(cx).num_field_focus_for("print-margins"),
+            },
+            move |app, window, cx| {
+                app.begin_print_margins_field(margins_typed, window, cx);
+            },
+            cx,
+        );
         inspector = inspector.child(
             h_flex()
                 .w_full()
                 .items_center()
                 .gap(px(8.0))
                 .h(px(ROW_H))
-                .child(label(&String::from(t!("dialogs.print.margins"))))
+                .child(label(&margins_label))
                 .child(div().flex_1())
+                .child(margins_box)
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .text_color(color::TEXT)
-                        .child(format!(
-                            "{:.1} {}",
-                            to_unit(margins, &unit),
-                            unit_suffix(&unit)
-                        )),
+                        .text_size(px(11.0))
+                        .text_color(color::TEXT_DIM)
+                        .child(unit_suffix(&unit)),
                 ),
         );
 
