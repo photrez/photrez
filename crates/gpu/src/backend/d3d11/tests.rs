@@ -64,6 +64,7 @@ fn backend(name: &str) -> Option<(ID3D11Device, GpuBackend)> {
     let (device, _context) = test_device();
     let mut backend = GpuBackend::with_cache(&device, 1, scratch_cache(name)).expect("gpu backend");
     backend.set_upload_budget(Duration::MAX);
+    backend.set_cold_upload_cap(Duration::from_secs(30));
     Some((device, backend))
 }
 
@@ -438,6 +439,21 @@ fn a_cold_frame_with_a_spent_budget_uploads_instead_of_blanking() {
     );
     let cpu = reference::render(&frame, frame.viewport);
     assert_parity("cold-budget", &gpu, &cpu);
+}
+
+#[test]
+fn a_cold_frame_defers_when_the_cold_upload_cap_is_spent() {
+    let Some((_device, mut backend)) = backend("cold-cap-spent") else {
+        return;
+    };
+    let frame = two_layer_frame(BlendMode::Normal);
+    backend.set_upload_budget(Duration::ZERO);
+    backend.set_cold_upload_cap(Duration::ZERO);
+    let (_, stats) = compose_and_read(&mut backend, &frame, Some(0));
+    assert!(
+        stats.uploads_deferred,
+        "an expired cold safety cap defers remaining cold uploads"
+    );
 }
 
 #[test]
