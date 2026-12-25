@@ -33,10 +33,27 @@ One file per locale. The file name is the locale code. The keys are flat and dot
 
 The Settings list reads embedded app catalogs through
 `rust_i18n::available_locales!()`. It uses each catalog's `locale.name`, keeps
-English first, and sorts the other locale codes. The Cargo metadata list
-configures extraction only; it does not drive runtime discovery.
+English first, Bahasa Indonesia second, international locales alphabetically
+next, and Indonesian regional locales (`ban`, `bjn`, `jv`, `min`, `nij`, `su`)
+alphabetically last. The list scrolls automatically once it exceeds the panel
+max height. The Cargo metadata list configures extraction only; it does not
+drive runtime discovery.
 
 The chosen locale is stored under `photrez.locale`. Unknown locale tags fall back to English.
+
+## Font fallback and CJK support
+
+Photrez embeds `inter-latin.ttf` only (0 MB CJK font overhead). Non-Latin
+glyphs resolve through OS native per-glyph fallback. On the workspace root,
+`zh`, `ja`, and `ko` locales apply a per-locale fallback chain so Han
+Unification glyphs match the active language:
+
+- `zh-CN`: `Microsoft YaHei UI`, `PingFang SC`, `Noto Sans CJK SC`
+- `ja`: `Yu Gothic UI`, `Hiragino Sans`, `Noto Sans CJK JP`
+- `ko`: `Malgun Gothic`, `Apple SD Gothic Neo`, `Noto Sans CJK KR`
+
+On minimal Linux distributions or portable tarball installs, install
+`fonts-noto-cjk` (or the distro equivalent) for complete CJK glyph coverage.
 
 ## Runtime lookups
 
@@ -76,3 +93,18 @@ The app uses the toolkit's button, icon, scroll, sizing and theme pieces. None o
 - Keep punctuation, line breaks, and formatting markers where they carry meaning.
 - Keep placeholders and their spelling unchanged.
 - Review the strings in the native application at the final display size, especially the longer Indonesian text.
+
+## Indonesian regional catalogs (register and glossary)
+
+For new Indonesian regional catalogs (`ban`, `jv`, `min`, `nij`, `su`), use a
+polite-neutral everyday register (warm and respectful in dialogs, concise in
+buttons and menus) and the three-tier terminology rule:
+
+1. **UI actions, navigation, and dialogs:** translate fully into the regional
+   language (Save, Open, Close, Cancel, Reset, Delete, Settings, prompts).
+2. **Common visual terms:** translate when a natural word exists (Color, Width,
+   Height, Rotate, Flip, Brush, Eraser, Text, Shadow, Bright, Dark).
+3. **Specific editor and technical terms:** keep English or standard loanwords
+   (`Layer`, `Canvas`, `Opacity`, `Blend Mode`, `Gradient`, `Stroke`, `Fill`,
+   `Rasterize`, `Tone Curve`, `Hue`, `Saturation`, `Luminance`, `Export`,
+   `DPI`/`PPI`, `RGB`, `HSL`, `GPU`, `WebP`, `PNG`, `JPEG`, `Unsharp masking`).

@@ -43,6 +43,10 @@ impl Locale {
         t_in(self, "locale.name")
     }
 
+    pub fn font_fallbacks(self) -> Option<&'static [&'static str]> {
+        font_fallbacks_for_code(self.code())
+    }
+
     fn from_code(code: &'static str) -> Self {
         match code {
             "en" => Self::En,
@@ -82,6 +86,35 @@ impl Locale {
 #[cfg(test)]
 pub(crate) static TEST_LOCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+const INDONESIAN_REGIONAL_CODES: &[&str] = &["ban", "bjn", "jv", "min", "nij", "su"];
+
+fn locale_sort_key(code: &str) -> (u8, &str) {
+    let group = match code {
+        "en" => 0,
+        "id" => 1,
+        code if INDONESIAN_REGIONAL_CODES.contains(&code) => 3,
+        _ => 2,
+    };
+    (group, code)
+}
+
+pub fn font_fallbacks_for_code(code: &str) -> Option<&'static [&'static str]> {
+    let primary = code
+        .trim()
+        .split(['-', '_', '.', '@'])
+        .next()
+        .unwrap_or_default();
+    if primary.eq_ignore_ascii_case("zh") {
+        Some(&["Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC"])
+    } else if primary.eq_ignore_ascii_case("ja") {
+        Some(&["Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP"])
+    } else if primary.eq_ignore_ascii_case("ko") {
+        Some(&["Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR"])
+    } else {
+        None
+    }
+}
+
 static LOCALES: LazyLock<Vec<Locale>> = LazyLock::new(|| {
     let app_catalogs = crate::_rust_i18n_backend().available_locales();
     let mut locales: Vec<_> = rust_i18n::available_locales!()
@@ -93,11 +126,11 @@ static LOCALES: LazyLock<Vec<Locale>> = LazyLock::new(|| {
             std::borrow::Cow::Owned(_) => None,
         })
         .collect();
-    locales.sort_by_key(|locale| (locale.code() != "en", locale.code().to_owned()));
+    locales.sort_by_key(|locale| locale_sort_key(locale.code()));
     locales
 });
 
-/// Returns this build's catalogs, with English first and the rest sorted by code.
+/// Returns this build's catalogs ordered: English, Indonesian, international, then regional.
 pub fn locales() -> &'static [Locale] {
     &LOCALES
 }

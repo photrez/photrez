@@ -258,6 +258,18 @@ pub(crate) fn render(
         .id("workspace-root")
         .size_full()
         .bg(color::BG)
+        .when_some(
+            crate::i18n::locale().font_fallbacks(),
+            |mut root, fallbacks| {
+                root.text_style().font_fallbacks = Some(gpui_kit::FontFallbacks::from_fonts(
+                    fallbacks
+                        .iter()
+                        .map(|family| (*family).to_owned())
+                        .collect(),
+                ));
+                root
+            },
+        )
         .on_key_down(
             cx.listener(|app, event: &gpui_kit::KeyDownEvent, window, cx| {
                 app.workspace_space_down(event, window, cx);

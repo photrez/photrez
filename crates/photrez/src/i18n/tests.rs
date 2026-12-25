@@ -642,7 +642,7 @@ fn locale_normalisation_degrades_to_english() {
     assert_eq!(Locale::normalize("id_ID.UTF-8"), Locale::Id);
     assert_eq!(Locale::normalize("en"), Locale::En);
     assert_eq!(Locale::normalize("en-US"), Locale::En);
-    assert_eq!(Locale::normalize("fr-FR"), Locale::En);
+    assert_eq!(Locale::normalize("xx-XX"), Locale::En);
     assert_eq!(Locale::normalize(""), Locale::En);
     for locale in crate::i18n::locales() {
         assert_eq!(Locale::normalize(locale.code()), *locale);
@@ -673,7 +673,7 @@ fn detection_order_is_env_then_stored_then_os_then_english() {
     );
     assert_eq!(detect_locale(None, None, ""), Locale::En);
     assert_eq!(
-        detect_locale(None, Some("fr".to_owned()), "id_ID"),
+        detect_locale(None, Some("xx".to_owned()), "id_ID"),
         Locale::En
     );
 }
@@ -696,7 +696,7 @@ fn env_override_outranks_stored_and_os() {
         Locale::Id
     );
     assert_eq!(
-        detect_locale(Some("fr"), Some("en".to_owned()), "en"),
+        detect_locale(Some("xx"), Some("en".to_owned()), "en"),
         Locale::En
     );
 }
@@ -782,4 +782,54 @@ fn indonesian_glyph_coverage() {
         corpus.len(),
         corpus.len() - in_face
     );
+}
+
+#[test]
+fn settings_locale_order_puts_english_and_indonesian_before_regional() {
+    let codes: Vec<&str> = crate::i18n::locales()
+        .iter()
+        .map(|locale| locale.code())
+        .collect();
+    assert_eq!(codes, vec!["en", "id", "bjn"]);
+}
+
+#[test]
+fn structured_locale_sort_groups_english_indonesian_international_then_regional() {
+    let mut codes = vec![
+        "su", "zh-CN", "ban", "pt-BR", "id", "min", "fr", "en", "ko", "bjn", "de", "nij", "ja",
+        "es", "jv",
+    ];
+    codes.sort_by_key(|code| locale_sort_key(code));
+    assert_eq!(
+        codes,
+        vec![
+            "en", "id", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "ban", "bjn", "jv", "min",
+            "nij", "su",
+        ]
+    );
+}
+
+#[test]
+fn cjk_font_fallbacks_distinguish_chinese_japanese_and_korean() {
+    assert_eq!(
+        font_fallbacks_for_code("zh-CN"),
+        Some(&["Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC"][..])
+    );
+    assert_eq!(
+        font_fallbacks_for_code("zh_CN.UTF-8"),
+        Some(&["Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC"][..])
+    );
+    assert_eq!(
+        font_fallbacks_for_code("ja"),
+        Some(&["Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP"][..])
+    );
+    assert_eq!(
+        font_fallbacks_for_code("ko"),
+        Some(&["Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR"][..])
+    );
+    for latin_code in [
+        "en", "id", "bjn", "ban", "jv", "min", "nij", "su", "de", "es", "fr", "pt-BR",
+    ] {
+        assert_eq!(font_fallbacks_for_code(latin_code), None);
+    }
 }
