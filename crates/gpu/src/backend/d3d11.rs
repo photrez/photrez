@@ -221,6 +221,7 @@ pub struct GpuBackend {
     targets: Option<Targets>,
     below: Option<BelowCache>,
     upload_budget: Duration,
+    cold_upload_cap: Duration,
     fail_after: Option<u64>,
     frames: u64,
     stats: FrameStats,
@@ -288,6 +289,7 @@ impl GpuBackend {
             targets: None,
             below: None,
             upload_budget: Duration::from_millis(2),
+            cold_upload_cap: COLD_UPLOAD_CAP,
             fail_after: crate::fail_after_from_env(),
             frames: 0,
             stats: FrameStats::default(),
@@ -319,6 +321,11 @@ impl GpuBackend {
     /// Test and benchmark knob for the per-frame upload cap.
     pub fn set_upload_budget(&mut self, budget: Duration) {
         self.upload_budget = budget;
+    }
+
+    #[cfg(test)]
+    fn set_cold_upload_cap(&mut self, cap: Duration) {
+        self.cold_upload_cap = cap;
     }
 
     /// The live Crop preview applied to the next composed frames.
@@ -529,7 +536,7 @@ impl GpuBackend {
         let budget = if last_resident.is_some() {
             self.upload_budget
         } else {
-            self.upload_budget.max(COLD_UPLOAD_CAP)
+            self.upload_budget.max(self.cold_upload_cap)
         };
         let deadline = start.checked_add(budget);
         let tile = crate::mips::assemble(source, index, layer, lod, tx, ty, deadline)?;
