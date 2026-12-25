@@ -278,27 +278,40 @@ fn frame_run_specs(metrics: &FrameMetrics, status_color: Hsla) -> Vec<FrameRun> 
     ]
 }
 
+fn status_font(bold: bool) -> gpui_kit::Font {
+    let mut text_font = if bold {
+        font(ui::FONT_UI).bold()
+    } else {
+        font(ui::FONT_UI)
+    };
+    text_font.fallbacks = crate::i18n::locale().font_fallbacks().map(|families| {
+        gpui_kit::FontFallbacks::from_fonts(
+            families.iter().map(|family| (*family).to_owned()).collect(),
+        )
+    });
+    text_font
+}
+
+#[cfg(any(test, feature = "input-measurement"))]
+fn frame_runs(specs: &[FrameRun]) -> Vec<TextRun> {
+    specs
+        .iter()
+        .map(|run| TextRun {
+            len: run.text.len(),
+            font: status_font(run.bold),
+            color: run.color,
+            ..Default::default()
+        })
+        .collect()
+}
+
 /// Keep the three differently styled runs in one line because GPUI stacks text children.
 #[cfg(feature = "input-measurement")]
 fn frame_text(metrics: &FrameMetrics, status_color: Hsla) -> StyledText {
     let specs = frame_run_specs(metrics, status_color);
     let joined: String = specs.iter().map(|r| r.text.as_str()).collect();
 
-    StyledText::new(joined).with_runs(
-        specs
-            .iter()
-            .map(|r| TextRun {
-                len: r.text.len(),
-                font: if r.bold {
-                    font(ui::FONT_UI).bold()
-                } else {
-                    font(ui::FONT_UI)
-                },
-                color: r.color,
-                ..Default::default()
-            })
-            .collect(),
-    )
+    StyledText::new(joined).with_runs(frame_runs(&specs))
 }
 
 /// Keep the tooltip color separate from its 1px left rule with nested layers.
@@ -315,22 +328,26 @@ fn ruled(content: impl IntoElement) -> impl IntoElement {
         .child(content)
 }
 
-/// Use inline runs because GPUI stacks text children instead of flowing them.
-fn labeled(label: &str, value: &str) -> StyledText {
-    StyledText::new(format!("{label}{value}")).with_runs(vec![
+fn labeled_runs(label: &str, value: &str) -> Vec<TextRun> {
+    vec![
         TextRun {
             len: label.len(),
-            font: font(ui::FONT_UI),
+            font: status_font(false),
             color: color::TEXT_DIM,
             ..Default::default()
         },
         TextRun {
             len: value.len(),
-            font: font(ui::FONT_UI).bold(),
+            font: status_font(true),
             color: color::TEXT,
             ..Default::default()
         },
-    ])
+    ]
+}
+
+/// Use inline runs because GPUI stacks text children instead of flowing them.
+fn labeled(label: &str, value: &str) -> StyledText {
+    StyledText::new(format!("{label}{value}")).with_runs(labeled_runs(label, value))
 }
 
 /// Each autosave state uses an 8px status-colored dot; the busy dot stays static.
@@ -503,5 +520,42 @@ mod tests {
                 "the Active cell renders {key} verbatim: no catalog entry answers it"
             );
         }
+    }
+
+    #[test]
+    fn status_bar_runs_preserve_cjk_font_fallbacks() {
+        let _guard = crate::i18n::TEST_LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = crate::i18n::locale();
+
+        for code in ["zh-CN", "ja", "ko"] {
+            let locale = crate::i18n::Locale::normalize(code);
+            let expected = locale.font_fallbacks().map(|families| {
+                gpui_kit::FontFallbacks::from_fonts(
+                    families.iter().map(|family| (*family).to_owned()).collect(),
+                )
+            });
+            crate::i18n::set_locale(locale);
+
+            for run in labeled_runs("Canvas: ", "800 x 600 px") {
+                assert_eq!(
+                    run.font.fallbacks, expected,
+                    "{code}: labeled TextRun must carry locale CJK font fallbacks"
+                );
+            }
+            for run in frame_runs(&frame_run_specs(&FRAME, STATUS_COLOR)) {
+                assert_eq!(
+                    run.font.fallbacks, expected,
+                    "{code}: frame TextRun must carry locale CJK font fallbacks"
+                );
+            }
+        }
+
+        crate::i18n::set_locale(crate::i18n::Locale::En);
+        for run in labeled_runs("Canvas: ", "800 x 600 px") {
+            assert_eq!(run.font.fallbacks, None);
+        }
+        crate::i18n::set_locale(previous);
     }
 }
