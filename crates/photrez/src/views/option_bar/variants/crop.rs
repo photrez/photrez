@@ -714,11 +714,17 @@ pub(super) fn crop_ratio_list(menu: RatioMenu, cx: &Context<crate::app::App>) ->
 }
 
 pub(super) fn crop_ratio_divider() -> impl IntoElement {
-    div().w_full().h(px(1.0)).my(px(4.0)).bg(color::DIVIDER)
+    div()
+        .w_full()
+        .h(px(1.0))
+        .flex_shrink_0()
+        .my(px(4.0))
+        .bg(color::DIVIDER)
 }
 
 pub(super) fn crop_ratio_caption(label: &str) -> impl IntoElement {
     div()
+        .flex_shrink_0()
         .px(px(12.0))
         .py(px(2.0))
         .text_size(px(9.0))
@@ -751,6 +757,7 @@ pub(super) fn crop_ratio_action_row(
         .id(id.to_string())
         .test_support()
         .w_full()
+        .flex_shrink_0()
         .items_center()
         .justify_between()
         .px(px(12.0))

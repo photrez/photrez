@@ -1,6 +1,6 @@
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{BoxShadow, Div, Entity, MouseButton, TestSupportExt, div, hsla, px};
+use gpui_kit::{Div, Entity, MouseButton, TestSupportExt, div, px};
 
 use crate::components::ui;
 use crate::i18n::{t, t_args};
@@ -177,6 +177,7 @@ fn menu_shell(entries: Vec<gpui_kit::AnyElement>) -> Div {
         .bg(color::PANEL)
         .py(px(SHELL_PY))
         .overflow_hidden()
+        .shadow(ui::shadow_popover())
         .children(entries)
 }
 
@@ -189,12 +190,8 @@ pub(crate) fn shell(entries: Vec<gpui_kit::AnyElement>) -> Div {
         .bg(color::PANEL)
         .py(px(SHELL_PY))
         .overflow_hidden()
-        .shadow(menu_shadow())
+        .shadow(ui::shadow_popover())
         .children(entries)
-}
-
-fn menu_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.0), px(8.0), hsla(0.0, 0.0, 0.0, 0.45)).blur_radius(px(24.0))]
 }
 
 fn file_menu(state: &Entity<AppState>, cx: &Context<crate::app::App>) -> Div {

@@ -197,7 +197,7 @@ fn menu_trigger(
         .font_weight(FontWeight(500.))
         .text_color(color::TEXT_90)
         .hover(|s| s.bg(color::WHITE_45).text_color(color::TEXT))
-        .active(|s| s.bg(color::WHITE_45).text_color(color::TEXT));
+        .active(|s| s.bg(ui::PRESS_FILL).text_color(color::TEXT));
     if is_open {
         trigger = trigger.bg(color::WHITE_45).text_color(color::TEXT);
     }

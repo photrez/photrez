@@ -216,7 +216,7 @@ pub(super) fn stroke_popover_shell(
         .bg(color::PANEL)
         .p(px(PILL_PX))
         .occlude()
-        .shadow(crate::components::ui::shadow_popover())
+        .shadow(ui::shadow_popover())
         .child(
             h_flex()
                 .items_center()

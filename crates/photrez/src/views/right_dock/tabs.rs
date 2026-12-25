@@ -176,9 +176,7 @@ fn tab_button(
                 .bg(color::ACCENT),
         );
     } else {
-        // The 2%-white hover fill and the plain-text hover colour are both
-        // painted effects, not tokens. No token holds 2% white; use hsla inline.
-        btn = btn.hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.02)).text_color(color::TEXT));
+        btn = btn.hover(|s| s.bg(color::WHITE_5).text_color(color::TEXT));
     }
     btn
 }

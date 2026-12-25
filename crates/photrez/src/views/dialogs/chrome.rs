@@ -7,11 +7,10 @@ use super::drag;
 use crate::components::ui;
 use crate::icons;
 use crate::tokens::color;
-use crate::views::title_bar;
 
 use super::{
-    ACTIONS_H, BAR_PX, BODY_PX, BODY_PY, BRAND, BTN_H, BTN_MIN_W, BTN_R, BTN_TEXT, CLOSE_BOX,
-    CLOSE_ICON, FOOTER_FILL, GAP_2, SHELL_R, TITLE_TEXT, TITLEBAR_H,
+    ACTIONS_H, BAR_PX, BODY_PX, BODY_PY, BTN_H, BTN_MIN_W, BTN_R, BTN_TEXT, CLOSE_BOX, CLOSE_ICON,
+    FOOTER_FILL, GAP_2, SHELL_R, TITLE_TEXT, TITLEBAR_H,
 };
 pub(super) fn dialog_shell_auto_actions(
     title: &str,
@@ -50,7 +49,7 @@ fn dialog_frame(
         .w(px(w))
         .rounded(px(SHELL_R))
         .border_1()
-        .border_color(color::FIELD_BORDER)
+        .border_color(ui::DIALOG_BORDER)
         .bg(color::PANEL)
         .on_mouse_down(
             gpui_kit::MouseButton::Left,
@@ -117,11 +116,15 @@ fn titlebar_with(
     cx_title: Option<(&gpui_kit::Context<crate::app::App>, crate::state::DialogId)>,
 ) -> impl IntoElement {
     let drag = cx_title.map(|(cx, dialog)| {
-        cx.listener(
-            move |_app, event: &gpui_kit::MouseDownEvent, _window, _cx| {
+        cx.listener(move |_app, event: &gpui_kit::MouseDownEvent, _window, cx| {
+            if event.click_count == 2 {
+                if drag::reset_offset(dialog) {
+                    cx.notify();
+                }
+            } else {
                 drag::start_drag(dialog, event.position);
-            },
-        )
+            }
+        })
     });
     let titlebar = h_flex()
         .id("dialog-drag-handle")
@@ -136,19 +139,14 @@ fn titlebar_with(
         .border_color(color::DIVIDER)
         .bg(color::TOPBAR)
         .child(
-            h_flex()
-                .items_center()
-                .gap(px(GAP_2))
-                .min_w(px(0.0))
-                .child(title_bar::logo(BRAND))
-                .child(
-                    div()
-                        .text_size(px(TITLE_TEXT))
-                        .font_family(ui::FONT_UI)
-                        .font_weight(FontWeight(600.))
-                        .text_color(color::TEXT)
-                        .child(title.to_string()),
-                ),
+            h_flex().items_center().gap(px(GAP_2)).min_w(px(0.0)).child(
+                div()
+                    .text_size(px(TITLE_TEXT))
+                    .font_family(ui::FONT_UI)
+                    .font_weight(FontWeight(600.))
+                    .text_color(color::TEXT)
+                    .child(title.to_string()),
+            ),
         );
     let titlebar = match drag {
         Some(listener) => titlebar.on_mouse_down(gpui_kit::MouseButton::Left, listener),
@@ -168,8 +166,8 @@ fn close_box() -> Stateful<Div> {
         .justify_center()
         .flex_shrink_0()
         .rounded(px(4.0))
-        // No token holds 8 % white; the alpha blends over TOPBAR.
-        .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.08)))
+        .hover(|s| s.bg(ui::HOVER_FILL))
+        .active(|s| s.bg(ui::PRESS_FILL))
         .child(
             Icon::default()
                 .data(icons::X)
@@ -224,7 +222,7 @@ pub(super) fn dialog_button(label: &str, primary: bool) -> Div {
         (
             color::FIELD_BORDER,
             color::FIELD,
-            hsla(0.0, 0.0, 1.0, 0.06),
+            ui::BUTTON_SECONDARY_HOVER,
             FontWeight(500.),
             color::TEXT,
         )
@@ -257,9 +255,20 @@ pub(super) fn dialog_action_button(
     id: &'static str,
     listener: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
+    let active_fill = if primary {
+        hsla(
+            color::ACCENT.h,
+            color::ACCENT.s,
+            (color::ACCENT.l - 0.04).max(0.0),
+            1.0,
+        )
+    } else {
+        ui::BUTTON_SECONDARY_ACTIVE
+    };
     dialog_button(label, primary)
         .id(id)
         .test_support()
+        .active(move |s| s.bg(active_fill))
         .on_click(listener)
 }
 

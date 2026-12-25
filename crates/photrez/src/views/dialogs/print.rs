@@ -33,7 +33,7 @@ const TITLE_H: f32 = 36.0;
 const FOOTER_H: f32 = 44.0;
 const LEFT_W: f32 = 657.0;
 const PAD: f32 = 14.0;
-const LABEL_W: f32 = 72.0;
+const LABEL_W: f32 = 86.0;
 const ROW_H: f32 = 26.0;
 const HEADER_H: f32 = 38.0;
 /// The print resolution the dialog treats as optimal: 300 PPI.
@@ -223,7 +223,7 @@ pub(super) fn render(
         .px(px(PAD))
         .child(div().w(px(240.0)).child(checkbox(
             "print-paper-white",
-            "Show Paper White", // i18n-exempt: copy not in catalog
+            &String::from(t!("dialogs.print.showPaperWhite")),
             show_paper_white,
             cx,
             move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
@@ -256,12 +256,10 @@ pub(super) fn render(
         .h(px(DIALOG_H))
         .rounded(px(8.0))
         .border_1()
-        .border_color(color::FIELD_BORDER)
+        .border_color(ui::DIALOG_BORDER)
         .bg(color::PANEL)
         .overflow_hidden()
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.45)).blur_radius(px(32.0)),
-        ])
+        .shadow(ui::shadow_dialog())
         .child(
             h_flex()
                 .id("dialog-drag-handle")
@@ -277,24 +275,22 @@ pub(super) fn render(
                 .px(px(12.0))
                 .on_mouse_down(
                     gpui_kit::MouseButton::Left,
-                    cx.listener(
-                        move |_app, event: &gpui_kit::MouseDownEvent, _window, _cx| {
+                    cx.listener(move |_app, event: &gpui_kit::MouseDownEvent, _window, cx| {
+                        if event.click_count == 2 {
+                            if super::drag::reset_offset(super::DialogId::Print) {
+                                cx.notify();
+                            }
+                        } else {
                             super::drag::start_drag(super::DialogId::Print, event.position);
-                        },
-                    ),
+                        }
+                    }),
                 )
                 .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(crate::views::title_bar::logo(18.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight(600.))
-                                .text_color(color::TEXT)
-                                .child(title),
-                        ),
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight(600.))
+                        .text_color(color::TEXT)
+                        .child(title),
                 )
                 .child(close),
         )

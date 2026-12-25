@@ -1,6 +1,7 @@
 //! The New Document dialog: its measured box, the preset grid, the custom-size
 //! panel and the footer. `dialogs.rs` keeps the shell plumbing and calls
 //! `new_document_shell`.
+use gpui_kit::component::scroll::ScrollableElement;
 use rust_i18n::t;
 
 use super::*;
@@ -281,7 +282,7 @@ fn new_doc_select(
                     .justify_between()
                     .rounded(px(4.0))
                     .hover(|row| row.bg(crate::components::ui::MENU_ROW_HOVER_FILL))
-                    .active(|row| row.bg(crate::components::ui::MENU_ROW_HOVER_FILL))
+                    .active(|row| row.bg(crate::components::ui::MENU_ROW_ACTIVE_FILL))
                     .text_size(px(11.5))
                     .text_color(if selected { color::ACCENT } else { color::TEXT })
                     .on_click(
@@ -392,7 +393,7 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
     let mut grid = v_flex().w_full().gap(px(NEW_DOC_CARD_GAP));
     let mut card_index = 0;
     for row in presets.chunks(3) {
-        let mut row_el = h_flex().w_full().gap(px(NEW_DOC_CARD_GAP));
+        let mut row_el = h_flex().w_full().flex_shrink_0().gap(px(NEW_DOC_CARD_GAP));
         for preset in row {
             row_el = row_el.child(new_doc_preset_card(
                 card_index,
@@ -414,10 +415,12 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
         .bg(color::PANEL)
         .child(tabs)
         .child(
-            div()
+            v_flex()
+                .id("new-doc-presets-scroll")
+                .test_support()
                 .flex_1()
                 .min_h(px(0.0))
-                .overflow_hidden()
+                .overflow_y_scrollbar()
                 .p(px(NEW_DOC_GRID_PAD))
                 .child(grid),
         );
@@ -609,6 +612,7 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
             new_doc_button(&String::from(t!("common.cancel")), false)
                 .id("new-doc-cancel")
                 .test_support()
+                .active(|s| s.bg(ui::BUTTON_SECONDARY_ACTIVE))
                 .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                     cx.stop_propagation();
                     app.close_new_document(cx);
@@ -618,6 +622,14 @@ fn new_document_body(state: &Entity<AppState>, cx: &gpui_kit::Context<crate::app
             new_doc_button(&String::from(t!("dialogs.newDocument.create")), true)
                 .id("new-doc-create")
                 .test_support()
+                .active(|s| {
+                    s.bg(hsla(
+                        color::ACCENT.h,
+                        color::ACCENT.s,
+                        (color::ACCENT.l - 0.04).max(0.0),
+                        1.0,
+                    ))
+                })
                 .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                     cx.stop_propagation();
                     app.create_new_document(cx);
@@ -673,9 +685,14 @@ fn new_doc_button(label: &str, primary: bool) -> Div {
         })
         .hover(move |style| {
             if primary {
-                style.bg(color::ACCENT.opacity(0.85))
+                style.bg(hsla(
+                    color::ACCENT.h,
+                    color::ACCENT.s,
+                    color::ACCENT.l + 0.05,
+                    1.0,
+                ))
             } else {
-                style.bg(crate::components::ui::HOVER_FILL)
+                style.bg(crate::components::ui::BUTTON_SECONDARY_HOVER)
             }
         })
         .child(label.to_string())
@@ -699,7 +716,7 @@ pub(super) fn new_document_shell(
         .h(px(NEW_DOC_H))
         .rounded(px(SHELL_R))
         .border_1()
-        .border_color(color::FIELD_BORDER)
+        .border_color(ui::DIALOG_BORDER)
         .bg(color::PANEL)
         .overflow_hidden()
         .shadow(ui::shadow_dialog())

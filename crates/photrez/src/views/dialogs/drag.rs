@@ -93,15 +93,22 @@ pub(crate) fn drag_move(
     position: Point<gpui_kit::Pixels>,
     viewport: Size<gpui_kit::Pixels>,
 ) -> bool {
-    let Some(session) = DRAG_SESSION.with(|session| *session.borrow()) else {
+    let Some(mut session) = DRAG_SESSION.with(|session| *session.borrow()) else {
         return false;
     };
     let (limit_x, limit_y) = offset_limit(viewport);
+    let (limit_x, limit_y) = (limit_x.floor(), limit_y.floor());
     let delta = point(position.x - session.grab.x, position.y - session.grab.y);
-    let offset = (
-        clamp(session.origin_offset.0 + f32::from(delta.x), limit_x),
-        clamp(session.origin_offset.1 + f32::from(delta.y), limit_y),
+    let desired = (
+        (session.origin_offset.0 + f32::from(delta.x)).round(),
+        (session.origin_offset.1 + f32::from(delta.y)).round(),
     );
+    let offset = (clamp(desired.0, limit_x), clamp(desired.1, limit_y));
+    if offset != desired {
+        session.origin_offset = offset;
+        session.grab = position;
+        DRAG_SESSION.with(|slot| *slot.borrow_mut() = Some(session));
+    }
     store(session, offset)
 }
 
@@ -116,13 +123,17 @@ pub(crate) fn drag_move_within(
         return false;
     };
     let delta = point(position.x - session.grab.x, position.y - session.grab.y);
-    let min_x = -base.0;
-    let min_y = -base.1;
-    let max_x = ((f32::from(viewport.width) - min_visible.0).max(0.0) - base.0).max(min_x);
-    let max_y = ((f32::from(viewport.height) - min_visible.1).max(0.0) - base.1).max(min_y);
+    let min_x = (-base.0).ceil();
+    let min_y = (-base.1).ceil();
+    let max_x = ((f32::from(viewport.width) - min_visible.0).max(0.0) - base.0)
+        .floor()
+        .max(min_x);
+    let max_y = ((f32::from(viewport.height) - min_visible.1).max(0.0) - base.1)
+        .floor()
+        .max(min_y);
     let desired = (
-        session.origin_offset.0 + f32::from(delta.x),
-        session.origin_offset.1 + f32::from(delta.y),
+        (session.origin_offset.0 + f32::from(delta.x)).round(),
+        (session.origin_offset.1 + f32::from(delta.y)).round(),
     );
     let offset = (desired.0.clamp(min_x, max_x), desired.1.clamp(min_y, max_y));
     if offset != desired {
@@ -135,6 +146,20 @@ pub(crate) fn drag_move_within(
     store(session, offset)
 }
 
+pub(super) fn reset_offset(dialog: DialogId) -> bool {
+    reset_offset_at(slot(dialog))
+}
+
+pub(crate) fn reset_offset_at(slot: usize) -> bool {
+    end_drag();
+    DIALOG_OFFSETS.with(|offsets| {
+        let mut offsets = offsets.borrow_mut();
+        let changed = offsets[slot] != (0.0, 0.0);
+        offsets[slot] = (0.0, 0.0);
+        changed
+    })
+}
+
 pub(crate) fn end_drag() -> bool {
     DRAG_SESSION.with(|session| session.borrow_mut().take().is_some())
 }
@@ -142,4 +167,35 @@ pub(crate) fn end_drag() -> bool {
 /// Whether a drag is in flight, so window-level move handlers ignore a hover.
 pub(crate) fn dragging() -> bool {
     DRAG_SESSION.with(|session| session.borrow().is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{px, size};
+
+    #[test]
+    fn drag_move_reanchors_at_edge_without_dead_zone() {
+        let viewport = size(px(800.0), px(600.0));
+        reset_offset(DialogId::Settings);
+        start_drag(DialogId::Settings, point(px(400.0), px(300.0)));
+        // Overshoot past the right limit (800/2 - 48 = 352).
+        drag_move(point(px(900.0), px(300.0)), viewport);
+        assert_eq!(offset(DialogId::Settings), (352.0, 0.0));
+        // Pulling back 10px tracks immediately instead of waiting out the overshoot.
+        drag_move(point(px(890.0), px(300.0)), viewport);
+        assert_eq!(offset(DialogId::Settings), (342.0, 0.0));
+        reset_offset(DialogId::Settings);
+    }
+
+    #[test]
+    fn drag_move_snaps_offsets_to_integer_pixels_and_resets() {
+        let viewport = size(px(1200.0), px(800.0));
+        reset_offset(DialogId::Export);
+        start_drag(DialogId::Export, point(px(500.0), px(400.0)));
+        drag_move(point(px(510.4), px(392.4)), viewport);
+        assert_eq!(offset(DialogId::Export), (10.0, -8.0));
+        assert!(reset_offset(DialogId::Export));
+        assert_eq!(offset(DialogId::Export), (0.0, 0.0));
+    }
 }

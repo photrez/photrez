@@ -19,13 +19,15 @@ const GAP_2: f32 = 8.0;
 
 const TAB_PAD_L: f32 = 12.0;
 
-const TAB_PAD_R: f32 = 10.0;
+const TAB_PAD_R: f32 = 6.0;
 
 const TAB_TEXT: f32 = 11.5;
 
-const CLOSE_BTN: f32 = 16.0;
+const TAB_LABEL_MAX_W: f32 = 196.0;
 
-const CLOSE_ICON: f32 = 14.0;
+const CLOSE_BTN: f32 = 24.0;
+
+const CLOSE_ICON: f32 = 13.0;
 
 const CLOSE_RADIUS: f32 = 4.0;
 
@@ -259,22 +261,35 @@ fn tab(
                 },
             )
         })
-        .child(tab_label(&tab_row.name, tab_row.dirty))
+        .child(tab_label(&tab_row.name, tab_row.dirty, active))
         .child(close_tab_button(close_id, cx))
         .when(active, |el| el.child(active_underline()))
 }
 
-fn tab_label(name: &str, dirty: bool) -> impl IntoElement {
-    div()
-        .whitespace_nowrap()
-        .text_size(px(TAB_TEXT))
-        .font_weight(FontWeight(500.))
-        .text_color(if dirty { color::ACCENT } else { color::TEXT })
-        .child(if dirty {
-            format!("\u{2022} {name}")
-        } else {
-            name.to_owned()
+fn tab_label(name: &str, dirty: bool, active: bool) -> impl IntoElement {
+    h_flex()
+        .items_center()
+        .gap(px(6.0))
+        .when(dirty, |row| {
+            row.child(
+                div()
+                    .size(px(6.0))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(color::ACCENT),
+            )
         })
+        .child(
+            div()
+                .max_w(px(TAB_LABEL_MAX_W))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .text_size(px(TAB_TEXT))
+                .font_weight(FontWeight(500.))
+                .text_color(if active { color::TEXT } else { color::TEXT_DIM })
+                .child(name.to_owned()),
+        )
 }
 
 fn close_tab_button(doc_id: String, cx: &Context<crate::app::App>) -> impl IntoElement {
@@ -283,11 +298,13 @@ fn close_tab_button(doc_id: String, cx: &Context<crate::app::App>) -> impl IntoE
         .id(format!("close-tab-{doc_id}"))
         .test_support()
         .size(px(CLOSE_BTN))
+        .flex_none()
         .items_center()
         .justify_center()
         .rounded(px(CLOSE_RADIUS))
         .text_color(color::TEXT_DIM)
-        .hover(|s| s.text_color(color::TEXT))
+        .hover(|s| s.bg(ui::HOVER_FILL).text_color(color::TEXT))
+        .active(|s| s.bg(ui::PRESS_FILL))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
@@ -325,7 +342,8 @@ fn new_tab_button(cx: &Context<crate::app::App>) -> impl IntoElement {
         .border_l_1()
         .border_color(color::BORDER)
         .text_color(color::ICON)
-        .hover(|s| s.text_color(color::TEXT))
+        .hover(|s| s.bg(color::WHITE_5).text_color(color::TEXT))
+        .active(|s| s.bg(ui::PRESS_FILL))
         .on_click(cx.listener(
             |app, _: &gpui_kit::ClickEvent, _window, cx: &mut Context<crate::app::App>| {
                 app.open_new_document(cx);

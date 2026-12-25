@@ -78,39 +78,14 @@ pub(super) fn option_checkbox_action(
     el
 }
 
-/// The checked square: a neutral high-contrast fill keeps routine flags quiet.
+/// The checked square: delegates to the shared neutral desktop checkbox.
 pub(super) fn checked_box() -> Div {
-    div()
-        .h_flex()
-        .size(px(ICON_MD))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS_SM))
-        .bg(color::FIELD_BORDER)
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(1.), SHADOW_XS).blur_radius(px(2.)),
-        ])
-        .child(
-            Icon::default()
-                .data(icons::with_stroke(icons::CHECK, STROKE_CHECK))
-                .size(px(ICON_SM))
-                .text_color(color::TEXT),
-        )
+    ui::desktop_checkbox_box(true)
 }
 
-/// The unchecked square: field fill with a control border, no tick.
+/// The unchecked square: delegates to the shared neutral desktop checkbox.
 pub(super) fn unchecked_box() -> Div {
-    div()
-        .h_flex()
-        .size(px(ICON_MD))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(color::FIELD_BORDER)
-        .bg(color::FIELD)
+    ui::desktop_checkbox_box(false)
 }
 
 /// An editable numeric field drawn at rest.
@@ -613,6 +588,7 @@ fn floating_options_panel_anchored(
                 .id(format!("{id}-option-{index}"))
                 .test_support()
                 .h(px(26.0))
+                .flex_shrink_0()
                 .px(px(FIELD_PX))
                 .flex()
                 .items_center()
@@ -625,7 +601,7 @@ fn floating_options_panel_anchored(
                     color::TEXT
                 })
                 .hover(|s| s.bg(ui::MENU_ROW_HOVER_FILL))
-                .active(|s| s.bg(ui::MENU_ROW_HOVER_FILL))
+                .active(|s| s.bg(ui::MENU_ROW_ACTIVE_FILL))
                 .on_click(
                     cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                         app.choose_select(id, index, cx);
@@ -909,6 +885,7 @@ fn font_picker_panel(
             FontRow::Caption(key) => {
                 list = list.child(
                     div()
+                        .flex_shrink_0()
                         .px(px(6.0))
                         .pt(px(4.0))
                         .pb(px(2.0))

@@ -110,6 +110,12 @@ fn resize_field(
         .shadow(vec![ui::field_well()])
         .text_size(px(11.0))
         .text_color(color::TEXT)
+        .hover(|style| {
+            style
+                .border_color(color::TEXT_DIM)
+                .bg(ui::BUTTON_SECONDARY_HOVER)
+        })
+        .active(|style| style.bg(ui::BUTTON_SECONDARY_ACTIVE))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
@@ -147,7 +153,9 @@ fn resize_field(
         .gap(px(8.0))
         .child(
             div()
-                .w(px(52.0))
+                .w(px(76.0))
+                .flex_none()
+                .truncate()
                 .text_size(px(11.0))
                 .font_weight(FontWeight(500.))
                 .text_color(color::TEXT_DIM)
@@ -237,7 +245,7 @@ pub(super) fn resize_pill_colours(locked: bool) -> ResizePillColours {
 /// the aspect lock is on, a dim row while it is off.
 fn resize_aspect_lock(locked: bool, cx: &gpui_kit::Context<crate::app::App>) -> Div {
     let colours = resize_pill_colours(locked);
-    h_flex().h(px(24.0)).pl(px(24.0)).child(
+    h_flex().h(px(24.0)).pl(px(84.0)).child(
         div()
             .id("resize-aspect")
             .test_support()

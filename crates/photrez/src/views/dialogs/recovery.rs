@@ -2,7 +2,6 @@
 use rust_i18n::t;
 
 use super::*;
-use gpui_kit::StatefulInteractiveElement;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 
@@ -22,6 +21,7 @@ pub(super) fn recovery_body(
         let mut row = h_flex()
             .w_full()
             .min_h(px(28.0))
+            .flex_shrink_0()
             .items_center()
             .gap(px(8.0))
             .text_size(px(12.0))
