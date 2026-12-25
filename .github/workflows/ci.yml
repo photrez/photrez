@@ -132,21 +132,24 @@ jobs:
 
       - name: Install mold-link (Windows)
         if: runner.os == 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          mold_version="3.1.0"
-          expected_sha256="7809959a179e9d8f466e840656c92db50d6b7ad31fc02db66bb747d058c8ca82"
-          archive="$RUNNER_TEMP/mold-${mold_version}-x86_64-windows.zip"
-          mold_dir="$RUNNER_TEMP/mold-${mold_version}"
-          curl -fsSL --retry 3 \
-            "https://github.com/rui314/mold/releases/download/v${mold_version}/mold-${mold_version}-x86_64-windows.zip" \
-            -o "$archive"
-          echo "${expected_sha256}  ${archive}" | sha256sum -c -
-          unzip -q "$archive" -d "$mold_dir"
-          "$mold_dir/bin/mold-link.exe" --version
-          cygpath -w "$mold_dir/bin" >> "$GITHUB_PATH"
-          echo "RUSTFLAGS=-C linker=mold-link.exe" >> "$GITHUB_ENV"
+          $ErrorActionPreference = 'Stop'
+          $moldVersion = '3.1.0'
+          $expectedSha256 = '7809959a179e9d8f466e840656c92db50d6b7ad31fc02db66bb747d058c8ca82'
+          $archive = Join-Path $env:RUNNER_TEMP "mold-$moldVersion-x86_64-windows.zip"
+          $moldDir = Join-Path $env:RUNNER_TEMP "mold-$moldVersion"
+          $url = "https://github.com/rui314/mold/releases/download/v$moldVersion/mold-$moldVersion-x86_64-windows.zip"
+          Invoke-WebRequest -Uri $url -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5
+          $actualSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "mold SHA-256 mismatch: expected $expectedSha256, got $actualSha256"
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $moldDir -Force
+          $moldBin = Join-Path $moldDir 'bin'
+          & (Join-Path $moldBin 'mold-link.exe') --version
+          Add-Content -Path $env:GITHUB_PATH -Value $moldBin
+          Add-Content -Path $env:GITHUB_ENV -Value 'RUSTFLAGS=-C linker=mold-link.exe'
 
       # Saved only on main: a pull request restores the closest main cache but
       # saves none, so it cannot push the main cache out of the limit. The input
