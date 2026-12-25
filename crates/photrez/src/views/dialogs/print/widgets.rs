@@ -286,11 +286,17 @@ where
         .aria_label(label.to_string())
         .hover(|style| style.border_color(color::TEXT_DIM))
         .on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+            cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
                 cx.stop_propagation();
+                if event.is_keyboard() {
+                    return;
+                }
                 begin(app, window, cx);
             }),
         )
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .child(div().flex_1().child(text));
     match focus {
         Some(handle) => ui::tabbable_focus(box_, &handle)

@@ -76,6 +76,9 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let original = format!("{value}");
+        if id != "print-margins" {
+            self.print_margins_before_edit = None;
+        }
         self.state.update(cx, |state, _| {
             state.num_field = Some(NumFieldSession {
                 id,
@@ -334,6 +337,12 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.num_field_row_is_editing("print-margins", cx) {
+            if let Some(handle) = self.state.read(cx).num_field_focus_for("print-margins") {
+                window.focus(&handle, cx);
+            }
+            return;
+        }
         self.print_margins_before_edit = Some(self.state.read(cx).print.margins_mm);
         self.begin_num_field("print-margins", value, window, cx);
     }
@@ -370,8 +379,13 @@ impl App {
             }
         } else if id == "print-margins" {
             if let Some(previous_mm) = self.print_margins_before_edit.take() {
-                self.state
-                    .update(cx, |state, _| state.print.margins_mm = previous_mm);
+                self.state.update(cx, |state, _| {
+                    let paper = crate::app::selected_print_paper(&state.print);
+                    let (page_w, page_h) =
+                        crate::app::oriented_paper_mm(&paper, state.print.landscape);
+                    let max_mm = crate::app::max_print_margin_mm(page_w, page_h);
+                    state.print.margins_mm = previous_mm.clamp(0.0, max_mm);
+                });
             } else {
                 self.apply_num_field_value(id, &original, cx);
             }

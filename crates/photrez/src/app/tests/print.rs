@@ -856,6 +856,7 @@ fn print_margins_field_edits_and_reverts(cx: &mut gpui_kit::TestAppContext) {
             );
         });
         open_print_dialog(&content, window, cx);
+        set_driver_papers(window, &content, cx, None, None);
         let initial_doc_frame = row_frame(window, "print-preview-doc");
 
         assert!(
@@ -935,6 +936,11 @@ fn print_margins_field_edits_and_reverts(cx: &mut gpui_kit::TestAppContext) {
         }
         window.press("enter", cx);
         window.render_frame(cx);
+        assert!(
+            num_session(&content, cx).is_none(),
+            "Enter after -5 must close num_field, got {:?}",
+            num_session(&content, cx)
+        );
         let after_negative = content.read(cx).state_for_test().read(cx).print.margins_mm;
         assert!(
             (after_negative - clamped).abs() < 1e-6,
@@ -947,18 +953,21 @@ fn print_margins_field_edits_and_reverts(cx: &mut gpui_kit::TestAppContext) {
                 state.print.margins_mm = 12.34;
                 state.print.unit = "in".to_string();
             });
+            cx.notify();
         });
         window.render_frame(cx);
         window.click("print-margins", cx);
         window.render_frame(cx);
+        let opened_for_escape = num_session(&content, cx);
         window.press("2", cx);
         window.render_frame(cx);
+        let after_two = content.read(cx).state_for_test().read(cx).print.margins_mm;
         window.press("escape", cx);
         window.render_frame(cx);
         let reverted = content.read(cx).state_for_test().read(cx).print.margins_mm;
         assert!(
             (reverted - 12.34).abs() < 1e-6,
-            "Escape must restore exact margins_mm (12.34), got {reverted}"
+            "Escape must restore exact margins_mm (12.34), got {reverted} (opened={opened_for_escape:?}, after_two={after_two})"
         );
 
         window.click("print-confirm", cx);
@@ -1125,6 +1134,90 @@ fn printer_switch_clamps_and_rematches_paper_index(cx: &mut gpui_kit::TestAppCon
             None,
         );
         assert_eq!(content.read(cx).state_for_test().read(cx).print.paper, 0);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn print_margins_reclick_unit_and_paper_switch_stay_consistent(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_print_dialog(&content, window, cx);
+        set_driver_papers(window, &content, cx, None, None);
+
+        // Re-clicking an active margin edit keeps the original pre-edit snapshot for Escape.
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.print.margins_mm = 12.34;
+                state.print.unit = "mm".to_string();
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        for key in ["2", "0"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let reverted = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        assert!(
+            (reverted - 12.34).abs() < 1e-6,
+            "re-clicking active margin field must keep original snapshot (12.34), got {reverted}"
+        );
+
+        // Switching print-unit while editing print-margins commits the edit first.
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        for key in ["2", "0"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        window.click("print-unit", cx);
+        window.render_frame(cx);
+        window.click("print-unit-option-2", cx);
+        window.render_frame(cx);
+        assert!(
+            num_session(&content, cx).is_none(),
+            "changing unit must finish the open margin edit"
+        );
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        let after_unit = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        assert!(
+            (after_unit - 20.0).abs() < 1e-6,
+            "Backspace after unit switch must not reinterpret old mm buffer as inches: {after_unit}"
+        );
+
+        // Switching to a narrower paper (A5) while editing a large A4 margin finishes & clamps it.
+        window.click("print-unit", cx);
+        window.render_frame(cx);
+        window.click("print-unit-option-0", cx);
+        window.render_frame(cx);
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        for key in ["1", "0", "0"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        window.click("print-paper", cx);
+        window.render_frame(cx);
+        window.click("print-paper-option-3", cx);
+        window.render_frame(cx);
+        assert!(
+            num_session(&content, cx).is_none(),
+            "changing paper must finish the open margin edit"
+        );
+        let clamped_a5 = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        assert!(
+            clamped_a5 > 0.0 && clamped_a5 * 2.0 < 148.0,
+            "switching to A5 must clamp margin below half of 148 mm, got {clamped_a5}"
+        );
     })
     .expect("test window remains open");
 }

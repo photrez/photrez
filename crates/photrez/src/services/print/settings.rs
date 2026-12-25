@@ -1,6 +1,7 @@
 use super::PrintError;
 
-const MAX_CUSTOM_PAPER_MM: f64 = i16::MAX as f64 / 10.0;
+pub(crate) const DMPAPER_USER: i16 = 256;
+pub(crate) const MAX_CUSTOM_PAPER_MM: f64 = i16::MAX as f64 / 10.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Orientation {
@@ -121,7 +122,7 @@ impl PrintSettings {
                 "Paper dimensions must be finite and positive",
             ));
         }
-        if self.paper_index == 256
+        if self.paper_index == DMPAPER_USER
             && (self.paper_width_mm > MAX_CUSTOM_PAPER_MM
                 || self.paper_height_mm > MAX_CUSTOM_PAPER_MM)
         {

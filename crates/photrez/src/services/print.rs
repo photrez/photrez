@@ -18,7 +18,7 @@ mod windows;
 pub(crate) use cancellation::PrintCancellation;
 pub(crate) use error::PrintError;
 use rate_limit::PrintRateLimiter;
-pub(crate) use settings::{Orientation, PrintSettings};
+pub(crate) use settings::{DMPAPER_USER, MAX_CUSTOM_PAPER_MM, Orientation, PrintSettings};
 
 /// One paper size reported by the selected printer.
 #[derive(Clone, Debug, PartialEq)]

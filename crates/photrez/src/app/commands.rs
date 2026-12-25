@@ -17,7 +17,8 @@ use crate::services::document::LoadedDocument;
 use crate::services::error::ServiceError;
 use crate::services::image_files::{self, ImageFormat};
 use crate::services::print::{
-    PaperSize, PrintCancellation, PrintError, PrintRequest, PrintSettings,
+    DMPAPER_USER, MAX_CUSTOM_PAPER_MM, PaperSize, PrintCancellation, PrintError, PrintRequest,
+    PrintSettings,
 };
 use photrez_core::document::content::LayerType;
 
@@ -99,10 +100,14 @@ pub(crate) fn apply_print_papers(
     let valid_papers = papers.map(|list| {
         list.into_iter()
             .filter(|size| {
-                size.width_mm.is_finite()
+                let valid_dims = size.width_mm.is_finite()
                     && size.height_mm.is_finite()
                     && size.width_mm > 0.0
-                    && size.height_mm > 0.0
+                    && size.height_mm > 0.0;
+                let within_custom_limit = size.index != DMPAPER_USER
+                    || (size.width_mm <= MAX_CUSTOM_PAPER_MM
+                        && size.height_mm <= MAX_CUSTOM_PAPER_MM);
+                valid_dims && within_custom_limit
             })
             .collect()
     });
@@ -1006,6 +1011,15 @@ impl App {
         };
         #[cfg(not(windows))]
         let (papers, reason) = (None, None);
+        if self
+            .state
+            .read(cx)
+            .num_field
+            .as_ref()
+            .is_some_and(|field| field.id.starts_with("print-"))
+        {
+            self.commit_num_field(cx);
+        }
         self.state.update(cx, |state, _| {
             apply_print_papers(&mut state.print, papers, reason);
         });
@@ -1995,15 +2009,23 @@ mod tests {
         assert_eq!(active_print_papers(&print).len(), PRINT_PAPERS.len());
         assert_eq!(selected_print_paper(&print).name, "A4");
 
-        // Non-positive driver dimensions are filtered out; empty falls back.
+        // Non-positive and oversized custom driver papers are filtered out; empty falls back.
         apply_print_papers(
             &mut print,
-            Some(vec![PaperSize {
-                name: "Zero".to_string(),
-                index: 256,
-                width_mm: 0.0,
-                height_mm: 200.0,
-            }]),
+            Some(vec![
+                PaperSize {
+                    name: "Zero".to_string(),
+                    index: DMPAPER_USER,
+                    width_mm: 0.0,
+                    height_mm: 200.0,
+                },
+                PaperSize {
+                    name: "Oversized Custom".to_string(),
+                    index: DMPAPER_USER,
+                    width_mm: 210.0,
+                    height_mm: 4000.0,
+                },
+            ]),
             None,
         );
         assert!(print.papers.as_ref().is_some_and(Vec::is_empty));
