@@ -104,9 +104,15 @@ pub(crate) fn drag_move(
         (session.origin_offset.1 + f32::from(delta.y)).round(),
     );
     let offset = (clamp(desired.0, limit_x), clamp(desired.1, limit_y));
+    if offset.0 != desired.0 {
+        session.origin_offset.0 = offset.0;
+        session.grab.x = position.x;
+    }
+    if offset.1 != desired.1 {
+        session.origin_offset.1 = offset.1;
+        session.grab.y = position.y;
+    }
     if offset != desired {
-        session.origin_offset = offset;
-        session.grab = position;
         DRAG_SESSION.with(|slot| *slot.borrow_mut() = Some(session));
     }
     store(session, offset)
@@ -136,11 +142,15 @@ pub(crate) fn drag_move_within(
         (session.origin_offset.1 + f32::from(delta.y)).round(),
     );
     let offset = (desired.0.clamp(min_x, max_x), desired.1.clamp(min_y, max_y));
+    if offset.0 != desired.0 {
+        session.origin_offset.0 = offset.0;
+        session.grab.x = position.x;
+    }
+    if offset.1 != desired.1 {
+        session.origin_offset.1 = offset.1;
+        session.grab.y = position.y;
+    }
     if offset != desired {
-        // Re-anchor at the edge: dropping the overshoot keeps the next move
-        // tracking the pointer 1:1 instead of crossing a dead zone first.
-        session.origin_offset = offset;
-        session.grab = position;
         DRAG_SESSION.with(|slot| *slot.borrow_mut() = Some(session));
     }
     store(session, offset)
@@ -179,10 +189,8 @@ mod tests {
         let viewport = size(px(800.0), px(600.0));
         reset_offset(DialogId::Settings);
         start_drag(DialogId::Settings, point(px(400.0), px(300.0)));
-        // Overshoot past the right limit (800/2 - 48 = 352).
         drag_move(point(px(900.0), px(300.0)), viewport);
         assert_eq!(offset(DialogId::Settings), (352.0, 0.0));
-        // Pulling back 10px tracks immediately instead of waiting out the overshoot.
         drag_move(point(px(890.0), px(300.0)), viewport);
         assert_eq!(offset(DialogId::Settings), (342.0, 0.0));
         reset_offset(DialogId::Settings);

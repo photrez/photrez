@@ -1,12 +1,3 @@
-//! The Print Document dialog: a paper preview on the left and the print
-//! inspector sections on the right, in the 1040x660 shell the capture shows.
-//!
-//! The layout is a paper viewport (document card, the white paper with
-//! a dashed edge, a dashed document rectangle placed by the offsets) beside
-//! the inspector (Printer Setup, Color Management, Position and Size) and a
-//! footer with Show Paper White plus Cancel/Print. This view keeps that
-//! structure and binds the controls to `AppState`; printing itself still goes
-//! through the platform service.
 use rust_i18n::t;
 
 use gpui_kit::AnyElement;
