@@ -246,8 +246,8 @@ Components are compact, familiar, and complete across default, hover, focus, act
 
 - **Title Bar:** Fixed 46px application chrome with a 30px brand mark, compact menu triggers, centered document title, and standard Windows controls.
 - **Menus:** 28px rows, 12px labels, 10 to 11px shortcut hints, 210px minimum width, 6px overlay radius, and separators only between meaningful command groups.
-- **Tabs:** Active state combines stronger text with a restrained Photon Amber indicator. Inactive tabs remain neutral.
-- **Tool Rail:** Dense icon controls with visible hover, active, and keyboard focus. The current tool may use Photon Amber on the icon or a minimal state marker, never a decorative card.
+- **Tabs:** Active state combines stronger text with a restrained Photon Amber bottom underline. Inactive tabs remain neutral. Never use colored side-stripe indicators.
+- **Tool Rail:** Dense icon controls with visible hover, active, and keyboard focus. The current tool uses a restrained neutral lift and border or a minimal state marker, never a colored side-stripe or decorative card.
 - **Responsive Treatment:** At narrower widths, dock structure may collapse or stack. Typography and control density stay fixed.
 
 ### Dialogs
@@ -290,7 +290,7 @@ Every interactive control implements the same six states:
 | Rest | Quiet neutral surface (`PANEL`, `FIELD`, `TOOLBAR`). |
 | Hover | One tonal step up. Never jump chroma or scale geometry. |
 | Active / Pressed | Slight tonal deepen or subtle inset. Zero scale or bounce. |
-| Selected / Active tool | Restrained Photon Amber indicator (bar, underline, or tint) or an elevated active row fill. |
+| Selected / Active tool | Restrained Photon Amber indicator (underline, checkmark, or tint) or an elevated active row fill. Never a colored side-stripe border. |
 | Focus-visible | Clear Photon Amber inset band (`1.5px`) or outset ring (`1px`) for keyboard navigation, without soft glow. |
 | Disabled / Locked | Keep layout geometry, `35-40%` opacity, no hover or active response, no I-beam, clicks inert. |
 
@@ -337,7 +337,7 @@ Boolean controls are desktop checkboxes across bars and popovers. Do not use web
 - **Don't** use generic template styling: glassmorphism, overused blurs, deep floating SaaS shadows, gradient text, or decorative glow.
 - **Don't** imitate bloated "all-in-one" design suites with stacked toolbars, redundant controls, or excessive chrome.
 - **Don't** introduce web-centric UI patterns that feel out of place in a native desktop app.
-- **Don't** use colored side-stripe borders as decoration. A one-pixel active indicator is allowed only when it directly communicates selection.
+- **Don't** use colored side-stripe borders for decoration or selection; use an underline, checkmark, or neutral row highlight instead.
 - **Don't** place display fonts in UI labels, buttons, menus, or data.
 - **Don't** use heavy color or full-saturation accents on inactive states.
 - **Don't** animate layout, bounce controls, scale buttons on click, or choreograph application load.

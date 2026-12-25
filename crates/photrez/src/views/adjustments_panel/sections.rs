@@ -99,9 +99,6 @@ pub(super) fn selected_layer_section(
                                 .font_family(ui::FONT_UI)
                                 .line_height(relative(1.375))
                                 .text_color(color::TEXT_DIM)
-                                // Raster layers read "Image layer"
-                                // here, unlike the properties panel's
-                                // "Raster layer" in the properties panel.
                                 .child(format!(
                                     "{layer_type} layer \u{00b7} {width} \u{00d7} {height} px"
                                 )),

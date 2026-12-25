@@ -11,7 +11,7 @@
 
 1. **Familiarity & Muscle Memory**: Standard industry layout (Toolbar top, Inspector right, Tool rail left). Users must know how to use the app instantly.
 2. **Invisible UI (Zero-Tint Neutrality)**: True neutral gray surfaces (OKLCH, no blue/yellow tint). UI must not distort color perception during image editing.
-3. **Soft & Snappy Aesthetic**: Avoid "Mechanical Rigidity" (2px sharp) and generic template styling (wide blurs). Modular radius base `6px` (the code's `dim::RADIUS` is 4px; the two are not reconciled). Modern and friendly, but dense for professional efficiency.
+3. **Soft & Snappy Aesthetic**: Avoid "Mechanical Rigidity" (2px sharp) and generic template styling (wide blurs). Controls use `4px` corners (`dim::RADIUS`), menus and popovers use `6px`, and modal dialogs use `8px`. Modern and friendly, but dense for professional efficiency.
 4. **Docked Precision**: Panels dock to window edges. Inner corners rounded (facing canvas), outer corners sharp (touching window). No external margins.
 5. **Distinct Identity**: Single accent color **Photon Amber** (`oklch(0.74 0.15 55)`), warm, high contrast on neutral UI.
 
@@ -24,12 +24,12 @@
 | Region | Size | Notes |
 |---|---|---|
 | **AppTitleBar** | H: `46px` | Desktop titlebar style. Menu left, title center, window controls right. Logo "pz" 30px |
-| **DocumentTabsBar** | H: `44px` | Active tab: 2px Photon Amber indicator below. Text: `12px font-medium` |
-| **OptionBar** | H: `44px` | Tool-specific parameters (brush size, opacity, blend mode) |
-| **LeftToolRail** | W: `52px` | 6 MVP tools: Move, Rect Select, Crop, Eyedropper, Brush, Eraser. Icon `18px`, button `36px`. Color swatches pinned to the bottom of the rail |
+| **DocumentTabsBar** | H: `38px` | Active tab: 2px Photon Amber indicator below. Text: `12px font-medium` |
+| **OptionBar** | H: `38px` | Tool-specific parameters (brush size, opacity, blend mode) |
+| **LeftToolRail** | W: `52px` | 10 tools: Move, Selection, Crop, Eyedropper, Brush, Eraser, Paint Bucket, Gradient, Shape, Text. Icon `20px`, button `36px`. Color swatches pinned to the bottom of the rail |
 | **RightDock** | W: `560px` (`634px` at the wide breakpoint) | Side-by-side: Properties `300px`/`336px` + Layers `260px`/`298px` |
 | **Canvas Viewport** | Flex fill | Background: `oklch(0.17 0 0)` (darkest) |
-| **StatusBar** | H: `30px` | Zoom, dimensions, status hint, connection status |
+| **StatusBar** | H: `24px` | Zoom, dimensions, status hint, connection status |
 
 ### Viewport Targets
 
@@ -58,8 +58,8 @@
 
 ### Typography
 
-- Font: `ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`
-- **Tabular nums**: MANDATORY for all numeric text: fixed-width digits. Prevents shifting in transform coordinates and percentages
+- Font: `Inter` (`ui::FONT_UI`) for UI controls and labels; platform monospace (`ui::FONT_MONO`: Consolas on Windows, Menlo on macOS, DejaVu Sans Mono on Linux) for numeric readouts
+- **Tabular numerals / monospace**: Use tabular numerals or `ui::FONT_MONO` for live numeric values so changing coordinates, dimensions, and percentages never jitter
 - Base: `13px` (native desktop standard)
 - Panel headers: `14px font-semibold`
 - Tabs (all): `12px font-medium`. Prevents optical illusion where interactive buttons appear larger than static text
@@ -88,7 +88,7 @@
 - Height: `26px`
 - Style: recessed box (`color::FIELD` background, `1px border` using `color::FIELD_BORDER`)
 - Focus: border → `color::ACCENT`
-- **FORBIDDEN: a monospace face or a bold weight in numeric inputs.** Tabular nums handles alignment.
+- Numeric readouts use `ui::FONT_MONO` or tabular numerals so live values align without jitter.
 
 ### Sliders (Biphasic & Monophasic)
 

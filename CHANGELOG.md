@@ -37,7 +37,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Removed
 
 - The bundled WebView2 bootstrapper and its installer sections.
-- The document tab strip's dock-layout toggle. The button was drawn, hoverable and inert: Photrez ships one dock layout, so it had nothing to switch.
 - The NSIS installer. This release ships archives rather than installers, so there is no in-place upgrade path or "delete app data" prompt yet; unpacking over an existing installation replaces it. Signed installers, if they return, will be announced in a later entry.
 
 ### Known limitations
