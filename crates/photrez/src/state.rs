@@ -345,6 +345,7 @@ pub struct CropState {
     pub size_field: usize,
     /// The field buffer while a Size/Custom value is being typed.
     pub edit: Option<crate::text_edit::TextEditBuffer>,
+    pub edit_dirty: bool,
     pub edit_field: crate::crop_geometry::CropField,
     pub ratio_open: bool,
     pub unit_open: bool,
@@ -377,6 +378,7 @@ impl Default for CropState {
             size_h: "600".to_string(),
             size_field: 0,
             edit: None,
+            edit_dirty: false,
             edit_field: crate::crop_geometry::CropField::Size,
             ratio_open: false,
             unit_open: false,

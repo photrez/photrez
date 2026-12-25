@@ -76,6 +76,10 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.state.read(cx).crop.edit.is_some() {
+            self.crop_commit_edit(cx);
+        }
+        self.inline_text_mouse_up(cx);
         let original = format!("{value}");
         let print_unit = self.state.read(cx).print.unit.clone();
         let seed = format_num_field_seed(id, value, &print_unit);
@@ -87,6 +91,7 @@ impl App {
                 id,
                 edit: TextEditBuffer::new_selected(seed),
                 original,
+                dirty: false,
             });
         });
         if let Some(handle) = self.state.read(cx).num_field_focus_for(id) {
@@ -108,12 +113,12 @@ impl App {
     /// Ends the open edit keeping what the user typed, the path Enter takes.
     /// An empty buffer restores the value the edit started from.
     pub(crate) fn commit_num_field(&mut self, cx: &mut Context<Self>) {
-        let Some((id, buffer)) = self
+        let Some((id, buffer, dirty)) = self
             .state
             .read(cx)
             .num_field
             .as_ref()
-            .map(|field| (field.id, field.edit.as_str().to_string()))
+            .map(|field| (field.id, field.edit.as_str().to_string(), field.dirty))
         else {
             return;
         };
@@ -124,7 +129,7 @@ impl App {
         self.state.update(cx, |state, _| state.num_field = None);
         self.shape_radius_before_edit = None;
         self.print_margins_before_edit = None;
-        if id == "opt-crop-angle" || id == "layers-opacity" {
+        if dirty && (id == "opt-crop-angle" || id == "layers-opacity") {
             self.apply_num_field_value(id, &buffer, cx);
         } else {
             cx.notify();
@@ -147,10 +152,19 @@ impl App {
     ) where
         F: FnOnce(&mut Self, &mut Window, &mut Context<Self>),
     {
-        let is_paste =
-            crate::input_policy::secondary(&event.keystroke.modifiers, cfg!(target_os = "macos"))
-                && !event.keystroke.modifiers.alt
-                && event.keystroke.key == "v";
+        let is_mac = cfg!(target_os = "macos");
+        let is_activate = !crate::input_policy::shortcut_chord(&event.keystroke.modifiers, is_mac)
+            && matches!(event.keystroke.key.as_str(), "enter" | "space");
+        if !self.num_field_row_is_editing(id, cx) && is_activate {
+            self.commit_num_field(cx);
+            open(self, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let is_paste = crate::input_policy::secondary(&event.keystroke.modifiers, is_mac)
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.shift
+            && event.keystroke.key == "v";
         if !self.num_field_row_is_editing(id, cx) && (numeric_key(event).is_some() || is_paste) {
             self.commit_num_field(cx);
             open(self, window, cx);
@@ -430,7 +444,12 @@ impl App {
                         .num_field
                         .as_mut()
                         .map_or(TextEditOutcome::Ignored, |field| {
-                            field.edit.handle_key(event, filter)
+                            let outcome = field.edit.handle_key(event, filter);
+                            if matches!(outcome, TextEditOutcome::Changed | TextEditOutcome::Cut(_))
+                            {
+                                field.dirty = true;
+                            }
+                            outcome
                         })
                 });
                 match outcome {
@@ -457,7 +476,11 @@ impl App {
                         {
                             let changed = self.state.update(cx, |state, _| {
                                 state.num_field.as_mut().is_some_and(|field| {
-                                    field.edit.insert_filtered(&pasted, filter)
+                                    let inserted = field.edit.insert_filtered(&pasted, filter);
+                                    if inserted {
+                                        field.dirty = true;
+                                    }
+                                    inserted
                                 })
                             });
                             if changed {
@@ -490,7 +513,11 @@ impl App {
             .clone();
         let (is_double, index) = {
             let mut layout = layout_cell.borrow_mut();
-            let is_double = layout.record_click(target);
+            if layout.target != Some(target) {
+                layout.dragging = None;
+                return;
+            }
+            let is_double = layout.record_click(target, event.position, event.click_count);
             let index = layout.index_for_x(event.position.x);
             layout.dragging = if is_double { None } else { Some(target) };
             (is_double, index)
@@ -701,7 +728,11 @@ pub(crate) fn format_num_field_seed(id: &str, value: f64, print_unit: &str) -> S
     }
     match id {
         "prop-text-line-height" | "opt-crop-angle" => format_trimmed(value, 1),
-        "num-r" | "prop-r" | "sel-r" => format_trimmed(value, 2),
+        "num-x" | "num-y" | "num-r" | "sel-x" | "sel-y" | "sel-w" | "sel-h" | "sel-r"
+            if value.abs() < 100.0 =>
+        {
+            format_trimmed(value, 2)
+        }
         "print-margins" | "print-width" | "print-height" if print_unit != "px" => {
             format_trimmed(value, 2)
         }
@@ -836,8 +867,11 @@ mod tests {
             "333"
         );
         assert_eq!(format_num_field_seed("prop-h", -0.0001, "mm"), "0");
+        assert_eq!(format_num_field_seed("prop-r", 45.49, "mm"), "45");
         assert_eq!(format_num_field_seed("num-r", 45.49, "mm"), "45.49");
         assert_eq!(format_num_field_seed("num-r", -180.0, "mm"), "-180");
+        assert_eq!(format_num_field_seed("num-x", 12.34, "mm"), "12.34");
+        assert_eq!(format_num_field_seed("num-x", 123.45, "mm"), "123");
         assert_eq!(format_num_field_seed("opt-crop-angle", 12.34, "mm"), "12.3");
         assert_eq!(
             format_num_field_seed("prop-text-line-height", 1.4, "mm"),

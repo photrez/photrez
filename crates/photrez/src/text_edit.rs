@@ -14,6 +14,7 @@ use crate::tokens::color;
 
 const CARET_WIDTH: f32 = 1.5;
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
+const DOUBLE_CLICK_SLOP: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActiveTextTarget {
@@ -563,7 +564,7 @@ pub struct InlineTextLayout {
     pub(crate) scroll_x: f32,
     pub(crate) shaped: Option<ShapedLine>,
     pub(crate) text_len: usize,
-    pub(crate) last_click: Option<(ActiveTextTarget, Instant)>,
+    pub(crate) last_click: Option<(ActiveTextTarget, Instant, gpui_kit::Point<Pixels>)>,
     pub(crate) dragging: Option<ActiveTextTarget>,
 }
 
@@ -590,12 +591,25 @@ impl InlineTextLayout {
         index.min(self.text_len)
     }
 
-    pub(crate) fn record_click(&mut self, target: ActiveTextTarget) -> bool {
+    pub(crate) fn record_click(
+        &mut self,
+        target: ActiveTextTarget,
+        position: gpui_kit::Point<Pixels>,
+        click_count: usize,
+    ) -> bool {
         let now = Instant::now();
-        let is_double = self.last_click.is_some_and(|(prev, at)| {
-            prev == target && now.duration_since(at) <= DOUBLE_CLICK_WINDOW
-        });
-        self.last_click = if is_double { None } else { Some((target, now)) };
+        let is_double = click_count >= 2
+            || self.last_click.is_some_and(|(prev, at, prev_pos)| {
+                prev == target
+                    && now.duration_since(at) <= DOUBLE_CLICK_WINDOW
+                    && (f32::from(position.x - prev_pos.x)).abs() <= DOUBLE_CLICK_SLOP
+                    && (f32::from(position.y - prev_pos.y)).abs() <= DOUBLE_CLICK_SLOP
+            });
+        self.last_click = if is_double {
+            None
+        } else {
+            Some((target, now, position))
+        };
         is_double
     }
 }
@@ -725,6 +739,7 @@ impl Element for InlineTextElement {
         let previous_scroll = if cell.target == Some(self.target) {
             cell.scroll_x
         } else {
+            cell.dragging = None;
             0.0
         };
         let scroll_x = compute_scroll_x(caret_x, text_width, viewport_width, previous_scroll);

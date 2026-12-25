@@ -104,6 +104,7 @@ pub struct NumFieldSession {
     pub id: &'static str,
     pub edit: crate::text_edit::TextEditBuffer,
     pub original: String,
+    pub dirty: bool,
 }
 
 /// One in-flight text edit (`TextEditor` overlay). The layer content is

@@ -1165,9 +1165,13 @@ impl App {
 
 impl App {
     pub(crate) fn crop_begin_edit(&mut self, field: usize, custom: bool, cx: &mut Context<Self>) {
+        if self.state.read(cx).num_field.is_some() {
+            self.commit_num_field(cx);
+        }
         if self.state.read(cx).crop.edit.is_some() {
             self.crop_commit_edit(cx);
         }
+        self.inline_text_mouse_up(cx);
         let field = field.min(1);
         self.state.update(cx, |state, _| {
             let seed = if custom {
@@ -1183,6 +1187,7 @@ impl App {
                 state.crop.size_h.clone()
             };
             state.crop.edit = Some(crate::text_edit::TextEditBuffer::new_selected(seed));
+            state.crop.edit_dirty = false;
             state.crop.edit_field = if custom {
                 crate::crop_geometry::CropField::Custom
             } else {
@@ -1194,7 +1199,7 @@ impl App {
     }
 
     pub(crate) fn crop_commit_edit(&mut self, cx: &mut Context<Self>) {
-        let (buffer, field, custom) = {
+        let (buffer, dirty, field, custom) = {
             let state = self.state.read(cx);
             (
                 state
@@ -1202,6 +1207,7 @@ impl App {
                     .edit
                     .as_ref()
                     .map(|edit| edit.as_str().to_string()),
+                state.crop.edit_dirty,
                 state.crop.size_field.min(1),
                 state.crop.edit_field == crate::crop_geometry::CropField::Custom,
             )
@@ -1209,8 +1215,11 @@ impl App {
         let Some(buffer) = buffer else {
             return;
         };
-        self.state.update(cx, |state, _| state.crop.edit = None);
-        if buffer.trim().is_empty() {
+        self.state.update(cx, |state, _| {
+            state.crop.edit = None;
+            state.crop.edit_dirty = false;
+        });
+        if !dirty || buffer.trim().is_empty() {
             cx.notify();
             return;
         }
@@ -1262,13 +1271,21 @@ impl App {
                     max_len: None,
                 };
                 let outcome = self.state.update(cx, |state, _| {
-                    state
+                    let outcome = state
                         .crop
                         .edit
                         .as_mut()
                         .map_or(crate::text_edit::TextEditOutcome::Ignored, |edit| {
                             edit.handle_key(event, filter)
-                        })
+                        });
+                    if matches!(
+                        outcome,
+                        crate::text_edit::TextEditOutcome::Changed
+                            | crate::text_edit::TextEditOutcome::Cut(_)
+                    ) {
+                        state.crop.edit_dirty = true;
+                    }
+                    outcome
                 });
                 match outcome {
                     crate::text_edit::TextEditOutcome::Ignored => true,
@@ -1290,8 +1307,10 @@ impl App {
                         if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text())
                         {
                             self.state.update(cx, |state, _| {
-                                if let Some(edit) = state.crop.edit.as_mut() {
-                                    edit.insert_filtered(&pasted, filter);
+                                if let Some(edit) = state.crop.edit.as_mut()
+                                    && edit.insert_filtered(&pasted, filter)
+                                {
+                                    state.crop.edit_dirty = true;
                                 }
                             });
                             cx.notify();
@@ -1329,6 +1348,10 @@ impl App {
 impl App {
     /// `Custom...` row: stay in Ratio mode and open the W:H field pair.
     pub(crate) fn crop_choose_custom(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).num_field.is_some() {
+            self.commit_num_field(cx);
+        }
+        self.inline_text_mouse_up(cx);
         self.state.update(cx, |state, _| {
             state.crop.mode = crate::crop_aspect::CropMode::Ratio;
             state.crop.aspect = state.crop.aspect.or(Some((1, 1)));
@@ -1340,6 +1363,7 @@ impl App {
                     .map(|(w, _)| w.to_string())
                     .unwrap_or_else(|| "1".to_string()),
             ));
+            state.crop.edit_dirty = false;
             state.crop.edit_field = crate::crop_geometry::CropField::Custom;
             state.crop.size_field = 0;
         });
