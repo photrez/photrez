@@ -462,13 +462,13 @@ fn crop_preview_source_plan_with_mapper(
     let (scaled_width, scaled_height, scale_x, scale_y, pad) = if effective_scale >= 1.0 {
         (document_width, document_height, 1.0, 1.0, 1.0)
     } else {
-        let scaled_width = (document_width * effective_scale).round().max(1.0);
-        let scaled_height = (document_height * effective_scale).round().max(1.0);
+        let scaled_width = (document_width * effective_scale).ceil().max(1.0);
+        let scaled_height = (document_height * effective_scale).ceil().max(1.0);
         (
             scaled_width,
             scaled_height,
-            scaled_width / document_width,
-            scaled_height / document_height,
+            effective_scale,
+            effective_scale,
             2.0,
         )
     };
@@ -2726,7 +2726,7 @@ mod tests {
                 plan.effective_scale < 1.0,
                 "zoom {zoom} at 1x DPI must scale the source composite"
             );
-            let max_edge = (16_384.0 * f64::from(zoom)).round() as u32;
+            let max_edge = (16_384.0 * f64::from(zoom)).ceil() as u32;
             assert!(
                 plan.region.width <= max_edge && plan.region.height <= max_edge,
                 "zoom {zoom}: region {:?} must stay within display-scaled document edge {max_edge}",
@@ -2926,7 +2926,7 @@ mod tests {
             plan.effective_scale
         );
         assert!(
-            plan.region.width <= 100 && plan.region.height <= 80,
+            plan.region.width <= 102 && plan.region.height <= 82,
             "adjusted layer composite region {:?} must stay viewport-bounded at low zoom",
             plan.region
         );
@@ -2959,6 +2959,53 @@ mod tests {
                 actual[channel].abs_diff(reference.pixels[channel]) <= 1,
                 "channel {channel}: preview {actual:?} must match adjusted LOD 0 color {:?}",
                 reference.pixels
+            );
+        }
+    }
+
+    #[test]
+    fn crop_preview_low_zoom_keeps_isotropic_scale_for_rotated_layers_on_extreme_aspect_docs() {
+        let rgba: Vec<u8> = [20, 220, 40, 255]
+            .into_iter()
+            .cycle()
+            .take(10 * 1000 * 4)
+            .collect();
+        let grid = TileGrid::from_row_major(10, 1000, &rgba);
+        let (mut content, input) = raster_doc_with_grid(10, 1000, grid, None);
+        content.width = 1000.0;
+        content.height = 10.0;
+        content.layers[0].transform.x = 495.0;
+        content.layers[0].transform.y = -495.0;
+        content.layers[0].transform.rotation = 90.0;
+
+        let viewport = (60.0_f32, 10.0_f32);
+        let camera = Camera::new(5.0, 5.0, 0.05).expect("valid camera");
+        let crop = crate::crop_geometry::CropSnapshot {
+            frame: [0.0, 0.0, 1000.0, 10.0],
+            offset: (0.0, 0.0),
+            rotation: 0.0,
+        };
+        let plan =
+            crop_preview_source_plan(content.width, content.height, viewport, 1.0, camera, crop)
+                .expect("extreme-aspect plan");
+        assert_eq!(plan.scale_x, plan.effective_scale);
+        assert_eq!(plan.scale_y, plan.effective_scale);
+        assert_eq!(
+            (plan.scaled_width, plan.scaled_height),
+            (
+                (1000.0 * f64::from(0.05_f32)).ceil(),
+                (10.0 * f64::from(0.05_f32)).ceil()
+            )
+        );
+
+        let preview = crop_preview_pixels(&content, &input, viewport, 1.0, camera, crop)
+            .expect("extreme-aspect rotated layer preview");
+        for screen_x in [7_usize, 30, 52] {
+            let idx = (5 * preview.0 as usize + screen_x) * 4;
+            let pixel = &preview.2[idx..idx + 4];
+            assert!(
+                pixel[1] > 180 && pixel[3] >= 120,
+                "screen x={screen_x} must preserve rotated layer coverage without axis distortion, got {pixel:?}"
             );
         }
     }
