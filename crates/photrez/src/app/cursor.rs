@@ -685,40 +685,34 @@ pub(crate) fn native_tool_cursor_available() -> bool {
     cfg!(windows)
 }
 
-/// Painted cursor box in logical px from the OS preference: XCURSOR_SIZE/scale on Linux/FreeBSD, 24pt elsewhere.
+/// Painted cursor box in logical px: matches the 24px native cursor elsewhere, honor XCURSOR_SIZE on Linux/FreeBSD.
+const DEFAULT_PAINTED_CURSOR_PX: f32 = 24.0;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-const DEFAULT_XCURSOR_SIZE_PX: f32 = 24.0;
+const MIN_PAINTED_CURSOR_PX: f32 = 8.0;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-const MIN_XCURSOR_SIZE_PX: f32 = 8.0;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-const MAX_XCURSOR_SIZE_PX: f32 = 512.0;
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-const DEFAULT_PAINTED_CURSOR_PT: f32 = 24.0;
+const MAX_PAINTED_CURSOR_PX: f32 = 512.0;
 
-pub(crate) fn painted_cursor_size(scale_factor: f32) -> f32 {
+pub(crate) fn painted_cursor_size() -> f32 {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
         use std::sync::OnceLock;
         static XCURSOR_SIZE: OnceLock<f32> = OnceLock::new();
-        let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
-            scale_factor
-        } else {
-            1.0
-        };
-        let os_size = *XCURSOR_SIZE.get_or_init(|| {
-            std::env::var("XCURSOR_SIZE")
-                .ok()
-                .and_then(|raw| raw.trim().parse::<f32>().ok())
-                .filter(|px| (MIN_XCURSOR_SIZE_PX..=MAX_XCURSOR_SIZE_PX).contains(px))
-                .unwrap_or(DEFAULT_XCURSOR_SIZE_PX)
-        });
-        (os_size / scale).max(4.0)
+        *XCURSOR_SIZE.get_or_init(|| {
+            parse_painted_cursor_size(std::env::var("XCURSOR_SIZE").ok().as_deref())
+        })
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     {
-        let _ = scale_factor;
-        DEFAULT_PAINTED_CURSOR_PT
+        DEFAULT_PAINTED_CURSOR_PX
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn parse_painted_cursor_size(preference: Option<&str>) -> f32 {
+    preference
+        .and_then(|raw| raw.trim().parse::<f32>().ok())
+        .filter(|px| (MIN_PAINTED_CURSOR_PX..=MAX_PAINTED_CURSOR_PX).contains(px))
+        .unwrap_or(DEFAULT_PAINTED_CURSOR_PX)
 }
 /// The tool cursor resource index for this tool and policy, if any.
 pub(crate) fn tool_cursor_index(
@@ -819,18 +813,35 @@ pub(crate) fn take_tool_cursor_request_for_test() -> Option<Option<u8>> {
 mod painted_size_tests {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     #[test]
-    fn painted_cursor_size_honours_xcursor_size_and_scale() {
-        let size = super::painted_cursor_size(2.0);
-        assert!(
-            size >= 4.0,
-            "a valid XCURSOR_SIZE keeps a sane logical size"
+    fn painted_cursor_size_follows_xcursor_size_within_sane_bounds() {
+        assert_eq!(super::parse_painted_cursor_size(Some("32")), 32.0);
+        assert_eq!(super::parse_painted_cursor_size(Some(" 48 ")), 48.0);
+        assert_eq!(
+            super::parse_painted_cursor_size(None),
+            super::DEFAULT_PAINTED_CURSOR_PX
+        );
+        assert_eq!(
+            super::parse_painted_cursor_size(Some("junk")),
+            super::DEFAULT_PAINTED_CURSOR_PX
+        );
+        assert_eq!(
+            super::parse_painted_cursor_size(Some("4")),
+            super::DEFAULT_PAINTED_CURSOR_PX
+        );
+        assert_eq!(
+            super::parse_painted_cursor_size(Some("600")),
+            super::DEFAULT_PAINTED_CURSOR_PX
+        );
+        assert_eq!(
+            super::painted_cursor_size(),
+            super::parse_painted_cursor_size(std::env::var("XCURSOR_SIZE").ok().as_deref())
         );
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     #[test]
-    fn painted_cursor_size_is_the_constant_arrow_side_box() {
-        assert_eq!(super::painted_cursor_size(2.0), 24.0);
+    fn painted_cursor_size_matches_the_native_cursor_box() {
+        assert_eq!(super::painted_cursor_size(), 24.0);
     }
 }
 

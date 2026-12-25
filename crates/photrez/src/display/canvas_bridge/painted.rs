@@ -35,7 +35,7 @@ pub(super) fn painted_rotate_cursor(
     position: (f32, f32),
     angle: f32,
 ) {
-    let scale: f32 = crate::app::cursor::painted_cursor_size(window.scale_factor()) / 32.0;
+    let scale: f32 = crate::app::cursor::painted_cursor_size() / 32.0;
     let polygon = crate::app::transform_geometry::rotate_cursor_polygon(f64::from(angle));
     let mut fill = PathBuilder::fill();
     let mut stroke = PathBuilder::stroke(px(1.2 * scale));

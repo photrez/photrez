@@ -69,7 +69,7 @@ pub(super) fn painted_tool_cursor(window: &mut Window, position: (f32, f32), ind
         return;
     }
     let image = tool_image(idx);
-    let sprite_size = crate::app::cursor::painted_cursor_size(window.scale_factor());
+    let sprite_size = crate::app::cursor::painted_cursor_size();
     let destination = tool_cursor_bounds(position, index, sprite_size);
     let _ = window.paint_image(
         destination,

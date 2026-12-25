@@ -1224,9 +1224,11 @@ impl App {
         {
             return true;
         }
-        if crate::app::cursor::needs_painted_bitmap_cursor(crate::app::cursor::tool_cursor_index(
-            tool, policy,
-        )) {
+        if self.hover_pos.is_some()
+            && crate::app::cursor::needs_painted_bitmap_cursor(
+                crate::app::cursor::tool_cursor_index(tool, policy),
+            )
+        {
             return true;
         }
         false
