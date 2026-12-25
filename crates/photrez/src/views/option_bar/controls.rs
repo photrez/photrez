@@ -985,12 +985,7 @@ fn font_picker_panel(
                                         } else {
                                             icons::STAR
                                         })
-                                        .size(px(12.0))
-                                        .text_color(if favorite {
-                                            color::ACCENT
-                                        } else {
-                                            color::TEXT_DIM
-                                        }),
+                                        .size(px(12.0)),
                                 ),
                         )
                         .child(
@@ -1121,12 +1116,7 @@ fn font_filter_chip(
         .hover(|el| el.text_color(color::TEXT))
         .on_click(cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| on_click(app, cx)))
         .when_some(icon, |el, data| {
-            el.child(
-                Icon::default()
-                    .data(data)
-                    .size(px(10.0))
-                    .text_color(if active { color::TEXT } else { color::TEXT_DIM }),
-            )
+            el.child(Icon::default().data(data).size(px(10.0)))
         })
         .child(label)
 }

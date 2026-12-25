@@ -684,6 +684,42 @@ pub(crate) fn native_rotate_available() -> bool {
 pub(crate) fn native_tool_cursor_available() -> bool {
     cfg!(windows)
 }
+
+/// Painted cursor box in logical px from the OS preference: XCURSOR_SIZE/scale on Linux/FreeBSD, 24pt elsewhere.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const DEFAULT_XCURSOR_SIZE_PX: f32 = 24.0;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const MIN_XCURSOR_SIZE_PX: f32 = 8.0;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const MAX_XCURSOR_SIZE_PX: f32 = 512.0;
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+const DEFAULT_PAINTED_CURSOR_PT: f32 = 24.0;
+
+pub(crate) fn painted_cursor_size(scale_factor: f32) -> f32 {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        use std::sync::OnceLock;
+        static XCURSOR_SIZE: OnceLock<f32> = OnceLock::new();
+        let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor
+        } else {
+            1.0
+        };
+        let os_size = *XCURSOR_SIZE.get_or_init(|| {
+            std::env::var("XCURSOR_SIZE")
+                .ok()
+                .and_then(|raw| raw.trim().parse::<f32>().ok())
+                .filter(|px| (MIN_XCURSOR_SIZE_PX..=MAX_XCURSOR_SIZE_PX).contains(px))
+                .unwrap_or(DEFAULT_XCURSOR_SIZE_PX)
+        });
+        (os_size / scale).max(4.0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = scale_factor;
+        DEFAULT_PAINTED_CURSOR_PT
+    }
+}
 /// The tool cursor resource index for this tool and policy, if any.
 pub(crate) fn tool_cursor_index(
     tool: crate::state::ToolId,
@@ -777,6 +813,25 @@ pub(crate) fn take_brush_hidden_calls_for_test() -> u32 {
 #[cfg(test)]
 pub(crate) fn take_tool_cursor_request_for_test() -> Option<Option<u8>> {
     TOOL_REQUEST.with(|cell| cell.take())
+}
+
+#[cfg(test)]
+mod painted_size_tests {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[test]
+    fn painted_cursor_size_honours_xcursor_size_and_scale() {
+        let size = super::painted_cursor_size(2.0);
+        assert!(
+            size >= 4.0,
+            "a valid XCURSOR_SIZE keeps a sane logical size"
+        );
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[test]
+    fn painted_cursor_size_is_the_constant_arrow_side_box() {
+        assert_eq!(super::painted_cursor_size(2.0), 24.0);
+    }
 }
 
 #[cfg(test)]

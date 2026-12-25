@@ -251,7 +251,6 @@ fn shape_rotate_hover_uses_the_selected_shape_frame(cx: &mut gpui_kit::TestAppCo
     .expect("test window remains open");
 }
 
-/// A captured rotate drag outside the hitbox keeps its hover anchor.
 #[gpui_kit::test]
 fn a_capture_drag_outside_the_canvas_keeps_the_rotate_hover(cx: &mut gpui_kit::TestAppContext) {
     let directory = TestDirectory::new();
@@ -313,6 +312,10 @@ fn a_capture_drag_outside_the_canvas_keeps_the_rotate_hover(cx: &mut gpui_kit::T
                 ..Default::default()
             }),
             cx,
+        );
+        assert!(
+            content.read(cx).hover_pos.is_none(),
+            "releasing outside the hitbox ends the retained hover"
         );
     })
     .expect("test window remains open");

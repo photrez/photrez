@@ -212,6 +212,7 @@ impl Element for CanvasPointerSurface {
         let up_app = self.app.clone();
         let up_bounds = Rc::clone(&self.bounds);
         let up_capture = Rc::clone(&self.capture);
+        let up_hitbox = hitbox.clone();
         let up_doc = self.doc_size;
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !owns_capture(window, &up_capture) {
@@ -219,6 +220,7 @@ impl Element for CanvasPointerSurface {
             }
             up_capture.set(None);
             window.release_pointer();
+            let outside = !up_hitbox.is_hovered_at(event.position, window);
             if let Some(app) = up_app.upgrade() {
                 app.update(cx, |app, cx| {
                     if app.modal_input_active(cx) {
@@ -226,7 +228,13 @@ impl Element for CanvasPointerSurface {
                     } else {
                         app.canvas_pointer_up(event, &up_bounds, up_doc, cx);
                     }
+                    if outside {
+                        app.canvas_hover_end(cx);
+                    }
                 });
+            }
+            if outside && cfg!(any(target_os = "linux", target_os = "freebsd")) {
+                cx.set_pointer_hidden(false);
             }
         });
 

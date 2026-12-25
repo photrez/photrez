@@ -46,7 +46,7 @@ mod color_picker;
 mod commands;
 mod crop;
 pub(crate) mod cross_doc;
-mod cursor;
+pub(crate) mod cursor;
 mod documents;
 mod ring_overlay;
 pub(crate) use canvas_input::canvas_doc_coords_free;

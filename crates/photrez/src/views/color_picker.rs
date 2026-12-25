@@ -169,12 +169,7 @@ fn header(title: String, cx: &Context<crate::app::App>) -> impl IntoElement {
                     cx.stop_propagation();
                     app.close_color_picker(false, window, cx);
                 }))
-                .child(
-                    Icon::default()
-                        .data(icons::X)
-                        .size(px(14.0))
-                        .text_color(color::ICON),
-                ),
+                .child(Icon::default().data(icons::X).size(px(14.0))),
         )
 }
 

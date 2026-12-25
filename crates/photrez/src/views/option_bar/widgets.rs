@@ -450,16 +450,7 @@ pub(super) fn reverse_button(
         } else {
             color::TEXT_DIM
         })
-        .child(
-            Icon::default()
-                .data(icons::SWAP)
-                .size(px(ICON_SM))
-                .text_color(if active {
-                    color::ACCENT
-                } else {
-                    color::TEXT_DIM
-                }),
-        )
+        .child(Icon::default().data(icons::SWAP).size(px(ICON_SM)))
         .child(div().child(String::from(t!("tools.options.reverse"))))
 }
 

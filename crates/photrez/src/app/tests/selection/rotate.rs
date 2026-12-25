@@ -282,6 +282,26 @@ fn rotate_cursor_sprite_follows_the_pointer(cx: &mut gpui_kit::TestAppContext) {
             Some((true, 10)),
             "the rotation drag keeps asking for the native rotate cursor"
         );
+        let _ = crate::app::cursor::take_tool_cursor_request_for_test();
+        content.update(cx, |app, cx| {
+            app.canvas_modifiers_changed(
+                gpui_kit::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+        });
+        assert_eq!(
+            crate::app::cursor::take_last_request_for_test(),
+            Some((true, 10)),
+            "Alt during the rotation keeps the native rotate cursor"
+        );
+        assert_eq!(
+            crate::app::cursor::take_tool_cursor_request_for_test(),
+            Some(None),
+            "Alt during the rotation requests no tool cursor over the rotate cursor"
+        );
         #[cfg(not(windows))]
         {
             let sprite = content

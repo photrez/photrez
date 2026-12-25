@@ -53,22 +53,24 @@ fn hotspot_for(index: u8) -> (f32, f32) {
     (f32::from(x) / 2.0, f32::from(y) / 2.0)
 }
 
-fn tool_cursor_bounds(position: (f32, f32), index: u8) -> Bounds<Pixels> {
+fn tool_cursor_bounds(position: (f32, f32), index: u8, sprite_size: f32) -> Bounds<Pixels> {
     let (hx, hy) = hotspot_for(index);
+    let scale = sprite_size / 32.0;
     Bounds {
-        origin: point(px(position.0 - hx), px(position.1 - hy)),
-        size: size(px(32.), px(32.)),
+        origin: point(px(position.0 - hx * scale), px(position.1 - hy * scale)),
+        size: size(px(sprite_size), px(sprite_size)),
     }
 }
 
-/// Paint a 32px tool cursor sprite with its `.curres` hotspot at `position`.
+/// Paint the tool cursor sprite at the OS cursor size with its `.curres` hotspot at `position`.
 pub(super) fn painted_tool_cursor(window: &mut Window, position: (f32, f32), index: u8) {
     let idx = usize::from(index);
     if idx >= TOOL_COUNT {
         return;
     }
     let image = tool_image(idx);
-    let destination = tool_cursor_bounds(position, index);
+    let sprite_size = crate::app::cursor::painted_cursor_size(window.scale_factor());
+    let destination = tool_cursor_bounds(position, index, sprite_size);
     let _ = window.paint_image(
         destination,
         destination,
@@ -84,18 +86,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_cursor_bounds_use_unscaled_logical_pixels_and_hotspot() {
-        let bounds = tool_cursor_bounds((400.0, 300.0), 0);
-        assert_eq!(bounds.origin, point(px(397.0), px(271.0)));
-        assert_eq!(bounds.size, size(px(32.0), px(32.0)));
+    fn tool_cursor_bounds_scale_with_the_requested_cursor_size() {
+        let bounds = tool_cursor_bounds((400.0, 300.0), 0, 24.0);
+        assert_eq!(bounds.origin, point(px(397.75), px(278.25)));
+        assert_eq!(bounds.size, size(px(24.0), px(24.0)));
         for index in 1..=3 {
-            let bounds = tool_cursor_bounds((100.0, 100.0), index);
+            let bounds = tool_cursor_bounds((100.0, 100.0), index, 32.0);
             assert_eq!(bounds.origin, point(px(97.5), px(98.5)));
             assert_eq!(bounds.size, size(px(32.0), px(32.0)));
         }
-        let bounds = tool_cursor_bounds((100.0, 100.0), 4);
-        assert_eq!(bounds.origin, point(px(89.0), px(89.0)));
-        assert_eq!(bounds.size, size(px(32.0), px(32.0)));
+        let bounds = tool_cursor_bounds((100.0, 100.0), 4, 48.0);
+        assert_eq!(bounds.origin, point(px(83.5), px(83.5)));
+        assert_eq!(bounds.size, size(px(48.0), px(48.0)));
     }
 
     #[test]

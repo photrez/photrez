@@ -1075,6 +1075,10 @@ impl App {
         }
         if alt_changed {
             self.sync_hover_cursor(cx);
+            if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+                cx.set_pointer_hidden(self.system_pointer_hidden_for_gpui());
+            }
+            cx.notify();
         }
     }
 
@@ -1180,7 +1184,7 @@ impl App {
             0
         };
         crate::app::cursor::set_rotate(rotate, direction);
-        let tool_cursor = if self.hover_pos.is_some() {
+        let tool_cursor = if self.hover_pos.is_some() && !rotate {
             crate::app::cursor::tool_cursor_index(tool, policy)
         } else {
             None
