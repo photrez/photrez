@@ -8,6 +8,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, Entity, FontWeight, TestSupportExt, div, px};
 
+use crate::components::ui;
 use crate::i18n::{self, t};
 use crate::icons;
 use crate::services::memory;
@@ -15,7 +16,7 @@ use crate::state::{AppState, PerformanceSnapshot};
 use crate::tokens::color;
 
 const FIELD_H: f32 = 28.0;
-const FIELD_W: f32 = 260.0;
+const CONTROL_W: f32 = 196.0;
 const TRIGGER_GAP: f32 = 4.0;
 
 pub(crate) fn settings_body_live(
@@ -28,7 +29,13 @@ pub(crate) fn settings_body_live(
         .w_full()
         .child(section_label(t("settings.interface").to_uppercase()))
         .child(language_row(state, cx))
-        .child(section_label(t("settings.performance").to_uppercase()))
+        .child(
+            section_label(t("settings.performance").to_uppercase())
+                .mt(px(8.0))
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(color::DIVIDER),
+        )
         .child(dropdown_row(
             state,
             "settings-gpu",
@@ -71,10 +78,10 @@ pub(crate) fn settings_body_live(
 
 fn clear_cache_row(cx: &gpui_kit::Context<crate::app::App>) -> Div {
     let label = t("settings.clearCache");
-    h_flex().pl(px(8.0)).child(
+    h_flex().w_full().justify_end().pt(px(4.0)).child(
         Button::new("settings-clear-cache")
             .h(px(FIELD_H))
-            .w(px(FIELD_W))
+            .w(px(CONTROL_W))
             .rounded(px(4.0))
             .border_1()
             .border_color(color::FIELD_BORDER)
@@ -157,7 +164,7 @@ fn dropdown_row(
         .id(id)
         .test_support()
         .h(px(FIELD_H))
-        .w(px(FIELD_W))
+        .w(px(CONTROL_W))
         .items_center()
         .justify_between()
         .gap(px(8.0))
@@ -168,7 +175,12 @@ fn dropdown_row(
         .bg(color::FIELD)
         .text_size(px(11.5))
         .text_color(color::TEXT)
-        .hover(|style| style.border_color(color::TEXT_DIM))
+        .hover(|style| {
+            style
+                .border_color(color::TEXT_DIM)
+                .bg(ui::BUTTON_SECONDARY_HOVER)
+        })
+        .active(|style| style.bg(ui::BUTTON_SECONDARY_ACTIVE))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
@@ -176,14 +188,12 @@ fn dropdown_row(
             }),
         )
         .child(
-            h_flex()
-                .gap(px(TRIGGER_GAP))
-                .child(
-                    div()
-                        .text_color(color::TEXT_DIM)
-                        .child(format!("{}:", label)),
-                )
-                .child(div().font_weight(FontWeight(600.)).child(value)),
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .font_weight(FontWeight(500.))
+                .child(value),
         )
         .child(
             Icon::default()
@@ -191,7 +201,7 @@ fn dropdown_row(
                 .size(px(10.0))
                 .text_color(color::TEXT_DIM),
         );
-    let mut wrapper = div().relative().child(trigger);
+    let mut wrapper = div().relative().flex_none().child(trigger);
     if open {
         wrapper = wrapper.child(gpui_kit::deferred(
             crate::views::option_bar::controls::floating_options_panel(
@@ -200,17 +210,32 @@ fn dropdown_row(
                 active,
                 FIELD_H + TRIGGER_GAP,
                 0.0,
-                FIELD_W,
+                CONTROL_W,
                 cx,
             ),
         ));
     }
-    h_flex().pl(px(8.0)).child(wrapper)
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(color::TEXT_DIM)
+                .child(label),
+        )
+        .child(wrapper)
 }
 
 fn readout(performance: PerformanceSnapshot) -> Div {
     div()
-        .pl(px(8.0))
+        .w_full()
+        .text_right()
         .text_size(px(11.0))
         .text_color(color::TEXT_DIM)
         .child(format!(

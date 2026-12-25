@@ -9,7 +9,7 @@
 
 use gpui_kit::base::v_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{BoxShadow, Div, FontWeight, Hsla, TestSupportExt, div, px};
+use gpui_kit::{Div, FontWeight, Hsla, TestSupportExt, div, px};
 
 use crate::components::ui;
 use crate::tokens::color;
@@ -70,9 +70,7 @@ fn centred_progress(fill_width: f32, left_inset: f32, right_inset: f32) -> Div {
                 .border_1()
                 .border_color(color::FIELD_BORDER)
                 .bg(color::PANEL)
-                .shadow(vec![
-                    BoxShadow::new(px(0.0), px(10.0), SCRIM).blur_radius(px(30.0)),
-                ])
+                .shadow(ui::shadow_dialog())
                 .child(
                     div()
                         .text_size(px(12.0))

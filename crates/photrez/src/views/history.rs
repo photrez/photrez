@@ -55,21 +55,6 @@ const WHITE_12: Hsla = Hsla {
     a: 0.12,
 };
 
-/// The baseline has no redo entries.
-const TEXT_40: Hsla = Hsla {
-    h: color::TEXT.h,
-    s: color::TEXT.s,
-    l: color::TEXT.l,
-    a: 0.40,
-};
-
-const TEXT_30: Hsla = Hsla {
-    h: color::TEXT.h,
-    s: color::TEXT.s,
-    l: color::TEXT.l,
-    a: 0.30,
-};
-
 const HINT_TEXT_KEY: &str = "history.editsAppearHere";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -135,7 +120,7 @@ fn history_row(
     let step = Step::for_row(item);
     let (icon_tint, label_color) = match step {
         Step::Current => (color::ACCENT, color::TEXT),
-        Step::Future => (TEXT_30, TEXT_40),
+        Step::Future => (color::ICON, color::TEXT_DIM),
         Step::Past => (color::TEXT_DIM, color::TEXT_DIM),
     };
     let stroke = if step == Step::Current {

@@ -107,35 +107,14 @@ where
     div()
         .id(id.to_string())
         .test_support()
-        .h(px(20.0))
+        .h(px(24.0))
         .w_full()
+        .px(px(4.0))
+        .rounded(px(4.0))
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(
-            div()
-                .w(px(14.0))
-                .h(px(14.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(3.0))
-                .border_1()
-                .border_color(if checked {
-                    color::ACCENT
-                } else {
-                    color::FIELD_BORDER
-                })
-                .bg(if checked { color::ACCENT } else { color::FIELD })
-                .when(checked, |box_| {
-                    box_.child(
-                        Icon::default()
-                            .data(icons::CHECK)
-                            .size(px(10.0))
-                            .text_color(color::BG),
-                    )
-                }),
-        )
+        .child(crate::components::ui::desktop_checkbox_box(checked))
         .child(
             div()
                 .text_size(px(11.5))
@@ -143,6 +122,7 @@ where
                 .child(text.to_string()),
         )
         .hover(|style| style.bg(crate::components::ui::HOVER_FILL))
+        .active(|style| style.bg(crate::components::ui::PRESS_FILL))
         .on_click(cx.listener(handler))
 }
 

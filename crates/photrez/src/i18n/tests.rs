@@ -75,6 +75,7 @@ fn reference_leaves(code: &str) -> std::collections::BTreeMap<String, String> {
 #[test]
 fn catalog_matches_reference_plus_named_deltas() {
     const NATIVE_ONLY: &[&str] = &[
+        "adjustments.noPixels",
         // The native catalog carries the keys the release never had: the crop
         // guide and angle rows, and the loading overlay hint.
         "common.height",
@@ -96,12 +97,14 @@ fn catalog_matches_reference_plus_named_deltas() {
         "dialogs.agentConsent.revoke",
         "dialogs.agentConsent.scope",
         "dialogs.agentConsent.title",
+        "dialogs.export.noDocument",
         // The release hardcoded both of these in the inspector instead of
         // putting them in its catalog. The native Paper Size row reads them,
         // because it answers what the driver reported rather than asserting the
         // chosen paper is missing.
         "dialogs.print.paperListUnavailable",
         "dialogs.print.printerOffers",
+        "dialogs.print.showPaperWhite",
         // The release shipped no startup recovery prompt, so these labels are native-only.
         "dialogs.recovery.alreadyOpen",
         "dialogs.recovery.decline",
@@ -145,6 +148,9 @@ fn catalog_matches_reference_plus_named_deltas() {
         "tools.options.fillSolid",
         "tools.options.noMatchingFonts",
         "tools.options.none",
+        "tools.options.shapeFillColor",
+        "tools.options.shapeStrokeColor",
+        "tools.options.strokeColor",
         // In the fixture `tools.text` is an object, so it has no leaf for the
         // tool's own name; the two action strings move to `tools.textActions`.
         "tools.text",
@@ -478,7 +484,7 @@ fn leaf_counts_are_pinned() {
     for locale in crate::i18n::locales().iter().copied() {
         assert_eq!(
             load(locale).entries.len(),
-            516,
+            522,
             "{} leaf count",
             locale.code()
         );

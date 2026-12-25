@@ -9,7 +9,7 @@ use crate::views::{adjustments_panel, history, layers, properties_panel};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, Context, Div, Entity, FontWeight, Pixels, TestSupportExt, div, hsla, px};
+use gpui_kit::{Bounds, Context, Div, Entity, FontWeight, Pixels, TestSupportExt, div, px};
 use std::cell::Cell;
 use std::rc::Rc;
 

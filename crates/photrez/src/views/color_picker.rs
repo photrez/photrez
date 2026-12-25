@@ -18,12 +18,14 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, DispatchPhase, Element, ElementId, Entity, FocusHandle,
-    GlobalElementId, Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, TestSupportExt, WeakEntity,
-    Window, div, px,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IntoElement,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, TestSupportExt,
+    WeakEntity, Window, div, px,
 };
 
 use gpui_kit::component::Icon;
+
+use crate::components::ui;
 
 use crate::i18n::t;
 use crate::icons;
@@ -93,19 +95,18 @@ fn panel(
         crate::state::ColorTarget::Foreground => t("tools.foregroundColor"),
         crate::state::ColorTarget::Background => t("tools.backgroundColor"),
         crate::state::ColorTarget::Text => t("tools.options.textColor"),
-        // This dialog title is a literal, not a catalogue key.
-        crate::state::ColorTarget::ShapeStroke => "Shape Stroke Color".to_string(), // i18n-exempt: literal dialog title
-        crate::state::ColorTarget::ShapeFill => "Shape Fill Color".to_string(), // i18n-exempt: literal dialog title
-        crate::state::ColorTarget::TextStroke => "Stroke Color".to_string(), // i18n-exempt: literal dialog title
+        crate::state::ColorTarget::ShapeStroke => t("tools.options.shapeStrokeColor"),
+        crate::state::ColorTarget::ShapeFill => t("tools.options.shapeFillColor"),
+        crate::state::ColorTarget::TextStroke => t("tools.options.strokeColor"),
     };
     let content = v_flex()
         .w(px(PANEL_W))
         .rounded(px(8.0))
         .border_1()
-        .border_color(color::FIELD_BORDER)
+        .border_color(ui::DIALOG_BORDER)
         .bg(color::PANEL)
         .overflow_hidden()
-        .shadow_lg()
+        .shadow(ui::shadow_dialog())
         .child(header(title, cx))
         .child(body(session, capture, focused, cx));
 
@@ -133,23 +134,32 @@ fn panel(
 
 fn header(title: String, cx: &Context<crate::app::App>) -> impl IntoElement {
     div()
-        .h(px(40.0))
-        .px(px(20.0))
+        .h(px(36.0))
+        .px(px(12.0))
         .flex()
         .items_center()
         .justify_between()
         .border_b_1()
         .border_color(color::DIVIDER)
+        .bg(color::TOPBAR)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|_app, event: &MouseDownEvent, _window, cx| {
                 cx.stop_propagation();
-                drag::start_drag_at(drag::COLOR_PICKER_SLOT, event.position);
+                if event.click_count == 2 {
+                    if drag::reset_offset_at(drag::COLOR_PICKER_SLOT) {
+                        cx.notify();
+                    }
+                } else {
+                    drag::start_drag_at(drag::COLOR_PICKER_SLOT, event.position);
+                }
             }),
         )
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(13.0))
+                .font_family(ui::FONT_UI)
+                .font_weight(FontWeight(600.))
                 .text_color(color::TEXT)
                 .child(title),
         )
@@ -164,7 +174,8 @@ fn header(title: String, cx: &Context<crate::app::App>) -> impl IntoElement {
                 .rounded(px(4.0))
                 .text_size(px(14.0))
                 .text_color(color::ICON)
-                .hover(|s| s.bg(color::WHITE_5).text_color(color::TEXT))
+                .hover(|s| s.bg(ui::HOVER_FILL).text_color(color::TEXT))
+                .active(|s| s.bg(ui::PRESS_FILL))
                 .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, window, cx| {
                     cx.stop_propagation();
                     app.close_color_picker(false, window, cx);

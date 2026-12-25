@@ -46,7 +46,7 @@ pub(super) fn export_body(
                         Icon::default()
                             .data(icons::IMAGE)
                             .size(px(20.0))
-                            .text_color(color::ICON),
+                            .text_color(color::ACCENT),
                     ),
             )
             .child(
@@ -63,7 +63,7 @@ pub(super) fn export_body(
                     .child(div().text_size(px(11.0)).text_color(color::TEXT_DIM).child(
                         match size {
                             Some((w, h)) => format!("{} \u{00d7} {} px \u{00b7} RGB 8-bit", w, h),
-                            None => "No document".to_string(),
+                            None => String::from(t!("dialogs.export.noDocument")),
                         },
                     )),
             );
@@ -82,6 +82,11 @@ pub(super) fn export_body(
         .border_1()
         .border_color(color::FIELD_BORDER)
         .bg(color::FIELD)
+        .hover(|s| {
+            s.border_color(color::TEXT_DIM)
+                .bg(ui::BUTTON_SECONDARY_HOVER)
+        })
+        .active(|s| s.bg(ui::BUTTON_SECONDARY_ACTIVE))
         .on_click(
             cx.listener(move |_app, _: &gpui_kit::ClickEvent, _window, cx| {
                 cx.stop_propagation();
@@ -92,29 +97,11 @@ pub(super) fn export_body(
             }),
         )
         .child(
-            h_flex()
-                .gap(px(8.0))
-                .items_center()
-                .child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(3.0))
-                        .bg(color::CANVAS)
-                        .border_1()
-                        .border_color(color::BORDER)
-                        .text_size(px(9.0))
-                        .font_weight(FontWeight(700.0))
-                        .text_color(color::TEXT_DIM)
-                        .child(format.label().to_uppercase()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(color::TEXT)
-                        .child(format.label()),
-                ),
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight(500.0))
+                .text_color(color::TEXT)
+                .child(format.label()),
         )
         .child(
             Icon::default()
@@ -132,8 +119,7 @@ pub(super) fn export_body(
     );
     let mut trigger_wrapper = div().relative().w_full().child(trigger);
     if open {
-        // The format list floats over the dialog: deferred paints it above
-        // the dialog's own chrome, so the open list never expands the form.
+        // Deferred paints the format list above dialog chrome without expanding the form.
         let formats = [ExportFormat::Png, ExportFormat::Jpeg, ExportFormat::WebP];
         let options: Vec<String> = formats
             .iter()
@@ -176,7 +162,7 @@ pub(super) fn export_body(
         let track =
             div()
                 .w_full()
-                .h(px(14.0))
+                .h(px(24.0))
                 .flex()
                 .items_center()
                 .child(crate::components::ui::slider(
@@ -198,13 +184,12 @@ pub(super) fn export_body(
             70..=89 => String::from(t!("dialogs.export.qualities.high")),
             _ => String::from(t!("dialogs.export.qualities.medium")),
         };
-        // The surface focuses this wrapper on a click; arrows step the quality
-        // across the same 1..=100 range the pointer maps.
+        // Arrows step quality across the same 1..=100 range the pointer maps.
         let mut quality_track = div()
             .id("export-quality")
             .test_support()
             .w_full()
-            .h(px(14.0))
+            .h(px(24.0))
             .aria_label(String::from(t!("dialogs.export.quality")));
         quality_track = crate::views::option_bar::slider_surface::track_focus_and_keys(
             quality_track,

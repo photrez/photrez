@@ -206,9 +206,7 @@ pub(super) fn basic_section(
                         .child(String::from(t!("adjustments.dragToPreview"))),
                 )
                 .when(!has_pixels, |col| {
-                    col.child(status_hint(
-                        "This layer has no pixels yet. Add image pixels before adjusting tone.", // i18n-exempt: not in catalog
-                    ))
+                    col.child(status_hint(&String::from(t!("adjustments.noPixels"))))
                 }),
         )
 }

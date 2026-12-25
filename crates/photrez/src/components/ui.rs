@@ -47,6 +47,37 @@ pub const MENU_ROW_HOVER_FILL: Hsla = Hsla {
     a: 1.0,
 };
 
+pub const MENU_ROW_ACTIVE_FILL: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 44.0 / 255.0,
+    a: 1.0,
+};
+
+/// Opaque tonal lift above `FIELD` (`37/255`) for secondary buttons on hover.
+pub const BUTTON_SECONDARY_HOVER: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 48.0 / 255.0,
+    a: 1.0,
+};
+
+/// Opaque tonal deepen below `FIELD` (`37/255`) for secondary buttons on press.
+pub const BUTTON_SECONDARY_ACTIVE: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 30.0 / 255.0,
+    a: 1.0,
+};
+
+/// Crisp outer border for floating dialogs (one tonal step above `FIELD_BORDER`).
+pub const DIALOG_BORDER: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 66.0 / 255.0,
+    a: 1.0,
+};
+
 /// One tonal step lighter than a field: the neutral hover for flat controls.
 pub const HOVER_FILL: Hsla = Hsla {
     h: 0.0,
@@ -88,6 +119,13 @@ pub fn inset_well() -> gpui_kit::BoxShadow {
         .inset()
 }
 
+/// Crisp 1px top-edge inner highlight for floating dark-mode overlays.
+pub fn top_edge_highlight() -> gpui_kit::BoxShadow {
+    gpui_kit::BoxShadow::new(px(0.), px(1.), gpui_kit::hsla(0.0, 0.0, 1.0, 0.05))
+        .blur_radius(px(0.))
+        .inset()
+}
+
 /// The one floating-popover shadow: menus, dropdowns and popovers.
 pub fn shadow_popover() -> Vec<gpui_kit::BoxShadow> {
     vec![
@@ -95,6 +133,7 @@ pub fn shadow_popover() -> Vec<gpui_kit::BoxShadow> {
             .blur_radius(px(20.)),
         gpui_kit::BoxShadow::new(px(0.), px(2.), gpui_kit::hsla(0.0, 0.0, 0.0, 0.28))
             .blur_radius(px(6.)),
+        top_edge_highlight(),
     ]
 }
 
@@ -105,7 +144,37 @@ pub fn shadow_dialog() -> Vec<gpui_kit::BoxShadow> {
             .blur_radius(px(40.)),
         gpui_kit::BoxShadow::new(px(0.), px(4.), gpui_kit::hsla(0.0, 0.0, 0.0, 0.3))
             .blur_radius(px(12.)),
+        top_edge_highlight(),
     ]
+}
+
+/// Shared 14px desktop checkbox square: neutral checked fill keeps routine flags quiet.
+pub fn desktop_checkbox_box(checked: bool) -> Div {
+    if checked {
+        h_flex()
+            .size(px(14.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(px(3.0))
+            .bg(color::FIELD_BORDER)
+            .child(
+                gpui_kit::component::Icon::default()
+                    .data(crate::icons::with_stroke(crate::icons::CHECK, 3.5))
+                    .size(px(ICON_SM))
+                    .text_color(color::TEXT),
+            )
+    } else {
+        h_flex()
+            .size(px(14.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(px(3.0))
+            .border_1()
+            .border_color(color::FIELD_BORDER)
+            .bg(color::FIELD)
+    }
 }
 
 /// The 28px dialog field well, one step deeper than [`inset_well`].
@@ -224,7 +293,7 @@ pub fn menu_row_action(
     menu_row(label, shortcut, false, None)
         .id(id)
         .test_support()
-        .active(|style| style.bg(MENU_ROW_HOVER_FILL))
+        .active(|style| style.bg(MENU_ROW_ACTIVE_FILL))
         .on_click(listener)
 }
 
@@ -254,7 +323,7 @@ pub fn menu_row_checked(
         .hover(|style| style.bg(MENU_ROW_HOVER_FILL))
         .id(id)
         .test_support()
-        .active(|style| style.bg(MENU_ROW_HOVER_FILL))
+        .active(|style| style.bg(MENU_ROW_ACTIVE_FILL))
         .on_click(listener)
         .child(check)
         .child(
@@ -413,7 +482,7 @@ mod tests {
         use gpui_kit::{hsla, px};
 
         let popover = super::shadow_popover();
-        assert_eq!(popover.len(), 2);
+        assert_eq!(popover.len(), 3);
         assert_eq!(popover[0].color, hsla(0.0, 0.0, 0.0, 0.45));
         assert_eq!(popover[0].blur_radius, px(20.));
         assert_eq!(popover[0].offset.y, px(8.));
@@ -421,13 +490,16 @@ mod tests {
             !popover[0].inset,
             "a floating panel's shadow sits outside it"
         );
+        assert!(popover[2].inset, "top-edge highlight is inset");
+        assert_eq!(popover[2].offset.y, px(1.));
 
         let dialog = super::shadow_dialog();
-        assert_eq!(dialog.len(), 2);
+        assert_eq!(dialog.len(), 3);
         assert!(
             dialog[0].blur_radius > popover[0].blur_radius,
             "the modal lift is heavier than a popover's"
         );
+        assert!(dialog[2].inset, "dialog top-edge highlight is inset");
     }
 
     /// An inset ring is a 1px spread shadow with no offset or blur, drawn

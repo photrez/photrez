@@ -7,9 +7,7 @@ use gpui_kit::component::Icon;
 #[cfg(feature = "agent-bridge")]
 use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnimationExt, BoxShadow, Div, Entity, FontWeight, Hsla, TestSupportExt, div, hsla, px,
-};
+use gpui_kit::{AnimationExt, Div, Entity, FontWeight, Hsla, TestSupportExt, div, hsla, px};
 
 use super::title_bar;
 #[allow(unused_imports)]
@@ -30,7 +28,7 @@ const SHELL_R: f32 = 8.0;
 /// Named here because `ui.rs` keeps RADIUS private to the panel primitives.
 const R4: f32 = 4.0;
 const R6: f32 = 6.0;
-const BTN_R: f32 = 6.0;
+const BTN_R: f32 = 4.0;
 
 const BAR_PX: f32 = 12.0;
 const BODY_PX: f32 = 20.0;
@@ -42,9 +40,7 @@ const BTN_MIN_W: f32 = 64.0;
 const CLOSE_BOX: f32 = 26.0;
 const CLOSE_ICON: f32 = 14.0;
 
-const BRAND: f32 = 18.0;
-
-const TITLE_TEXT: f32 = 12.0;
+const TITLE_TEXT: f32 = 13.0;
 const BTN_TEXT: f32 = 11.0;
 
 const GAP_2: f32 = 8.0;
@@ -110,15 +106,22 @@ pub fn bridge_granted_bar(cx: &gpui_kit::Context<crate::app::App>) -> impl IntoE
         .left(px(16.0))
         .px(px(12.0))
         .py(px(8.0))
-        .rounded(px(SHELL_R))
+        .rounded(px(R6))
         .border_1()
-        .border_color(color::FIELD_BORDER)
+        .border_color(ui::DIALOG_BORDER)
         .bg(color::PANEL)
+        .shadow(ui::shadow_popover())
         .child(
             h_flex()
                 .items_center()
                 .gap(px(12.0))
-                .child(div().child(t("dialogs.agentConsent.granted")))
+                .child(
+                    div()
+                        .font_family(ui::FONT_UI)
+                        .text_size(px(12.0))
+                        .text_color(color::TEXT)
+                        .child(t("dialogs.agentConsent.granted")),
+                )
                 .child(
                     consent_button("bridge-revoke", &t("dialogs.agentConsent.revoke"), false)
                         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
@@ -186,7 +189,7 @@ pub fn render_dialog(
             dialog_frame(
                 "dialog-resize-canvas",
                 chrome::dialog_shell_auto_actions(
-                    "Resize Canvas",
+                    &t("dialogs.resizeCanvas.title"),
                     360.0,
                     resize_canvas_body(state, cx),
                     vec![
@@ -306,9 +309,22 @@ pub fn render_dialog(
                     chrome::dialog_shell_auto_actions(
                         &t("dialogs.agentConsent.title"),
                         420.0,
-                        div()
-                            .child(t("dialogs.agentConsent.request"))
-                            .child(div().child(t("dialogs.agentConsent.scope"))),
+                        v_flex()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .font_family(ui::FONT_UI)
+                                    .text_size(px(12.0))
+                                    .text_color(color::TEXT)
+                                    .child(t("dialogs.agentConsent.request")),
+                            )
+                            .child(
+                                div()
+                                    .font_family(ui::FONT_UI)
+                                    .text_size(px(11.0))
+                                    .text_color(color::TEXT_DIM)
+                                    .child(t("dialogs.agentConsent.scope")),
+                            ),
                         vec![deny, read, write],
                         close_button(cx, crate::app::App::deny_bridge),
                         Some((cx, dialog)),
@@ -343,7 +359,7 @@ pub fn render_dialog(
         DialogId::About => {
             let close = dialog_action_button(
                 &t("common.close"),
-                true,
+                false,
                 "about-close",
                 cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
                     cx.stop_propagation();

@@ -100,10 +100,9 @@ const ACTION_PX: f32 = 10.0;
 
 /// The 72px brush slider is hidden at the 781px baseline.
 const BRUSH_SLIDER_W: f32 = 72.0;
-const BRUSH_SLIDER_H: f32 = 14.0;
+const BRUSH_SLIDER_H: f32 = 24.0;
 
 const STROKE_PILL: f32 = 1.75;
-const STROKE_CHECK: f32 = 3.5;
 const STROKE_DROPDOWN: f32 = 2.0;
 const STROKE_ICON: f32 = 2.0;
 

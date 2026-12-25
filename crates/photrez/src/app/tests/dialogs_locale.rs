@@ -650,3 +650,62 @@ fn performance_settings_persist_and_apply(cx: &mut gpui_kit::TestAppContext) {
     })
     .expect("test window remains open");
 }
+
+#[gpui_kit::test]
+fn expanded_hit_targets_meet_24px_without_overlapping_siblings(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-document", cx);
+        window.render_frame(cx);
+        window.click("new-doc-create", cx);
+        window.render_frame(cx);
+
+        let tabs = content.read(cx).state_for_test().read(cx).tabs.clone();
+        assert!(tabs.len() >= 2, "two document tabs mounted");
+        let first_tab = window
+            .find(format!("document-tab-{}", tabs[0].doc_id))
+            .bounds();
+        let first_close = window
+            .find(format!("close-tab-{}", tabs[0].doc_id))
+            .bounds();
+        let second_tab = window
+            .find(format!("document-tab-{}", tabs[1].doc_id))
+            .bounds();
+        assert!(f32::from(first_close.size.width) >= 24.0);
+        assert!(f32::from(first_close.size.height) >= 24.0);
+        assert!(first_close.right() <= first_tab.right());
+        assert!(first_close.top() >= first_tab.top());
+        assert!(first_close.bottom() <= first_tab.bottom());
+        assert!(first_tab.right() <= second_tab.left());
+
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.active_dialog = Some(crate::state::DialogId::Export);
+                state.export_format = crate::state::ExportFormat::Jpeg;
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let export_trigger = window.find("export-format-trigger").bounds();
+        let export_slider = window.find("export-quality").bounds();
+        let export_confirm = window.find("export-confirm").bounds();
+        assert!(f32::from(export_slider.size.height) >= 24.0);
+        assert!(export_trigger.bottom() <= export_slider.top());
+        assert!(export_slider.bottom() <= export_confirm.top());
+
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.active_dialog = Some(crate::state::DialogId::Print);
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        let paper_white = window.find("print-paper-white").bounds();
+        let print_cancel = window.find("print-cancel").bounds();
+        assert!(f32::from(paper_white.size.height) >= 24.0);
+        assert!(paper_white.right() <= print_cancel.left());
+    })
+    .expect("test window remains open");
+}
