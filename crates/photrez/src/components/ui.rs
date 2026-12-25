@@ -268,7 +268,9 @@ pub fn menu_row(
         text_run(label, MENU_ROW_TEXT, 400., color::TEXT)
             .flex_1()
             .min_w(px(0.0))
-            .overflow_hidden(),
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis(),
     );
     if let Some(keys) = shortcut {
         row = row.child(
@@ -330,7 +332,9 @@ pub fn menu_row_checked(
             text_run(label, MENU_ROW_TEXT, 400., color::TEXT)
                 .flex_1()
                 .min_w(px(0.0))
-                .overflow_hidden(),
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis(),
         )
         .when_some(shortcut, |row, keys| {
             row.child(
