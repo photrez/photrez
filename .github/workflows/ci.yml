@@ -117,9 +117,8 @@ jobs:
       - uses: ./.github/actions/pinned-toolchain
 
       # One apt transaction for the display stack and the Linux linker.
-      # Faster links: mold on Linux and Windows (mold-link.exe). macOS keeps the
-      # system linker, where ld-prime is already fast and the Mach-O
-      # alternatives are not mature.
+      # Faster links: mold on all three OSes (Linux, Windows mold-link.exe,
+      # and macOS ld64.mold).
       # Set before rust-cache so its key matches the flags the build uses.
       - name: Install system dependencies and mold (Linux)
         if: runner.os == 'Linux'
@@ -150,6 +149,27 @@ jobs:
           & (Join-Path $moldBin 'mold-link.exe') --version
           Add-Content -Path $env:GITHUB_PATH -Value $moldBin
           Add-Content -Path $env:GITHUB_ENV -Value 'RUSTFLAGS=-C linker=mold-link.exe'
+
+      - name: Install mold (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" != "arm64" ]; then
+            echo "::error::Expected arm64 macOS runner for mold-arm64-macos, got $(uname -m)"
+            exit 1
+          fi
+          mold_version="3.1.0"
+          expected_sha256="32602187f7f472116b528c996ff0f2b6ec86c0f63f2fc0aeb166e5006ac4ba30"
+          archive="$RUNNER_TEMP/mold-${mold_version}-arm64-macos.tar.gz"
+          mold_dir="$RUNNER_TEMP/mold-${mold_version}-arm64-macos"
+          curl -fsSL --retry 3 \
+            "https://github.com/rui314/mold/releases/download/v${mold_version}/mold-${mold_version}-arm64-macos.tar.gz" \
+            -o "$archive"
+          echo "${expected_sha256}  ${archive}" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          "$mold_dir/bin/ld64.mold" --version
+          echo "$mold_dir/bin" >> "$GITHUB_PATH"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
 
       # Saved only on main: a pull request restores the closest main cache but
       # saves none, so it cannot push the main cache out of the limit. The input
