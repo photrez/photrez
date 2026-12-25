@@ -21,6 +21,7 @@ pub(super) fn printer_setup(
     inspector = inspector.child(header_row(
         &String::from(t!("dialogs.print.printerSetup")),
         &String::from(t!("dialogs.print.systemSpooler")),
+        true,
     ));
 
     let printer_name = printers.get(printer).cloned().unwrap_or_default();

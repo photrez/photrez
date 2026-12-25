@@ -127,6 +127,7 @@ pub(super) fn render(
     let color_header = header_row(
         &String::from(t!("dialogs.print.colorManagement")),
         &String::from(t!("dialogs.print.systemManaged")),
+        color_open,
     )
     .id("print-color-header")
     .test_support()

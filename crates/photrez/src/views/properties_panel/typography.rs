@@ -190,7 +190,7 @@ pub(super) fn typography_section(
                                 .child(
                                     div()
                                         .italic()
-                                        .font_family("Georgia")
+                                        .font_family(ui::FONT_UI)
                                         .text_size(px(11.0))
                                         .text_color(color::TEXT)
                                         .child("I"), // i18n-exempt: style glyph

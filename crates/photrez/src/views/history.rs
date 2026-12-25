@@ -133,7 +133,6 @@ fn history_row(
     cx: &gpui_kit::Context<crate::app::App>,
 ) -> impl IntoElement {
     let step = Step::for_row(item);
-    // Icon tint is fixed at row construction; hover tint is not reproduced.
     let (icon_tint, label_color) = match step {
         Step::Current => (color::ACCENT, color::TEXT),
         Step::Future => (TEXT_30, TEXT_40),
@@ -172,16 +171,16 @@ fn history_row(
         .gap(px(ROW_GAP))
         .px(px(PAD_X))
         .py(px(ROW_PY))
+        .text_color(icon_tint)
         .when(step == Step::Current, |el| el.bg(WHITE_12))
         .when(step != Step::Current, |el| {
-            el.hover(|s| s.bg(color::WHITE_10))
+            el.hover(|s| s.bg(color::WHITE_10).text_color(color::TEXT))
         })
         .on_click(on_click)
         .child(
             Icon::default()
                 .data(icons::with_stroke(action_icon(&item.label), stroke))
-                .size(px(ICON_ROW))
-                .text_color(icon_tint),
+                .size(px(ICON_ROW)),
         )
         .child(label)
 }

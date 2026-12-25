@@ -78,7 +78,7 @@ pub(super) fn preview_column(
                 .h(px(doc_px_h))
                 .border_1()
                 .border_dashed()
-                .border_color(color::TOOL_MARK),
+                .border_color(color::ACCENT),
         );
 
     v_flex()
