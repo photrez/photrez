@@ -1388,3 +1388,334 @@ fn opening_a_modal_during_navigator_zoom_drag_stops_later_camera_updates(cx: &mu
     })
     .unwrap();
 }
+
+fn focus_navigator_zoom_via_tab(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) -> bool {
+    window.focus_next(cx);
+    window.render_frame(cx);
+    for _ in 0..128 {
+        if window.find("navigator-zoom-track").focused() == Some(true) {
+            return true;
+        }
+        window.press("tab", cx);
+    }
+    false
+}
+
+#[gpui_kit::test]
+fn navigator_zoom_track_is_tabbable_with_document_and_inert_without(cx: &mut TestAppContext) {
+    let (empty_handle, empty_content) = open_app(cx);
+    cx.update_window(empty_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !focus_navigator_zoom_via_tab(window, cx),
+            "Tab must not reach navigator-zoom-track without a document"
+        );
+        window.click("navigator-zoom-track", cx);
+        window.render_frame(cx);
+        assert_ne!(
+            window.find("navigator-zoom-track").focused(),
+            Some(true),
+            "clicking navigator-zoom-track without a document must not focus it"
+        );
+        assert!(
+            empty_content
+                .read(cx)
+                .state_for_test()
+                .read(cx)
+                .status_error
+                .is_none()
+        );
+    })
+    .unwrap();
+
+    let paths = StartupTestFiles::new();
+    let source = paths.file("nav-zoom-tab.ptz");
+    let io = Arc::new(StartupFileIo::default());
+    io.insert(&source, startup_archive("doc-nav-tab", 1, 1, false, 0));
+    let (handle, _content) = open_app_with(cx, Some((source, io)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            focus_navigator_zoom_via_tab(window, cx),
+            "Tab must reach navigator-zoom-track when a document is open"
+        );
+        assert_eq!(
+            window.find("navigator-zoom-track").label(),
+            Some("Zoom"),
+            "navigator-zoom-track exposes an accessible label when a document is open"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+#[ignore = "requires GPUI_A11Y_ACTIVE=1; run explicitly"]
+fn navigator_zoom_slider_exposes_accessible_role_range_and_actions(cx: &mut TestAppContext) {
+    let paths = StartupTestFiles::new();
+    let source = paths.file("nav-zoom-a11y.ptz");
+    let io = Arc::new(StartupFileIo::default());
+    io.insert(&source, startup_archive("doc-nav-a11y", 1, 1, false, 0));
+    let (handle, content) = open_app_with(cx, Some((source, io)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("navigator-fit", cx);
+        window.render_frame(cx);
+
+        let read_zoom_node = |window: &mut gpui_kit::Window| -> serde_json::Value {
+            let tree = window
+                .debug_a11y_tree_json()
+                .expect("accessibility tree is active");
+            let tree: serde_json::Value =
+                serde_json::from_str(&tree).expect("accessibility tree is valid JSON");
+            tree["nodes"]
+                .as_object()
+                .expect("accessibility nodes are serialized")
+                .values()
+                .find(|node| node["aria"]["role"] == "Slider" && node["aria"]["label"] == "Zoom")
+                .expect("navigator zoom slider is present in the accessibility tree")
+                .clone()
+        };
+
+        let node = read_zoom_node(window);
+        assert_eq!(node["aria"]["numeric_value_step"], 1.0);
+        assert_eq!(node["aria"]["min_numeric_value"], 5.0);
+        assert_eq!(node["aria"]["max_numeric_value"], 400.0);
+        let actions = node["aria"]["on_action"]
+            .as_array()
+            .expect("slider actions are exposed");
+        for action in ["Increment", "Decrement"] {
+            assert!(actions.iter().any(|value| value == action), "{action}");
+        }
+
+        content.update(cx, |app, cx| {
+            let mut camera = app.camera_for_test().expect("camera");
+            camera.zoom = 0.02;
+            app.set_camera(camera, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(read_zoom_node(window)["aria"]["numeric_value"], 5.0);
+
+        content.update(cx, |app, cx| {
+            let mut camera = app.camera_for_test().expect("camera");
+            camera.zoom = 8.0;
+            app.set_camera(camera, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(read_zoom_node(window)["aria"]["numeric_value"], 400.0);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn navigator_zoom_track_keyboard_steps_centered_and_respects_modal(cx: &mut TestAppContext) {
+    let paths = StartupTestFiles::new();
+    let source = paths.file("nav-zoom-keys.ptz");
+    let io = Arc::new(StartupFileIo::default());
+    io.insert(&source, startup_archive("doc-nav-keys", 1, 1, false, 0));
+    let (handle, content) = open_app_with(cx, Some((source, io)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("navigator-fit", cx);
+        window.render_frame(cx);
+
+        content.update(cx, |app, cx| app.set_zoom(1.0, cx));
+        window.render_frame(cx);
+        assert!(
+            focus_navigator_zoom_via_tab(window, cx),
+            "Tab must focus navigator-zoom-track"
+        );
+
+        let (viewport_w, viewport_h) = content
+            .read(cx)
+            .viewport_size()
+            .expect("viewport has laid-out size");
+        let doc_center = |camera: crate::display::canvas_bridge::Camera| {
+            (
+                (viewport_w / 2.0 - camera.x) / camera.zoom,
+                (viewport_h / 2.0 - camera.y) / camera.zoom,
+            )
+        };
+        let initial_camera = content.read(cx).camera_for_test().expect("camera");
+        let initial_center = doc_center(initial_camera);
+
+        let steps = [
+            ("right", 1.01_f32),
+            ("up", 1.02_f32),
+            ("left", 1.01_f32),
+            ("down", 1.00_f32),
+            ("home", 0.05_f32),
+            ("end", 4.00_f32),
+        ];
+        for (key, expected_zoom) in steps {
+            window.press(key, cx);
+            window.render_frame(cx);
+            let camera = content.read(cx).camera_for_test().expect("camera");
+            assert!(
+                (camera.zoom - expected_zoom).abs() < 1e-3,
+                "key {key}: expected zoom {expected_zoom}, got {}",
+                camera.zoom
+            );
+            let center = doc_center(camera);
+            assert!(
+                (center.0 - initial_center.0).abs() < 1e-2
+                    && (center.1 - initial_center.1).abs() < 1e-2,
+                "key {key} must keep viewport center anchored: {center:?} vs {initial_center:?}"
+            );
+        }
+
+        let zoom_before_modal = content.read(cx).camera_for_test().expect("camera").zoom;
+        window.press("ctrl-n", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            content.read(cx).state_for_test().read(cx).active_dialog,
+            Some(crate::state::DialogId::NewDocument)
+        );
+        for key in ["left", "home", "end"] {
+            window.press(key, cx);
+            window.render_frame(cx);
+        }
+        let zoom_after_modal = content.read(cx).camera_for_test().expect("camera").zoom;
+        assert_eq!(
+            zoom_after_modal, zoom_before_modal,
+            "arrow/home/end must not change zoom while a modal is open"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn clicking_navigator_zoom_track_focuses_it_for_immediate_arrow_keys(cx: &mut TestAppContext) {
+    let paths = StartupTestFiles::new();
+    let source = paths.file("nav-zoom-click-focus.ptz");
+    let io = Arc::new(StartupFileIo::default());
+    io.insert(&source, startup_archive("doc-nav-click", 1, 1, false, 0));
+    let (handle, content) = open_app_with(cx, Some((source, io)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("navigator-fit", cx);
+        window.render_frame(cx);
+        assert_ne!(
+            window.find("navigator-zoom-track").focused(),
+            Some(true),
+            "track starts unfocused"
+        );
+
+        let bounds = content
+            .read(cx)
+            .state_for_test()
+            .read(cx)
+            .bounds
+            .nav_zoom_track
+            .get()
+            .expect("the zoom track has laid-out bounds");
+        let center = gpui_kit::point(
+            bounds.origin.x + bounds.size.width / 2.0,
+            bounds.origin.y + bounds.size.height / 2.0,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: center,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: center,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+
+        assert_eq!(
+            window.find("navigator-zoom-track").focused(),
+            Some(true),
+            "clicking navigator-zoom-track must focus it"
+        );
+        let zoom_after_click = content.read(cx).camera_for_test().expect("camera").zoom;
+        window.press("right", cx);
+        window.render_frame(cx);
+        let zoom_after_arrow = content.read(cx).camera_for_test().expect("camera").zoom;
+        assert!(
+            zoom_after_arrow > zoom_after_click,
+            "Arrow Right immediately after clicking track must step zoom up: {zoom_after_click} -> {zoom_after_arrow}"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn navigator_zoom_track_handles_out_of_range_camera_zoom_safely(cx: &mut TestAppContext) {
+    let paths = StartupTestFiles::new();
+    let source = paths.file("nav-zoom-oor.ptz");
+    let io = Arc::new(StartupFileIo::default());
+    io.insert(&source, startup_archive("doc-nav-oor", 1, 1, false, 0));
+    let (handle, content) = open_app_with(cx, Some((source, io)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("navigator-fit", cx);
+        window.render_frame(cx);
+        assert!(
+            focus_navigator_zoom_via_tab(window, cx),
+            "Tab must focus navigator-zoom-track"
+        );
+
+        let set_raw_zoom = |content: &Entity<App>, zoom: f32, cx: &mut gpui_kit::App| {
+            content.update(cx, |app, cx| {
+                let mut camera = app.camera_for_test().expect("camera");
+                camera.zoom = zoom;
+                app.set_camera(camera, cx);
+            });
+        };
+
+        set_raw_zoom(&content, 0.02, cx);
+        window.render_frame(cx);
+
+        window.press("left", cx);
+        window.render_frame(cx);
+        let zoom = content.read(cx).camera_for_test().expect("camera").zoom;
+        assert!(zoom.is_finite() && (zoom - 0.05).abs() < 1e-3);
+
+        set_raw_zoom(&content, 0.02, cx);
+        window.render_frame(cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        let zoom = content.read(cx).camera_for_test().expect("camera").zoom;
+        assert!(zoom.is_finite() && (zoom - 0.06).abs() < 1e-3);
+
+        set_raw_zoom(&content, 0.02, cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.render_frame(cx);
+        let zoom = content.read(cx).camera_for_test().expect("camera").zoom;
+        assert!(zoom.is_finite() && (zoom - 4.0).abs() < 1e-3);
+
+        set_raw_zoom(&content, 8.0, cx);
+        window.render_frame(cx);
+
+        window.press("right", cx);
+        window.render_frame(cx);
+        let zoom = content.read(cx).camera_for_test().expect("camera").zoom;
+        assert!(zoom.is_finite() && (zoom - 4.0).abs() < 1e-3);
+
+        set_raw_zoom(&content, 8.0, cx);
+        window.render_frame(cx);
+        window.press("left", cx);
+        window.render_frame(cx);
+        let zoom = content.read(cx).camera_for_test().expect("camera").zoom;
+        assert!(zoom.is_finite() && (zoom - 3.99).abs() < 1e-3);
+
+        set_raw_zoom(&content, 8.0, cx);
+        window.render_frame(cx);
+        window.press("home", cx);
+        window.render_frame(cx);
+        let zoom = content.read(cx).camera_for_test().expect("camera").zoom;
+        assert!(zoom.is_finite() && (zoom - 0.05).abs() < 1e-3);
+    })
+    .unwrap();
+}

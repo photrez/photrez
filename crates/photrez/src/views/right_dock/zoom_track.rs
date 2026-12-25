@@ -9,8 +9,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
-    HitboxBehavior, HitboxId, InspectorElementId, IntoElement, LayoutId, MouseButton,
+    AnyElement, App, Bounds, DispatchPhase, Element, ElementId, FocusHandle, GlobalElementId,
+    Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IntoElement, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, WeakEntity, Window,
 };
 
@@ -20,6 +20,7 @@ pub(crate) enum DragTarget {
     /// The Navigator zoom track, mapping pointer x to zoom.
     ZoomTrack {
         bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        focus: Option<FocusHandle>,
     },
     /// The Navigator preview, centring the camera under the pointer.
     NavigatorPan,
@@ -105,7 +106,7 @@ impl Element for PointerCaptureSurface {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let DragTarget::ZoomTrack { bounds: track } = &self.target {
+        if let DragTarget::ZoomTrack { bounds: track, .. } = &self.target {
             track.set(Some(bounds));
         }
 
@@ -143,6 +144,13 @@ impl Element for PointerCaptureSurface {
                 });
                 // A rejected press arms no drag: the pointer stays free.
                 if accepted {
+                    if let DragTarget::ZoomTrack {
+                        focus: Some(handle),
+                        ..
+                    } = &down_target
+                    {
+                        window.focus(handle, cx);
+                    }
                     window.capture_pointer(down_hitbox.id);
                     down_capture.set(Some(down_hitbox.id));
                 }

@@ -43,11 +43,13 @@ pub enum SliderTarget {
     CropStraighten,
     /// The Brush/Eraser bar's wide Size track.
     BrushBarSize,
+    /// The Navigator's zoom track, 5..=400 %.
+    NavigatorZoom,
 }
 
 impl SliderTarget {
     /// How many tracks exist, so the focus table can be built once and checked.
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
 
     /// The track's slot in `AppState::slider_foci`. Spelled out rather than
     /// derived from the enum order, so adding a variant cannot silently point a
@@ -68,6 +70,7 @@ impl SliderTarget {
             SliderTarget::CropStraighten => 11,
             SliderTarget::BrushBarSize => 12,
             SliderTarget::LayersHeaderOpacity => 13,
+            SliderTarget::NavigatorZoom => 14,
         }
     }
 }

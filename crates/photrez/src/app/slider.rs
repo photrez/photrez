@@ -867,8 +867,47 @@ impl App {
                 "end" => self.set_crop_rotation(45.0, cx),
                 _ => return false,
             },
+            SliderTarget::NavigatorZoom => {
+                if self.modal_input_active(cx)
+                    || !self
+                        .state
+                        .read(cx)
+                        .slider_target_allowed(SliderTarget::NavigatorZoom)
+                {
+                    return false;
+                }
+                let current = self
+                    .effective_camera()
+                    .map(|camera| f64::from(camera.zoom) * 100.0)
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(100.0)
+                    .clamp(5.0, 400.0);
+                let Some(percent) = Self::stepped(current, key, 5.0, 400.0) else {
+                    return false;
+                };
+                self.set_zoom((percent / 100.0) as f32, cx);
+            }
         }
         true
+    }
+
+    pub(crate) fn step_navigator_zoom(&mut self, delta_percent: f64, cx: &mut Context<Self>) {
+        if self.modal_input_active(cx)
+            || !self
+                .state
+                .read(cx)
+                .slider_target_allowed(SliderTarget::NavigatorZoom)
+        {
+            return;
+        }
+        let current = self
+            .effective_camera()
+            .map(|camera| f64::from(camera.zoom) * 100.0)
+            .filter(|value| value.is_finite())
+            .unwrap_or(100.0)
+            .clamp(5.0, 400.0);
+        let next = (current + delta_percent).clamp(5.0, 400.0);
+        self.set_zoom((next / 100.0) as f32, cx);
     }
 
     /// One key on a `min..=max` track, in that track's own units: arrows step
@@ -933,6 +972,7 @@ impl App {
                 SliderTarget::LayerOpacity => state.bounds.opacity_slider.get(),
                 SliderTarget::LayersHeaderOpacity => state.bounds.layers_opacity_slider.get(),
                 SliderTarget::CropStraighten => state.bounds.crop_straighten_slider.get(),
+                SliderTarget::NavigatorZoom => state.bounds.nav_zoom_track.get(),
             }
         };
         let Some(bounds) = bounds else {
@@ -992,6 +1032,7 @@ impl App {
                 let value = ((fraction * 90.0 - 45.0) * 10.0).round() / 10.0;
                 self.set_crop_rotation(value, cx);
             }
+            SliderTarget::NavigatorZoom => self.set_zoom_from_x(x, cx),
         }
     }
 }
