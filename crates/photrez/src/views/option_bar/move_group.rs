@@ -120,12 +120,8 @@ pub(super) fn square_icon_button(
         .border_1()
         .border_color(color::BORDER)
         .bg(FIELD_40)
-        .child(
-            Icon::default()
-                .data(icon)
-                .size(px(ICON_MD))
-                .text_color(color::TEXT_DIM),
-        );
+        .text_color(color::TEXT_DIM)
+        .child(Icon::default().data(icon).size(px(ICON_MD)));
     if enabled {
         button = button
             .hover(|s| s.bg(color::FIELD).text_color(color::WHITE))

@@ -286,6 +286,7 @@ fn close_tab_button(doc_id: String, cx: &Context<crate::app::App>) -> impl IntoE
         .items_center()
         .justify_center()
         .rounded(px(CLOSE_RADIUS))
+        .text_color(color::TEXT_DIM)
         .hover(|s| s.text_color(color::TEXT))
         .on_click(
             cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
@@ -293,13 +294,7 @@ fn close_tab_button(doc_id: String, cx: &Context<crate::app::App>) -> impl IntoE
                 app.close_document_tab(&doc_id, cx);
             }),
         )
-        .child(
-            Icon::default()
-                .data(icons::X)
-                .size(px(CLOSE_ICON))
-                // This icon's tint is fixed before hover refinement.
-                .text_color(color::TEXT_DIM),
-        )
+        .child(Icon::default().data(icons::X).size(px(CLOSE_ICON)))
 }
 
 /// The 2px #F28E42 underline spans x=52..140 and y=81..82; the border at x=141 is #333333.
@@ -329,19 +324,14 @@ fn new_tab_button(cx: &Context<crate::app::App>) -> impl IntoElement {
         .aria_label(t("menus.items.newDocument"))
         .border_l_1()
         .border_color(color::BORDER)
+        .text_color(color::ICON)
         .hover(|s| s.text_color(color::TEXT))
         .on_click(cx.listener(
             |app, _: &gpui_kit::ClickEvent, _window, cx: &mut Context<crate::app::App>| {
                 app.open_new_document(cx);
             },
         ))
-        .child(
-            Icon::default()
-                .data(icons::PLUS)
-                .size(px(NEW_TAB_ICON))
-                // The tint is captured before hover refinement.
-                .text_color(color::ICON),
-        )
+        .child(Icon::default().data(icons::PLUS).size(px(NEW_TAB_ICON)))
 }
 
 fn tab_icon_button(id: &'static str) -> gpui_kit::Stateful<Div> {

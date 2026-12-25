@@ -13,7 +13,7 @@ pub(super) fn label(text: &str) -> Div {
         .child(text.to_string())
 }
 
-pub(super) fn header_row(title: &str, trailing: &str) -> Div {
+pub(super) fn header_row(title: &str, trailing: &str, open: bool) -> Div {
     h_flex()
         .h(px(HEADER_H))
         .w_full()
@@ -25,7 +25,11 @@ pub(super) fn header_row(title: &str, trailing: &str) -> Div {
                 .gap(px(6.0))
                 .child(
                     Icon::default()
-                        .data(icons::CHEVRON_DOWN)
+                        .data(if open {
+                            icons::CHEVRON_DOWN
+                        } else {
+                            icons::CHEVRON_RIGHT
+                        })
                         .size(px(10.0))
                         .text_color(color::TEXT_DIM),
                 )

@@ -98,11 +98,6 @@ pub(super) fn about_spec_values(gpu_healthy: bool) -> [&'static str; 4] {
     ]
 }
 
-// The two shipped catalogues' names for themselves, so the line reads the
-// same under either locale. Comma-separated rather than a middle dot: the
-// embedded face has no U+00B7, and the coverage gate reviews catalogue text,
-// not native literals.
-
 /// The link row's labels \u{2014} literals in the dialog,
 /// not catalogue keys.
 pub(super) const ABOUT_LINK_GITHUB: &str = "GitHub Repository"; // i18n-exempt: not in catalog

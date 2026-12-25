@@ -162,9 +162,7 @@ fn box_mode_list(highlighted: usize, cx: &gpui_kit::Context<crate::app::App>) ->
         .bg(color::PANEL)
         .py(px(4.0))
         .occlude()
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(6.), SHADOW_XS).blur_radius(px(18.)),
-        ])
+        .shadow(crate::components::ui::shadow_popover())
         .child(box_mode_row(
             "opt-box-mode-point",
             BOX_MODE,

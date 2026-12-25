@@ -285,7 +285,7 @@ pub(super) fn text_items(
             text_toggle_action(
                 "opt-italic",
                 div()
-                    .font_family("Georgia")
+                    .font_family(crate::components::ui::FONT_UI)
                     .italic()
                     .font_weight(FontWeight(700.))
                     .text_size(px(TEXT_MD))

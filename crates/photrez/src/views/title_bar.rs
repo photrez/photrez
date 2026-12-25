@@ -412,13 +412,8 @@ fn icon_button(
         .items_center()
         .justify_center()
         .rounded(px(title::RADIUS))
-        .child(
-            Icon::default()
-                .data(icon)
-                .size(px(title::ICON_16))
-                // Icon tint resolves before hover styles, so hover changes only the button background.
-                .text_color(color::ICON),
-        );
+        .text_color(color::ICON)
+        .child(Icon::default().data(icon).size(px(title::ICON_16)));
     if enabled {
         button = button
             .hover(|s| s.bg(color::WHITE_45).text_color(color::TEXT))

@@ -130,10 +130,7 @@ pub(super) fn more_dropdown_overflow(
             .border_color(color::FIELD_BORDER)
             .bg(color::PANEL)
             .occlude()
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(8.), hsla(0.0, 0.0, 0.0, 0.45)).blur_radius(px(20.)),
-                BoxShadow::new(px(0.), px(2.), hsla(0.0, 0.0, 0.0, 0.28)).blur_radius(px(6.)),
-            ])
+            .shadow(ui::shadow_popover())
             .child(panel_body);
         wrapper = wrapper.child(gpui_kit::deferred(SelectPanelSurface::new(
             panel,
@@ -194,8 +191,7 @@ pub(super) fn overflow_icon_button(
         .child(
             Icon::default()
                 .data(icons::with_stroke(icon, STROKE_ICON))
-                .size(px(ICON_LG))
-                .text_color(color::TEXT_DIM),
+                .size(px(ICON_LG)),
         );
     if enabled {
         button = button

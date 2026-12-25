@@ -60,7 +60,7 @@ pub(super) fn multi_layers_section(
                                 Icon::default()
                                     .data(icons::LAYERS)
                                     .size(px(16.0))
-                                    .text_color(color::ACCENT),
+                                    .text_color(color::ICON),
                             ),
                     )
                     .child(
@@ -271,15 +271,20 @@ fn multi_icon_button(
         .border_color(color::DIVIDER)
         .bg(color::FIELD);
     if enabled {
-        button = button.on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                let result = action(app, cx);
-                match result {
-                    Ok(()) => app.set_status_error(None, cx),
-                    Err(error) => app.set_status_error(Some(format!("Properties: {error}")), cx),
-                }
-            }),
-        );
+        button = button
+            .hover(|s| s.bg(color::FIELD_BORDER))
+            .active(|s| s.bg(color::PANEL))
+            .on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    let result = action(app, cx);
+                    match result {
+                        Ok(()) => app.set_status_error(None, cx),
+                        Err(error) => {
+                            app.set_status_error(Some(format!("Properties: {error}")), cx)
+                        }
+                    }
+                }),
+            );
     } else {
         button = button.opacity(0.4);
     }
@@ -316,15 +321,20 @@ fn multi_text_button(
         .font_weight(FontWeight(500.))
         .text_color(color::TEXT_DIM);
     if enabled {
-        button = button.on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
-                let result = action(app, cx);
-                match result {
-                    Ok(()) => app.set_status_error(None, cx),
-                    Err(error) => app.set_status_error(Some(format!("Properties: {error}")), cx),
-                }
-            }),
-        );
+        button = button
+            .hover(|s| s.bg(color::FIELD_BORDER))
+            .active(|s| s.bg(color::PANEL))
+            .on_click(
+                cx.listener(move |app, _: &gpui_kit::ClickEvent, _window, cx| {
+                    let result = action(app, cx);
+                    match result {
+                        Ok(()) => app.set_status_error(None, cx),
+                        Err(error) => {
+                            app.set_status_error(Some(format!("Properties: {error}")), cx)
+                        }
+                    }
+                }),
+            );
     } else {
         button = button.opacity(0.4);
     }

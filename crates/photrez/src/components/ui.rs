@@ -25,10 +25,13 @@ const ICON_SM: f32 = 12.0;
 const TEXT_XS: f32 = 10.0;
 const TEXT_SM: f32 = 11.0;
 
-/// The monospace face, Consolas, for numeric values.
-///
-/// Public so view modules read it instead of spelling the name themselves.
+/// Platform monospace face for numeric readouts (one family name per OS).
+#[cfg(target_os = "macos")]
+pub const FONT_MONO: &str = "Menlo"; // i18n-exempt: technical token
+#[cfg(target_os = "windows")]
 pub const FONT_MONO: &str = "Consolas"; // i18n-exempt: technical token
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const FONT_MONO: &str = "DejaVu Sans Mono"; // i18n-exempt: technical token
 
 /// Shared UI face. Keep view labels on this token to avoid mixed font families.
 pub const FONT_UI: &str = "Inter"; // i18n-exempt: technical token

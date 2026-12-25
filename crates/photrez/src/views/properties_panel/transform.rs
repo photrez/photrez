@@ -329,6 +329,9 @@ fn constrain_toggle(on: bool, cx: &Context<crate::app::App>) -> impl IntoElement
         .items_center()
         .justify_center()
         .flex_shrink_0()
+        .rounded(px(R3))
+        .hover(|s| s.bg(ui::HOVER_FILL))
+        .active(|s| s.bg(ui::PRESS_FILL))
         .aria_label("Constrain proportions") // i18n-exempt: hardcoded accessible name
         .on_click(cx.listener(|app, _: &gpui_kit::ClickEvent, _window, cx| {
             app.toggle_constrain_ratio(cx);
