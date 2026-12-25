@@ -10,7 +10,7 @@ use super::App;
 /// Every inline numeric field the app opens. A row whose id is absent here gets no focus
 /// handle, so Tab cannot reach it; adding a field means adding its id here as well.
 /// Traversal order comes from the view tree, not from this list.
-pub(crate) const NUM_FIELD_IDS: [&str; 32] = [
+pub(crate) const NUM_FIELD_IDS: [&str; 33] = [
     "opt-text-size",
     "opt-text-stroke-width",
     "opt-tolerance",
@@ -38,12 +38,24 @@ pub(crate) const NUM_FIELD_IDS: [&str; 32] = [
     "prop-text-size",
     "prop-text-line-height",
     "prop-text-letter-spacing",
+    "print-margins",
     "print-width",
     "print-height",
     "print-copies",
     "print-scale",
     "layers-opacity",
 ];
+
+const PRINT_PPI: f64 = 300.0;
+
+pub(crate) fn print_unit_to_mm(value: f64, unit: &str) -> f64 {
+    match unit {
+        "cm" => value * 10.0,
+        "in" => value * 25.4,
+        "px" => value * 25.4 / PRINT_PPI,
+        _ => value,
+    }
+}
 
 pub(crate) fn begin_crop_angle_field(
     app: &mut App,
@@ -64,6 +76,9 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let original = format!("{value}");
+        if id != "print-margins" {
+            self.print_margins_before_edit = None;
+        }
         self.state.update(cx, |state, _| {
             state.num_field = Some(NumFieldSession {
                 id,
@@ -106,6 +121,7 @@ impl App {
         }
         self.state.update(cx, |state, _| state.num_field = None);
         self.shape_radius_before_edit = None;
+        self.print_margins_before_edit = None;
         if id == "opt-crop-angle" || id == "layers-opacity" {
             self.apply_num_field_value(id, &buffer, cx);
         } else {
@@ -315,6 +331,35 @@ impl App {
         });
     }
 
+    pub(crate) fn begin_print_margins_field(
+        &mut self,
+        value: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.num_field_row_is_editing("print-margins", cx) {
+            if let Some(handle) = self.state.read(cx).num_field_focus_for("print-margins") {
+                window.focus(&handle, cx);
+            }
+            return;
+        }
+        self.print_margins_before_edit = Some(self.state.read(cx).print.margins_mm);
+        self.begin_num_field("print-margins", value, window, cx);
+    }
+
+    fn set_print_margins(&mut self, value: f64, cx: &mut Context<Self>) {
+        if !value.is_finite() || value < 0.0 {
+            return;
+        }
+        self.state.update(cx, |state, _| {
+            let paper = crate::app::selected_print_paper(&state.print);
+            let (page_w, page_h) = crate::app::oriented_paper_mm(&paper, state.print.landscape);
+            let max_mm = crate::app::max_print_margin_mm(page_w, page_h);
+            let mm = print_unit_to_mm(value, &state.print.unit);
+            state.print.margins_mm = mm.clamp(0.0, max_mm);
+        });
+    }
+
     pub(crate) fn cancel_num_field(&mut self, cx: &mut Context<Self>) {
         let Some((id, original)) = self
             .state
@@ -331,6 +376,18 @@ impl App {
             if let Some(next_default) = self.shape_radius_before_edit.take() {
                 self.state
                     .update(cx, |state, _| state.shape_radius = next_default);
+            }
+        } else if id == "print-margins" {
+            if let Some(previous_mm) = self.print_margins_before_edit.take() {
+                self.state.update(cx, |state, _| {
+                    let paper = crate::app::selected_print_paper(&state.print);
+                    let (page_w, page_h) =
+                        crate::app::oriented_paper_mm(&paper, state.print.landscape);
+                    let max_mm = crate::app::max_print_margin_mm(page_w, page_h);
+                    state.print.margins_mm = previous_mm.clamp(0.0, max_mm);
+                });
+            } else {
+                self.apply_num_field_value(id, &original, cx);
             }
         } else if id != "opt-crop-angle" && id != "layers-opacity" {
             // These two apply only on commit, so cancelling has nothing to restore.
@@ -438,6 +495,10 @@ impl App {
                     .update(cx, |state, _| state.print.copies = copies);
                 Ok(())
             }
+            "print-margins" => {
+                self.set_print_margins(value, cx);
+                Ok(())
+            }
             "print-width" => {
                 self.set_print_size(true, value, cx);
                 Ok(())
@@ -513,7 +574,9 @@ fn num_field_error_prefix(id: &str) -> &'static str {
         "num-x" | "num-y" | "num-r" | "prop-x" | "prop-y" | "prop-w" | "prop-h" | "prop-r" => {
             "Transform"
         }
-        "print-width" | "print-height" | "print-copies" | "print-scale" => "Print",
+        "print-margins" | "print-width" | "print-height" | "print-copies" | "print-scale" => {
+            "Print"
+        }
         _ => "Field",
     }
 }

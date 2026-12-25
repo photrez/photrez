@@ -286,11 +286,17 @@ where
         .aria_label(label.to_string())
         .hover(|style| style.border_color(color::TEXT_DIM))
         .on_click(
-            cx.listener(move |app, _: &gpui_kit::ClickEvent, window, cx| {
+            cx.listener(move |app, event: &gpui_kit::ClickEvent, window, cx| {
                 cx.stop_propagation();
+                if event.is_keyboard() {
+                    return;
+                }
                 begin(app, window, cx);
             }),
         )
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .child(div().flex_1().child(text));
     match focus {
         Some(handle) => ui::tabbable_focus(box_, &handle)
@@ -334,7 +340,7 @@ pub(super) fn paper_name_label(name: &str, width_mm: f64, height_mm: f64) -> Str
 /// What the selected printer's driver answered about its paper sizes.
 pub(super) enum PaperSizes {
     /// The driver listed at least one size.
-    Listed(Vec<(String, f64, f64)>),
+    Listed(Vec<crate::services::print::PaperSize>),
     /// The driver answered and listed none, which is the one case that lets the
     /// dialog say the chosen paper is not on this printer.
     Empty,
@@ -348,7 +354,7 @@ pub(super) enum PaperSizes {
 /// Reads the two stored answers into one. A recorded reason wins over the list,
 /// because a failure leaves the list unknown rather than empty.
 pub(super) fn paper_sizes_reported(
-    papers: Option<&Vec<(String, f64, f64)>>,
+    papers: Option<&Vec<crate::services::print::PaperSize>>,
     error: Option<&str>,
 ) -> PaperSizes {
     match (papers, error) {
@@ -359,9 +365,14 @@ pub(super) fn paper_sizes_reported(
     }
 }
 
-/// The Paper Size field's own text. The old "not listed on this printer" tail
-/// stays, but only where the driver reported an empty list.
+/// Uses the driver list when present; falls back to `PRINT_PAPERS` otherwise.
 pub(super) fn paper_label(index: usize, sizes: &PaperSizes) -> String {
+    if let PaperSizes::Listed(entries) = sizes
+        && !entries.is_empty()
+    {
+        let paper = &entries[index.min(entries.len() - 1)];
+        return paper_name_label(&paper.name, paper.width_mm, paper.height_mm);
+    }
     use crate::app::PRINT_PAPERS;
     let (name, _, w, h) = PRINT_PAPERS[index.min(PRINT_PAPERS.len() - 1)];
     let listed = match sizes {
@@ -408,7 +419,12 @@ mod tests {
     fn the_paper_label_claims_only_what_the_driver_answered() {
         let listed = paper_label(
             0,
-            &PaperSizes::Listed(vec![("A4".to_string(), 210.0, 297.0)]),
+            &PaperSizes::Listed(vec![crate::services::print::PaperSize {
+                name: "A4".to_string(),
+                index: 9,
+                width_mm: 210.0,
+                height_mm: 297.0,
+            }]),
         );
         assert!(
             !listed.contains("not listed"),
@@ -435,7 +451,7 @@ mod tests {
     /// "this printer has no paper".
     #[test]
     fn a_recorded_reason_outranks_the_stored_list() {
-        let empty: Vec<(String, f64, f64)> = Vec::new();
+        let empty: Vec<crate::services::print::PaperSize> = Vec::new();
         assert!(matches!(
             paper_sizes_reported(Some(&empty), Some("spooler busy")),
             PaperSizes::Failed(_)
@@ -461,5 +477,32 @@ mod tests {
             paper_name_label("Letter", 216.0, 279.0),
             "Letter (216 \u{00d7} 279 mm)"
         );
+    }
+
+    #[test]
+    fn paper_label_uses_driver_entry_when_listed() {
+        let label = paper_label(
+            0,
+            &PaperSizes::Listed(vec![crate::services::print::PaperSize {
+                name: "Index Card".to_string(),
+                index: 120,
+                width_mm: 100.0,
+                height_mm: 150.0,
+            }]),
+        );
+        assert_eq!(label, "Index Card (100 \u{00d7} 150 mm)");
+    }
+
+    #[test]
+    fn print_unit_to_mm_is_exact_inverse_of_to_unit() {
+        for unit in ["mm", "cm", "in", "px"] {
+            let mm = 17.5;
+            let round_trip =
+                crate::app::num_field::print_unit_to_mm(super::to_unit(mm, unit), unit);
+            assert!(
+                (round_trip - mm).abs() < 1e-9,
+                "round-trip mismatch for unit {unit}: {round_trip}"
+            );
+        }
     }
 }

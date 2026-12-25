@@ -346,6 +346,16 @@ impl App {
     }
 
     pub(crate) fn choose_select(&mut self, id: &'static str, index: usize, cx: &mut Context<Self>) {
+        if matches!(id, "print-unit" | "print-paper" | "print-printer")
+            && self
+                .state
+                .read(cx)
+                .num_field
+                .as_ref()
+                .is_some_and(|field| field.id.starts_with("print-"))
+        {
+            self.commit_num_field(cx);
+        }
         // The setter owns both fill fields, so keep the requested mode local
         // until its last-paint guard accepts the change.
         let fill_mode = (id == "opt-fill-mode").then_some(match index {
@@ -381,7 +391,16 @@ impl App {
                     }
                 }
                 "print-paper" => {
-                    state.print.paper = index;
+                    let papers = crate::app::active_print_papers(&state.print);
+                    state.print.paper = index.min(papers.len().saturating_sub(1));
+                    let (page_w, page_h) = crate::app::oriented_paper_mm(
+                        &papers[state.print.paper],
+                        state.print.landscape,
+                    );
+                    state.print.margins_mm = state
+                        .print
+                        .margins_mm
+                        .clamp(0.0, crate::app::max_print_margin_mm(page_w, page_h));
                     state.print.paper_open = false;
                 }
                 "print-printer" => {

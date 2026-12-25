@@ -95,7 +95,9 @@ mod viewport;
 mod viewport_cache;
 
 pub(crate) use canvas_input::{FillBackgroundAction, FillForegroundAction};
-pub(crate) use commands::PRINT_PAPERS;
+pub(crate) use commands::{
+    PRINT_PAPERS, active_print_papers, max_print_margin_mm, oriented_paper_mm, selected_print_paper,
+};
 pub(crate) use history::{RedoDocument, UndoDocument};
 pub(crate) use layers::{
     BLEND_MODES, DuplicateLayerAction, FlattenDocumentAction, MergeLayerDownAction, NewLayerAction,
@@ -488,6 +490,7 @@ pub struct App {
     slider_dragging: bool,
     /// The next-shape radius default before the open radius edit.
     shape_radius_before_edit: Option<f64>,
+    print_margins_before_edit: Option<f64>,
     /// The drag targets layer opacity. A live write only supersedes this
     /// property; a pending brightness drag must still commit on release.
     slider_drag_opacity: bool,

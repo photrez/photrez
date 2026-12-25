@@ -414,11 +414,8 @@ pub struct PrintState {
     pub paper_open: bool,
     pub unit_open: bool,
     pub printer_open: bool,
-    /// Each paper size the selected printer's driver reports, as its name with
-    /// its millimetre width and height. `None` means no enumeration has run,
-    /// which on macOS and Linux is also the permanent answer, so the dialog
-    /// makes no listing claim from it.
-    pub papers: Option<Vec<(String, f64, f64)>>,
+    /// Driver-reported paper sizes; `None` means no enumeration has run.
+    pub papers: Option<Vec<crate::services::print::PaperSize>>,
     /// Why the driver refused to list its paper sizes. The dialog prints the
     /// reason instead of showing an empty list, as the printer row does.
     pub papers_error: Option<String>,

@@ -564,34 +564,29 @@ fn set_driver_papers(
     window: &mut gpui_kit::Window,
     content: &Entity<App>,
     cx: &mut gpui_kit::App,
-    papers: Option<Vec<(String, f64, f64)>>,
+    papers: Option<Vec<crate::services::print::PaperSize>>,
     error: Option<String>,
 ) {
     content.update(cx, |app, cx| {
         app.state_for_test().update(cx, |state, _| {
-            state.print.papers = papers;
-            state.print.papers_error = error;
+            crate::app::commands::apply_print_papers(&mut state.print, papers, error);
         });
     });
     window.render_frame(cx);
 }
 
-/// The Paper Size row answers from the driver's own list: a populated list is
-/// shown, an empty list claims nothing extra, and a failure says why instead of
-/// rendering an empty list silently.
+/// Driver papers populate the picker directly; empty and failed keep fallback notices.
 #[gpui_kit::test]
 fn the_paper_row_reports_what_the_driver_lists(cx: &mut gpui_kit::TestAppContext) {
+    use crate::services::print::PaperSize;
+
     let directory = TestDirectory::new();
     let (window, content, _source) = mount_fixture_app(cx, &directory);
     cx.update_window(window.into(), |_, window, cx| {
         open_print_dialog(&content, window, cx);
-        // The driver's answer sits inside the open Paper list, so the inspector
-        // keeps its fixed height when a printer names many sizes.
         window.click("print-paper", cx);
         window.render_frame(cx);
 
-        // Nothing asked: the row says it has no list rather than claiming the
-        // chosen paper is missing.
         set_driver_papers(window, &content, cx, None, None);
         assert!(
             window.try_find("print-paper-unknown").is_some(),
@@ -605,20 +600,38 @@ fn the_paper_row_reports_what_the_driver_lists(cx: &mut gpui_kit::TestAppContext
             &content,
             cx,
             Some(vec![
-                ("A4 (210 x 297 mm)".to_string(), 210.0, 297.0),
-                ("Letter".to_string(), 216.0, 279.0),
+                PaperSize {
+                    name: "A4 (210 x 297 mm)".to_string(),
+                    index: 9,
+                    width_mm: 210.0,
+                    height_mm: 297.0,
+                },
+                PaperSize {
+                    name: "Letter".to_string(),
+                    index: 1,
+                    width_mm: 215.9,
+                    height_mm: 279.4,
+                },
             ]),
             None,
         );
         assert!(
-            window.try_find("print-paper-reported").is_some(),
-            "the driver's own sizes are listed"
+            window.try_find("print-paper-option-0").is_some()
+                && window.try_find("print-paper-option-1").is_some()
+                && window.try_find("print-paper-option-2").is_none(),
+            "driver papers populate the selectable options directly"
+        );
+        assert!(
+            window.try_find("print-paper-reported").is_none(),
+            "selectable driver papers drop the redundant read-only footer"
         );
         assert!(window.try_find("print-paper-unknown").is_none());
 
-        // The driver answered with nothing: that is the one case that earns the
-        // "not listed on this printer" tail, so no extra row appears.
         set_driver_papers(window, &content, cx, Some(Vec::new()), None);
+        assert!(
+            window.try_find("print-paper-option-3").is_some(),
+            "empty driver list falls back to built-in PRINT_PAPERS"
+        );
         assert!(window.try_find("print-paper-reported").is_none());
         assert!(window.try_find("print-paper-unknown").is_none());
 
@@ -812,6 +825,398 @@ fn cancelling_the_scale_edit_keeps_scale_to_fit(cx: &mut gpui_kit::TestAppContex
                 .print
                 .scale_to_fit,
             "cancel must not turn Scale to Fit off"
+        );
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn print_margins_field_edits_and_reverts(cx: &mut gpui_kit::TestAppContext) {
+    use std::sync::{Arc, Mutex};
+
+    struct MarginRecorder(Mutex<Vec<[f64; 4]>>);
+    impl crate::services::print::PrintDispatch for MarginRecorder {
+        fn print(
+            &self,
+            request: &crate::services::print::PrintRequest<'_>,
+            _cancellation: &crate::services::print::PrintCancellation,
+        ) -> Result<(), crate::services::print::PrintError> {
+            self.0.lock().unwrap().push(request.settings.margins_mm());
+            Ok(())
+        }
+    }
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let recorder = Arc::new(MarginRecorder(Mutex::new(Vec::new())));
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, _| {
+            app.set_print_backend_for_test(
+                Arc::clone(&recorder) as Arc<dyn crate::services::print::PrintDispatch>
+            );
+        });
+        open_print_dialog(&content, window, cx);
+        set_driver_papers(window, &content, cx, None, None);
+        let initial_doc_frame = row_frame(window, "print-preview-doc");
+
+        assert!(
+            window.try_find("print-margins").is_some(),
+            "Margins row must expose an editable numeric field"
+        );
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        for key in ["2", "0"] {
+            window.press(key, cx);
+        }
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let margins_mm = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        assert!(
+            (margins_mm - 20.0).abs() < 1e-6,
+            "typing 20 mm sets margins_mm to 20.0, got {margins_mm}"
+        );
+        let shrunk_doc_frame = row_frame(window, "print-preview-doc");
+        assert!(
+            shrunk_doc_frame[2] < initial_doc_frame[2],
+            "larger margins must shrink the preview document rect: {initial_doc_frame:?} -> {shrunk_doc_frame:?}"
+        );
+
+        // Switching units preserves physical mm and converts typed values back to mm.
+        for (unit_option, expected_preserved, keys, expected_mm) in [
+            ("print-unit-option-1", 20.0, vec!["1", ".", "5"], 15.0),
+            ("print-unit-option-2", 15.0, vec!["1"], 25.4),
+            ("print-unit-option-3", 25.4, vec!["3", "0", "0"], 25.4),
+        ] {
+            window.click("print-unit", cx);
+            window.render_frame(cx);
+            window.click(unit_option, cx);
+            window.render_frame(cx);
+            let preserved = content.read(cx).state_for_test().read(cx).print.margins_mm;
+            assert!(
+                (preserved - expected_preserved).abs() < 1e-6,
+                "unit switch must preserve physical mm ({expected_preserved}), got {preserved}"
+            );
+            window.click("print-margins", cx);
+            window.render_frame(cx);
+            for key in keys {
+                window.press(key, cx);
+            }
+            window.press("enter", cx);
+            window.render_frame(cx);
+            let updated = content.read(cx).state_for_test().read(cx).print.margins_mm;
+            assert!(
+                (updated - expected_mm).abs() < 1e-6,
+                "expected {expected_mm} mm after edit, got {updated}"
+            );
+        }
+
+        // Switch back to mm and verify clamp (< half paper short edge) and negative rejection.
+        window.click("print-unit", cx);
+        window.render_frame(cx);
+        window.click("print-unit-option-0", cx);
+        window.render_frame(cx);
+
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        for key in ["5", "0", "0"] {
+            window.press(key, cx);
+        }
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let clamped = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        assert!(
+            clamped > 0.0 && clamped * 2.0 < 210.0,
+            "margin must clamp below half of A4 short edge (210 mm), got {clamped}"
+        );
+
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        for key in ["-", "5"] {
+            window.press(key, cx);
+        }
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            num_session(&content, cx).is_none(),
+            "Enter after -5 must close num_field, got {:?}",
+            num_session(&content, cx)
+        );
+        let after_negative = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        assert!(
+            (after_negative - clamped).abs() < 1e-6,
+            "negative margin input must be rejected, got {after_negative}"
+        );
+
+        // Escape restores the exact physical mm even when displayed in inches.
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.print.margins_mm = 12.34;
+                state.print.unit = "in".to_string();
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        let opened_for_escape = num_session(&content, cx);
+        window.press("2", cx);
+        window.render_frame(cx);
+        let after_two = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let reverted = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        assert!(
+            (reverted - 12.34).abs() < 1e-6,
+            "Escape must restore exact margins_mm (12.34), got {reverted} (opened={opened_for_escape:?}, after_two={after_two})"
+        );
+
+        window.click("print-confirm", cx);
+        window.render_frame(cx);
+        let recorded = recorder.0.lock().unwrap();
+        assert_eq!(recorded.as_slice(), &[[12.34; 4]]);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn selecting_driver_paper_updates_print_settings(cx: &mut gpui_kit::TestAppContext) {
+    use crate::services::print::PaperSize;
+    use std::sync::{Arc, Mutex};
+
+    struct PaperRecorder(Mutex<Vec<(i16, (f64, f64))>>);
+    impl crate::services::print::PrintDispatch for PaperRecorder {
+        fn print(
+            &self,
+            request: &crate::services::print::PrintRequest<'_>,
+            _cancellation: &crate::services::print::PrintCancellation,
+        ) -> Result<(), crate::services::print::PrintError> {
+            self.0.lock().unwrap().push((
+                request.settings.paper_index(),
+                request.settings.oriented_dimensions(),
+            ));
+            Ok(())
+        }
+    }
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    let recorder = Arc::new(PaperRecorder(Mutex::new(Vec::new())));
+    cx.update_window(window.into(), |_, window, cx| {
+        content.update(cx, |app, _| {
+            app.set_print_backend_for_test(
+                Arc::clone(&recorder) as Arc<dyn crate::services::print::PrintDispatch>
+            );
+        });
+        open_print_dialog(&content, window, cx);
+        set_driver_papers(
+            window,
+            &content,
+            cx,
+            Some(vec![
+                PaperSize {
+                    name: "Index Card".to_string(),
+                    index: 120,
+                    width_mm: 100.0,
+                    height_mm: 150.0,
+                },
+                PaperSize {
+                    name: "Narrow Banner".to_string(),
+                    index: 256,
+                    width_mm: 120.0,
+                    height_mm: 300.0,
+                },
+            ]),
+            None,
+        );
+        let first_page = row_frame(window, "print-preview-page");
+        window.click("print-paper", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("print-paper-reported").is_none(),
+            "driver papers are selectable options, not a redundant read-only footer"
+        );
+        window.click("print-paper-option-1", cx);
+        window.render_frame(cx);
+        let second_page = row_frame(window, "print-preview-page");
+        let second_aspect = second_page[2] / second_page[3];
+        assert!(
+            (second_aspect - 120.0 / 300.0).abs() < 0.02,
+            "preview page aspect must follow selected driver paper (0.4), got {second_aspect} (before: {first_page:?}, after: {second_page:?})"
+        );
+        window.click("print-confirm", cx);
+        window.render_frame(cx);
+        let recorded = recorder.0.lock().unwrap();
+        assert_eq!(recorded.as_slice(), &[(256, (120.0, 300.0))]);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn printer_switch_clamps_and_rematches_paper_index(cx: &mut gpui_kit::TestAppContext) {
+    use crate::services::print::PaperSize;
+
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_print_dialog(&content, window, cx);
+        let five_papers: Vec<PaperSize> = (0..5)
+            .map(|i| PaperSize {
+                name: format!("Custom {i}"),
+                index: 100 + i as i16,
+                width_mm: 100.0 + i as f64 * 10.0,
+                height_mm: 200.0,
+            })
+            .collect();
+        set_driver_papers(window, &content, cx, Some(five_papers), None);
+        window.click("print-paper", cx);
+        window.render_frame(cx);
+        window.click("print-paper-option-4", cx);
+        window.render_frame(cx);
+        assert_eq!(content.read(cx).state_for_test().read(cx).print.paper, 4);
+
+        // Switching to a smaller printer list with no matching name or A4 clamps to 0.
+        set_driver_papers(
+            window,
+            &content,
+            cx,
+            Some(vec![
+                PaperSize {
+                    name: "Photo 4x6".to_string(),
+                    index: 70,
+                    width_mm: 101.6,
+                    height_mm: 152.4,
+                },
+                PaperSize {
+                    name: "Letter".to_string(),
+                    index: 1,
+                    width_mm: 215.9,
+                    height_mm: 279.4,
+                },
+            ]),
+            None,
+        );
+        assert_eq!(content.read(cx).state_for_test().read(cx).print.paper, 0);
+
+        // Switching to a list containing A4 (DMPAPER_A4 = 9) selects A4 when prior is absent.
+        set_driver_papers(
+            window,
+            &content,
+            cx,
+            Some(vec![
+                PaperSize {
+                    name: "B5".to_string(),
+                    index: 13,
+                    width_mm: 182.0,
+                    height_mm: 257.0,
+                },
+                PaperSize {
+                    name: "A4 (210 x 297 mm)".to_string(),
+                    index: 9,
+                    width_mm: 210.0,
+                    height_mm: 297.0,
+                },
+            ]),
+            None,
+        );
+        assert_eq!(content.read(cx).state_for_test().read(cx).print.paper, 1);
+
+        // Re-matching the prior selected name wins over position.
+        set_driver_papers(
+            window,
+            &content,
+            cx,
+            Some(vec![PaperSize {
+                name: "A4 (210 x 297 mm)".to_string(),
+                index: 9,
+                width_mm: 210.0,
+                height_mm: 297.0,
+            }]),
+            None,
+        );
+        assert_eq!(content.read(cx).state_for_test().read(cx).print.paper, 0);
+    })
+    .expect("test window remains open");
+}
+
+#[gpui_kit::test]
+fn print_margins_reclick_unit_and_paper_switch_stay_consistent(cx: &mut gpui_kit::TestAppContext) {
+    let directory = TestDirectory::new();
+    let (window, content, _source) = mount_fixture_app(cx, &directory);
+    cx.update_window(window.into(), |_, window, cx| {
+        open_print_dialog(&content, window, cx);
+        set_driver_papers(window, &content, cx, None, None);
+
+        // Re-clicking an active margin edit keeps the original pre-edit snapshot for Escape.
+        content.update(cx, |app, cx| {
+            app.state_for_test().update(cx, |state, _| {
+                state.print.margins_mm = 12.34;
+                state.print.unit = "mm".to_string();
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        for key in ["2", "0"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let reverted = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        assert!(
+            (reverted - 12.34).abs() < 1e-6,
+            "re-clicking active margin field must keep original snapshot (12.34), got {reverted}"
+        );
+
+        // Switching print-unit while editing print-margins commits the edit first.
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        for key in ["2", "0"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        window.click("print-unit", cx);
+        window.render_frame(cx);
+        window.click("print-unit-option-2", cx);
+        window.render_frame(cx);
+        assert!(
+            num_session(&content, cx).is_none(),
+            "changing unit must finish the open margin edit"
+        );
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        let after_unit = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        assert!(
+            (after_unit - 20.0).abs() < 1e-6,
+            "Backspace after unit switch must not reinterpret old mm buffer as inches: {after_unit}"
+        );
+
+        // Switching to a narrower paper (A5) while editing a large A4 margin finishes & clamps it.
+        window.click("print-unit", cx);
+        window.render_frame(cx);
+        window.click("print-unit-option-0", cx);
+        window.render_frame(cx);
+        window.click("print-margins", cx);
+        window.render_frame(cx);
+        for key in ["1", "0", "0"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        window.click("print-paper", cx);
+        window.render_frame(cx);
+        window.click("print-paper-option-3", cx);
+        window.render_frame(cx);
+        assert!(
+            num_session(&content, cx).is_none(),
+            "changing paper must finish the open margin edit"
+        );
+        let clamped_a5 = content.read(cx).state_for_test().read(cx).print.margins_mm;
+        assert!(
+            clamped_a5 > 0.0 && clamped_a5 * 2.0 < 148.0,
+            "switching to A5 must clamp margin below half of 148 mm, got {clamped_a5}"
         );
     })
     .expect("test window remains open");

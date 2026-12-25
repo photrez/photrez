@@ -16,17 +16,111 @@ use crate::display::canvas_bridge::CanvasImage;
 use crate::services::document::LoadedDocument;
 use crate::services::error::ServiceError;
 use crate::services::image_files::{self, ImageFormat};
-use crate::services::print::{PrintCancellation, PrintError, PrintRequest, PrintSettings};
+use crate::services::print::{
+    DMPAPER_USER, MAX_CUSTOM_PAPER_MM, PaperSize, PrintCancellation, PrintError, PrintRequest,
+    PrintSettings,
+};
 use photrez_core::document::content::LayerType;
 
-/// Paper presets: (name, driver index, width mm, height mm). The index matches
-/// Windows DMPAPER values; selecting a printer's own list is still open.
+/// Fallback paper presets: (name, Windows DMPAPER index, width mm, height mm).
 pub(crate) const PRINT_PAPERS: &[(&str, i16, f64, f64)] = &[
     ("A4", 9, 210.0, 297.0),
     ("Letter", 1, 215.9, 279.4),
     ("Legal", 5, 215.9, 355.6),
     ("A5", 11, 148.0, 210.0),
 ];
+
+const DMPAPER_A4: i16 = 9;
+const MIN_PRINTABLE_SPAN_MM: f64 = 1.0;
+
+pub(crate) fn active_print_papers(print: &crate::state::PrintState) -> Vec<PaperSize> {
+    if print.papers_error.is_none()
+        && let Some(list) = &print.papers
+        && !list.is_empty()
+    {
+        return list.clone();
+    }
+    PRINT_PAPERS
+        .iter()
+        .map(|&(name, index, width_mm, height_mm)| PaperSize {
+            name: name.to_string(),
+            index,
+            width_mm,
+            height_mm,
+        })
+        .collect()
+}
+
+pub(crate) fn selected_print_paper(print: &crate::state::PrintState) -> PaperSize {
+    let mut papers = active_print_papers(print);
+    let idx = print.paper.min(papers.len() - 1);
+    papers.swap_remove(idx)
+}
+
+pub(crate) fn oriented_paper_mm(paper: &PaperSize, landscape: bool) -> (f64, f64) {
+    let (short_mm, long_mm) = if paper.width_mm > paper.height_mm {
+        (paper.height_mm, paper.width_mm)
+    } else {
+        (paper.width_mm, paper.height_mm)
+    };
+    if landscape {
+        (long_mm, short_mm)
+    } else {
+        (short_mm, long_mm)
+    }
+}
+
+pub(crate) fn max_print_margin_mm(page_width_mm: f64, page_height_mm: f64) -> f64 {
+    ((page_width_mm.min(page_height_mm) - MIN_PRINTABLE_SPAN_MM) / 2.0).max(0.0)
+}
+
+pub(crate) fn resolve_paper_index(prior_name: Option<&str>, papers: &[PaperSize]) -> usize {
+    if let Some(prior) = prior_name
+        && let Some(idx) = papers
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(prior))
+    {
+        return idx;
+    }
+    if let Some(idx) = papers
+        .iter()
+        .position(|p| p.name.eq_ignore_ascii_case("A4") || p.index == DMPAPER_A4)
+    {
+        return idx;
+    }
+    0
+}
+
+pub(crate) fn apply_print_papers(
+    print: &mut crate::state::PrintState,
+    papers: Option<Vec<PaperSize>>,
+    error: Option<String>,
+) {
+    let prior_name = selected_print_paper(print).name;
+    let valid_papers = papers.map(|list| {
+        list.into_iter()
+            .filter(|size| {
+                let valid_dims = size.width_mm.is_finite()
+                    && size.height_mm.is_finite()
+                    && size.width_mm > 0.0
+                    && size.height_mm > 0.0;
+                let within_custom_limit = size.index != DMPAPER_USER
+                    || (size.width_mm <= MAX_CUSTOM_PAPER_MM
+                        && size.height_mm <= MAX_CUSTOM_PAPER_MM);
+                valid_dims && within_custom_limit
+            })
+            .collect()
+    });
+    print.papers = valid_papers;
+    print.papers_error = error;
+    let next_papers = active_print_papers(print);
+    print.paper = resolve_paper_index(Some(&prior_name), &next_papers);
+    let selected = &next_papers[print.paper];
+    let (page_w, page_h) = oriented_paper_mm(selected, print.landscape);
+    print.margins_mm = print
+        .margins_mm
+        .clamp(0.0, max_print_margin_mm(page_w, page_h));
+}
 use crate::services::save_stream::SaveStream;
 use crate::state::DialogId;
 
@@ -908,15 +1002,7 @@ impl App {
             match printer {
                 Some(printer) => {
                     match crate::services::print::PrintService::default().paper_sizes(&printer) {
-                        Ok(sizes) => (
-                            Some(
-                                sizes
-                                    .into_iter()
-                                    .map(|size| (size.name, size.width_mm, size.height_mm))
-                                    .collect(),
-                            ),
-                            None,
-                        ),
+                        Ok(sizes) => (Some(sizes), None),
                         Err(error) => (None, Some(error.to_string())),
                     }
                 }
@@ -925,9 +1011,17 @@ impl App {
         };
         #[cfg(not(windows))]
         let (papers, reason) = (None, None);
+        if self
+            .state
+            .read(cx)
+            .num_field
+            .as_ref()
+            .is_some_and(|field| field.id.starts_with("print-"))
+        {
+            self.commit_num_field(cx);
+        }
         self.state.update(cx, |state, _| {
-            state.print.papers = papers;
-            state.print.papers_error = reason;
+            apply_print_papers(&mut state.print, papers, reason);
         });
         cx.notify();
     }
@@ -942,8 +1036,7 @@ impl App {
         self.maybe_show_pending_bridge_consent(cx);
         let settings = {
             let state = self.state.read(cx);
-            let (_, index, width_mm, height_mm) =
-                PRINT_PAPERS[state.print.paper.min(PRINT_PAPERS.len() - 1)];
+            let paper = selected_print_paper(&state.print);
             let mut settings = PrintSettings::default();
             settings.set_copies(state.print.copies.max(1));
             settings.set_orientation(if state.print.landscape {
@@ -951,7 +1044,7 @@ impl App {
             } else {
                 crate::services::print::Orientation::Portrait
             });
-            settings.set_paper(index, width_mm, height_mm);
+            settings.set_paper(paper.index, paper.width_mm, paper.height_mm);
             settings.set_selected_printer(state.print.printers.get(state.print.printer).cloned());
             settings.set_layout(
                 state.print.margins_mm,
@@ -1895,5 +1988,58 @@ mod tests {
             });
         })
         .expect("test window remains open");
+    }
+
+    #[test]
+    fn paper_resolver_prefers_driver_list_and_falls_back_on_error_or_empty() {
+        let mut print = crate::state::PrintState::default();
+        assert_eq!(active_print_papers(&print).len(), PRINT_PAPERS.len());
+
+        let custom = PaperSize {
+            name: "Envelope".to_string(),
+            index: 20,
+            width_mm: 110.0,
+            height_mm: 220.0,
+        };
+        apply_print_papers(&mut print, Some(vec![custom.clone()]), None);
+        assert_eq!(selected_print_paper(&print), custom);
+
+        // Error outranks a stored list and falls back to PRINT_PAPERS.
+        print.papers_error = Some("spooler busy".to_string());
+        assert_eq!(active_print_papers(&print).len(), PRINT_PAPERS.len());
+        assert_eq!(selected_print_paper(&print).name, "A4");
+
+        // Non-positive and oversized custom driver papers are filtered out; empty falls back.
+        apply_print_papers(
+            &mut print,
+            Some(vec![
+                PaperSize {
+                    name: "Zero".to_string(),
+                    index: DMPAPER_USER,
+                    width_mm: 0.0,
+                    height_mm: 200.0,
+                },
+                PaperSize {
+                    name: "Oversized Custom".to_string(),
+                    index: DMPAPER_USER,
+                    width_mm: 210.0,
+                    height_mm: 4000.0,
+                },
+            ]),
+            None,
+        );
+        assert!(print.papers.as_ref().is_some_and(Vec::is_empty));
+        assert_eq!(selected_print_paper(&print).name, "A4");
+    }
+
+    #[test]
+    fn max_print_margin_always_passes_print_settings_validation() {
+        let mut settings = PrintSettings::default();
+        settings.set_paper(11, 148.0, 210.0);
+        let (page_w, page_h) = settings.oriented_dimensions();
+        let max_margin = max_print_margin_mm(page_w, page_h);
+        settings.set_layout(max_margin, true, true, 100);
+        assert!(max_margin * 2.0 < page_w.min(page_h));
+        assert!(settings.validate_for_test().is_ok());
     }
 }
