@@ -319,44 +319,113 @@ fn tile_patch_bounds(
     bounds
 }
 
-fn crop_preview_pixels(
-    content: &PtzDocumentContent,
-    input: &ProjectionInput,
-    viewport: (f32, f32),
-    window_scale: f32,
-    camera: Camera,
-    crop: impl Into<CropPreviewTransform>,
-) -> Option<(u32, u32, Vec<u8>)> {
-    let CropPreviewTransform {
-        frame,
-        offset,
-        rotation,
-    } = crop.into();
-    if !window_scale.is_finite() || window_scale <= 0.0 {
-        return None;
-    }
-    let scale = f64::from(window_scale);
-    let logical_width = f64::from(viewport.0);
-    let logical_height = f64::from(viewport.1);
-    let (width, height) = (
-        viewport_edge((logical_width * scale) as f32)?,
-        viewport_edge((logical_height * scale) as f32)?,
-    );
-    let zoom = f64::from(camera.zoom);
-    if !zoom.is_finite()
-        || zoom <= 0.0
-        || frame.is_some_and(|frame| {
-            !frame.into_iter().all(f64::is_finite) || frame[2] <= 0.0 || frame[3] <= 0.0
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CropPreviewSourcePlan {
+    effective_scale: f64,
+    scaled_width: f64,
+    scaled_height: f64,
+    scale_x: f64,
+    scale_y: f64,
+    region: photrez_core::render::compositor::CompositeRegion,
+}
+
+#[derive(Clone, Copy)]
+struct CropPreviewPivot {
+    screen_x: f64,
+    screen_y: f64,
+    document_x: f64,
+    document_y: f64,
+}
+
+#[derive(Clone, Copy)]
+struct CropPreviewMapper {
+    camera_x: f64,
+    camera_y: f64,
+    zoom: f64,
+    offset: (f64, f64),
+    pivot: Option<CropPreviewPivot>,
+    sin: f64,
+    cos: f64,
+}
+
+impl CropPreviewMapper {
+    fn new(camera: Camera, crop: CropPreviewTransform) -> Option<Self> {
+        let CropPreviewTransform {
+            frame,
+            offset,
+            rotation,
+        } = crop;
+        let zoom = f64::from(camera.zoom);
+        if !zoom.is_finite()
+            || zoom <= 0.0
+            || frame.is_some_and(|frame| {
+                !frame.into_iter().all(f64::is_finite) || frame[2] <= 0.0 || frame[3] <= 0.0
+            })
+            || !offset.0.is_finite()
+            || !offset.1.is_finite()
+            || !rotation.is_finite()
+        {
+            return None;
+        }
+        let camera_x = f64::from(camera.x);
+        let camera_y = f64::from(camera.y);
+        let round_screen = |coordinate: f64| (coordinate + 0.5).floor();
+        let rotation = if frame.is_some() { rotation } else { 0.0 };
+        let pivot = frame.map(|[frame_x, frame_y, frame_width, frame_height]| {
+            let frame_screen = (
+                round_screen(frame_x * zoom + camera_x),
+                round_screen(frame_y * zoom + camera_y),
+                round_screen(frame_width * zoom),
+                round_screen(frame_height * zoom),
+            );
+            let screen_x = frame_screen.0 + frame_screen.2 / 2.0;
+            let screen_y = frame_screen.1 + frame_screen.3 / 2.0;
+            let document_x = (screen_x - camera_x - offset.0) / zoom;
+            let document_y = (screen_y - camera_y - offset.1) / zoom;
+            CropPreviewPivot {
+                screen_x,
+                screen_y,
+                document_x,
+                document_y,
+            }
+        });
+        let (sin, cos) = rotation.to_radians().sin_cos();
+        Some(Self {
+            camera_x,
+            camera_y,
+            zoom,
+            offset,
+            pivot,
+            sin,
+            cos,
         })
-        || !offset.0.is_finite()
-        || !offset.1.is_finite()
-        || !rotation.is_finite()
-    {
-        return None;
     }
 
-    let document_width = content.width;
-    let document_height = content.height;
+    fn inverse(&self, x: f64, y: f64) -> (f64, f64) {
+        match self.pivot {
+            Some(pivot) => {
+                let (dx, dy) = (x - pivot.screen_x, y - pivot.screen_y);
+                (
+                    pivot.document_x + (dx * self.cos + dy * self.sin) / self.zoom,
+                    pivot.document_y + (-dx * self.sin + dy * self.cos) / self.zoom,
+                )
+            }
+            None => (
+                (x - self.camera_x - self.offset.0) / self.zoom,
+                (y - self.camera_y - self.offset.1) / self.zoom,
+            ),
+        }
+    }
+}
+
+fn crop_preview_source_plan_with_mapper(
+    document_width: f64,
+    document_height: f64,
+    logical_width: f64,
+    logical_height: f64,
+    scale: f64,
+    mapper: CropPreviewMapper,
+) -> Option<CropPreviewSourcePlan> {
     if !document_width.is_finite()
         || !document_height.is_finite()
         || document_width <= 0.0
@@ -364,47 +433,11 @@ fn crop_preview_pixels(
     {
         return None;
     }
-    let document_width_edge = scaled_document_edge(document_width, 1.0)?;
-    let document_height_edge = scaled_document_edge(document_height, 1.0)?;
-    let round_screen = |coordinate: f64| (coordinate + 0.5).floor();
-    let rotation = if frame.is_some() { rotation } else { 0.0 };
-    let pivot = frame.map(|[frame_x, frame_y, frame_width, frame_height]| {
-        let frame_screen = (
-            round_screen(frame_x * zoom + f64::from(camera.x)),
-            round_screen(frame_y * zoom + f64::from(camera.y)),
-            round_screen(frame_width * zoom),
-            round_screen(frame_height * zoom),
-        );
-        let pivot_screen = (
-            frame_screen.0 + frame_screen.2 / 2.0,
-            frame_screen.1 + frame_screen.3 / 2.0,
-        );
-        let pivot_document = (
-            (pivot_screen.0 - f64::from(camera.x) - offset.0) / zoom,
-            (pivot_screen.1 - f64::from(camera.y) - offset.1) / zoom,
-        );
-        (pivot_screen, pivot_document)
-    });
-    let radians = rotation.to_radians();
-    let (sin, cos) = radians.sin_cos();
-    let inverse = |x: f64, y: f64| match pivot {
-        Some((pivot_screen, pivot_document)) => {
-            let (dx, dy) = (x - pivot_screen.0, y - pivot_screen.1);
-            (
-                pivot_document.0 + (dx * cos + dy * sin) / zoom,
-                pivot_document.1 + (-dx * sin + dy * cos) / zoom,
-            )
-        }
-        None => (
-            (x - f64::from(camera.x) - offset.0) / zoom,
-            (y - f64::from(camera.y) - offset.1) / zoom,
-        ),
-    };
     let corners = [
-        inverse(0.0, 0.0),
-        inverse(logical_width, 0.0),
-        inverse(0.0, logical_height),
-        inverse(logical_width, logical_height),
+        mapper.inverse(0.0, 0.0),
+        mapper.inverse(logical_width, 0.0),
+        mapper.inverse(0.0, logical_height),
+        mapper.inverse(logical_width, logical_height),
     ];
     if !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
         return None;
@@ -425,37 +458,138 @@ fn crop_preview_pixels(
         .iter()
         .map(|point| point.1)
         .fold(f64::NEG_INFINITY, f64::max);
+    let effective_scale = (mapper.zoom * scale).clamp(0.01, 1.0);
+    let (scaled_width, scaled_height, scale_x, scale_y, pad) = if effective_scale >= 1.0 {
+        (document_width, document_height, 1.0, 1.0, 1.0)
+    } else {
+        let scaled_width = (document_width * effective_scale).ceil().max(1.0);
+        let scaled_height = (document_height * effective_scale).ceil().max(1.0);
+        (
+            scaled_width,
+            scaled_height,
+            effective_scale,
+            effective_scale,
+            2.0,
+        )
+    };
+    let width_edge = scaled_document_edge(scaled_width, 1.0)?;
+    let height_edge = scaled_document_edge(scaled_height, 1.0)?;
     let region_start =
-        |min: f64, edge: u32| ((min - 1.0).floor() as i64).clamp(0, i64::from(edge)) as u32;
+        |min: f64, edge: u32| ((min - pad).floor() as i64).clamp(0, i64::from(edge)) as u32;
     let region_end =
-        |max: f64, edge: u32| ((max + 1.0).ceil() as i64).clamp(0, i64::from(edge)) as u32;
-    let x = region_start(min_x, document_width_edge);
-    let y = region_start(min_y, document_height_edge);
-    let right = region_end(max_x, document_width_edge);
-    let bottom = region_end(max_y, document_height_edge);
+        |max: f64, edge: u32| ((max + pad).ceil() as i64).clamp(0, i64::from(edge)) as u32;
+    let x = region_start(min_x * scale_x, width_edge);
+    let y = region_start(min_y * scale_y, height_edge);
+    let right = region_end(max_x * scale_x, width_edge);
+    let bottom = region_end(max_y * scale_y, height_edge);
+    Some(CropPreviewSourcePlan {
+        effective_scale,
+        scaled_width,
+        scaled_height,
+        scale_x,
+        scale_y,
+        region: photrez_core::render::compositor::CompositeRegion {
+            x,
+            y,
+            width: right.saturating_sub(x),
+            height: bottom.saturating_sub(y),
+        },
+    })
+}
+
+#[cfg(test)]
+fn crop_preview_source_plan(
+    document_width: f64,
+    document_height: f64,
+    viewport: (f32, f32),
+    window_scale: f32,
+    camera: Camera,
+    crop: impl Into<CropPreviewTransform>,
+) -> Option<CropPreviewSourcePlan> {
+    if !window_scale.is_finite() || window_scale <= 0.0 {
+        return None;
+    }
+    let scale = f64::from(window_scale);
+    let logical_width = f64::from(viewport.0);
+    let logical_height = f64::from(viewport.1);
+    viewport_edge((logical_width * scale) as f32)?;
+    viewport_edge((logical_height * scale) as f32)?;
+    let mapper = CropPreviewMapper::new(camera, crop.into())?;
+    crop_preview_source_plan_with_mapper(
+        document_width,
+        document_height,
+        logical_width,
+        logical_height,
+        scale,
+        mapper,
+    )
+}
+
+fn crop_preview_pixels(
+    content: &PtzDocumentContent,
+    input: &ProjectionInput,
+    viewport: (f32, f32),
+    window_scale: f32,
+    camera: Camera,
+    crop: impl Into<CropPreviewTransform>,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if !window_scale.is_finite() || window_scale <= 0.0 {
+        return None;
+    }
+    let scale = f64::from(window_scale);
+    let logical_width = f64::from(viewport.0);
+    let logical_height = f64::from(viewport.1);
+    let (width, height) = (
+        viewport_edge((logical_width * scale) as f32)?,
+        viewport_edge((logical_height * scale) as f32)?,
+    );
+    let mapper = CropPreviewMapper::new(camera, crop.into())?;
+    let document_width = content.width;
+    let document_height = content.height;
+    let plan = crop_preview_source_plan_with_mapper(
+        document_width,
+        document_height,
+        logical_width,
+        logical_height,
+        scale,
+        mapper,
+    )?;
     let mut pixels = vec![0; rgba_byte_len(width, height)?];
-    if right <= x || bottom <= y {
+    if plan.region.width == 0 || plan.region.height == 0 {
         return Some((width, height, pixels));
     }
 
-    let region = photrez_core::render::compositor::CompositeRegion {
-        x,
-        y,
-        width: right - x,
-        height: bottom - y,
+    let source = if plan.effective_scale >= 1.0 {
+        photrez_core::render::compositor::composite_layers_in_region_with_font_data(
+            content,
+            input,
+            Some(crate::INTER),
+            plan.region,
+        )
+        .ok()?
+    } else {
+        let mut scaled_content = content.clone();
+        scaled_content.width = plan.scaled_width;
+        scaled_content.height = plan.scaled_height;
+        let layer_lods =
+            scale_content_to_display(&mut scaled_content, input, plan.scale_x, plan.scale_y);
+        let lod_input = LodProjectionInput {
+            inner: input,
+            lods: &layer_lods,
+        };
+        photrez_core::render::compositor::composite_layers_in_region_with_font_data(
+            &scaled_content,
+            &lod_input,
+            Some(crate::INTER),
+            plan.region,
+        )
+        .ok()?
     };
-    let source = photrez_core::render::compositor::composite_layers_in_region_with_font_data(
-        content,
-        input,
-        Some(crate::INTER),
-        region,
-    )
-    .ok()?;
     for y in 0..height {
         for x in 0..width {
             let screen_x = (f64::from(x) + 0.5) / scale;
             let screen_y = (f64::from(y) + 0.5) / scale;
-            let (document_x, document_y) = inverse(screen_x, screen_y);
+            let (document_x, document_y) = mapper.inverse(screen_x, screen_y);
             if document_x < 0.0
                 || document_y < 0.0
                 || document_x >= document_width
@@ -467,8 +601,8 @@ fn crop_preview_pixels(
                 &source.pixels,
                 source.region.width,
                 source.region.height,
-                document_x - f64::from(source.region.x),
-                document_y - f64::from(source.region.y),
+                document_x * plan.scale_x - f64::from(source.region.x),
+                document_y * plan.scale_y - f64::from(source.region.y),
             );
             let index = (y as usize * width as usize + x as usize) * 4;
             pixels[index..index + 4].copy_from_slice(&sample);
@@ -2500,5 +2634,379 @@ mod tests {
             2,
             "the layer scale can be less aggressive than the viewport"
         );
+    }
+
+    fn raster_doc_with_grid(
+        width: u32,
+        height: u32,
+        grid: TileGrid,
+        adjustment: Option<photrez_core::document::content::BasicAdjustment>,
+    ) -> (PtzDocumentContent, ProjectionInput) {
+        use photrez_core::document::content::{BlendMode, LayerType, PtzLayer, Transform2D};
+
+        let layer = PtzLayer {
+            id: "preview".to_owned(),
+            name: "Preview".to_owned(),
+            layer_type: LayerType::Raster,
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            is_background: None,
+            lock_transparency: None,
+            lock_position: None,
+            lock_rotation: None,
+            has_adjustments: adjustment.as_ref().map(|_| true),
+            basic_adjustment: adjustment,
+            resource_id: None,
+            blend_mode: BlendMode::Normal,
+            transform: Transform2D {
+                x: 0.0,
+                y: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
+            },
+            width: f64::from(width),
+            height: f64::from(height),
+            shape_params: None,
+            text_data: None,
+        };
+        let content = PtzDocumentContent {
+            id: "crop-preview-lod".to_owned(),
+            name: "Crop preview LOD".to_owned(),
+            width: f64::from(width),
+            height: f64::from(height),
+            layers: vec![layer],
+            selection: None,
+        };
+        let input = ProjectionInput {
+            layers: vec![ProjectionLayer {
+                id: "preview".to_owned(),
+                width,
+                height,
+                epoch: 1,
+                state: Arc::new(StateNode::new(grid, 1)),
+            }],
+        };
+        (content, input)
+    }
+
+    #[test]
+    fn crop_preview_low_zoom_bounds_the_composite_region_on_16k_documents() {
+        let mut grid = TileGrid::new(16_384, 16_384);
+        let tile_pixels: Vec<u8> = [220, 40, 30, 255]
+            .into_iter()
+            .cycle()
+            .take(256 * 256 * 4)
+            .collect();
+        grid.write_region(32 * 256, 32 * 256, 256, 256, &tile_pixels);
+        let (content, input) = raster_doc_with_grid(16_384, 16_384, grid, None);
+
+        let viewport = (900.0_f32, 700.0_f32);
+        let crop = crate::crop_geometry::CropSnapshot {
+            frame: [0.0, 0.0, 16_384.0, 16_384.0],
+            offset: (12.5, -8.0),
+            rotation: 45.0,
+        };
+        for zoom in [0.01_f32, 0.05_f32, 0.1_f32] {
+            let camera = Camera::centred_at(viewport.0, viewport.1, 16_384.0, 16_384.0, zoom)
+                .expect("valid camera");
+            let plan = crop_preview_source_plan(
+                content.width,
+                content.height,
+                viewport,
+                1.0,
+                camera,
+                crop,
+            )
+            .expect("source plan");
+            assert!(
+                plan.effective_scale < 1.0,
+                "zoom {zoom} at 1x DPI must scale the source composite"
+            );
+            let max_edge = (16_384.0 * f64::from(zoom)).ceil() as u32;
+            assert!(
+                plan.region.width <= max_edge && plan.region.height <= max_edge,
+                "zoom {zoom}: region {:?} must stay within display-scaled document edge {max_edge}",
+                plan.region
+            );
+            let composite_bytes = u64::from(plan.region.width) * u64::from(plan.region.height) * 4;
+            assert!(
+                composite_bytes <= 12 * 1024 * 1024,
+                "zoom {zoom}: composite buffer {composite_bytes} bytes must stay far below full 16K (1 GiB)"
+            );
+        }
+
+        let camera = Camera::centred_at(viewport.0, viewport.1, 16_384.0, 16_384.0, 0.05)
+            .expect("valid camera");
+        let preview = crop_preview_pixels(&content, &input, viewport, 1.0, camera, crop)
+            .expect("16K low-zoom preview");
+        assert_eq!((preview.0, preview.1), (900, 700));
+        assert!(
+            preview
+                .2
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[0] > 150 && pixel[3] == 255),
+            "sparse 16K landmark tile must appear in the low-zoom preview"
+        );
+    }
+
+    #[test]
+    fn crop_preview_low_zoom_preserves_alignment_with_rotation_and_offset() {
+        let (doc_w, doc_h) = (400_u32, 300_u32);
+        let mut rgba = vec![0_u8; (doc_w * doc_h * 4) as usize];
+        for y in 0..doc_h {
+            for x in 0..doc_w {
+                let color = match (x < doc_w / 2, y < doc_h / 2) {
+                    (true, true) => [240, 20, 20, 255],
+                    (false, true) => [20, 240, 20, 255],
+                    (true, false) => [20, 20, 240, 255],
+                    (false, false) => [240, 240, 20, 255],
+                };
+                let index = ((y * doc_w + x) * 4) as usize;
+                rgba[index..index + 4].copy_from_slice(&color);
+            }
+        }
+        let grid = TileGrid::from_row_major(doc_w, doc_h, &rgba);
+        let (content, input) = raster_doc_with_grid(doc_w, doc_h, grid, None);
+        let content_before = content.clone();
+
+        let viewport = (160.0_f32, 120.0_f32);
+        let zoom = 0.25_f32;
+        let camera = Camera::new(30.0, 20.0, zoom).expect("valid camera");
+        let frame = [0.0, 0.0, f64::from(doc_w), f64::from(doc_h)];
+        let offset = (10.0, -5.0);
+        let apply_region = crate::crop_geometry::crop_apply_region(
+            crate::crop_geometry::CropInteraction::Modern,
+            frame,
+            offset,
+            crate::crop_geometry::CropViewport {
+                pan_x: f64::from(camera.x),
+                pan_y: f64::from(camera.y),
+                zoom: f64::from(zoom),
+            },
+        );
+        assert_eq!(apply_region, [-40.0, 20.0, 400.0, 300.0]);
+
+        for window_scale in [1.0_f32, 1.25_f32, 1.5_f32] {
+            let plan = crop_preview_source_plan(
+                content.width,
+                content.height,
+                viewport,
+                window_scale,
+                camera,
+                crate::crop_geometry::CropSnapshot {
+                    frame,
+                    offset,
+                    rotation: 90.0,
+                },
+            )
+            .expect("rotated low-zoom plan");
+            assert!(plan.effective_scale < 1.0);
+
+            let preview = crop_preview_pixels(
+                &content,
+                &input,
+                viewport,
+                window_scale,
+                camera,
+                crate::crop_geometry::CropSnapshot {
+                    frame,
+                    offset,
+                    rotation: 90.0,
+                },
+            )
+            .expect("rotated low-zoom preview");
+            let sample_at = |logical_x: f64, logical_y: f64| -> [u8; 4] {
+                let px = ((logical_x * f64::from(window_scale)).floor() as usize)
+                    .min(preview.0 as usize - 1);
+                let py = ((logical_y * f64::from(window_scale)).floor() as usize)
+                    .min(preview.1 as usize - 1);
+                let idx = (py * preview.0 as usize + px) * 4;
+                [
+                    preview.2[idx],
+                    preview.2[idx + 1],
+                    preview.2[idx + 2],
+                    preview.2[idx + 3],
+                ]
+            };
+            let top_left_of_pivot = sample_at(65.0, 40.0);
+            assert!(
+                top_left_of_pivot[2] > 200
+                    && top_left_of_pivot[0] < 40
+                    && top_left_of_pivot[3] == 255,
+                "scale {window_scale}: 90 deg CW must place blue quadrant top-left of pivot, got {top_left_of_pivot:?}"
+            );
+            let outside = sample_at(2.0, 2.0);
+            assert_eq!(
+                outside,
+                [0, 0, 0, 0],
+                "scale {window_scale}: pixels outside document bounds must stay transparent"
+            );
+        }
+        assert_eq!(content, content_before);
+    }
+
+    #[test]
+    fn crop_preview_high_dpi_keeps_unscaled_path_when_effective_scale_reaches_one() {
+        let (doc_w, doc_h) = (20_u32, 20_u32);
+        let rgba: Vec<u8> = (0..doc_h)
+            .flat_map(|y| {
+                (0..doc_w).flat_map(move |x| {
+                    let red = if (x + y) % 2 == 0 { 255 } else { 0 };
+                    [red, 0, 0, 255]
+                })
+            })
+            .collect();
+        let grid = TileGrid::from_row_major(doc_w, doc_h, &rgba);
+        let (content, input) = raster_doc_with_grid(doc_w, doc_h, grid, None);
+
+        let viewport = (10.0_f32, 10.0_f32);
+        let camera = Camera::new(0.0, 0.0, 0.5).expect("valid camera");
+        let crop = crate::crop_geometry::CropSnapshot {
+            frame: [0.0, 0.0, f64::from(doc_w), f64::from(doc_h)],
+            offset: (0.0, 0.0),
+            rotation: 0.0,
+        };
+        let plan_2x =
+            crop_preview_source_plan(content.width, content.height, viewport, 2.0, camera, crop)
+                .expect("2x DPI plan");
+        assert_eq!(plan_2x.effective_scale, 1.0);
+        assert_eq!((plan_2x.scale_x, plan_2x.scale_y), (1.0, 1.0));
+
+        let plan_125 =
+            crop_preview_source_plan(content.width, content.height, viewport, 1.25, camera, crop)
+                .expect("1.25x DPI plan");
+        assert!((plan_125.effective_scale - 0.625).abs() < 1e-9);
+
+        let preview = crop_preview_pixels(&content, &input, viewport, 2.0, camera, crop)
+            .expect("2x DPI preview");
+        assert_eq!((preview.0, preview.1), (20, 20));
+        assert_eq!(
+            &preview.2[0..4],
+            &[255, 0, 0, 255],
+            "2x DPI at 50% zoom must preserve 1:1 physical pixel sharpness"
+        );
+        assert_eq!(&preview.2[4..8], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn crop_preview_low_zoom_adjusted_layer_stays_bounded_with_accurate_color() {
+        let (doc_w, doc_h) = (1000_u32, 800_u32);
+        let rgba: Vec<u8> = [100, 120, 140, 255]
+            .into_iter()
+            .cycle()
+            .take((doc_w * doc_h * 4) as usize)
+            .collect();
+        let grid = TileGrid::from_row_major(doc_w, doc_h, &rgba);
+        let adjustment = photrez_core::document::content::BasicAdjustment {
+            brightness: 0.25,
+            contrast: 0.2,
+            saturation: 0.0,
+        };
+        let (content, input) = raster_doc_with_grid(doc_w, doc_h, grid, Some(adjustment));
+
+        let viewport = (120.0_f32, 100.0_f32);
+        let camera = Camera::new(10.0, 10.0, 0.1).expect("valid camera");
+        let crop = crate::crop_geometry::CropSnapshot {
+            frame: [0.0, 0.0, f64::from(doc_w), f64::from(doc_h)],
+            offset: (0.0, 0.0),
+            rotation: 0.0,
+        };
+        let plan =
+            crop_preview_source_plan(content.width, content.height, viewport, 1.0, camera, crop)
+                .expect("adjusted low-zoom plan");
+        assert!(
+            (plan.effective_scale - f64::from(0.1_f32)).abs() < 1e-9,
+            "effective_scale {} must match zoom * window_scale",
+            plan.effective_scale
+        );
+        assert!(
+            plan.region.width <= 102 && plan.region.height <= 82,
+            "adjusted layer composite region {:?} must stay viewport-bounded at low zoom",
+            plan.region
+        );
+        let mut scaled_probe = content.clone();
+        assert!(
+            scale_content_to_display(&mut scaled_probe, &input, plan.scale_x, plan.scale_y)
+                .is_empty(),
+            "adjusted layers must stay on LOD 0"
+        );
+
+        let reference =
+            photrez_core::render::compositor::composite_layers_in_region_with_font_data(
+                &content,
+                &input,
+                Some(crate::INTER),
+                photrez_core::render::compositor::CompositeRegion {
+                    x: 500,
+                    y: 400,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .expect("LOD 0 adjusted reference");
+        let preview = crop_preview_pixels(&content, &input, viewport, 1.0, camera, crop)
+            .expect("adjusted low-zoom preview");
+        let center_idx = (50 * preview.0 as usize + 60) * 4;
+        let actual = &preview.2[center_idx..center_idx + 4];
+        for channel in 0..4 {
+            assert!(
+                actual[channel].abs_diff(reference.pixels[channel]) <= 1,
+                "channel {channel}: preview {actual:?} must match adjusted LOD 0 color {:?}",
+                reference.pixels
+            );
+        }
+    }
+
+    #[test]
+    fn crop_preview_low_zoom_keeps_isotropic_scale_for_rotated_layers_on_extreme_aspect_docs() {
+        let rgba: Vec<u8> = [20, 220, 40, 255]
+            .into_iter()
+            .cycle()
+            .take(10 * 1000 * 4)
+            .collect();
+        let grid = TileGrid::from_row_major(10, 1000, &rgba);
+        let (mut content, input) = raster_doc_with_grid(10, 1000, grid, None);
+        content.width = 1000.0;
+        content.height = 10.0;
+        content.layers[0].transform.x = 495.0;
+        content.layers[0].transform.y = -495.0;
+        content.layers[0].transform.rotation = 90.0;
+
+        let viewport = (60.0_f32, 10.0_f32);
+        let camera = Camera::new(5.0, 5.0, 0.05).expect("valid camera");
+        let crop = crate::crop_geometry::CropSnapshot {
+            frame: [0.0, 0.0, 1000.0, 10.0],
+            offset: (0.0, 0.0),
+            rotation: 0.0,
+        };
+        let plan =
+            crop_preview_source_plan(content.width, content.height, viewport, 1.0, camera, crop)
+                .expect("extreme-aspect plan");
+        assert_eq!(plan.scale_x, plan.effective_scale);
+        assert_eq!(plan.scale_y, plan.effective_scale);
+        assert_eq!(
+            (plan.scaled_width, plan.scaled_height),
+            (
+                (1000.0 * f64::from(0.05_f32)).ceil(),
+                (10.0 * f64::from(0.05_f32)).ceil()
+            )
+        );
+
+        let preview = crop_preview_pixels(&content, &input, viewport, 1.0, camera, crop)
+            .expect("extreme-aspect rotated layer preview");
+        for screen_x in [7_usize, 30, 52] {
+            let idx = (5 * preview.0 as usize + screen_x) * 4;
+            let pixel = &preview.2[idx..idx + 4];
+            assert!(
+                pixel[1] > 180 && pixel[3] >= 120,
+                "screen x={screen_x} must preserve rotated layer coverage without axis distortion, got {pixel:?}"
+            );
+        }
     }
 }
