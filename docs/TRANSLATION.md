@@ -32,14 +32,19 @@ One file per locale. The file name is the locale code. The keys are flat and dot
 4. Run `cargo test -p photrez --lib i18n::tests`.
 
 The Settings list reads embedded app catalogs through
-`rust_i18n::available_locales!()`. It uses each catalog's `locale.name`, keeps
-English first, Bahasa Indonesia second, international locales alphabetically
-next, and Indonesian regional locales (`ban`, `bjn`, `jv`, `min`, `nij`, `su`)
+`rust_i18n::available_locales!()`. Photrez currently ships 15 locales: `en`,
+`id`, 7 international locales (`de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`),
+and 6 Indonesian regional locales (`ban`, `bjn`, `jv`, `min`, `nij`, `su`). It
+uses each catalog's `locale.name`, keeps English first, Bahasa Indonesia second,
+international locales alphabetically next, and Indonesian regional locales
 alphabetically last. The list scrolls automatically once it exceeds the panel
 max height. The Cargo metadata list configures extraction only; it does not
 drive runtime discovery.
 
-The chosen locale is stored under `photrez.locale`. Unknown locale tags fall back to English.
+The chosen locale is stored under `photrez.locale`. Exact and prefix matches
+resolve first (`zh-CN`, `pt-BR`); when a single shipped catalog owns a primary
+language subtag, tags like `zh`, `zh-Hans`, `zh-SG` resolve to `zh-CN` and
+`pt`, `pt-PT` resolve to `pt-BR`. Unknown locale tags fall back to English.
 
 ## Font fallback and CJK support
 
@@ -81,10 +86,11 @@ The app uses the toolkit's button, icon, scroll, sizing and theme pieces. None o
 
 ## Gates
 
-- `cargo test -p photrez --lib i18n::tests` checks every discovered locale for
-  missing keys, empty values, placeholder mismatches, and missing locale names.
-  Release-reference comparisons remain limited to the original `en`, `id`, and
-  `bjn` catalogs.
+- `cargo test -p photrez --lib i18n::tests` checks all 15 discovered locales for
+  missing keys, empty values, placeholder mismatches, missing locale names, and
+  checks all 12 Latin locales (`en`, `id`, `de`, `es`, `fr`, `pt-BR`, `ban`,
+  `bjn`, `jv`, `min`, `nij`, `su`) for glyph coverage against `inter-latin.ttf`
+  plus reviewed fallbacks. Release-reference comparisons apply to `en`.
 - CI runs `cargo test -p photrez i18n::tests::every_literal_lookup_resolves --lib`. That gate checks that every literal key passed to `t_args` or `t_plural` exists in every locale.
 
 ## Translation rules
@@ -94,17 +100,23 @@ The app uses the toolkit's button, icon, scroll, sizing and theme pieces. None o
 - Keep placeholders and their spelling unchanged.
 - Review the strings in the native application at the final display size, especially the longer Indonesian text.
 
-## Indonesian regional catalogs (register and glossary)
+## Indonesian and regional catalogs (register and glossary)
 
-For new Indonesian regional catalogs (`ban`, `jv`, `min`, `nij`, `su`), use a
-polite-neutral everyday register (warm and respectful in dialogs, concise in
-buttons and menus) and the three-tier terminology rule:
+For Bahasa Indonesia (`id`) and all six Indonesian regional catalogs (`ban`,
+`bjn`, `jv`, `min`, `nij`, `su`), use a polite-neutral everyday register (warm
+and respectful in dialogs, concise in buttons, option bars, and menus) and the
+three-tier terminology rule:
 
-1. **UI actions, navigation, and dialogs:** translate fully into the regional
-   language (Save, Open, Close, Cancel, Reset, Delete, Settings, prompts).
+1. **UI actions, navigation, and dialogs:** translate fully into Indonesian or
+   the regional language (Save, Open, Close, Cancel, Reset, Delete, Settings,
+   prompts).
 2. **Common visual terms:** translate when a natural word exists (Color, Width,
    Height, Rotate, Flip, Brush, Eraser, Text, Shadow, Bright, Dark).
 3. **Specific editor and technical terms:** keep English or standard loanwords
-   (`Layer`, `Canvas`, `Opacity`, `Blend Mode`, `Gradient`, `Stroke`, `Fill`,
-   `Rasterize`, `Tone Curve`, `Hue`, `Saturation`, `Luminance`, `Export`,
-   `DPI`/`PPI`, `RGB`, `HSL`, `GPU`, `WebP`, `PNG`, `JPEG`, `Unsharp masking`).
+   (`Layer`, `Canvas`, `Crop`, `Fill`, `Stroke`, `Opacity`, `Blend Mode`,
+   `Gradient`, `Snap`, `Export`, `Zoom`, `Saturation`, `Flow`, `Smoothing`,
+   `Preset`, `Cache`, `Autosave`, `Rasterize`, `Tone Curve`, `Color Grading`,
+   `Feather`, `Font`, `Hue`, `Luminance`, `DPI`/`PPI`, `RGB`, `HSL`, `GPU`,
+   `WebP`, `PNG`, `JPEG`, `Unsharp masking`). Keep international locales (`de`,
+   `es`, `fr`, `ja`, `ko`, `pt-BR`, `zh-CN`) on standard localized graphics
+   editor terminology.

@@ -26,8 +26,7 @@ enum GradientPresetSelection {
 }
 
 fn translated_gradient_label(locale: crate::i18n::Locale, key: &str) -> &'static str {
-    // live_select takes 'static labels; the per-locale cache below bounds the
-    // leak to four strings for each of the three shipped locales.
+    // live_select takes 'static labels; the per-locale cache bounds allocation to 4 strings/locale.
     Box::leak(crate::i18n::t_in(locale, key).into_boxed_str()) as &'static str
 }
 
