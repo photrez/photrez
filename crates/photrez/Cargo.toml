@@ -65,7 +65,12 @@ available-locales = [
   "ko",
   "pt-BR",
   "zh-CN",
+  "ban",
   "bjn",
+  "jv",
+  "min",
+  "nij",
+  "su",
 ]
 default-locale = "en"
 
