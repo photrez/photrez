@@ -34,25 +34,21 @@ fn translated_gradient_label(locale: crate::i18n::Locale, key: &str) -> &'static
 pub(super) fn gradient_option_labels(
     locale: crate::i18n::Locale,
 ) -> (&'static [&'static str; 2], &'static [&'static str; 2]) {
-    static EN: std::sync::OnceLock<([&'static str; 2], [&'static str; 2])> =
-        std::sync::OnceLock::new();
-    static ID: std::sync::OnceLock<([&'static str; 2], [&'static str; 2])> =
-        std::sync::OnceLock::new();
-    static BJN: std::sync::OnceLock<([&'static str; 2], [&'static str; 2])> =
-        std::sync::OnceLock::new();
+    type Entry = &'static ([&'static str; 2], [&'static str; 2]);
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<&'static str, Entry>>,
+    > = std::sync::OnceLock::new();
 
-    let (cache, locale) = match locale {
-        crate::i18n::Locale::En => (&EN, crate::i18n::Locale::En),
-        crate::i18n::Locale::Id => (&ID, crate::i18n::Locale::Id),
-        crate::i18n::Locale::Bjn => (&BJN, crate::i18n::Locale::Bjn),
-        crate::i18n::Locale::Catalog(_) => (&EN, crate::i18n::Locale::En),
+    let map = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let (types, presets) = {
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        *guard.entry(locale.code()).or_insert_with(|| {
+            Box::leak(Box::new((
+                GRADIENT_TYPE_OPTION_KEYS.map(|key| translated_gradient_label(locale, key)),
+                GRADIENT_PRESET_OPTION_KEYS.map(|key| translated_gradient_label(locale, key)),
+            )))
+        })
     };
-    let (types, presets) = cache.get_or_init(|| {
-        (
-            GRADIENT_TYPE_OPTION_KEYS.map(|key| translated_gradient_label(locale, key)),
-            GRADIENT_PRESET_OPTION_KEYS.map(|key| translated_gradient_label(locale, key)),
-        )
-    });
     (types, presets)
 }
 
@@ -103,21 +99,17 @@ fn selected_gradient_preset(
 }
 
 fn fill_mode_option_labels(locale: crate::i18n::Locale) -> &'static [&'static str] {
-    static EN: std::sync::OnceLock<[&'static str; 3]> = std::sync::OnceLock::new();
-    static ID: std::sync::OnceLock<[&'static str; 3]> = std::sync::OnceLock::new();
-    static BJN: std::sync::OnceLock<[&'static str; 3]> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<&'static str, &'static [&'static str; 3]>>,
+    > = std::sync::OnceLock::new();
 
-    let (cache, locale) = match locale {
-        crate::i18n::Locale::En => (&EN, crate::i18n::Locale::En),
-        crate::i18n::Locale::Id => (&ID, crate::i18n::Locale::Id),
-        crate::i18n::Locale::Bjn => (&BJN, crate::i18n::Locale::Bjn),
-        crate::i18n::Locale::Catalog(_) => (&EN, crate::i18n::Locale::En),
-    };
-    // live_select requires static labels, so cache at most nine translated
-    // strings for the three embedded locales.
-    cache.get_or_init(|| {
-        FILL_MODE_OPTIONS
-            .map(|key| Box::leak(crate::i18n::t_in(locale, key).into_boxed_str()) as &'static str)
+    // live_select requires static labels, so cache once per embedded locale.
+    let map = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    *guard.entry(locale.code()).or_insert_with(|| {
+        Box::leak(Box::new(FILL_MODE_OPTIONS.map(|key| {
+            Box::leak(crate::i18n::t_in(locale, key).into_boxed_str()) as &'static str
+        })))
     })
 }
 

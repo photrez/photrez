@@ -55,7 +55,18 @@ zip = { workspace = true, optional = true }
 image.workspace = true
 
 [package.metadata.i18n]
-available-locales = ["en", "id", "bjn"]
+available-locales = [
+  "en",
+  "id",
+  "de",
+  "es",
+  "fr",
+  "ja",
+  "ko",
+  "pt-BR",
+  "zh-CN",
+  "bjn",
+]
 default-locale = "en"
 
 [target.'cfg(target_os = "macos")'.dependencies]
