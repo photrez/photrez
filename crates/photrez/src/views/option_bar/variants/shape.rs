@@ -585,9 +585,7 @@ fn shape_fill_panel(
         .bg(color::PANEL)
         .p(px(PILL_PX))
         .occlude()
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(6.), SHADOW_XS).blur_radius(px(18.)),
-        ])
+        .shadow(ui::shadow_popover())
         .child(tooltip(
             state,
             "opt-fill-mode",

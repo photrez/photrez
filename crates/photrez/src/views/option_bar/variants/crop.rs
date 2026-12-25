@@ -629,6 +629,7 @@ pub(super) fn crop_ratio_list(menu: RatioMenu, cx: &Context<crate::app::App>) ->
         .bg(color::PANEL)
         .py(px(4.0))
         .occlude()
+        .shadow(crate::components::ui::shadow_popover())
         .max_h(px(300.0))
         .overflow_y_scroll()
         .child(crop_ratio_action_row(
@@ -735,43 +736,41 @@ pub(super) fn crop_ratio_action_row(
     enabled: bool,
     listener: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
-    let mut row = h_flex()
+    let mut leading = h_flex().items_center().gap(px(GAP));
+    if let Some(icon) = icon {
+        leading = leading.child(Icon::default().data(icon).size(px(ICON_SM)).text_color(
+            if active {
+                color::ACCENT
+            } else {
+                color::TEXT_DIM
+            },
+        ));
+    }
+    leading = leading.child(div().child(label.to_string()));
+    let row = h_flex()
         .id(id.to_string())
         .test_support()
         .w_full()
         .items_center()
-        .gap(px(GAP))
+        .justify_between()
         .px(px(12.0))
         .py(px(6.0))
         .text_size(px(11.5))
-        .text_color(if active {
-            color::WHITE
-        } else {
-            color::TEXT_DIM
-        })
+        .text_color(if active { color::ACCENT } else { color::TEXT })
         .font_weight(if active {
-            FontWeight(600.)
+            FontWeight(500.)
         } else {
             FontWeight(400.)
         })
-        .when(active, |el| {
-            el.border_l(px(2.0))
-                .border_color(color::ACCENT)
-                .bg(color::ACCENT.opacity(0.2))
+        .child(leading)
+        .when(active, |row| {
+            row.child(
+                Icon::default()
+                    .data(icons::CHECK)
+                    .size(px(ICON_SM))
+                    .text_color(color::ACCENT),
+            )
         });
-    if let Some(icon) = icon {
-        row = row.child(
-            Icon::default()
-                .data(icon)
-                .size(px(ICON_SM))
-                .text_color(if active {
-                    color::ACCENT
-                } else {
-                    color::TEXT_DIM
-                }),
-        );
-    }
-    row = row.child(div().child(label.to_string()));
     if enabled {
         row.hover(|style| style.bg(crate::components::ui::MENU_ROW_HOVER_FILL))
             .active(|style| style.bg(crate::components::ui::MENU_ROW_HOVER_FILL))
@@ -1021,7 +1020,8 @@ pub(super) fn crop_unit_list(
         .border_color(color::BORDER)
         .bg(color::PANEL)
         .py(px(4.0))
-        .occlude();
+        .occlude()
+        .shadow(crate::components::ui::shadow_popover());
     for candidate in crate::crop_aspect::CropSizeUnit::ALL {
         list = list.child(crop_ratio_preset_row(
             &format!("crop-size-unit-{}", candidate.label()),

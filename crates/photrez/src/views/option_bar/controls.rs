@@ -401,7 +401,7 @@ fn live_select_sized(
             Icon::default()
                 .data(icons::with_stroke(data, STROKE_DROPDOWN))
                 .size(px(ICON_MD))
-                .text_color(color::ACCENT),
+                .text_color(color::TEXT_DIM),
         );
     }
     trigger = trigger.child(label).child(
@@ -602,9 +602,7 @@ fn floating_options_panel_anchored(
         // A long list stays reachable in a short window instead of running off.
         .max_h(px(PANEL_MAX_H))
         .overflow_y_scroll()
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(6.), SHADOW_XS).blur_radius(px(18.)),
-        ]);
+        .shadow(ui::shadow_popover());
     panel = match anchor {
         PanelAnchor::Left => panel.left(px(anchor_left)),
         PanelAnchor::Right => panel.right(px(anchor_left)),
@@ -1051,10 +1049,7 @@ fn font_picker_panel(
         .bg(color::PANEL)
         .p(px(6.0))
         .occlude()
-        .shadow(vec![
-            BoxShadow::new(px(0.), px(8.), hsla(0.0, 0.0, 0.0, 0.45)).blur_radius(px(20.)),
-            BoxShadow::new(px(0.), px(2.), hsla(0.0, 0.0, 0.0, 0.28)).blur_radius(px(6.)),
-        ])
+        .shadow(ui::shadow_popover())
         .child(search_row)
         .child(
             h_flex()
@@ -1097,7 +1092,7 @@ fn font_filter_chip(
         .h_flex()
         .items_center()
         .gap(px(4.0))
-        .rounded(px(10.0))
+        .rounded(px(4.0))
         .px(px(8.0))
         .text_size(px(TEXT_XS))
         .font_weight(FontWeight(600.))

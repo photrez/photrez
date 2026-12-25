@@ -46,7 +46,7 @@ pub(super) fn export_body(
                         Icon::default()
                             .data(icons::IMAGE)
                             .size(px(20.0))
-                            .text_color(color::ACCENT),
+                            .text_color(color::ICON),
                     ),
             )
             .child(

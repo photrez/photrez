@@ -103,7 +103,7 @@ fn resize_field(
         .items_center()
         .justify_center()
         .gap(px(4.0))
-        .rounded(px(6.0))
+        .rounded(px(4.0))
         .border_1()
         .border_color(color::FIELD_BORDER)
         .bg(color::FIELD)
@@ -163,7 +163,7 @@ fn resize_field(
                 .px(px(8.0))
                 .flex()
                 .items_center()
-                .rounded(px(6.0))
+                .rounded(px(4.0))
                 .border_1()
                 .border_color(if active {
                     color::ACCENT
@@ -245,7 +245,7 @@ fn resize_aspect_lock(locked: bool, cx: &gpui_kit::Context<crate::app::App>) -> 
             .px(px(6.0))
             .flex()
             .items_center()
-            .rounded(px(6.0))
+            .rounded(px(4.0))
             .border_1()
             .border_color(colours.edge)
             .bg(colours.fill)
