@@ -118,3 +118,14 @@ fn geometry_constants_are_pinned() {
 fn underline_height_matches_the_pinned_px() {
     assert_eq!(UNDERLINE_H, 2.0);
 }
+
+#[test]
+fn zoom_fraction_clamps_out_of_range_percents() {
+    assert_eq!(zoom_fraction(None), 0.0);
+    assert_eq!(zoom_fraction(Some(2)), 0.0);
+    assert_eq!(zoom_fraction(Some(5)), 0.0);
+    assert_eq!(zoom_fraction(Some(400)), 1.0);
+    assert_eq!(zoom_fraction(Some(800)), 1.0);
+    let mid = zoom_fraction(Some(202));
+    assert!(mid > 0.49 && mid < 0.51, "mid-range zoom fraction: {mid}");
+}

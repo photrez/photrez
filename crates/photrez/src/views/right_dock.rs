@@ -513,21 +513,16 @@ fn navigator(
                 ),
         )
     };
-    let zoom_fraction = zoom_percent
-        .map(|percent| {
-            (percent as f32 / 100. - crate::app::NAV_ZOOM_MIN)
-                / (crate::app::NAV_ZOOM_MAX - crate::app::NAV_ZOOM_MIN)
-        })
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0);
+    let fraction = zoom_fraction(zoom_percent);
     let zoom_label = zoom_percent
         .map(|percent| format!("{percent}%"))
         .unwrap_or_else(|| "100%".to_string());
-    let (zoom_bounds, zoom_capture) = {
+    let (zoom_bounds, zoom_capture, zoom_focus) = {
         let s = state.read(cx);
         (
             s.bounds.nav_zoom_track.clone(),
             s.bounds.nav_zoom_capture.clone(),
+            s.slider_focus_for(crate::state::SliderTarget::NavigatorZoom),
         )
     };
     let track_visual = h_flex()
@@ -538,18 +533,53 @@ fn navigator(
         .h(px(14.0))
         .items_center()
         .child(ui::slider(
-            zoom_fraction * 100.0,
+            fraction * 100.0,
             None,
             ui::SliderKind::Default,
             true,
         ));
     let track = if has_document {
+        let app = cx.entity().downgrade();
+        let aria_zoom = zoom_percent
+            .map(f64::from)
+            .unwrap_or(100.0)
+            .clamp(5.0, 400.0);
+        let track_visual = track_visual
+            .role(gpui_kit::Role::Slider)
+            .aria_label(t("status.zoom"))
+            .aria_numeric_value(aria_zoom)
+            .aria_numeric_value_step(1.0)
+            .aria_min_numeric_value(5.0)
+            .aria_max_numeric_value(400.0)
+            .on_a11y_action(gpui_kit::AccessibleAction::Increment, {
+                let app = app.clone();
+                move |_, _, cx| {
+                    if let Some(app) = app.upgrade() {
+                        app.update(cx, |app, cx| app.step_navigator_zoom(1.0, cx));
+                    }
+                }
+            })
+            .on_a11y_action(gpui_kit::AccessibleAction::Decrement, {
+                let app = app.clone();
+                move |_, _, cx| {
+                    if let Some(app) = app.upgrade() {
+                        app.update(cx, |app, cx| app.step_navigator_zoom(-1.0, cx));
+                    }
+                }
+            });
+        let track_visual = crate::views::option_bar::slider_surface::track_focus_and_keys(
+            track_visual,
+            &zoom_focus,
+            crate::state::SliderTarget::NavigatorZoom,
+            cx,
+        );
         zoom_track::PointerCaptureSurface::new(
             track_visual,
-            cx.entity().downgrade(),
+            app,
             zoom_capture,
             zoom_track::DragTarget::ZoomTrack {
                 bounds: zoom_bounds,
+                focus: zoom_focus,
             },
         )
         .into_any_element()
@@ -605,6 +635,16 @@ fn navigator(
                         .child(zoom_label),
                 ),
         )
+}
+
+fn zoom_fraction(zoom_percent: Option<u32>) -> f32 {
+    zoom_percent
+        .map(|percent| {
+            (percent as f32 / 100. - crate::app::NAV_ZOOM_MIN)
+                / (crate::app::NAV_ZOOM_MAX - crate::app::NAV_ZOOM_MIN)
+        })
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0)
 }
 
 mod tabs;

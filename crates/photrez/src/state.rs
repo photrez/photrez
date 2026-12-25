@@ -910,6 +910,7 @@ impl AppState {
             return false;
         }
         match self.active_dialog {
+            None if target == SliderTarget::NavigatorZoom => self.has_document,
             None => true,
             Some(DialogId::Export) => target == SliderTarget::ExportQuality,
             Some(DialogId::Print) => target == SliderTarget::PrintScale,
